@@ -219,11 +219,16 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Seed through a different install identity | Both the login and current role must match the install identity. | `starter_seed_install_role_required` |
 | Seed an unmarked database | The marker of the configuration is required; the bootstrap also refuses a pre-existing unmarked database. | `starter_seed_demonstration_database_required` for a demo, `store_marker_missing` for a test store |
 | Use one database for a demo and a test store | Each [store mode](../how-to/build/customize-the-starter.md#choose-the-store-mode) has its own database. | `store_mode_mismatch` |
+| Add a second starter demo to a database | `./lifecycle up` refuses before it changes the database. | `starter_other_store_installed` |
+| Run the jobs of two demos in one older database | Each job works for its own store. It looks only at the first 500 due rows, so when those of the other demo fill them, its own can wait. | — |
+| Keep an unpaid order in a database with two demos | The checkout recovery or the host of the other demo can close the order. Use one database for each demo. | — |
+| Run recurring jobs in a restored store | They wait until you [release them](../how-to/operate/background-jobs.md#release-held-recurring-jobs). Your own processes and an older starter do not read the hold. | `starter_jobs_held` |
 | Move the database to another volume with `PGDATA` in a Compose override | `./lifecycle up` compares only the volume at PostgreSQL's data directory in `compose.yaml` and does not recognize this. The installer and the application can then use different databases. Name the volume in `compose.yaml` instead; see [Keep local stores separate](../how-to/build/customize-the-starter.md#keep-local-stores-separate). | No refusal |
 | Start with a `COMPOSE_FILE` in another directory | After a first `./lifecycle up` that fails, the retry can refuse and name the directory of that file. Stop the containers with the command that the refusal prints, then retry. | `starter_runtime_project_other_store` |
 | Run a live store | `mode: 'live'` is reserved. | `store_live_not_available` |
 | Mount a payment adapter in a store with `mode` | The host cannot see which key the adapter holds. Use the payment simulator. | `payment_test_key_required` |
 | Keep demonstration sessions across a restart | Sessions live in the current process, have a bounded lifetime and disappear on restart. Issuance stops when the session store is full. | `starter_session_capacity_exceeded` at capacity |
+| Run the application and PostgreSQL with different clocks | Keep both synchronized. PostgreSQL's clock starts the `purchase.reservationMinutes` of an unpaid order, and the application's clock ends them. An application clock that is ahead shortens this time. If it is ahead by the whole time, every purchase is refused. | `starter_purchase_unavailable` |
 | Call an unbound operation | A missing host binding refuses. Customer and operator admission may refuse first. | `host_binding_required`; `customer_session_required` or `operator_required` before admission |
 
 Product type `taxClass` is checked for an active class at publication; the catalogue applies no rate.
@@ -266,6 +271,7 @@ when those recorded facts are needed.
 | Require a publication-version or offer-membership fence for sized edits | Apply checks current active and subscription-sellable state, but does not serialize catalogue publication or enforce those publication fences. The visible fence action refuses. | `starter_sized_publication_fence_unavailable` |
 | Edit a subscription without base lines or a price context | The editor reports a blocked template; it does not invent a fallback. | `starter_subscription_template_unavailable` |
 | Opt in to sized servicing during a fixed introductory phase | The edit is rejected until the introductory restrictions allow it. | `subscription_edit_invalid_intro_fixed` |
+| Edit a subscription with a product that was published before it was added to `offer.products` | The editor does not offer this product. It also refuses a new quantity or plan while the subscription contains it. | `subscription_reprice_terms_not_admitted` |
 
 Captured sized-renewal receipts include a parcel note only when frozen
 quantities, physical sizes and cadence are provable and the subscription is
@@ -422,8 +428,9 @@ nor blocks the paid receipt.
 
 | Action | What happens | Refusal code |
 | --- | --- | --- |
-| Close, from the operator panel, a renewal whose payment has no final result and no provider event | The panel lists it under Exceptions, and the background worker counts it. The provider's signed success normally closes it. Without that event, `./lifecycle renewal-result` reads the payment at the provider and records a success. The panel has no button for it. An event that an earlier release accepted has no effect. The store does not charge it again. | —; no control for it |
+| Close, from the operator panel, a renewal whose payment has no final result and no provider event | The panel lists it under Exceptions, and the background worker counts it. The provider's signed success normally closes it. Without that event, `./lifecycle renewal-result` reads the payment at the provider and records a success. It cannot record a retry: ask the provider to send the event of that payment again. The panel has no button for it. An event that an earlier release accepted has no effect. The store does not charge it again. | —; no control for it |
 | Retry a refused renewal, or notify its customer, when the store lost the payment's reference | The refusal has no effect. If the renewal still has no final result five minutes after the start of the run that asked for the payment, the operator panel lists it under Exceptions. The store starts no retry and sends no notice by itself. `./lifecycle renewal-result` does not record a refusal yet, also for a renewal with tax on top. | `refusal_not_supported_yet` |
+| Close a renewal without a final result when the store lost the payment's reference and the payment adapter, when it reads a payment, does not report which order it belongs to | Only a signed notification that carries its time closes it. `./lifecycle renewal-result` refuses. | `provider_payment_unproven` |
 | Settle a paid renewal after the store recorded a refusal, when the provider has another payment for it or gives no time for the refused one | `./lifecycle renewal-result` changes nothing. An automatic retry can still charge the customer, and a message can still carry a payment link. First pause the subscription in the operator panel, which ends both. Then settle or refund the payment at the provider. | `payment_not_recordable` |
 
 ## Subscription care
@@ -432,6 +439,7 @@ nor blocks the paid receipt.
 | --- | --- | --- |
 | Collect retention consent in the portal | No retention-consent capture is provided. Newsletter preferences do not grant retention consent; scheduled winback uses the native retention gate. | —; no consent capture control |
 | Use signed unsubscribe or a legacy participant unsubscribe source | Signed unsubscribe is unbound. The legacy action has no participant source and refuses locally. | `host_binding_required` for signed unsubscribe; `native_legacy_tester_source_unavailable` for the legacy action |
+| Retry a declined renewal with tax added on top | A store with a payment provider sends the customer one notice and does not try the payment again. The notice and the account name what helps: after a temporary refusal a pause, otherwise cancelling and a new order with another card. The operator panel lists the renewal under **Exceptions** and **Dunning & Failed Renewals**, but cannot charge, pause or cancel it. If earlier payment evidence is incomplete, no notice goes out. If the saved card expired before the renewal, the store does not ask the provider and sends no such notice, and the account sends the customer to the store. If staff cancel the unpaid order after a temporary refusal that the provider reported only later, by an event, the account names a new order with another card instead of the pause. Both still work. | `subscription_lifecycle_payment_blocked` |
 
 The starter requests a current price with `requireUpcomingCharge` on
 `createPostgresLifecycleMessages`. Other hosts retain the original payload
@@ -441,6 +449,21 @@ matching future date and available renewal terms. A blocked or obsolete
 reminder records a suppression. The amount includes shipping and reflects
 the retained discount. For net pricing the amount excludes unsettled tax.
 Follow the account link to check which changes are still available.
+
+With `reconcileChanges` and `requireEnrollmentTerms`, the confirmation of a new
+subscription waits until its renewal terms exist. Its payload then includes
+`payload.enrollmentCharge` with the next charge, or `null` when there is no
+certain one. The result of `run()` counts the waiting confirmations in
+`waitingForTerms`. The planned date can still move when a parcel arrives late.
+
+With `reconcileChanges`, `hasPriorAttempt` and `spreadRetries`, a notice that
+used up `dispatch.maxAttempts` is tried once a day. The daily tries end when the
+notice is 30 days old, when it is no longer true, or when `hasPriorAttempt`
+finds that the transport may already have it. A mail that was lost in an outage
+of the provider is therefore not sent again. A warning about a missing payment
+method waits 5 minutes after a failure, then twice as long each time, at most 6
+hours. The starter sets this option. With it the order of the notices is new in
+each run, so with a small batch the turn of a notice is likely, not guaranteed.
 
 After binding and before dispatch, the worker checks the exact renewal
 time, projected charge including items, and current recipient again.
@@ -475,6 +498,34 @@ The portal shows native refusals and recorded delivery outcomes;
 no generic edit verbs are mounted. A trusted host can record retention consent
 through the native routine, while the portal supplies no consent-capture control.
 
+## Failed renewals with a payment provider
+
+The renewal job of the starter retries a declined renewal at the dates of the
+retry schedule. Before each new payment it cancels every earlier payment of that
+renewal at the provider and reads it back. It sends the new payment only if each
+earlier one is cancelled, with nothing collected, in the connected account and
+mode. Otherwise the renewal waits, and the
+[renewal command](../how-to/build/customize-the-starter.md#run-a-bounded-background-pass)
+shows the reason and the next step with `--diagnostics`.
+
+| Situation | What happens |
+| --- | --- |
+| The card is refused for good, or it expired | The store sends no automatic retry with this card, and the payment link does not accept it again. The starter supplies no card replacement, so the customer cannot pay this renewal with another card. The messages and the payment page tell the customer to cancel the subscription and to place a new order with another card. In a store that connected its own card replacement, the customer replaces the card in the account and then confirms the link. |
+| The customer replaces the card while a renewal is unpaid, in a store that connected card replacement | The next retry and all later renewals use the new card. A confirmation of the old card does not move to it, so the customer confirms a new link. The retry can come before its planned date. While a payment of the renewal is on its way, the card cannot be replaced. |
+| The provider first says that the payment is on its way, and reports the expired card later | The store retries on the next date, as after a temporary decline, and the payment link still accepts the card. |
+| The customer confirms, and the payment is declined again | While automatic retries remain, the store sends a new message with a new link, unless the card was refused for good. Otherwise it usually sends no second message. The old link no longer works, and an operator sends a new one. |
+| The recorded expiry date of the saved card has passed | The customer cannot replace this card in the account. |
+| The renewal was declined before the upgrade to this version | Its payment has no saved account, so no retry is sent and nothing is cancelled. |
+| The payment adapter has no `close`, or it names no account in `accountScope` | No automatic retry is sent. |
+| A retry is more than 72 hours late | It is not sent. The payment link in the customer's message has ended too, or it cannot start the retry any more. An operator sends a new payment link. The customer's confirmation starts the retry again, unless the next row applies. Change the limit with the setting `renewal.retryMaxAgeHours`. |
+| A card event of the provider started a retry early. That retry was declined for a temporary reason again, or it was not sent. Then the customer confirms a payment link | The page shows the confirmation and then refuses it. A new link from an operator does not help. After a temporary decline the automatic retries go on at their dates, and after the last one a confirmation works again. If the waiting retry is more than 72 hours late, the store sends it only after you raise `renewal.retryMaxAgeHours`. All other late retries then go out too, so lower the value again afterwards. The customer can also cancel the subscription and place a new order. The events are `payment_method.attached` and `payment_method.automatically_updated`. Do not switch them off at the provider for this reason: without them a store can keep the old expiry date of a card that the bank renewed, and then it stops charging that card. |
+| The store prepared a retry and lost the provider's reply | The retry is never sent again. If the provider took the money, its signed event pays the renewal once. The store accepts this event only if every earlier payment of the renewal has a saved reference. |
+| No event comes for a prepared retry, for example because the process stopped or the customer withdrew the permission before the payment was sent | After five minutes the operator panel lists the renewal under Exceptions, and the background worker counts it. The customer cannot pause or cancel the subscription. Nothing in the store ends this yet. An operator looks for the payment at the provider. If it succeeded, the operator asks the provider to send its event again. A provider does this only for a limited time. The card provider of the starter's adapter allows 15 days in its dashboard and 30 days with its command-line tool. After that the payment stays at the provider, the renewal stays on the list, and nobody refunds or collects on suspicion. The operator then agrees with the customer how to continue. If the provider refused it or never received it, the operator also agrees with the customer how to continue. |
+| The signed event of a retry names one payment, and the late reply names another | The store books the payment of the event once. It records the other payment as the event `subscription.renewal_payment_review` of the subscription and does not book it. The panel does not show this event, and the log says only that the retry failed. A person who finds it returns that payment at the provider. |
+| A newer payment link is sent | It ends the older link and a confirmation through it that was not used yet. The older page says so. |
+| The provider refuses the payment of a renewal with a code that the starter does not know | The result stays unknown. The store sends no retry and no message. After five minutes the operator panel lists the renewal under Exceptions. |
+| A renewal with separate sales tax is declined | It has no automatic retry. |
+
 ## Account and operator bindings
 
 | Action | What happens | Refusal code |
@@ -500,6 +551,7 @@ duty, retry and delivery evidence, including for guest orders.
 
 | Action | What happens | Refusal code |
 | --- | --- | --- |
+| Leave a one-time order unpaid in a starter with the default settings | The order and its stock hold expire after 30 minutes (`purchase.reservationMinutes`), before the first reminder is due after one hour (`checkoutRecoveryReminders`). A buyer without a payment in progress gets the message about the expired checkout and no reminder. | — |
 | Install a changed reminder schedule during an open reminder episode | The refusal counts pending-payment orders with blocking waves and no pin for that reminder kind. See the [reminder installation guide](../how-to/build/checkout-recovery.md#install-reminder-stages-and-hours) for the checkout and cart conditions and when to retry. | `checkout_recovery_schedule_change_blocked_open_episodes` |
 | Run a cart reminder job under a separate database role without the episode helper grant | The job stops before enqueueing. As the database owner, run the `GRANT EXECUTE` statement in the error hint for that role, then retry. | `checkout_recovery_cart_runtime_grant_required` |
 | Send a later checkout-recovery stage after a wave was compacted | With a schedule installed, the compacted wave consumes both stages and the later stage is skipped. Without a schedule row, historical hours identify the stage. Abandoned-cart stages keep their event types after compaction. | — |
@@ -508,6 +560,7 @@ duty, retry and delivery evidence, including for guest orders.
 | Recreate after commercial changes, unsupported content, unavailable stock or uncertain prior settlement | Recreation must pass frozen re-quote, content, stock and prior non-settlement checks before replacement payment. | `starter_recovery_order_changed` or `starter_recovery_unavailable` |
 | Recreate an order whose original checkout address is unknown or differs from the customer's present one | The starter refuses before a new quote or payment; current profile data cannot replace the original address. The buyer places a new order. | `starter_recovery_order_changed` |
 | Mail a payment link for such an order | A reminder, expiry notice or decline notice is recorded as skipped and is not tried again. A mailed link that a buyer or an operator requests is refused before the earlier links end. An operator can still copy a link while the order is unpaid and not expired. For an older order with a private checkout file, an automatic notice fails with `starter_checkout_mail_identity_changed` instead and is tried again. A requested link is refused at once. | `starter_checkout_mail_contact_missing` or `starter_checkout_mail_contact_changed` |
+| Mail a payment link for an order from before the store moved to another web address | The request is accepted and the earlier links end, but the worker holds the mail and tries again. Copy the link in the operator panel and send it yourself. | `starter_checkout_mail_origin_unavailable` in the background job |
 | Place or release an order hold without human-admin authority and a provisioned commerce operator | Both checks repeat for every command, including replay. | `operator_required` |
 | Select a saved subscription address while the upcoming cycle is locked | A fresh selection refuses; existing order and parcel destinations stay unchanged. | `starter_payment_blocked` |
 
@@ -555,7 +608,7 @@ conflicting commands refuse; native receipts retain replay identity.
 | Open an operator returns list or detail | Authorized operators use `operator.returnsList` and `operator.returnInspect`. The legacy action is absent. | `starter_operation_unknown` with HTTP 404 for `operator.returns` |
 | Receive returned goods | After approval a Commerce operator confirms all listed items and their condition once. Partial or conflicting receipts refuse. Customer and fixture actions cannot confirm receipt. | `starter_return_refused`, `operator_required` or `starter_return_receive_unavailable` |
 | Restock a return | The legacy action refuses. With a configured stock owner, operators use `operator.returnDecideStock` for one received item. Only intact items qualify for restocking. Reconcile an unknown decision with the warehouse before retrying. | `starter_return_restock_unavailable`, `return_stock_owner_required`, `return_stock_ineligible`, `return_stock_conflict` or `return_stock_unknown` |
-| Issue a refund for an approved return | After receipt, **Refund** returns the received items or the whole order through the simulator or an adapter in test mode. When an order refund already covers such units, the operator decides in the return which refund paid for it. Before the goods arrive, the buyer's notice of a partial refund needs exactly one settled refund with the same units and amount. That can also be a refund recorded for another return that was approved in full or for a different amount. **Request remaining order refund** requires an explicit binding. The native option requires the complete original order and matching payment scope. An order with separate sales tax also needs a tax adapter in test mode that supports the reversal. The store then corrects the tax after the refund. Live payments, renewals and a part of an ordinary order with separate sales tax need manual review. After one subscription group of an order was refunded on its own, the panel sends no further refund for that order, although its text asks to finish an activation that is already closed. Refund the rest in the payment provider's dashboard and have the records matched. | `return_refund_settlement_rail_required` without a binding or `return_refund_review_required` for manual review |
+| Issue a refund for an approved return | After receipt, **Refund** returns the received items or the whole order through the simulator or an adapter in test mode. When an order refund already covers such units, the operator decides in the return which refund paid for it. The buyer gets one notice for each settled refund. The adapter's own call for a return, `enqueuePartialRefund`, needs exactly one settled refund with the same units and amount before the goods arrive. That can also be a refund recorded for another return that was approved in full or for a different amount. **Request remaining order refund** requires an explicit binding. The native option requires the complete original order and matching payment scope. An order with separate sales tax also needs a tax adapter in test mode that supports the reversal. The store then corrects the tax after the refund. Live payments, renewals and a part of an ordinary order with separate sales tax need manual review. After one subscription group of an order was refunded on its own, the panel sends no further refund for that order, although its text asks to finish an activation that is already closed. Refund the rest in the payment provider's dashboard and have the records matched. | `return_refund_settlement_rail_required` without a binding or `return_refund_review_required` for manual review |
 
 A customer requests configured reason codes and positive item quantities from
 their own paid or fulfilled order and keeps the returned reference. Full, partial
@@ -759,7 +812,9 @@ order](../how-to/build/checkout-recovery.md) has separate admission rules.
 The US tax-exclusive example uses a seeded product. A quote marked
 `tax_calculated_at_address` can open the address form. Review the updated
 total including tax before accepting terms. An expired quote requires a
-refresh. These demonstrations use simulated payments.
+refresh. These demonstrations use simulated payments. With the supplied tax
+setup, a store that adds sales tax sells only to the states in
+`registeredSubdivisions`.
 
 For a US one-time order, the native starter accepts one automatic
 `promotion-engine.v2` fixed amount on the order's products. Configure
@@ -773,6 +828,10 @@ keeps delivery free. The quote compares both options before tax,
 including each option's delivery fee. A tie keeps the discount. A
 changed promotion, allocation or shipping policy requires another
 review. A free delivery keeps its tax coverage and service identity.
+
+A store from a brief without `shipping.freeFrom` saves the largest possible
+threshold, 21,474,836.47 in its currency. An order whose products cost exactly
+that amount has no delivery fee, nor has a renewal at that amount or more.
 
 Apply `20261207140021_tax_calculation_posting.sql` before updating the
 starter. A restart can then recover posting references from the verified

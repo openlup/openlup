@@ -427,11 +427,13 @@ for (const version of [1, 2] as const) test(`an edited version ${version} cart w
     // The answer for four units arrives only after the buyer has asked for five.
     let release = () => {};
     const five = new Promise<void>(resolve => { release = resolve; });
+    let held: Promise<void> | undefined;
     await page.route('**/api/actions/offer.validate', async route => {
       const { cart } = route.request().postDataJSON();
       quoted.push(cart);
       const response = await route.fetch();
       if (cart.lines[0].quantity === 4) await five;
+      await held;
       await route.fulfill({ response }).catch(() => {});
       if (cart.lines[0].quantity === 5) release();
     });
@@ -468,14 +470,24 @@ for (const version of [1, 2] as const) test(`an edited version ${version} cart w
     await page.waitForTimeout(300);
     expect(await total.innerText()).toBe(second);
 
-    if (version === 1) for (const [name, value, expected] of [['mode', 'subscription', { mode: 'subscription' }],
-      ['cadenceDays', '56', { mode: 'subscription', cadenceDays: 56 }]] as const) {
+    // A version 2 cart keeps the mode in its line and the interval in its plan.
+    for (const [field, value, expected] of [
+      version === 1 ? ['select[name="mode"]', 'subscription', { mode: 'subscription' }] as const
+        : ['select[data-line-mode]', 'subscription', { lines: [{ mode: 'subscription' }] }] as const,
+      ['select[name="cadenceDays"]', '56', version === 1 ? { mode: 'subscription', cadenceDays: 56 }
+        : { lines: [{ mode: 'subscription' }], subscription: { cadenceDays: 56 } }] as const,
+    ]) {
       const before = quoted.length;
-      const answered = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
-      await page.locator(`select[name="${name}"]`).selectOption(value);
-      await answered;
-      expect(quoted.slice(before)).toMatchObject([expected]);
+      let answer = () => {};
+      held = new Promise<void>(resolve => { answer = resolve; });
+      await page.locator(field).selectOption(value);
+      // The old price and the way to checkout are gone while the new selection has no answer.
+      await expect(proceed, `${field} withdraws the offer`).toHaveCount(0);
+      await expect(total).toHaveCount(0);
+      await expect.poll(() => quoted.slice(before)).toMatchObject([expected]);
+      answer();
       await expect(proceed).toBeVisible();
+      await expect(total).toBeVisible();
     }
     // Checkout by keyboard takes the selection that the page quoted, and back shows it again.
     await proceed.focus();
@@ -1715,6 +1727,39 @@ test.describe(() => {
       }
       expect(actions).toContain('account.read');
       expect(actions.filter(action => !['account.read', 'account.orders', 'account.paymentMethods'].includes(action))).toEqual([]);
+    });
+  });
+
+  test('an owned cart says that tax comes later also while its price changed, and one refresh opens the checkout again', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      let extraMinor = 0;
+      await page.route('**/api/actions/offer.validate', async route => {
+        const response = await route.fetch();
+        const { value } = await response.json();
+        for (const name of ['taxMinor', 'expectedTotal', 'quoteAcceptance', 'renewalNotice']) delete value[name];
+        Object.assign(value, { taxIncluded: false, shippingMinor: value.shippingMinor + extraMinor, totalMinor: value.totalMinor + extraMinor });
+        value.quoteView = projectStarterQuoteView({ ...value, notAcceptableReason: 'tax_calculated_at_address' });
+        await route.fulfill({ response, json: { ok: true, value } });
+      });
+      const state = (name: string) => page.locator(`[data-openlup-state="${name}"]`);
+      const action = (name: string) => page.locator(`[data-openlup-action="${name}"]`);
+      const total = page.locator('.payable-total');
+      await page.goto(`${base}/cart?mode=subscription&line=${config.offer.products[0]!.sku}%3A1`);
+      await expect(state('consent_required')).toBeVisible();
+      await expect(total).toContainText('excl. tax');
+      const before = await total.innerText();
+      extraMinor = 137;
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('openlup:quote-sync')));
+      await expect(state('quote_price_changed')).toBeVisible();
+      expect(await total.innerText()).not.toBe(before);
+      await expect(total).toContainText('excl. tax');
+      await expect(page.locator('[data-tax-pending-address]')).toBeVisible();
+      await expect(action('proceed_to_checkout')).toHaveCount(0);
+      await action('refresh_quote').click();
+      await expect(state('consent_required')).toBeVisible();
+      await page.locator('[data-openlup-field="terms_accepted"]').check();
+      await action('proceed_to_checkout').click();
+      await expect(page).toHaveURL(`${base}/checkout`);
     });
   });
 

@@ -11,9 +11,11 @@ import type { NativeLifecycleNotice, NativeLifecycleMessagesOptions, NativeWinba
 import type { TransactionalDeliveryCommand, TransactionalDeliveryReceiptStore } from '@openlup/platform/communications/contracts';
 import { createPrivateCapture, type PrivateCapture, type CaptureValue } from './private-capture.ts';
 import { createNoticeArtifacts, isNoticeKind, type NoticeArtifactV1 } from './notice-artifact.ts';
-import { assertRenewalConfig } from '../shared/renewal-config.ts';
+import { assertRenewalConfig, declinedRenewalAdvice, pauseOffered, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { copy as portalCopy } from '../owned/copy.ts';
+import { refusedCardAdvice } from '../shared/recovery-config.ts';
+import { refusedCard } from './renewal-review.ts';
 import type { StoreEmailDelivery, StoreEmailMessage } from './email-delivery.ts';
 import { routes } from '../shared/routes.ts';
 
@@ -83,6 +85,36 @@ export function describeUpcoming(payload: Record<string, unknown>, locale: Local
   return lines;
 }
 
+type EnrollmentCharge = { amountMinor: number; currency: string; shippingMinor: number; taxPending: boolean; cadenceDays: number;
+  regularAmountMinor?: number; regularCadenceDays?: number };
+
+/** The amounts come from the platform's estimate, which also serves the account page and the reminder. */
+export function describeEnrollment(payload: Record<string, unknown>, locale: Locale, config: StoreConfig) {
+  const pl = isPolish(locale), charge = payload.enrollmentCharge as EnrollmentCharge | null | undefined;
+  const cadenceDays = Number(charge?.cadenceDays ?? (payload.enrollment as Record<string, unknown> | undefined)?.cadence_days ?? payload.cadenceDays);
+  const lines = Number.isSafeInteger(cadenceDays) && cadenceDays > 0
+    ? [pl ? `Częstotliwość odnawiania: co ${cadenceDays} dni` : `Renewal cadence: every ${cadenceDays} days`] : [];
+  if (!charge || typeof payload.nextCycleAt !== 'string' || !Number.isFinite(Date.parse(payload.nextCycleAt))) {
+    return [...lines, pl ? 'Kwotę i termin następnej płatności znajdziesz na swoim koncie.'
+      : 'The amount and date of your next charge are in your account.'];
+  }
+  const money = (minor: number) => formatCurrencyMinor(minor, { currency: charge.currency, locale });
+  const date = new Intl.DateTimeFormat(locale, { timeZone: config.market.timezone, dateStyle: 'long' }).format(new Date(payload.nextCycleAt));
+  const plus = charge.taxPending ? (pl ? ' plus podatek' : ' plus tax') : '';
+  lines.push(pl
+    ? `Następna płatność: ${money(charge.amountMinor)}${plus}, planowana na ${date}. Termin może się przesunąć na później, gdy dotrze przesyłka.`
+    : `Next charge: ${money(charge.amountMinor)}${plus}, planned for ${date}. The date can move later when a parcel arrives.`);
+  lines.push(pl ? `W tym dostawa: ${money(charge.shippingMinor)}` : `Shipping included: ${money(charge.shippingMinor)}`);
+  if (charge.regularAmountMinor !== undefined) {
+    const days = charge.regularCadenceDays === charge.cadenceDays ? '' : pl ? ` co ${charge.regularCadenceDays} dni` : ` every ${charge.regularCadenceDays} days`;
+    lines.push((pl ? 'Od trzeciej dostawy: ' : 'From the third delivery: ') + money(charge.regularAmountMinor) + plus + days);
+  }
+  lines.push(charge.taxPending
+    ? (pl ? 'Należny podatek jest obliczany przy każdym odnowieniu.' : 'Applicable sales tax is calculated at each renewal.')
+    : (pl ? 'Ceny zawierają ewentualny podatek.' : 'Prices include any tax.'));
+  return lines;
+}
+
 /** Native subscription notices run separately from the order and post-purchase outbox handlers. */
 export function createLifecycleNoticeHost(input: {
   config: StoreConfig; publicOrigin: string;
@@ -92,7 +124,7 @@ export function createLifecycleNoticeHost(input: {
   const { config } = input;
   const capture = createNoticeArtifacts(input.capture);
   // A rendered reminder can still be suppressed by the final state check.
-  const pending = new Map<string, NoticeArtifactV1>();
+  const pending = new Map<string, { record: NoticeArtifactV1; replaces?: NoticeArtifactV1 }>();
   class ObsoleteCapture extends Error {}
   assertRenewalConfig(config.renewal, config.market.locales);
   const origin = new URL(input.publicOrigin);
@@ -111,13 +143,16 @@ export function createLifecycleNoticeHost(input: {
       obligation.renewal_operation_id AS operation_id,obligation.order_id,
       n.recovery_url_path,n.payload,obligation.state AS obligation_state,
       public.subscription_retry_decision(obligation.id,now())->>'route' AS route,
+      public.subscription_retry_decision(obligation.id,now())->>'failureClass' AS failure_class,
+      ${refusedCard('s.id', 'intent.id', 'public.subscription_retry_decision(obligation.id,now())')} AS card_refused,
       operation.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' AS pricing_mode,
       EXISTS (SELECT FROM public.subscription_dunning_notifications link
         WHERE link.case_id=n.case_id AND link.recipient_kind='customer' AND link.recipient_ref=n.recipient_ref
           AND link.notification_kind='payment_recovery' AND link.created_at>=n.created_at) AS superseded,
       to_char((CASE WHEN n.notification_kind='payment_expired'
         THEN n.created_at+make_interval(secs=>$4::integer)
-        ELSE COALESCE((n.payload->>'nextRetryAt')::timestamptz,n.created_at)+make_interval(secs=>$5::integer) END)
+        ELSE COALESCE((n.payload->>'nextRetryAt')::timestamptz,n.created_at)+make_interval(secs=>
+          CASE WHEN operation.cycle_snapshot->>'settlementChannelKey'='sandbox' THEN $5::integer ELSE greatest($5::integer,$6::integer) END) END)
         AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at
       FROM public.subscription_dunning_notifications n
       JOIN public.subscription_dunning_cases c ON c.id=n.case_id
@@ -133,7 +168,9 @@ export function createLifecycleNoticeHost(input: {
       WHERE n.id=$1::uuid AND s.id=$2::uuid AND s.client_id=$3::uuid
         AND n.status='sending' AND n.lease_expires_at>clock_timestamp()
       FOR UPDATE OF o`, [notice.id, notice.subscriptionId, notice.clientId,
-    config.renewal.recovery.exhaustedTtlSeconds, config.renewal.recovery.activeGraceSeconds])).rows[0];
+    config.renewal.recovery.exhaustedTtlSeconds, config.renewal.recovery.activeGraceSeconds,
+    // The link of a provider retry lives as long as that retry can be charged.
+    retryMaxAgeHours(config.renewal) * 3600])).rows[0];
     if (!row || row.subscription_status !== 'active' || !['open', 'expired'].includes(String(row.case_status))
       || row.obligation_state === 'recovered' || row.notification_kind !== notice.kind) return fail();
     // Issuing a token revokes every prior link for the order. Under the case
@@ -281,6 +318,9 @@ export function createLifecycleNoticeHost(input: {
       if (priorEmail && record?.recipient !== recipient.email) throw new ObsoleteCapture('starter_notice_capture_obsolete');
       // A pending failure can outlive its retry permission. Re-render with
       // the frozen token and compare before reusing the captured command.
+      // A confirmation without an earlier attempt never left the store, so its text can still be corrected below.
+      // The same holds for the only message about a declined renewal. In capture mode the stored text is the delivery itself.
+      const correctable = existing && reconcile && ['subscription.created', 'subscription.renewal_declined'].includes(kind) && input.email?.mode === 'test';
       if (!record || (refreshable && !priorEmail) || kind === 'payment_failed') {
         let token = record?.token ?? null, expiresAt = record?.expiresAt ?? null;
         if (needsToken && !record) {
@@ -296,7 +336,8 @@ export function createLifecycleNoticeHost(input: {
             expiresAt = String(issued.expires_at);
           } else { token = generateCheckoutRecoveryToken(); expiresAt = String(current?.expires_at); }
         }
-        const locale = resolveLocale((recipient.country ? config.renewal.notices.countryLocales?.[recipient.country.toUpperCase()] : undefined)
+        // The delivery receipt of the first try names the language, so a corrected text keeps it.
+        const locale = resolveLocale(correctable ? existing.locale : (recipient.country ? config.renewal.notices.countryLocales?.[recipient.country.toUpperCase()] : undefined)
           ?? config.renewal.notices.locale, config.market), copy = config.renewal.notices.copy[locale];
         const pl = isPolish(locale);
         const selectedCopy = notice.kind in copy ? copy[notice.kind as keyof typeof copy] : null;
@@ -326,6 +367,7 @@ export function createLifecycleNoticeHost(input: {
             'subscription.cycle_skipped': change.skip,
             'subscription.delivery_rescheduled': notice.payload.afterDelivery === true
               ? (pl ? 'Harmonogram po doręczeniu' : 'Schedule after delivery') : change.slide,
+            'subscription.renewal_declined': pl ? 'Płatność za odnowienie nie powiodła się' : 'Your renewal payment did not go through',
             'subscription_stock_wait.started': change.waiting,
             'subscription_stock_wait.resumed': change.resumed,
           } : {}),
@@ -343,65 +385,25 @@ export function createLifecycleNoticeHost(input: {
           ? describeUpcoming(payload, locale, config)
           : reconcile ? [] : [`${copy.amount}: ${amount}`])];
         if (['payment_failed', 'payment_expired', 'payment_recovery'].includes(notice.kind)) {
-          const cause = customerCauseForFailureClass(typeof payload.failureClass === 'string' ? payload.failureClass : null);
           const descriptions = { needs_confirmation: copy.needsConfirmation, method_cannot_recur: copy.cannotRecur,
             method_dead: copy.methodDead, method_data_invalid: copy.methodDataInvalid, method_missing: copy.methodMissing, unknown: copy.unknown };
-          lines.push(`${copy.cause}: ${descriptions[cause]}`);
+          const cause = (failureClass: unknown) => `${copy.cause}: ${descriptions[customerCauseForFailureClass(typeof failureClass === 'string' ? failureClass : null)]}`;
+          // A signed event leaves the class out of the case. The retry decision reads it from the event.
+          // A message that is already stored keeps its text, also when the customer replaced the card in between.
+          const known = cause(current?.failure_class ?? payload.failureClass), advice = refusedCardAdvice(locale);
+          lines.push(record && !record.body.includes(known) ? cause(payload.failureClass) : known);
+          if (record ? record.body.includes(advice) : current?.card_refused === true) lines.push(advice);
         }
         if (notice.kind.startsWith('payment_') && owner.status === 'active') lines.push(copy.active);
         else if (!reconcile || (typeof payload.status === 'string' && !['subscription.address_changed', 'subscription.package_changed'].includes(kind))) {
           lines.push(`${copy.status}: ${String(reconcile ? payload.status : owner.status)}`);
         }
         if (notice.kind === 'subscription.created') {
-          const enrollmentRow = reconcile ? payload.enrollment as Record<string, unknown> : (await db.query(
-            `SELECT s.cadence_days,
-               to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_cycle_at,
-               t.currency_code,
-               COALESCE((public.subscription_renewal_purchase_terms(s.id)->>'shippingAmountMinor')::bigint, 0) AS shipping_amount_minor,
-               public.subscription_renewal_purchase_terms(s.id)#>>'{renewalTerms,pricingMode}' AS pricing_mode,
-               CASE WHEN to_jsonb(t)#>'{bundle_template,lines}' IS NOT NULL THEN
-                 public.subscription_renewal_purchase_terms(s.id)#>'{renewalTerms,shippingTerms}' END AS bundle_shipping,
-               COALESCE((SELECT sum((l->>'quantity')::bigint*(l->>'unitAmountMinor')::bigint)
-                  FROM jsonb_array_elements(to_jsonb(t)#>'{bundle_template,lines}') l),
-                 (SELECT COALESCE(SUM(l.quantity::bigint * l.unit_amount_minor), 0)
-                  FROM public.subscription_renewal_term_lines l WHERE l.subscription_id = s.id)) AS subtotal_minor
-             FROM public.subscriptions s
-             LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id = s.id
-             WHERE s.id = $1::uuid AND s.client_id = $2::uuid`,
-            [notice.subscriptionId, notice.clientId],
-          )).rows[0];
-          if (reconcile && !enrollmentRow) return fail();
-          const cadenceDays = Number(enrollmentRow?.cadence_days ?? payload.cadenceDays ?? 0);
-          const pricingMode = enrollmentRow?.pricing_mode === 'net_fixed' || enrollmentRow?.pricing_mode === 'gross_fixed'
-            ? String(enrollmentRow.pricing_mode)
-            : (config.purchase.taxBasis === 'tax_exclusive' ? 'net_fixed' : 'gross_fixed');
-          const subtotalMinor = Number(enrollmentRow?.subtotal_minor ?? 0);
-          const shipping = enrollmentRow?.bundle_shipping as { freeThresholdMinor: number; flatMinor: number } | null;
-          const shippingMinor = shipping ? (subtotalMinor >= shipping.freeThresholdMinor ? 0 : shipping.flatMinor)
-            : Number(enrollmentRow?.shipping_amount_minor ?? 0);
-          const currencyCode = typeof enrollmentRow?.currency_code === 'string' ? enrollmentRow.currency_code : config.market.currency;
-          const nextCycleAt = reconcile ? payload.nextCycleAt : enrollmentRow?.next_cycle_at;
           const cancelUrl = new URL(routes.account[locale], input.publicOrigin);
           cancelUrl.searchParams.set('sub', notice.subscriptionId);
           cancelUrl.hash = 'subscriptions';
           lines.push(pl ? `Subskrypcja: ${notice.subscriptionId}` : `Subscription: ${notice.subscriptionId}`);
-          if (Number.isSafeInteger(cadenceDays) && cadenceDays > 0) {
-            lines.push(pl
-              ? `Częstotliwość odnawiania: co ${cadenceDays} dni`
-              : `Renewal cadence: every ${cadenceDays} days`);
-          }
-          if (pricingMode === 'net_fixed') {
-            lines.push(pl
-              ? `Tryb cenowy: net_fixed (netto ${subtotalMinor} + dostawa ${shippingMinor} ${currencyCode} (${copy.minorUnits}); należny podatek obliczany przy każdym odnowieniu)`
-              : `Pricing mode: net_fixed (recurring net ${subtotalMinor} + shipping ${shippingMinor} ${currencyCode} (${copy.minorUnits}); applicable sales tax calculated at each renewal)`);
-          } else {
-            lines.push(pl
-              ? `Tryb cenowy: gross_fixed (kwota cykliczna ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), z ewentualnym podatkiem)`
-              : `Pricing mode: gross_fixed (recurring total ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), including any tax)`);
-          }
-          if (typeof nextCycleAt === 'string' && nextCycleAt) {
-            lines.push(`${copy.charge}: ${nextCycleAt}`);
-          }
+          lines.push(...describeEnrollment(notice.payload, locale, config));
           lines.push(pl
             ? `Zarządzaj lub anuluj online jednym kliknięciem przed kolejnym obciążeniem: ${cancelUrl.href}`
             : `Manage or cancel online in 1 click before your next charge: ${cancelUrl.href}`);
@@ -434,6 +436,12 @@ export function createLifecycleNoticeHost(input: {
           else if (payload.pauseEndsAt === null) lines.push(change.paused);
         }
         if (reconcile && (notice.kind === 'subscription.resumed' || notice.kind === 'subscription.pause_reminder_due')) lines.push(change.payment);
+        if (reconcile && notice.kind === 'subscription.renewal_declined') {
+          const unpaid = formatCurrencyMinor(Number(payload.amountMinor), { currency: String(payload.currency), locale });
+          lines.push(...declinedRenewalAdvice(locale, payload.temporary === true && pauseOffered(config.renewal.subscriptionCare)),
+            `${pl ? 'Nieopłacona dostawa' : 'Unpaid delivery'}: ${unpaid}`, `${pl ? 'Numer odnowienia' : 'Renewal reference'}: ${payload.operationId}`);
+          if (config.supportEmail) lines.push(`${pl ? 'Pytania' : 'Questions'}: ${config.supportEmail}`);
+        }
         if (notice.kind.startsWith('subscription_stock_wait.')) {
           lines.push(`${change.cycle} #${payload.cycleNumber}`);
           when(change.cycle, payload.scheduledAt);
@@ -451,7 +459,7 @@ export function createLifecycleNoticeHost(input: {
             when(portalCopy[locale].careNext, payload.nextCycleAt);
           }
         }
-        if (['subscription.renewal_upcoming', 'subscription.pause_reminder_due', 'subscription.renewal_at_risk'].includes(notice.kind)) {
+        if (['subscription.renewal_upcoming', 'subscription.pause_reminder_due', 'subscription.renewal_at_risk', 'subscription.renewal_declined'].includes(notice.kind)) {
           const account = new URL(routes.account[locale], input.publicOrigin);
           account.searchParams.set('sub', notice.subscriptionId);
           if (notice.kind === 'subscription.renewal_at_risk') account.searchParams.set('sekcja', 'payments');
@@ -477,11 +485,12 @@ export function createLifecycleNoticeHost(input: {
               || existing.templateReference !== `template:${notice.templateSlug}:${existing.locale}`) return fail();
             if (existing.recipient !== record.recipient || existing.locale !== record.locale
               || existing.subject !== record.subject || existing.body !== record.body) {
-              throw new ObsoleteCapture('starter_notice_capture_obsolete');
+              if (!correctable || existing.locale !== record.locale) throw new ObsoleteCapture('starter_notice_capture_obsolete');
+              pending.set(notice.messageKey, { record, replaces: existing });
             }
           }
-          if (!existing && reconcile) pending.set(notice.messageKey, record);
-          else {
+          if (!existing && reconcile) pending.set(notice.messageKey, { record });
+          else if (!pending.has(notice.messageKey)) {
             if (!existing) await capture.writeOnce(notice.messageKey, record);
             const committed = existing ?? await capture.read(notice.messageKey);
             if (!committed) return fail();
@@ -547,7 +556,8 @@ export function createLifecycleNoticeHost(input: {
     const rendered = pending.get(command.idempotencyKey);
     if (rendered) {
       pending.delete(command.idempotencyKey);
-      await capture.writeOnce(command.idempotencyKey, rendered);
+      if (!rendered.replaces) await capture.writeOnce(command.idempotencyKey, rendered.record);
+      else await capture.replace(command.idempotencyKey, rendered.replaces, rendered.record);
     }
     if (!await capture.read(command.idempotencyKey)) return fail();
     try { return await engine.send(command); }

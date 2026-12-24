@@ -258,6 +258,13 @@ delivery or confirmation may receive 503 and must retry. Test cancellation,
 lost replies, late callbacks and the next eligible renewal on your adapter
 before enabling it.
 
+With this option, the customer can also replace the card while a declined
+renewal waits for its next retry. That retry and all later renewals of the
+subscription then use the new card. A card event of the provider can start the
+retry before its planned date. If the old card was refused for good, the customer
+also confirms the payment link. The card cannot be replaced while a payment of
+the renewal is on its way, or when sales tax is added on top.
+
 ### Link profile settings and order actions
 
 In this candidate the scaffold owns the exact account path. Keep its orders
@@ -480,7 +487,10 @@ subscription has started in both cases. Each run of
 `./lifecycle renewal --configuration "$CONFIGURATION"` posts every paid,
 reportable sale that is still unposted, even with renewals turned off. The
 [background worker](ownership.md#background-worker) does this for the configuration
-that the host serves. For another configuration, schedule the command with the runtime connection.
+that the host serves, in a job of its own. A sale that waits for an answer then delays
+neither order mail nor renewals. A renewal itself still waits for the calculation of its
+own tax, and the renewals after it in the same pass wait too. For another
+configuration, schedule the command with the runtime connection.
 Without the option it runs the default configuration. Its `taxPosting`
 result gives the number `posted` and lists `unposted` orders with a fixed reason.
 A sale whose tax calculation requires no report is never listed. `tax_sale_not_postable`
@@ -613,9 +623,9 @@ paid by two smaller refunds stays open, and so does one that you paid with a
 different amount in the provider's dashboard. Compare those refunds with the
 approved amount, send only what is missing and add an order note.
 
-One refund can pay for several returns. Record it on each of them. The store
-then sends no return-specific refund notice, because the amount is not the one
-approved for a single return. A return stays closed when its refund fails at
+One refund can pay for several returns. Record it on each of them. The buyer
+has had one mail about the refund itself, and recording it sends no other.
+A return stays closed when its refund fails at
 the provider after the signed event. Look for that in the provider's dashboard.
 
 After the upgrade, refunds made by an earlier version need this step once. The

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { INVENTORY_PATH, MIGRATION_REGISTRIES, inventoryEnvelope, migrationRegistryUnion } from './agent-review-derived.mjs';
 import { runLandingGenerators } from './agent-review-generators.mjs';
 import { applyMigrationReslot, assertAppendOnlyLandingSlots, assertNoAuthoredSlotReferences, landingMerge, landingSlotPlan, nextFreeMigrationSlot } from './agent-review-landing.mjs';
+import { replayStack } from './agent-review-replay-stack.mjs';
 import { deltaFloor, integrationReviewContext, prepareCandidate, recordReport, verdict } from './agent-review-decide.mjs';
 import { captureCommittedReviewCandidate, captureReviewRules, captureCoverageEdge, validateEconomySession, proveReviewIntegration, git as sourceGit } from './agent-review-session.mjs';
 import { renderDocumentationSourceMap } from './documentation-navigation.ts';
@@ -281,6 +282,86 @@ it('refuses inverted or duplicate migration slots before starting merge or Docke
     f.setMain(f.main);
   }
 }, 60_000);
+
+it('replays only the signed child of a verified squash into a fresh unreviewed branch', async () => {
+  try {
+    f.git('checkout', '-q', '--detach', f.base);
+    f.append('20990101010000');
+    const pin = f.commit();
+    f.write('child.txt', 'first\n');
+    const partial = f.commit();
+    f.write('child-two.txt', 'second\n');
+    const child = f.commit();
+    const squash = f.git('commit-tree', `${pin}^{tree}`, '-p', f.base, '-m', 'Squash predecessor (#45)');
+    f.git('checkout', '-q', '--detach', squash);
+    f.write('peer.txt', 'unrelated main change\n');
+    const main = f.commit();
+    f.setMain(main);
+    f.git('checkout', '-q', '--detach', child);
+    const pr = { number: 45, baseRefName: 'main', headRefOid: pin, merged: true, mergeCommit: { oid: squash } };
+    const repository = { nameWithOwner: 'openlup/openlup', databaseId: 1376035358, isPrivate: false,
+      ref: { target: { oid: main } }, pullRequest: pr };
+    const read = vi.fn(async () => ({ data: { repository } }));
+    const replay = (target: string, head = child, predecessor = pin) =>
+      replayStack(f.root, ['45', head, target], { pin: predecessor, read });
+    await expect(replay('new-child', partial)).rejects.toThrow('child or origin/main changed');
+    pr.merged = false;
+    await expect(replay('new-child')).rejects.toThrow('verify the merged predecessor');
+    pr.merged = true;
+    pr.mergeCommit.oid = main;
+    await expect(replay('new-child')).rejects.toThrow('cannot verify predecessor squash');
+    pr.mergeCommit.oid = squash;
+    f.git('config', 'user.email', 'fixture');
+    await expect(replay('invalid-child')).rejects.toThrow('Git user.name and user.email');
+    expect(f.git('branch', '--list', 'invalid-child')).toBe('');
+    f.git('config', 'user.email', 'fixture@example.invalid');
+    const result = await replay('new-child');
+    expect(result).toMatchObject({ verified: false, branch: 'new-child', main });
+    expect(f.git('rev-parse', 'HEAD')).toBe(child);
+    expect(f.git('rev-parse', 'new-child')).toBe(result.head);
+    expect(f.git('show', '-s', '--format=%P', result.head)).toBe(main);
+    expect(f.git('show', '-s', '--format=%B', result.head)).toContain('Signed-off-by: Fixture <fixture@example.invalid>');
+    expect(f.git('diff', '--name-only', main, result.head)).toBe('child-two.txt\nchild.txt');
+    expect(f.git('show', 'new-child:peer.txt')).toBe('unrelated main change');
+    await expect(replay('new-child')).rejects.toThrow('already exists');
+    expect(f.git('rev-parse', 'new-child')).toBe(result.head);
+
+    // C still names B even though B was replayed as a new candidate.
+    f.write('grandchild.txt', 'third\n');
+    const grandchild = f.commit();
+    pr.headRefOid = result.head;
+    await expect(replay('new-grandchild', grandchild, child)).rejects.toThrow('exact stack pin');
+    pr.headRefOid = pin;
+    f.git('checkout', '-q', '--detach', child);
+    const refuseRange = async (head: string) => {
+      f.git('checkout', '-q', '--detach', head);
+      await expect(replay('invalid-child', head)).rejects.toThrow('signed-off linear');
+      expect(f.git('branch', '--list', 'invalid-child')).toBe('');
+      expect(f.git('rev-parse', 'HEAD')).toBe(head);
+    };
+    const unsigned = f.git('commit-tree', `${partial}^{tree}`, '-p', pin, '-m', 'no sign-off');
+    await refuseRange(unsigned);
+    const signed = 'Fixture child\n\nSigned-off-by: Fixture <fixture@example.invalid>';
+    const signedTip = f.git('commit-tree', `${child}^{tree}`, '-p', unsigned, '-m', signed);
+    await refuseRange(signedTip);
+    const side = f.git('commit-tree', `${child}^{tree}`, '-p', pin, '-m', signed);
+    const signedMerge = f.git('commit-tree', `${child}^{tree}`, '-p', partial, '-p', side, '-m', signed);
+    await refuseRange(signedMerge);
+    // Same tree and parent, but only the local replacement carries a sign-off.
+    f.git('replace', unsigned, partial);
+    try { await refuseRange(unsigned); } finally { f.git('replace', '-d', unsigned); }
+    f.git('checkout', '-q', '--detach', child);
+    const dropped = f.git('commit-tree', `${partial}^{tree}`, '-p', squash, '-m', 'main already includes part of the child');
+    f.setMain(dropped);
+    repository.ref.target.oid = dropped;
+    await expect(replay('invalid-child')).rejects.toThrow('change or drop the child delta');
+    expect(f.git('branch', '--list', 'invalid-child', 'new-grandchild')).toBe('');
+    expect(f.git('status', '--porcelain')).toBe('');
+  } finally {
+    f.git('checkout', '-q', '--detach', f.merged);
+    f.setMain(f.main);
+  }
+}, 30_000);
 
 it('plans shared migration slots across rails and UTC rollover', () => {
   expect(nextFreeMigrationSlot('20261231235959')).toBe('20270101000000');

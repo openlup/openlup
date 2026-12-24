@@ -208,7 +208,7 @@ covers each case.
 
 ## Native stock after consumption
 
-`20261219231831_inventory_consumption_coverage.sql` adds a nullable sale ceiling,
+`20261219231832_inventory_consumption_coverage.sql` adds a nullable sale ceiling,
 last consumption ID and baseline key plus a pending quantity starting at zero
 to each stock row. Existing observations and reservation histories stay intact.
 Drain writes, reconcile earlier consumption and verify the
@@ -2690,6 +2690,12 @@ parcel when it holds every line. A late payment that arrives after the stock was
 released commits it again; that reservation covers the parcel too, and the
 parcel consumes it at handoff. No stock is used twice. The cycle must still
 be paid. An order that has neither a draft nor that link is still refused.
+
+`20261219231831_operator_recovery_link_lead.sql` replaces
+`customer_support_issue_recovery` with the same rights, search path and ACL. The
+function also accepts a client with the stage `lead`, but only for the client's
+own open dunning case, active subscription and unpaid renewal order. A foreign
+case and every other stage are still refused.
 
 ## Native offer-policy inputs
 

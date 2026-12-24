@@ -1622,6 +1622,10 @@
       "class": "public-output"
     },
     {
+      "path": "docs/platform/plans/squash-merge-transition.md",
+      "class": "public-output"
+    },
+    {
       "path": "docs/platform/plans/subscription-reference-w1.md",
       "class": "platform-documentation"
     },
@@ -2290,6 +2294,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/job-admission.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/lifecycle-notices.ts",
       "class": "public-output"
     },
@@ -2363,6 +2371,10 @@
     },
     {
       "path": "examples/neutral-store/host/provider-response.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/provider-retry.ts",
       "class": "public-output"
     },
     {
@@ -2490,6 +2502,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/installation/held-jobs.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/installation/install.ts",
       "class": "public-output"
     },
@@ -2507,6 +2523,10 @@
     },
     {
       "path": "examples/neutral-store/lifecycle",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/lifecycle-backup.mjs",
       "class": "public-output"
     },
     {
@@ -11118,6 +11138,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/skippedSubscriptions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/stockWaitReadQueries.ts",
       "class": "public-output"
     },
@@ -12271,6 +12295,10 @@
     },
     {
       "path": "packages/platform/test/communications/resend/protocol.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/communications/resend/readKey.test.ts",
       "class": "public-output"
     },
     {
@@ -14258,6 +14286,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/subscriptions/skippedSubscriptions.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/subscriptions/subscriptionSizing.test.ts",
       "class": "public-output"
     },
@@ -14563,6 +14595,10 @@
     },
     {
       "path": "scripts/agent-review-registry.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review-replay-stack.mjs",
       "class": "public-output"
     },
     {
@@ -33694,7 +33730,19 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreJobsHold.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreLifecycleMail.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreOwnedAdapters.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreOwnership.test.ts",
       "class": "public-output"
     },
     {
@@ -33703,6 +33751,10 @@
     },
     {
       "path": "tests/postgres/neutralStorePaymentRecipes.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreProviderRetry.test.ts",
       "class": "public-output"
     },
     {
@@ -34087,6 +34139,10 @@
     },
     {
       "path": "tests/postgres/shippingNative.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/starterBackup.test.ts",
       "class": "public-output"
     },
     {

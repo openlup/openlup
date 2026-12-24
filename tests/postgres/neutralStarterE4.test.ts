@@ -47,15 +47,22 @@ const seller = { name: 'Synthetic seller', address: { line1: '1 Example Street',
   taxIdentifier: { scheme: 'synthetic', value: 'seller' }, bankAccount: null, routingRef: null };
 const proof = { evidenceRef: 'synthetic-money', fingerprint: 'a'.repeat(64), observedAt: '2026-11-01T12:00:00Z' };
 const execFileAsync = promisify(execFile);
-const commandAsync = async (file: string, args: string[], cwd = app) => {
-  const { stdout } = await execFileAsync(file, args, {
-    cwd,
-    encoding: 'utf8',
-    timeout: 300_000,
-    maxBuffer: 16 * 1024 * 1024,
-    env: { ...processEnvironment, NODE_PATH: '' },
-  });
-  return stdout;
+const commandAsync = async (file: string, args: string[], cwd = app, timeout = 300_000) => {
+  try {
+    const { stdout } = await execFileAsync(file, args, {
+      cwd,
+      encoding: 'utf8',
+      timeout,
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...processEnvironment, NODE_PATH: '' },
+    });
+    return stdout;
+  } catch (error) {
+    // The plain error says "Command failed" for a stopped command as well, and leaves out where the starter's suite names its failures.
+    const { killed, code, signal, stdout = '', stderr = '' } = error as { killed?: boolean; code?: unknown; signal?: unknown; stdout?: string; stderr?: string };
+    const reason = killed && typeof code !== 'string' ? `was stopped at its limit of ${timeout / 1000} s` : `failed with ${code ?? signal}`;
+    throw new Error(`${[file, ...args].join(' ')} ${reason}. The end of its output:\n${stdout.slice(-6000)}\n${stderr.slice(-2000)}`, { cause: error });
+  }
 };
 
 async function start(id: string) {
@@ -137,7 +144,8 @@ beforeAll(async () => {
     }
     await commandAsync('npm', ['install', '--prefer-offline', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--fund=false']);
     await settleAll([
-      commandAsync('npm', ['test']),
+      // About 200 s alone on a hosted runner, but more than 300 s beside the other files of its shard. The setup has 600 s.
+      commandAsync('npm', ['test'], app, 480_000),
       commandAsync('npm', ['run', 'typecheck']),
       commandAsync('npm', ['run', 'build']),
     ]);

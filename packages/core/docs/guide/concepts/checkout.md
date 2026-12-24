@@ -561,7 +561,7 @@ that coverage, leave the limit in place and reconcile the movement first.
 4. Commit and reread availability. A confirmed count of five with one live
    reservation and no other demand allows four new purchases.
 
-Apply `20261219231831_inventory_consumption_coverage.sql` before updating the
+Apply `20261219231832_inventory_consumption_coverage.sql` before updating the
 native reader. Drain writers and verify counts against earlier shipments and paid
 renewals before resuming. Historical consumption cannot be inferred safely.
 Keep one authority per source. Rehearse the adapter with a lost response and

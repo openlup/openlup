@@ -292,7 +292,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
   const { operations: mountOperations, providerBindings, providerWebhookRoutes, storeJobs } = resolveStoreMountInput(mount);
   if (mode.dataMode !== 'fixture' && mode.cutover !== undefined) checkCutover(mode.cutover, storeJobs);
-  const cronRoutes = storeJobs !== undefined && mode.dataMode !== 'fixture' ? createStarterCronRoutes(storeJobs) : [];
+  const cronRoutes = storeJobs !== undefined && mode.dataMode !== 'fixture' ? createStarterCronRoutes(storeJobs, activeBindings.admitJob) : [];
   if (activeBindings.paymentWebhook && providerWebhookRoutes.some(route => route.path === activeBindings.paymentWebhook!.path)) {
     throw hostOptionRefusal('starter_store_mount_invalid',
       `providerWebhookRoutes duplicates active webhook ${activeBindings.paymentWebhook.path}.`,

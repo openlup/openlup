@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { env } from 'node:process';
 import { stripVTControlCharacters } from 'node:util';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, storeGuidance, unusedSeamCodes } from './shared/refusals.ts';
+import { completeRefusal, jobsHeldCode, jobsHeldGuidance, parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, storeGuidance, unusedSeamCodes } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
@@ -111,6 +111,7 @@ function commandRefusal(error, stage, allowLegacy = false) {
       `${localPortFix} Run \`./lifecycle up\` again.`));
   const [commandFix, commandRecheck] = command === 'refusals'
     ? ['Use `./lifecycle refusals` with at most one `--json` option.', 'Repeat the refusals command with the corrected options.']
+    : command === 'jobs' && code.startsWith('starter_argument_') ? ['Use `./lifecycle jobs` to read, or `./lifecycle jobs release <held-since>` with the time that it shows.', 'Run `./lifecycle jobs`.']
     : command === 'origin' ? ['Run `./lifecycle origin` without arguments.', 'Run `./lifecycle origin`.'] : [];
   return installationFinding(refusal(code, diagnostic?.guidance?.path ?? stage, observed, cause,
     commandFix ?? diagnostic?.guidance?.fix ?? fix, commandRecheck ?? recheck));
@@ -325,6 +326,15 @@ function databaseStorage({ services, volumes }) {
   return mount?.type === 'volume' ? volumes?.[mount.source]?.name ?? mount.source : mount?.source;
 }
 
+/** The application starts from compose.yaml alone, so an override must not move the database. */
+function assertDatabaseStorage(compose, resolved) {
+  const [used, own] = [resolved, composeConfig(compose, ['-f', 'compose.yaml'])].map(databaseStorage);
+  if (used !== own) throw refusal('starter_compose_storage_unsupported', '/installation',
+    `The installer would use the database in ${used ?? 'the container'}, and the application the one in ${own ?? 'the container'}.`,
+    'A Compose override or COMPOSE_FILE gives the database another data volume. The application starts from compose.yaml only.',
+    `Delete neither. Find out where your orders are with "Keep local stores separate" in the starter guide. If they are in ${used ?? 'the container'}, name it in compose.yaml as the guide shows, and remove the entry from the override. If they are in ${own ?? 'the container'}, remove the entry from the override.`);
+}
+
 const databaseLockHeld = 'starter_runtime_database_lock_held';
 function volumeExists(name) {
   const { status, stderr, error } = spawnSync('docker', ['volume', 'inspect', name], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
@@ -445,12 +455,7 @@ if (command === 'refusals') {
     if (recorded && recorded !== project) throw starterDiagnostic('starter_runtime_project_mismatch');
     assertProjectFolder(project, recorded);
     compose.args.push('--project-name', project);
-    // The application starts from compose.yaml alone, so an override must not move the database.
-    const [used, own] = [resolved, composeConfig(compose, ['-f', 'compose.yaml'])].map(databaseStorage);
-    if (used !== own) throw refusal('starter_compose_storage_unsupported', '/installation',
-      `The installer would use the database in ${used ?? 'the container'}, and the application the one in ${own ?? 'the container'}.`,
-      'A Compose override or COMPOSE_FILE gives the database another data volume. The application starts from compose.yaml only.',
-      `Delete neither. Find out where your orders are with "Keep local stores separate" in the starter guide. If they are in ${used ?? 'the container'}, name it in compose.yaml as the guide shows, and remove the entry from the override. If they are in ${own ?? 'the container'}, remove the entry from the override.`);
+    assertDatabaseStorage(compose, resolved);
     dataVolume = volumes?.database?.name ?? project + '_database';
     if (prepared) progress(await prepared.apply(volumeExists(dataVolume) ? dataVolume : undefined) ? 'wrote the store from the brief' : 'the brief is unchanged');
     if (prepared?.unconnected) progress(`not connected by this command: ${prepared.unconnected}`);
@@ -502,10 +507,11 @@ if (command === 'refusals') {
         const say = text => process.stdout.write(text + '\n');
         const log = `Read the output of the host: docker compose --project-name ${project} logs application`;
         try {
-          const { worker, unconfirmed } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
+          const { worker, unconfirmed, hold } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
             'background-status', '--configuration', configuration]).stdout);
           if (typeof worker !== 'boolean' || !Number.isInteger(unconfirmed)) throw new Error('invalid background status');
-          say(worker ? `A background worker runs for the configuration ${configuration}.`
+          if (hold) say(`${hold.observed} ${hold.fix}`);
+          else say(worker ? `A background worker runs for the configuration ${configuration}.`
             : `No background worker is connected for the configuration ${configuration}. ${log}`);
           if (unconfirmed) say(`${unconfirmed} renewal payment${unconfirmed === 1 ? ' has' : 's have'} no final result. See Exceptions in the operator panel.`);
         } catch { say(`The background worker and the renewal payments could not be checked. ${log}`); }
@@ -553,8 +559,12 @@ if (command === 'refusals') {
     const { workerConnected } = await import('./host/background-work.ts');
     const configuration = lifecycleOptions(args);
     const { countUnconfirmedRenewals } = await import('./host/support-exceptions.ts');
-    process.stdout.write(JSON.stringify(await freshRuntimeRead(runtimeConnectionString(), async db =>
-      ({ worker: await workerConnected(db, configuration), unconfirmed: await countUnconfirmedRenewals(db) }))) + '\n');
+    const { readJobsHold } = await import('./host/job-admission.ts');
+    const status = await freshRuntimeRead(runtimeConnectionString(), async db => {
+      const hold = await readJobsHold(db), unconfirmed = await countUnconfirmedRenewals(db);
+      return hold ? { worker: false, unconfirmed, hold: jobsHeldGuidance(hold) } : { worker: await workerConnected(db, configuration), unconfirmed };
+    });
+    process.stdout.write(JSON.stringify(status) + '\n');
   } catch { process.exitCode = 2; }
 } else if (command === 'serve-demo') {
   // Internal container entry: private runtime state never enters the image or Compose values.
@@ -775,6 +785,10 @@ if (command === 'refusals') {
       if (!connectionString) throw new Error('starter_runtime_connection_required');
       const publicOrigin = config.publicOrigin ?? `http://127.0.0.1:${options.port}`;
       const { assertStoreDatabase, assertStoreDatabaseUrl } = await import('./host/demonstration-marker.ts');
+      const printJob = result => {
+        process.stdout.write(JSON.stringify(result) + '\n');
+        if (result.code === jobsHeldCode) process.exitCode = 1;
+      };
       if (command === 'mail-status' || command === 'mail-reconcile') {
         const { reconcileStoreEmail } = await import('./host/email-status.ts');
         const inspect = command === 'mail-status';
@@ -814,7 +828,7 @@ if (command === 'refusals') {
             const { runCheckoutRecovery } = await import('./host/paid-mail.ts');
             const { composeStoreEmail } = await import('./host/native-composition.ts');
             const delivery = await composeStoreEmail(connectionString, pool, config, { env });
-            process.stdout.write(JSON.stringify(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery })) + '\n');
+            printJob(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery }));
           }
         } finally { await pool.end(); }
       } else if (record) {
@@ -830,7 +844,7 @@ if (command === 'refusals') {
         } else {
           result = await runScheduledCare(connectionString, config, { publicOrigin, email: { env } });
         }
-        process.stdout.write(JSON.stringify(result) + '\n');
+        printJob(result);
       }
     }
   } catch (error) {
@@ -847,6 +861,44 @@ if (command === 'refusals') {
       process.exitCode = 2;
     }
   }
+} else if (command === 'jobs') {
+  let handoff, unlock;
+  try {
+    const release = args[0] === 'release', rest = release ? args.slice(2) : args;
+    if (release && (!args[1] || args[1].startsWith('--'))) throw starterDiagnostic('starter_argument_value_required');
+    const selected = lifecycleOptions(rest);
+    if (runtimeMounted()) {
+      // Internal entry inside the installation container. Only its socket reaches the databases as the installer.
+      const { selectConfiguration } = await import('./owned/store.config.ts');
+      const { assertStoreDatabase } = await import('./host/demonstration-marker.ts');
+      const { connectInstaller, readHeldJobs, releaseStoreJobs } = await import('./installation/held-jobs.ts');
+      const config = selectConfiguration(selected);
+      const db = await connectInstaller('neutral_store').catch(error => {
+        throw ['ENOENT', 'ECONNREFUSED', '57P03'].includes(error.code) ? starterDiagnostic('starter_store_not_running') : error;
+      });
+      try {
+        await assertStoreDatabase(db, config);
+        const result = release ? await releaseStoreJobs(db, args[1]) : await readHeldJobs(db, config);
+        await new Promise((done, fail) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', error => error ? fail(error) : done()));
+        if (result.kind === 'refused') process.exitCode = 1;
+      } finally { await db.end(); }
+    } else {
+      checkDocker(dockerPrerequisites);
+      if (release) { await admitProjectState(); unlock = await lockProjectOperation(); }
+      const project = await recordedProject();
+      if (!project) throw starterDiagnostic('starter_store_not_running');
+      assertProjectFolder(project, true);
+      handoff = prepareRuntimeHandoff(project, [root]);
+      const { status, error } = spawnSync('docker', ['compose', '--project-name', project, 'run', '--rm', '--no-deps', '-T', 'installation',
+        'node', 'lifecycle.mjs', 'jobs', ...args], { cwd: root, env: { ...env, ...handoff.environment }, stdio: ['ignore', 'inherit', 'inherit'] });
+      if (error) throw error;
+      process.exitCode = status ?? 1;
+    }
+  } catch (error) {
+    const finding = commandRefusal(error, '/jobs', true);
+    process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+    process.exitCode = 2;
+  } finally { try { handoff?.cleanup(); } finally { await unlock?.(); } }
 } else if (command === 'operator' && runtimeMounted()) {
   // Internal entry inside the application container. The host command below adds the rosters as the database owner.
   const { createPostgresOperatorIdentityStore } = await import('@openlup/platform/identity');
@@ -918,6 +970,56 @@ if (command === 'refusals') {
     process.stderr.write(`${code}\nFix: ${fix}\n`);
     process.exitCode = 2;
   } finally { await unlock?.(); }
+} else if (command === 'backup' || command === 'restore') {
+  // Loaded on demand, so that every other command starts without it.
+  const commands = await import('./lifecycle-backup.mjs');
+  try {
+    await commands[command](args, { root, admitProjectState, lockProjectOperation, recordedProject, recordProject, composeOutput, assertProjectFolder, assertDatabaseStorage,
+      async selectConfiguration(id) {
+        const owner = await import('./owned/store.config.ts');
+        if (owner.configurations && !Object.hasOwn(owner.configurations, id)) throw starterDiagnostic('starter_configuration_unknown');
+        return owner.selectConfiguration(id);
+      } });
+  } catch (error) {
+    const finding = commandRefusal(error, '/' + command);
+    process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+    process.exitCode = 2;
+  }
+} else if (['restore-prepare', 'restore-check', 'restore-hold', 'restore-put-back'].includes(command)) {
+  // Internal one-shot Compose entries of `restore`.
+  Reflect.set(globalThis, Symbol.for('openlup.neutral-store.install-entry'), true);
+  try {
+    const backupAt = ['restore-check', 'restore-hold'].includes(command) ? args.shift() : undefined;
+    const config = (await import('./owned/store.config.ts')).selectConfiguration(lifecycleOptions(args));
+    const installation = await import('./installation/install.ts');
+    const { connectInstaller, holdStoreJobs, putBackStoreJobs } = await import('./installation/held-jobs.ts');
+    const { readJobsHold } = await import('./host/job-admission.ts');
+    const on = async (database, work) => {
+      const db = await connectInstaller(database);
+      try { return await work(db); } finally { await db.end(); }
+    };
+    if (command === 'restore-prepare') await (await installation.bootstrapDemonstration(config, process.stderr)).close();
+    else if (command === 'restore-check') {
+      await installation.installRestoredStore(config, process.stderr);
+      // A store that is held already can miss more than this backup does, so the older time counts. A damaged one cannot tell.
+      const held = await on('neutral_store', readJobsHold).catch(() => undefined);
+      await on('neutral_store_incoming', db => holdStoreJobs(db, config, { reason: 'restored', backupAt: held?.backupAt < backupAt ? held.backupAt : backupAt }));
+    } else if (command === 'restore-hold') {
+      // A restored store misses payments, also when this restore never finishes, so it keeps that reason.
+      const held = await on('neutral_store', readJobsHold).catch(() => undefined);
+      const before = await on('neutral_store', db => holdStoreJobs(db, config, { reason: held?.reason === 'restored' ? 'restored' : 'replaced', backupAt }));
+      await new Promise(done => process.stdout.write(JSON.stringify(before) + '\n', done));
+    } else {
+      const { text } = await import('node:stream/consumers');
+      const before = JSON.parse(await text(process.stdin));
+      await on('neutral_store', db => putBackStoreJobs(db, before));
+    }
+  } catch (error) {
+    process.stderr.write(installationReport(installationFailure(error)));
+    if (!installationFinding(error) && error instanceof Error) process.stderr.write(error.message.slice(0, installationHintLimit) + '\n');
+    process.exitCode = 2;
+  }
+  process.exit(process.exitCode ?? 0);
 } else if (command === 'verify') {
   const binary = resolve(root, 'node_modules/.bin/openlup');
   try { await access(binary); }
@@ -957,7 +1059,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | jobs [release <held-since>] [--configuration <id>] | backup [--stop] | restore <file> [--from <store>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

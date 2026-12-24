@@ -1,6 +1,6 @@
 # Start a store from a brief
 
-No 1.17 starter has this command. It needs a later minor version; check `.starter-origin.json`.
+This command needs a starter from 1.18.0 or later; check `.starter-origin.json`.
 
 One JSON file can describe a new store: its brand, products, prices, delivery
 intervals and mode. One command checks the file and starts the store on its own

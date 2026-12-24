@@ -1114,6 +1114,7 @@ export declare function createNativeRenewalCodec(): NativeRenewalCodec;
 ```ts
 import type { CycleRetryCadence } from "@openlup/core/subscription";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+import { type SkipSubscription } from "./skippedSubscriptions.js";
 import type { NativeRetryFailure, NativeRetryPreparation, NativeRetryRow } from "./postgresRetryStore.js";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentEvidence, RenewalPaymentRail } from "./contracts/renewal.js";
 export type NativeRetryDiagnosticReason = "provider_pending" | "provider_evidence_unavailable" | "provider_attempt_missing" | "provider_capture_manual_review" | "provider_money_mismatch" | "prepared_receipt_missing" | "prepared_attempt_mismatch" | "prepared_timeout_escalated" | "recovery_requires_review" | "retry_row_failed";
@@ -1134,6 +1135,8 @@ export interface NativeRetryDriverOptions {
     /** Canonical renewal operation UUIDs admitted by the host for fresh attempts.
      * Snapshot on each run. Restriction leaves readback and failure propagation active. */
     freshOperationIds?: ReadonlySet<string>;
+    /** Return true to leave a subscription for another worker. Its attempts are neither started nor read back. */
+    skipSubscription?: SkipSubscription;
     /** Elapsed ms after prepare before an unresolved prepared attempt escalates out of polling (default: 15m). */
     preparedTimeoutMs?: number;
     /** Optional elapsed ms before an acknowledged `provider_pending` attempt escalates (unset keeps long-running async polling active). */
@@ -1197,6 +1200,7 @@ import type { RenewalDynamicTaxPort, RenewalSettlementPort } from "./contracts/r
 import type { SubscriptionCapabilities } from "./contracts/commands.js";
 import type { ReadinessReport, RequiredSchema } from "@openlup/core/readiness";
 import { type NativeRetryDriverOptions } from "./nativeRetryDriver.js";
+import { type SkipSubscription } from "./skippedSubscriptions.js";
 /** Explicit native selection under a host-owned population lease; construction mounts nothing. */
 export declare function createNativeSubscriptionBinding(input: {
     enabled?: boolean;
@@ -1223,6 +1227,9 @@ export declare function createNativeSubscriptionBinding(input: {
     /** Optional host check for the original purchase before any fresh charge.
      * Return a safe reason code to defer. Prepared attempts still reconcile. */
     initialPurchaseIssue?: (subscriptionId: string) => Promise<string | null>;
+    /** Return true to leave a subscription for another worker. No renewal, stock wait or retry of it is claimed or read back,
+     * and it takes no place in the batch. Expired holds and superseded waits are closed as before. */
+    skipSubscription?: SkipSubscription;
     /** Optional dynamic tax resolver for net_fixed renewals. */
     dynamicTax?: RenewalDynamicTaxPort;
     retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence" | "freshOperationIds">;
@@ -1475,9 +1482,15 @@ export declare function previewShipping(group: GroupEditPricing | undefined, pro
 ## dist/subscriptions/postgresAutoResume.d.ts
 
 ```ts
+import { type SkipSubscription } from "./skippedSubscriptions.js";
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** Trusted scheduled job. The host owns scheduling, enablement and run-ledger binding. */
-export declare function createPostgresSubscriptionAutoResume(executor: SubscriptionQueryExecutor): {
+export declare function createPostgresSubscriptionAutoResume(executor: SubscriptionQueryExecutor, options?: {
+    /** Return true to leave a paused subscription for another worker. */
+    skipSubscription?: SkipSubscription;
+    /** A second session beside `executor`. It holds the skipped subscriptions while the others resume. */
+    withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
+}): {
     run(limit?: number, now?: string): Promise<{
         ok: boolean;
         scanned: number;
@@ -1607,6 +1620,7 @@ export declare function withNativeDeliveryAlignmentRenewalAdmission(store: Renew
 ## dist/subscriptions/postgresLifecycleMessages.d.ts
 
 ```ts
+import { type SkipSubscription } from "./skippedSubscriptions.js";
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** Read the estimated starter charges for a verified customer and current schedule. Frozen payments take precedence. */
 export declare function readStarterRenewalEstimate(db: SubscriptionQueryExecutor, input: {
@@ -1651,10 +1665,28 @@ type NoticeReceipt = {
 export interface NativeLifecycleMessagesOptions {
     /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
     requireUpcomingCharge?: boolean;
+    /** With reconcileChanges, hold the confirmation of a new subscription until its renewal terms exist. A held one uses
+     * no attempt and no place in the batch, and run() reports it in `waitingForTerms`. The payload gains `enrollmentCharge`:
+     * the next charge from the same estimate as the reminder, or null when there is none. */
+    requireEnrollmentTerms?: boolean;
+    /** With reconcileChanges and hasPriorAttempt, a notice that keeps failing makes room and is not dropped early.
+     * The order of event, reminder and stock notices is new in each run, so none of them keeps the first place in the batch.
+     * After the last attempt of the budget, an event, reminder or stock notice is tried once a day until it is 30 days old
+     * or hasPriorAttempt finds transport evidence. A warning about a missing payment method waits 5 minutes after a
+     * failure, then twice as long each time, at most 6 hours. Dunning and operator messages keep their own rules. */
+    spreadRetries?: boolean;
     /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
     reconcileChanges?: boolean;
+    /** Return true to leave the customer messages of a subscription for another worker. No text, receipt, refusal or attempt is
+     * written, and they take no place in the batch. `withSession` must then give a second session while the first one is in use.
+     * It does not apply to the messages for operators. */
+    skipSubscription?: SkipSubscription;
     /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
     reconcileDeliverySchedule?: boolean;
+    /** With reconcileChanges, tell the customer once about a declined renewal that is never tried again, because its tax is
+     * added on top of the price. `bind` gets the kind `subscription.renewal_declined` with `operationId`, `amountMinor`,
+     * `currency` and `temporary`: true only when the same card can be expected to pay the next delivery. */
+    reportDeclinedRenewals?: boolean;
     /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
     isObsoleteCapture?(error: unknown): boolean;
     /** With reconcileChanges, check separate durable transport evidence before suppression or refusal
@@ -1730,6 +1762,10 @@ export declare function createPostgresLifecycleMessages(options: NativeLifecycle
         skipped: number;
         busy: number;
         stale: number;
+        waitingForTerms?: {
+            count: number;
+            oldestAt: string | null;
+        };
     }>;
 };
 export {};
@@ -2312,6 +2348,7 @@ export declare function createPostgresStockWaitStore(options: NativeStockWaitBin
 ## dist/subscriptions/postgresWinback.d.ts
 
 ```ts
+import { type SkipSubscription } from "./skippedSubscriptions.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 type WinbackCommand = {
     idempotencyKey: string;
@@ -2332,6 +2369,8 @@ export interface SubscriberWinbackPolicy {
     excludedCancelReasonCodes?: readonly string[];
 }
 export interface NativeWinbackOptions {
+    /** Return true to leave the message of a subscription for another worker. The planner still records which subscriptions are due. */
+    skipSubscription?: SkipSubscription;
     /** An exclusive autocommit session, never a transaction spanning transport. */
     withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
     /** The existing durable delivery rail owns ambiguous acceptance and retries. */
@@ -2960,6 +2999,26 @@ export declare function createSizedParcelProjection(ports: SizedParcelProjection
     }[];
     cadenceDays: number | null;
 } | null>;
+```
+## dist/subscriptions/skippedSubscriptions.d.ts
+
+```ts
+import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
+/** Return true to leave a subscription for another worker, for example of another store in the same database. */
+export type SkipSubscription = (subscriptionId: string) => Promise<boolean>;
+/** One query reads at most this many rows, those that are not skipped included. */
+export declare const longestPage = 500;
+/** Read a page of at most `limit` rows that are not skipped. Skipped rows keep their place in a queue, so a page without
+ * enough others is read again with at least twice the size. The order stays that of the query. */
+export declare function unskippedPage<T>(limit: number, skip: SkipSubscription | undefined, read: (limit: number) => Promise<T[]>, id: (row: T) => unknown): Promise<T[]>;
+/** Run a claim that passes over locked rows while a second session holds the skipped ones, so they keep their state and
+ * their attempts. `due` lists `id` and `subscription_id`; `lock` takes the skipped ids. One such claim runs at a time,
+ * because two that hold each other's rows would both find nothing. Behind a full page may be more skipped rows, so the claim
+ * then gets no more places than the page has others. Without any it does not run, and the answer is undefined. */
+export declare function holdSkipped<T>(options: {
+    withSession<R>(work: (db: SubscriptionQueryExecutor) => Promise<R>): Promise<R>;
+    skipSubscription?: SkipSubscription;
+}, due: string, lock: string, limit: number, claim: (limit: number) => Promise<T>): Promise<T | undefined>;
 ```
 ## dist/subscriptions/subscriptionSizing.d.ts
 

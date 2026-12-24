@@ -26,7 +26,8 @@ import { catalogDraftRegistry } from '../owned/catalogue.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import type { Locale } from '../shared/config.ts';
 import { createPrivateCapture } from '../host/private-capture.ts';
-import { runScheduledCare } from '../host/scheduled-renewal.ts';
+import { formatCurrencyMinor } from '@openlup/platform/market-packs';
+import { runScheduledCare, runScheduledRenewal } from '../host/scheduled-renewal.ts';
 import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle } from '@openlup/platform/storefront/testing';
@@ -2240,6 +2241,43 @@ async function operatorDetail(page: Page, orderId: string, locale: Locale) {
 async function accessible(section: Locator) {
   for (const control of await section.locator('input:visible,textarea:visible,select:visible,button:visible').all()) await expect(control).toHaveAccessibleName(/.+/);
 }
+/** The signed-in operator refunds this paid order in two parts. The buyer gets one mail for each, also after repeats. */
+async function refundInParts(page: Page, f: { email: string; orderRef: string }, locale: Locale) {
+  const capture = createPrivateCapture(resolve(material.state, '.context/captured-messages'));
+  const config = structuredClone(configurations[material.id]!);
+  config.renewal.notices.locale = locale; config.renewal.notices.countryLocales = { ZZ: locale };
+  const refunds = async () => {
+    await runScheduledRenewal(material.runtimeUrl, config, { publicOrigin: material.baseURL, capture });
+    return (await messages()).filter(message => String(message.templateReference).startsWith('template:commerce.order.refund_processed:')
+      && String(message.body).includes(f.orderRef)).map(message => { expect(message.recipient).toBe(f.email); return String(message.body); });
+  };
+  const preview = async (target?: { kind: 'lines'; lines: { sourceOrdinal: number; quantity: number }[] }) =>
+    (await call(page, 'operator.refundPreview', { orderRef: f.orderRef, ...(target ? { target } : {}) })).value;
+  const amount = (minor: number) => formatCurrencyMinor(minor, { currency: configurations[material.id]!.market.currency, locale });
+  const refund = async (offer: { target: unknown; amountMinor: number; refundedMinor: number }) => {
+    const input = { orderRef: f.orderRef, ...offer, reason: 'Goodwill', confirmed: true }, key = randomUUID();
+    for (const replayed of [false, true]) {
+      const answer = await call(page, 'operator.refundOrder', input, key);
+      expect(answer).toMatchObject({ ok: true, value: { status: 'settled' } });
+      expect(answer.replayed === true).toBe(replayed);
+    }
+  };
+  expect(await refunds()).toEqual([]);
+  const whole = await preview();
+  const part = await preview({ kind: 'lines', lines: [{ sourceOrdinal: whole.lines[0].sourceOrdinal, quantity: 1 }] });
+  await refund(part.offer);
+  const [first, ...others] = await refunds();
+  expect(others).toEqual([]);
+  expect(first).toContain(amount(part.offer.amountMinor));
+  const rest = (await preview()).offer;
+  if (rest) {
+    await refund(rest);
+    const sent = await refunds();
+    expect(sent).toHaveLength(2);
+    expect(sent.find(body => body !== first)).toContain(amount(whole.paidMinor));
+  }
+  expect(await refunds()).toHaveLength(rest ? 2 : 1);
+}
 async function checkoutMail(locale: Locale) {
   const config = structuredClone(configurations[material.id]!);
   config.renewal.notices.locale = locale; config.renewal.notices.countryLocales = { ZZ: locale };
@@ -3378,6 +3416,7 @@ for (const locale of market.locales) {
       if (outcome !== 'captured') expect((await call(page, 'operator.externalRefund', input)).code).toBe('starter_order_transition_conflict');
       expect((await owner.query('SELECT jsonb_agg(to_jsonb(r) ORDER BY id) AS rows FROM public.fulfillment_inventory_reservations r WHERE purchase_order_id=$1', [f.orderRef])).rows[0].rows).toEqual(before);
       expect((await runtime.query('SELECT count(*)::int AS n FROM public.commerce_order_operations WHERE order_id=$1', [f.orderRef])).rows[0].n).toBe(operations);
+      if (outcome === 'captured') await refundInParts(page, f, locale);
     }
   });
   test(`${locale}: operator operations manual refund marking records no money, mail or subscription change`, async ({ page }) => {

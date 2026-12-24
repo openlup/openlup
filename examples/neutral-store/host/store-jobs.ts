@@ -20,8 +20,9 @@ import {
   type SubscriptionRenewalStoreJobOptions,
 } from '@openlup/platform/composition';
 import type { HttpRequest, HttpResponse } from '@openlup/platform/http';
-import { createScheduledJobHttpEntry } from '@openlup/platform/scheduler';
+import { authorizeCron, createScheduledJobHttpEntry } from '@openlup/platform/scheduler';
 import { starterDiagnostic } from '../shared/refusals.ts';
+import type { StoreJobAdmission } from './job-admission.ts';
 import { loadStoreMount, storeMountPath, type StoreJobsMount, type StoreJobsMountOptions } from './store-operations.ts';
 
 const cronPathPattern = /^\/api\/cron\/[a-z0-9][a-z0-9_.:-]*$/u;
@@ -74,8 +75,10 @@ export function createStarterStoreJobs(options: StarterStoreJobsOptions): StoreJ
   return composeStoreJobs(definitions, composeOptions);
 }
 
-/** Bind authenticated `/api/cron/<instanceKey>` routes for every cron entry in `storeJobs`. */
-export function createStarterCronRoutes(mount: StoreJobsMount): readonly StarterCronRoute[] {
+/** Bind authenticated `/api/cron/<instanceKey>` routes for every cron entry in `storeJobs`. With `admit`, an
+ * authenticated call first asks whether this job may run. */
+export function createStarterCronRoutes(mount: StoreJobsMount,
+  admit?: (definitionId: string) => Promise<StoreJobAdmission>): readonly StarterCronRoute[] {
   const options = normalizeStoreJobsMount(mount);
   const manifest = projectCronManifest(options.composition);
   const jobByKey = new Map(options.composition.jobs.map(job => [job.id, job]));
@@ -136,6 +139,10 @@ export function createStarterCronRoutes(mount: StoreJobsMount): readonly Starter
             return this;
           },
         } as unknown as HttpResponse;
+        if (admit && !authorizeCron(req, envReader())) {
+          const admission = await admit(options.composition.byInstanceKey[cron.instanceKey]?.definitionId ?? cron.instanceKey);
+          if (!admission.admitted) { res.status(503).json({ ok: false, code: admission.code }); return; }
+        }
         await handler(req, res);
       },
     });

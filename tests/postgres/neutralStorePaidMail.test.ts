@@ -1607,6 +1607,13 @@ it('routes post-purchase mail by parcel and paid component and requires independ
       const refunded = await sendOnce(partial, returnRequestId);
       expect(refunded).toMatch(/refund/i);
       expect(refunded).toContain('XTS');
+      // The store's own event for one part carries that amount, and the signed event that confirmed it.
+      const own = (providerEventId: string) => event('commerce.order.refund_processed', { refundEvidenceVersion: 'provider-refund.v2',
+        refundCents: item.amount, refundedCents: item.amount, providerEventId, currency: 'XTS' });
+      expect(await dispatch(own('evt:' + orderId + ':other'))).toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
+      const part = await sendOnce(own('evt:' + orderId + ':first'), orderId);
+      expect(part).toContain((item.amount / 100).toFixed(2));
+      expect(part).not.toContain('Total refunded');
       const { composePortalCapabilities } = await import('../../examples/neutral-store/host/e4-composition.ts');
       const { operatorSupport } = await import('../../examples/neutral-store/host/support.ts');
       const ask = composePortalCapabilities(runtime, async () => false)['account.invoiceCorrection']!;
@@ -1662,7 +1669,7 @@ it('routes post-purchase mail by parcel and paid component and requires independ
         FROM channel WHERE commerce_orders.id=$1`, [orderId, randomUUID()]);
       expect(await dispatch(event('commerce.shipment.delivered', { shipmentUuid: replacement, trackingNumber: 'PARCEL-A' })))
         .toEqual({ kind: 'processed', detail: { skipped: 'channel_owns_buyer_comms' } });
-      expect(transport.sent).toHaveLength(13);
+      expect(transport.sent).toHaveLength(14);
       expect(await readdir(directory)).toEqual([]);
     });
   } finally { await receipts.close(); }

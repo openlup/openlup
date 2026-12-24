@@ -440,7 +440,7 @@ describe("fast preflight", () => {
     expect(unlanded.calls).not.toContain("git merge-tree --write-tree origin/main HEAD");
     expect(unlanded.calls).toContain(`${npm} run oss:published-tree -- --self-check`);
     expect(unlanded.calls.some((call) => call.includes("--docs-base"))).toBe(false);
-    expect(unlanded.lines).toContain("merge-clean: skip unlanded OPENLUP_STACK_BASE; merge-tree skipped");
+    expect(unlanded.lines).toContain("merge-clean: skip OPENLUP_STACK_BASE absent from main; merge-tree skipped. After squash use node scripts/agent-review-replay-stack.mjs");
 
     const landed = await runWithStackBase(stackBase, 0, 0);
     expect(landed.exit).toBe(0);

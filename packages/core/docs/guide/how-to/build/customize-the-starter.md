@@ -127,13 +127,14 @@ the prepared application directory:
 
 This builds the image, starts PostgreSQL, applies the packaged migration history
 and fictional seed, then serves the application at `http://127.0.0.1:4319`.
-Pass `--configuration <id>` to select another owned configuration.
+To use another owned configuration, pass `--configuration <id>` at the first
+install and at each later start. One database serves one demo.
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
 that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
 An unset or empty value uses 4319. A port in
 `.env` does not configure either lifecycle command. Use a separate application
-directory, `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
+directory, `COMPOSE_PROJECT_NAME`, and port for each demo.
 A configured `publicOrigin` still governs request authority.
 
 The runtime credential file must stay in owner-only configuration. The starter
@@ -157,7 +158,9 @@ Restore a missing rules bundle before rerunning the
 [pack installation recipe](../extend/catalogue-extension.md#install-a-pack-in-the-starter).
 For a disposable demonstration with damaged storage, see
 [Reset an interrupted first install](#reset-an-interrupted-first-install).
-`./lifecycle down` stops the project while preserving its data. Use the demo’s
+`./lifecycle down` stops the project while preserving its data.
+[`./lifecycle backup` and `./lifecycle restore`](../../upgrade/database-migrations.md#back-up-and-restore-the-starter)
+keep a copy of the data and bring it back. Use the demo’s
 Compose file for local operation only.
 Use fictional contacts and `.test` addresses. A healthy configuration response
 does not establish a completed purchase; read the [starter limits](../../reference/limits.md).
@@ -183,8 +186,8 @@ to a store that has data: it would start with an empty database.
 
 One project holds the containers and the data of one store directory. If the
 containers of the project were started from another directory that still holds a
-store, `up`, `down`, `operator` and `sign-in-code` refuse with
-`starter_runtime_project_other_store` and name that directory. This also happens
+store, `up`, `down`, `operator`, `sign-in-code`, `jobs`, `backup` and `restore`
+refuse with `starter_runtime_project_other_store` and name that directory. This also happens
 when the shell still exports the name of another store. An exported name wins over
 the file. Unset it before you work in another store.
 
@@ -2245,11 +2248,13 @@ command, in the sandbox or with the connected payment provider. If you start the
 host without `--worker`, only the renewal command above does this. If the process
 ends before the store saved the payment reference, that renewal waits. It is not
 charged again. If the payment succeeded, the provider's signed event normally
-finishes it. If the provider refused the payment, its event has no effect: the store
+finishes it, also when the payment was a retry. If the provider refused the payment, its event has no effect: the store
 starts no retry and sends no notice by itself. If there is no final result five
 minutes after the start of that run, the operator panel shows the renewal under
 Exceptions. If the provider has the payment, record it with
-`./lifecycle renewal-result`. Nobody can close the case from the panel yet.
+`./lifecycle renewal-result`. If that payment was a retry, the command cannot
+record it. Then ask the provider to send the event of that payment again.
+Nobody can close the case from the panel yet.
 A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
@@ -2274,6 +2279,19 @@ result can also include a `reason` and `nextStep`.
 | `provider_attempt_missing` or `prepared_attempt_mismatch` | Review the prepared and active attempt identities before applying any provider result. |
 | `recovery_requires_review` | Review the existing recovery before authorizing a new attempt. |
 | `retry_row_failed` | Inspect the local renewal-job failure and rerun after resolving its cause. |
+
+With a connected payment provider, a due retry with the status `deferred` was not
+sent. Each run checks it again:
+
+| Reason of a deferred retry | Next step |
+| --- | --- |
+| `earlier_payment_unresolved` | Check the earlier payment of this renewal at the provider. If it is open, cancel it there. If it collected money, the store may not be able to book it: the event of a payment that was declined in the direct reply has no effect. Send no new payment link, and give the case to the person who operates the store. |
+| `earlier_payment_account_unknown` | The earlier payment has no saved account, or it belongs to another account or mode. Nothing cancels it. Agree another way to pay with the customer. |
+| `provider_close_unsupported` | The payment adapter cannot cancel a payment. Agree another way to pay with the customer. |
+| `retry_overdue` | The retry is older than `renewal.retryMaxAgeHours`, and the link in the customer's message has ended. First check at the provider that no earlier payment of this renewal collected money. Then send a new payment link. If the page refuses the customer's confirmation, see [failed renewals](../../reference/limits.md#failed-renewals-with-a-payment-provider). |
+| `renewal_consent_withdrawn` | The terms no longer hold the permission that the renewal started with. Ask the customer to allow renewal charges. |
+| `payment_method_unavailable` | Check the saved payment method of this subscription. |
+| `customer_confirmation_ended` | The confirmation of the customer can no longer be used. Send a new payment link. |
 
 For recovery links, pass `--port` when the host uses a nondefault port;
 a configured `publicOrigin` takes precedence. Care links also use that configured

@@ -980,9 +980,11 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
     await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
     await mkdir(resolve(directory, 'node_modules/pg'), { recursive: true });
     await writeFile(resolve(directory, 'node_modules/pg/package.json'), '{"type":"module","exports":"./index.js"}');
-    await writeFile(resolve(directory, 'node_modules/pg/index.js'), `export default { Client: class {
+    await writeFile(resolve(directory, 'node_modules/pg/index.js'), `import { env } from 'node:process';
+    export default { Client: class {
       async connect() {} async end() {}
-      async query(text, values) { return { rows: [{ marker: ${JSON.stringify(demonstrationMarker)}, allowed: true, n: 2,
+      async query(text, values) { if (text.includes('commerce_settings')) return { rows: env.HOLD ? [{ value_text: env.HOLD }] : [] };
+        return { rows: [{ marker: ${JSON.stringify(demonstrationMarker)}, allowed: true, n: 2,
         yes: values?.[0] === 'neutral-store-worker:example' }] }; }
     }, Pool: class { async end() {} } };`);
     const reader = resolve(directory, 'host/runtime-database.ts');
@@ -1005,6 +1007,10 @@ test('lifecycle up, serve-demo, checkout-recovery and CLI delegation preserve na
     await writeFile(resolve(directory, 'absent-password'), 'a'.repeat(64) + '\n', { mode: 0o444 });
     assert.deepEqual(await invoke(['background-status', '--configuration', 'example'], true),
       { code: 0, stdout: '{"worker":true,"unconfirmed":2}\n', stderr: '' });
+    const at = '2026-01-02T03:04:05.000Z';
+    processEnv.HOLD = JSON.stringify({ backupAt: at, heldAt: at, reason: 'restored', paused: {} });
+    try { assert.match((await invoke(['background-status', '--configuration', 'example'], true)).stdout, /^\{"worker":false,"unconfirmed":2,"hold":\{"code":"starter_jobs_held","observed":"Recurring jobs are held since 2026-01-02T03:04:05\.000Z\. /u); }
+    finally { delete processEnv.HOLD; }
     await rm(resolve(directory, 'absent-password'));
 
     const usage = await invoke(['unknown-command']);

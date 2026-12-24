@@ -269,6 +269,36 @@ exact inventory bytes it measured. Keep this value with the grant, base and
 finalized head for independent verification. Hosted reservation remains inactive.
 A renamed SQL identity retains its existing review obligations.
 
+### Replay a stack after a squash
+
+Keep the original branch and its exact predecessor pin. A squash puts a
+different commit on main. Local work and review can continue while the pin
+is pending, but receipt generation requires its actual ancestry. Fetch main
+and check the predecessor PR. If its original head landed through a regular
+merge, use the normal receipt path.
+
+After a confirmed squash, use a clean full-history checkout of the child.
+The following command reads the predecessor from GitHub and creates one
+local branch with a new signed-off commit. Supply the original predecessor
+PR number, the committed child head and an unused branch name.
+
+```sh
+git fetch origin main
+node scripts/agent-review-replay-stack.mjs "$PREDECESSOR_PR" "$CHILD_HEAD" "$NEW_BRANCH"
+```
+
+The command requires the existing `OPENLUP_STACK_BASE`. It verifies that
+the pin is the merged PR head and reconstructs the squash on main's
+first-parent line. It requires a signed-off linear child range and compares
+paths, modes and blob IDs for the entire change against the replay on main.
+The original checkout stays in place. The command never pushes.
+
+A successful replay returns `verified: false`. Use a fresh worktree on the
+new branch, unset the stack pin, and repeat preflight, review, receipt and CI.
+A new branch carries no approvals, including SQL approvals. If a change
+overlaps, has already landed in part or names an earlier version of a replayed
+predecessor, recompose independently from current main. Preserve the old heads.
+
 ### When to run the landing helper
 
 Run `npm run landing:merge` only when one of the following conditions applies.
@@ -479,13 +509,33 @@ recorded session with the local checkout (`clean`, `dirty` or `stale`), reports
 the required reviewer floor (`0/1/2`), missing reports, open material findings,
 repair or resolution delta scope and digest, and the next action without writing
 Git objects, running generators or claiming `verify` completion.
-The advisory `campaignAdvisory` counts distinct failed heads since the last
-recorded regroup, even before all votes arrive. Record every report. At two
-failed rounds stop automatic repairs even when `regroupAdvisory` shows progress.
-Check the task record for campaign boundaries, CI-only exceptions and human
-rulings. A new prepare alone proves none of them. A regrouped approach with
-a material failure goes back to the accountable human. These signals do not
-change admission or waive a required regroup.
+
+Keep one delivery task per worktree. A fresh writer continues its existing
+session. `campaignAdvisory` counts distinct failed heads. At the second,
+`record` saves the report and prints the pause on stderr. While review is
+unresolved, `prepare` refuses replacement, including `--new` and base changes,
+even when `regroupAdvisory` shows progress. Preserve any extra work and return
+to the recorded head to finish reporting. A valid same-head closure or
+confirmed deferral with all required approvals can still qualify it.
+An invalid scope or delta confirmation leaves the pause in force. If that
+error prevents review of the regrouped head and it has no FAIL, use
+`prepare --new` on the same head, tree and base with the same intent and
+author. This keeps the history and requires a fresh full review of that head.
+Only this restart skips merge preflight. If main now conflicts, finish review
+on the bound head before preparing the resolution. Receipts still require
+merge preflight.
+
+For further edits, apply the [repair rules](../../../CONTRIBUTING.md#deliver-a-change)
+and run `node scripts/agent-review-session.mjs regroup --summary "<cause and new approach>"`
+once. The next distinct prepared head must complete review. More reports on
+the old head do not spend this attempt. If the regrouped approach fails on
+a material finding, stop. Only after a further human ruling, append
+`--decision "<fresh ruling reference>"` to the regroup command. An older
+summary alone cannot clear an outstanding ruling. The lead checks
+the actual ruling and the assigned reviews. Use public-safe summaries and
+references because they travel with the receipt. These local checks leave
+hosted admission unchanged.
+
 `verify` confirms local review evidence. Before printing a receipt, `receipt`
 runs the merge preflight against the locally fetched `origin/main`, subject to
 the stack rules in [Deliver a change](../../../CONTRIBUTING.md#deliver-a-change).
@@ -549,7 +599,9 @@ sharded unit/integration suite on the new merged tree, and reuses only unaffecte
 heavy lanes (`install-proof`, `managed-services`, `pgtap`, `blob-s3`) when the
 merged-tree and base-move diffs stay outside their scope inputs and attempt-1
 evidence is intact; whenever evidence is absent or any control path changes, the
-queue runs the full suite. A source review carries over
+queue runs the full suite. Native admission requires the group parents to
+match the event base and reviewed source in that order. A group with only one
+parent lacks this proof, even when the trees match. A source review carries over
 when its base is on main and the group tree is the reviewed tree or the clean
 `git merge-tree` result on the queue base. A clean registry-carrier union or verified derived landing also
 preserves review; only the remaining resolution needs review. The required checks
@@ -564,18 +616,25 @@ A non-null `autoMergeRequest` means armed; only `mergeQueueEntry` confirms queue
 entry. Observe an existing request instead of repeatedly arming it.
 
 Run the read-only `merge-queue-check-arm.mjs` preflight before the manual
-exact-head merge command. It checks GitHub's live PR title and description for
-the DCO sign-off that will appear in the synthetic queue merge commit. Add a
+exact-head merge command. Both admission paths check the active method's
+`PR_TITLE` and `PR_BODY` settings independently for MERGE and SQUASH.
+Matching settings only establish message format. Keep MERGE active until
+[queue qualification](../plans/squash-merge-transition.md) passes. Add a
 `Signed-off-by: Your Name <your.email@example.com>` line to the PR description
 and keep the sign-offs on the source commits. A migration PR waits while
-another migration PR is active in the queue. The preflight reports `ready`
-only with complete evidence. Keep the head match and recheck authority,
+another migration PR is active in the queue. Both paths defer for overlapping
+files, including the old side of a rename. Retry after the named PRs leave
+the queue. An unverifiable historical removal holds the request even after
+a method change. The preflight reports `ready` only with complete evidence. Keep the head match and recheck authority,
 required checks and the receipt before the separate write.
 
 Where activated, trusted `Queue Handoff` can insert a still-armed exact head once
 after the required source successes and current native proof. At each of its two
 mergeability checks, it re-reads `UNKNOWN` up to twelve times, 15 seconds apart.
-Persistent `UNKNOWN` requires re-running the job. It does not arm an unarmed PR
+Before each final read, the job checks peers again and verifies the source
+run, selected review comment and both authors’ write permissions. The final
+read checks PR metadata, method and unused intent immediately before enqueue. A change or
+persistent `UNKNOWN` requires a fresh check. It does not arm an unarmed PR
 or automatically requeue an evicted head. For PRs touching migration paths or
 migration registries, it checks active entries in `main`'s merge queue first and
 exits cleanly with `status: "deferred"` (leaving the merge intent unburned) when

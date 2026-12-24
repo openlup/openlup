@@ -5,13 +5,30 @@ import { createPostgresCommerceSettlementReadPort } from '@openlup/platform/comm
 import type { OperationValue } from '../shared/api.ts';
 import type { PortalSubscription } from '../shared/renewal-config.ts';
 
+/** SQL: the saved card is the one that the last payment of this renewal refused for good. It is never charged for this renewal again. */
+export const refusedCard = (subscription: string, intent: string, decision: string) => `(public.subscription_method_uses_recorded_refs(${subscription})
+  AND ${decision}->>'failureClass' IN ('hard_do_not_retry','mandate_dead') AND public.subscription_method_health_read(${subscription})->>'provider_method_ref'
+    =public.payment_provider_attempt_read(${intent},NULL)#>>'{requestPayload,paymentMethodRef}')`;
+
 // A refused original can outlive a recovered retry. Only the current unpaid
 // obligation can establish a schedule. The retry owner still rechecks at dispatch.
-export function renewalReview(sandboxOnly = false) {
+export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
   const unavailable = sandboxOnly ? `r.state='waiting' AND NOT EXISTS (${sandboxRetryMethod('op')})` : 'false';
+  // The host charges no provider retry after this age. The customer's confirmation sets a new date.
+  const overdue = maxAgeHours === undefined ? 'false' : `coalesce(r.state='waiting' AND op.cycle_snapshot->>'settlementChannelKey'<>'sandbox'
+    AND r.next_retry_at<now()-make_interval(hours=>${Number(maxAgeHours)}),false)`;
+  // The customer confirmed this attempt, and the saved card is usable. The route says whether the confirmation still works, as in the run.
+  const confirmed = `coalesce((public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'retry_attempt')::integer=r.retry_attempt
+    AND public.subscription_method_chargeable_unattended(s.id,now()),false)`;
   // A stale operation must never turn a frozen net-price obligation into an automatic retry.
   const manual = `coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)
            OR coalesce(r.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)`;
+  // Staff cancelled the unpaid order after the decline. The retry decision then knows no outcome, but the provider's
+  // refusal stands. With any sign of a collected payment the outcome stays unknown.
+  const dropped = `coalesce((${manual}) AND r.state='waiting' AND i.status='cancelled'
+    AND EXISTS (SELECT FROM public.commerce_orders o WHERE o.id=r.order_id AND o.status='cancelled')
+    AND EXISTS (SELECT FROM public.payment_provider_attempt_read(i.id,NULL) attempt WHERE attempt#>>'{paymentAttempt,status}'='failed'
+      AND attempt->>'observedSuccess'='false' AND attempt->>'captureReviewRequired'='false'),false)`;
   return `WITH cases AS (
   SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, c.id AS client_id, c.principal_id, r.retry_attempt,
          r.id AS obligation_id, r.attempt_sequence,
@@ -19,10 +36,17 @@ export function renewalReview(sandboxOnly = false) {
            AND sc.subscription_id=s.id AND r.subscription_id=s.id AND r.cycle_id=sc.id
            AND r.order_id=i.order_id AND r.settlement_intent_id=i.id THEN d.id END AS case_id,
          decision->>'route' AS retry_route,
-         CASE WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
+         CASE WHEN ${dropped} THEN COALESCE(r.failure_class, op.terminal_reason)
+              WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
               WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
+              WHEN decision->>'route' IN ('retry','authorized') AND ${overdue} THEN 'retry_overdue'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
+         NOT (${unavailable}) AND ${confirmed} AS confirmed,
+         public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'token_id' AS confirmed_token,
+         CASE WHEN public.subscription_method_uses_recorded_refs(s.id) THEN ${refusedCard('s.id', 'i.id', 'decision')} END AS card_refused,
          (${manual}) AS net_fixed,
+         -- The same condition as the notice of a declined renewal with tax on top.
+         ${dropped} OR coalesce((${manual}) AND r.state='waiting' AND i.status='failed' AND decision->>'route'='manual',false) AS net_declined,
          i.order_id, i.amount_minor, i.currency_code,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
          -- Only an in-flight attempt is processing. Other reconcile causes need review.
@@ -34,7 +58,7 @@ export function renewalReview(sandboxOnly = false) {
                 OR (i.id=r.settlement_intent_id AND i.order_id=r.order_id AND sc.id=r.cycle_id
                     AND r.subscription_id=op.subscription_id) IS NOT TRUE
                 OR d.status IS DISTINCT FROM 'open' OR d.retry_attempt <> r.retry_attempt
-                OR (decision->>'route' IN ('retry','authorized')) IS NOT TRUE OR (${unavailable})
+                OR (decision->>'route' IN ('retry','authorized')) IS NOT TRUE OR (${unavailable}) OR ${overdue}
                 THEN 'review_required'
               ELSE 'retry_scheduled' END AS state,
          GREATEST(r.next_retry_at, r.renewal_quarantined_until) AS eligible_at
@@ -66,22 +90,26 @@ export function renewalReview(sandboxOnly = false) {
 // A support read requires the communications roster in addition to the admin session.
 // An interrupted automatic notice can be replaced. A buyer decision still
 // applies to this attempt after authorization revokes the link.
-export async function readRecoveryCase(db: Pool | PoolClient, actor: string, operationId: string, sandboxOnly = false) {
+export async function readRecoveryCase(db: Pool | PoolClient, actor: string, operationId: string, sandboxOnly = false, maxAgeHours?: number) {
   await db.query('SELECT public.communications_require_active_operator($1)', [actor]);
-  const { rows } = await db.query(`${renewalReview(sandboxOnly)}
+  const { rows } = await db.query(`${renewalReview(sandboxOnly, maxAgeHours)}
     SELECT r.*, false AS retry_eligible, 1 AS total_count,
-      CASE WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage='customer'
+      CASE WHEN r.confirmed AND r.state='retry_scheduled' THEN 'confirmed'
+           WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage IN ('customer','lead')
             AND d.retry_attempt=r.retry_attempt AND o.status='pending_payment' AND i.status='failed'
-            AND NOT r.net_fixed AND r.retry_route IN ('retry','customer')
-            AND r.failure_code IS DISTINCT FROM 'payment_method_unavailable'
+            AND NOT r.net_fixed AND r.retry_route IN ('retry','customer','authorized')
+            AND (r.failure_code IS DISTINCT FROM 'payment_method_unavailable' OR r.confirmed)
             AND NOT EXISTS (SELECT FROM public.subscription_retry_recovery_authorizations a
               WHERE a.obligation_id=r.obligation_id AND a.retry_attempt=r.retry_attempt)
             AND EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id
               AND n.notification_kind='payment_failed' AND n.recipient_kind='customer')) IS NOT TRUE THEN 'review'
-           WHEN EXISTS (SELECT FROM public.subscription_dunning_notifications n WHERE n.case_id=d.id
-              AND n.notification_kind='payment_recovery' AND n.recipient_kind='customer')
-            AND EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens t WHERE t.order_id=o.id
-              AND t.client_id=r.client_id AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()) THEN 'existing'
+           -- A later decline makes a token that nobody receives. Only a message that is not older than the token carries it.
+           -- The link of a confirmation that ended cannot be used again.
+           WHEN EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens t
+              JOIN public.subscription_dunning_notifications n ON n.case_id=d.id AND n.created_at>=t.created_at
+                AND n.notification_kind='payment_recovery' AND n.recipient_kind='customer'
+              WHERE t.order_id=o.id AND t.client_id=r.client_id AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()
+                AND t.id::text IS DISTINCT FROM r.confirmed_token) THEN 'existing'
            ELSE 'eligible' END AS link
     FROM cases r JOIN public.subscription_dunning_cases d ON d.id=r.case_id
     JOIN public.subscriptions s ON s.id=r.subscription_id
@@ -100,6 +128,8 @@ const reconcileCauses = new Set(['payment_outcome_unconfirmed', 'failure_evidenc
 function renewalIssue(row: Record<string, unknown>): Review['issue'] {
   if (row.state === 'retry_processing' || reconcileCauses.has(String(row.failure_code))) return 'unresolved';
   if (row.state === 'delivery_hold') return 'delivery';
+  // A replaced card only waits for the customer.
+  if (['hard_do_not_retry', 'mandate_dead'].includes(String(row.failure_code)) && typeof row.card_refused === 'boolean') return row.card_refused ? 'final' : 'confirmation';
   switch (row.failure_code) {
     case 'inventory_unavailable': case 'reservation_expired': case 'insufficient_atp': return 'stock';
     case 'delivery_alignment_blocked': case 'delivery_alignment_manual_review': return 'delivery';
@@ -109,7 +139,10 @@ function renewalIssue(row: Record<string, unknown>): Review['issue'] {
     case 'payment_method_revoked': case 'missing_provider_method_ref': case 'payment_method_unavailable': return 'method';
     case 'hard_do_not_retry': return 'final';
     case 'soft_retryable': case 'soft_retry_delayed': case 'temporary': return 'transient';
-    default: return 'unclassified';
+    // A decline without a usable reason. With tax on top the customer has to act on it.
+    case 'indeterminate': return row.net_fixed === true ? 'final' : 'unclassified';
+    // The provider can also report a decline without any reason, for example when the payment is canceled there.
+    default: return row.net_declined === true ? 'final' : 'unclassified';
   }
 }
 

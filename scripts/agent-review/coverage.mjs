@@ -119,12 +119,15 @@ export async function validateEconomySession(cwd, session, runGit = git) {
   }
 }
 
-export async function assertMergePreflight(cwd, candidate, { runGit = git, env = processEnvironment } = {}) {
+export async function assertMergePreflight(cwd, candidate, { runGit = git, env = processEnvironment, forReceipt = false } = {}) {
   const main = (await runGit(cwd, 'rev-parse', '--verify', 'origin/main^{commit}')).trim();
   demand(SHA.test(main), 'origin/main commit identity is invalid');
   // A stacked candidate may be reviewed before its prerequisite lands. Hosted
   // admission still requires its exact pin on main before it can enter the queue.
-  if (env.OPENLUP_STACK_BASE === candidate.base && !await ancestor(runGit, cwd, candidate.base, main)) return;
+  if (env.OPENLUP_STACK_BASE === candidate.base && !await ancestor(runGit, cwd, candidate.base, main)) {
+    demand(!forReceipt, 'receipt requires the exact stack pin on origin/main. Fetch main, wait for the predecessor or use node scripts/agent-review-replay-stack.mjs after a squash.', 'merge_preflight');
+    return;
+  }
   let tree;
   try { tree = (await runGit(cwd, 'merge-tree', '--write-tree', main, candidate.head)).trim(); }
   catch (error) {

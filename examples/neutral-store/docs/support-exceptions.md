@@ -14,6 +14,11 @@ source workflow with its own permission checks. Refresh after resolution.
 Stock waits and manual net renewal reviews can precede an order. Use the
 subscription ID on the customer record for these. Review tax and payment
 manually for net renewals. The queue never retries or moves money.
+For a declined net renewal, point the customer to the account: only they can
+pause or cancel the subscription. The store also sends them one notice that
+says so. You cannot charge, pause or cancel it for them, and cancelling the
+unpaid order does not restart it. Leave that order as it is: the pause or the
+cancellation by the customer also closes it.
 
 ## Hand off a case without an external ticket system
 
@@ -131,7 +136,8 @@ the store's volume before adopting the query.
 
 **Renewal payment not confirmed** means that a run asked for this payment more than
 five minutes ago, and the store has no final result. The payment may already have been taken.
-Often the run ended before the store saved the provider's reference. A payment that
+Often the run ended before the store saved the provider's reference. The payment can be
+the first charge of the renewal or a later retry. A payment that
 the provider still processes appears here too, after five minutes and until its event
 arrives. The store does not charge this renewal
 again by itself, and the case stays until the renewal has a final result.
@@ -151,9 +157,18 @@ notice by itself. Nobody was charged.
 2. Look for that payment at the payment provider before you do anything else.
 3. If the payment succeeded, do not collect again. Give the provider's payment
    reference and the case reference to the person who operates the store. They
-   record it with the command below.
+   record it with the command below. The command cannot record a retry and answers
+   `payment_ambiguous`. Then ask the provider to send the event of that payment again.
 4. In every other case, give them the provider's answer. Do not create a new order
    for the same delivery.
+   While the case of a retry is open, the customer cannot pause or cancel the subscription.
+
+For a retry, ask for the event as soon as you see the case. A provider sends an event again
+only for a limited time. The card provider of the starter's adapter allows it for 15 days after the
+event in its dashboard, and for 30 days with its command-line tool. After that time the
+payment stays at the provider and the renewal stays on this list. Do not refund or collect
+on suspicion. If the provider shows that the payment succeeded, agree with the customer how
+to continue.
 
 ```sh
 ./lifecycle renewal-result --configuration <id> --operation <renewal ID> \
@@ -191,7 +206,7 @@ answer in `payment_provider_reconciliation_runs`.
 | `already_settled` | The renewal is paid with another payment. |
 | `another_reference_saved` | The store has another payment reference for this renewal. |
 | `reference_in_use` | The payment belongs to another order. |
-| `payment_ambiguous` | The renewal has more than one payment attempt. Collect nothing else. |
+| `payment_ambiguous` | The renewal has more than one payment attempt, for example a retry without a result. Look at every payment of the order at the provider and collect nothing else. If one took the money, ask the provider to send its event again. Refund only if two payments took money. |
 | `payment_not_recordable` | The provider has the money, but the store cannot settle it. The command changed nothing. See [the next section](#a-paid-renewal-that-the-store-cannot-settle). |
 | `refusal_not_supported_yet` | The provider refused the payment. This version cannot record a refusal, so there is no retry and no notice. |
 | `provider_payment_absent` | The provider has no such payment. |
@@ -200,6 +215,7 @@ answer in `payment_provider_reconciliation_runs`.
 | `provider_payment_unfinished` | The store recorded a refusal, but the payment can still succeed. Cancel it at the provider. |
 | `provider_account_mismatch` | The payment is on another account of the provider. |
 | `provider_money_mismatch`, `provider_capture_review` | The provider has another amount or currency, or did not take the whole amount. |
+| `other_store_renewal` | Another demo in this database sold the subscription. Select the configuration of that demo. |
 | `provider_mismatch`, `payment_scope_mismatch`, `payment_rail_unavailable` | The selected configuration has another payment provider, account or mode. |
 | `readback_unsupported` | The payment adapter cannot read a payment. |
 | `provider_result_unknown` | There is no usable answer, for example because the reference is wrong. Check it and repeat the command. |
@@ -208,7 +224,7 @@ answer in `payment_provider_reconciliation_runs`.
 
 A search at the provider is not part of the starter. The renewal binding accepts
 one. A reference that it finds does not finish the renewal by itself, so the case
-stays on this list. The provider's next event or the command finishes it.
+stays on this list. The provider's next event finishes it, or for a first charge the command.
 
 ### A paid renewal that the store cannot settle
 

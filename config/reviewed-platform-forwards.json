@@ -12364,8 +12364,22 @@
         ]
       },
       {
+        "row": "operator-recovery-link-lead",
+        "path": "db/platform/migrations/20261219231831_operator_recovery_link_lead.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.customer_support_issue_recovery(uuid,uuid,uuid,text,text,text,timestamptz,text)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "0b90fec4f9bf5046743d260f8ea948810df5566047e1291c2af2815a01a972c9"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "inventory-consumption-coverage",
-        "path": "db/platform/migrations/20261219231831_inventory_consumption_coverage.sql",
+        "path": "db/platform/migrations/20261219231832_inventory_consumption_coverage.sql",
         "replacedFunctions": [
           {
             "signature": "public.inventory_available_to_promise(text,text,timestamptz,boolean)",
@@ -19091,7 +19105,18 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261219231831_inventory_consumption_coverage.sql",
+      "path": "db/platform/migrations/20261219231831_operator_recovery_link_lead.sql",
+      "sha256": "84894e37abe9a7ffa1df9aa8c90713e7f99b10c7fdc2542153a4b0be7901432b",
+      "functions": [
+        {
+          "signature": "public.customer_support_issue_recovery(uuid,uuid,uuid,text,text,text,timestamptz,text)",
+          "beforeSha256": "0b90fec4f9bf5046743d260f8ea948810df5566047e1291c2af2815a01a972c9",
+          "afterSha256": "8571f549c9e613e2cd6384046ff204b174f539961f2c1063ecde3884cab1de58"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231832_inventory_consumption_coverage.sql",
       "sha256": "56045882ab70d524b9e7d4e634efce54c18ff919c505e1a0f82abfc9455588a9",
       "functions": [
         {

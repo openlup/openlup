@@ -342,7 +342,8 @@ that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
 from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
 An unset or empty value uses 4319, even if Compose has a
 different value in `.env`. Use a separate application directory,
-`COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
+`COMPOSE_PROJECT_NAME`, and port for each demo, also when they do not run at the
+same time.
 A configured `publicOrigin` still governs request authority.
 
 Run `./lifecycle up` and `./lifecycle down` from the same directory. The starter
@@ -1061,7 +1062,9 @@ outcomes. It sends no messages and enables no new provider or collection path.
    command with `--diagnostics` for the worker's next step. A prepared retry
    never dispatches again. A confirmed capture settles the original order,
    which the paid fulfillment handler can hand off once. This demonstration
-   does not send a parcel or activate provider retries.
+   does not send a parcel. With a connected payment provider the same job
+   cancels the earlier payments of the renewal before each retry. See the
+   [limits](../../packages/core/docs/guide/reference/limits.md#failed-renewals-with-a-payment-provider).
 
 The [notice binder](host/lifecycle-notices.ts) renders copy for every
 configured locale through the separately owned private capture module and M04 receipt owner.

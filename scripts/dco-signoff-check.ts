@@ -67,7 +67,8 @@ export function signOffVerdict(commits: Commit[]): Verdict {
 export function readCommits(root: string, base: string, head: string): Commit[] {
   if ((!DIGEST.test(base) && !ZERO.test(base)) || !DIGEST.test(head)) throw new Error("one or both range ends are not a full commit digest");
   const revision = ZERO.test(base) ? head : `${base}..${head}`;
-  const raw = execFileSync("git", ["log", "-z", `--format=%H${FIELD}%P${FIELD}%B`, revision], {
+  // Read the original messages and parents even when the checkout has local replacement refs.
+  const raw = execFileSync("git", ["--no-replace-objects", "log", "-z", `--format=%H${FIELD}%P${FIELD}%B`, revision], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -77,7 +78,7 @@ export function readCommits(root: string, base: string, head: string): Commit[] 
     return { sha, parents: (parents ?? "").split(" ").filter(Boolean), message: rest.join(FIELD) };
   });
   if (ZERO.test(base)) {
-    const count = execFileSync("git", ["rev-list", "--count", head], { cwd: root, encoding: "utf8" }).trim();
+    const count = execFileSync("git", ["--no-replace-objects", "rev-list", "--count", head], { cwd: root, encoding: "utf8" }).trim();
     if (count !== "1" || commits.length !== 1 || commits[0]!.sha !== head || commits[0]!.parents.length !== 0) throw new Error("bootstrap DCO requires exactly one non-empty parentless root");
   }
   return commits;

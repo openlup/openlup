@@ -337,7 +337,8 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261219231826_operator_order_refunds.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231826_operator_order_refunds.sql) |
 | [`20261219231827_renewal_order_first_parcel.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231827_renewal_order_first_parcel.sql) |
 | [`20261219231828_us_tax_order_refunds.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231828_us_tax_order_refunds.sql) |
-| [`20261219231831_inventory_consumption_coverage.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231831_inventory_consumption_coverage.sql) |
+| [`20261219231831_operator_recovery_link_lead.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231831_operator_recovery_link_lead.sql) |
+| [`20261219231832_inventory_consumption_coverage.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/20261219231832_inventory_consumption_coverage.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |

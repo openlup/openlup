@@ -5,6 +5,7 @@ import type { PreparedAttemptPersistenceResult } from "./contracts/preparedAttem
 import type { PostgresPaymentTruthOptions } from "./contracts/truth.js";
 import { createPostgresProviderPaymentControlPort } from "./postgresProviderControl.js";
 import type { PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
+import { decodeProviderAttempt } from "./postgresPreparedAttempt.js";
 import { createPostgresPaymentProviderReconciliationPort } from "./postgresPaymentProviderReconciliation.js";
 import { createPostgresPaymentWebhookControlPort } from "./postgresProviderWebhook.js";
 import { consumePostgresPaymentMethodDelivery, createPostgresPaymentWebhookMethodRefPort } from "./postgresPaymentMethods.js";
@@ -65,14 +66,15 @@ export function createPostgresProviderPaymentRail(input: {
   const webhook = createPostgresPaymentWebhookControlPort(input.executor, input.truth);
   const methods = createPostgresPaymentWebhookMethodRefPort(input.executor);
   const reconciliation = createPostgresPaymentProviderReconciliationPort(input.executor, input.truth);
+  const readRow = async (intentId: string, attemptId: string | null) =>
+    (await input.executor.query("SELECT public.payment_provider_attempt_read($1::uuid,$2::uuid) AS response", [intentId, attemptId])).rows[0]?.response;
   return {
     provider, mode: input.mode, adapter: input.adapter, control, reconciliation,
     controlFor: executor => ({ ...createPostgresProviderPaymentControlPort(executor, input.truth),
       ingestPaymentEvent: createPostgresPaymentWebhookControlPort(executor, input.truth).ingestPaymentEvent }),
     async readAttempt(intentId: string, attemptId: string | null = null) {
-      const value = (await input.executor.query("SELECT public.payment_provider_attempt_read($1::uuid,$2::uuid) AS response", [intentId, attemptId])).rows[0]?.response;
-      if (value == null) return null;
-      return snapshot.parse(value);
+      const value = await readRow(intentId, attemptId);
+      return value == null ? null : snapshot.parse(value);
     },
     async execute(supplied: Parameters<PaymentAttemptPort["validateInput"]>[0]) {
       // Only the prepared row names the attempt; a caller's own value never reaches the adapter.
@@ -118,7 +120,10 @@ export function createPostgresProviderPaymentRail(input: {
           : execution.handoff?.kind === "client-confirmed"
             ? "sca_required"
             : null);
-      const mergedRequestPayload = facts ? { ...facts.requestPayload, ...requestPayload } : requestPayload;
+      // A later charge closes this payment only in the account and mode that took it.
+      const { accountScope } = input.adapter;
+      const mergedRequestPayload = { ...facts?.requestPayload, ...requestPayload,
+        ...(accountScope ? { providerAccount: { accountRef: accountScope.accountRef, mode: accountScope.mode } } : {}) };
       const responsePayload = facts?.responsePayload ?? {
         diagnostics: execution.diagnostics,
         dispatchKind: execution.dispatch.kind,
@@ -132,7 +137,13 @@ export function createPostgresProviderPaymentRail(input: {
         providerSessionId,
         attemptStatus: execution.outcome.kind === "attempt" ? execution.outcome.status : "processing",
         nextActionKind, requestPayload: mergedRequestPayload,
-        responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload });
+        responsePayload: kindUnknown ? { ...responsePayload, nextActionKindReplaced: true } : responsePayload }).catch(async (error: unknown) => {
+        // The signed event of a payment can save its reference before the reply arrives.
+        const saved = providerAttemptId ? await readRow(request.intentRef, prepared.paymentAttemptId).then(decodeProviderAttempt).catch(() => null) : null;
+        if (!saved?.providerAttemptId) throw error;
+        if (saved.providerAttemptId !== providerAttemptId) throw Object.assign(new Error("payment_provider_second_payment"), { secondPaymentRef: providerAttemptId });
+        return saved;
+      });
       return { execution, attempt };
     },
     ingress: createVerifiedPaymentIngress({ provider, verifyPort: input.adapter.verifyPort, paymentControlPort: webhook,

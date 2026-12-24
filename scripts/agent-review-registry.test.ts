@@ -514,6 +514,15 @@ describe('real Git coverage histories', () => {
     await expect(f.cli('receipt', '12')).rejects.toThrow('2 independent PASS');
     await f.report(); await expect(f.cli('verify')).rejects.toThrow('2 independent PASS');
     await f.report(); await expect(f.cli('verify')).resolves.toBe(0);
+    // Review can finish early. A same-tree squash still leaves this reviewed
+    // stack pin outside main. A normal merge admits the unchanged child.
+    await expect(f.cli('receipt', '12')).rejects.toThrow('receipt requires the exact stack pin');
+    const tree = f.git('rev-parse', `${predecessor}^{tree}`);
+    const squash = f.git('commit-tree', tree, '-p', f.base, '-m', 'squashed predecessor');
+    f.git('update-ref', 'refs/remotes/origin/main', squash);
+    await expect(f.cli('receipt', '12')).rejects.toThrow('receipt requires the exact stack pin');
+    const merged = f.git('commit-tree', tree, '-p', f.base, '-p', predecessor, '-m', 'merged predecessor');
+    f.git('update-ref', 'refs/remotes/origin/main', merged);
     await expect(f.cli('receipt', '12')).resolves.toBe(0);
     await expect(validateEconomySession(f.cwd, await f.state())).resolves.toBeUndefined();
   });
@@ -903,6 +912,7 @@ describe('real Git coverage histories', () => {
     await f.cli('prepare', f.request);
     const first = await f.state();
     await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL', findings: [{ id: 'C-2', summary: 'still broken', material: true }] });
+    await f.cli('regroup', '--summary', 'Fix the protected guard at its owner');
 
     await f.write('scripts/agent-review-extra.mjs', 'export const guard = 2;\n');
     const head = f.commit();
@@ -945,6 +955,7 @@ describe('real Git coverage histories', () => {
     await f.write(protectedPath, 'first repair\n'); f.commit(); await f.cli('prepare', f.request);
     const first = await f.state();
     await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL', findings: [{ id: 'F2', summary: 'repair still broken', material: true }] });
+    await f.cli('regroup', '--summary', 'Address both findings in the cumulative repair');
     const failed = await f.state();
     await f.write('app.ts', 'second repair\n'); f.commit(); await f.cli('prepare', f.request);
     const next = await f.state(); const head = next.candidate.head;
@@ -1024,6 +1035,7 @@ describe('real Git coverage histories', () => {
     const first = await f.state();
     expect(first.candidate.coverage.kind).toBe('repair');
     await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL' });
+    await f.cli('regroup', '--summary', 'Review the complete oversized change');
     await f.write('second.txt', 'b'.repeat(patchSize) + '\n'); const head = f.commit();
     await expect(sourceGit(f.cwd, 'diff', '--binary', '--full-index', '--no-renames', f.head, head))
       .rejects.toMatchObject({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
@@ -1055,6 +1067,7 @@ describe('real Git coverage histories', () => {
     const first = await f.state();
     expect(first.candidate.coverage.kind).toBe('repair');
     await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL' });
+    if (boundary !== 'no full prefix') await f.cli('regroup', '--summary', 'Reassess the changed review boundary');
     await f.write('app.ts', 'second repair\n'); f.commit(); await f.cli('prepare', f.request);
     expect((await f.state()).candidate.coverage).toBeUndefined();
     await f.cli('status', '--explain');

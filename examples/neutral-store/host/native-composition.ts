@@ -29,7 +29,7 @@ import {
   type PostgresProviderRenewalBinding,
 } from '@openlup/platform/subscriptions';
 import type { ActionResult } from '../shared/api.ts';
-import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
+import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, retryMaxAgeHours, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { matchesShipmentSuggestion } from './support.ts';
 import { careTransaction, checkCareRevision, CareRefusal, readAccountRenewal } from './account-renewal.ts';
@@ -43,6 +43,7 @@ import { warnLegacyStore } from './demonstration-marker.ts';
 import type { StoreProviderBindings } from './store-operations.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { assertReminderSchedule } from './checkout-reminders.ts';
+import { admitStoreJobs, upkeepJobs } from './job-admission.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { createStoreEmailDelivery, testEmailTransport, type OwnedTestEmail, type StoreEmailOptions } from './email-delivery.ts';
@@ -59,7 +60,7 @@ import { type CustomerOrderHistoryRow, createPostgresCustomerOrderHistoryReadSto
   createPostgresCustomerNewsletterPreferencesPort } from '@openlup/platform/account-support';
 import type { OmsControlPlaneDetailResponse } from '@openlup/platform/commerce';
 import { createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
-import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type NormalizedProviderPaymentWebhook, type PaymentProviderExecutor, type PaymentWebhookControlPort, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
+import { createPostgresPaymentWebhookControlPort, createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type NormalizedProviderPaymentWebhook, type PaymentProviderExecutor, type PaymentWebhookControlPort, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentAdapter, PostgresPaymentTruthOptions } from '@openlup/platform/payments/contracts';
 import type { FulfillmentProviderAdapter, FulfillmentProviderRegistry } from '@openlup/platform/fulfillment/contracts';
 import type { EmailTransport } from '@openlup/platform/communications';
@@ -584,7 +585,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           control: PaymentWebhookControlPort,
         ): PaymentWebhookControlPort => {
           const renewalInner = (ev: NormalizedProviderPaymentWebhook, ctrl: PaymentWebhookControlPort): PaymentWebhookControlPort =>
-            settleRefundWebhook(pool, adapter, ev, renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl);
+            settleRefundWebhook(pool, adapter, ev, renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl,
+              db => createPostgresPaymentWebhookControlPort(db, config.purchase.sandbox));
           return taxPosting
             ? composeWebhookWithTaxLifecycle(pool, taxPosting, renewalInner)(event, control)
             : renewalInner(event, control);
@@ -898,7 +900,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     }));
     // Release the actor transaction before the projection borrows this pool.
     const renewal = actor && await readAccountRenewal(pool, { principalId: actor.actorId, clientId: actor.clientId,
-      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled });
+      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled, retryMaxAgeHours: retryMaxAgeHours(config.renewal) });
     const ids = renewal ? renewal.subscriptions.map(row => String(row.subscriptionId)) : [];
     const cards = actor && await readCardBindings(pool, { principalId: actor.actorId, clientId: actor.clientId }, ids, cardSetup?.provider);
     const offers = actor && await offerAcceptor(pool, context.config.renewal.subscriptionCare).readPresentations({
@@ -1299,6 +1301,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   return {
     personalData,
     authHandlers,
+    admitJob: definitionId => admitStoreJobs(pool, upkeepJobs.includes(definitionId) ? 'upkeep' : 'recurring'),
     ...(activePaymentRail ? {
       paymentWebhook: {
         path: `/api/webhooks/${activePaymentRail.provider}`,

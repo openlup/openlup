@@ -24,6 +24,9 @@ packaged PostgreSQL history and fictional catalogue, then serves
 `http://127.0.0.1:4319`. Run `./lifecycle operator <e-mail>` once to create the
 operator for `/admin`. `./lifecycle sign-in-code <e-mail>` shows the code that
 the operator or a customer requested. `./lifecycle down` stops the project while preserving data.
+`./lifecycle backup` writes the data to one file, and `./lifecycle restore <file>`
+brings it back or moves it to another server. Read “Back up and restore the
+starter” in `node_modules/@openlup/core/docs/guide/upgrade/database-migrations.md` first.
 The runtime credential file must stay in owner-only configuration. The starter
 validates it at start. The project in `.context/compose-project` is assigned
 to this directory until `./lifecycle down` stops it and clears the record.

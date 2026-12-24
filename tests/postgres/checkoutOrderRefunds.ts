@@ -1,5 +1,11 @@
 import type { PaymentProviderProfile } from "@openlup/platform/payments/contracts";
+import { execFile } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { promisify } from "node:util";
+import type { Pool } from "pg";
 import { expect, it, vi } from "vitest";
 import { createPostgresInvoiceStore } from "@openlup/platform/invoicing";
 import { createPostgresCustomerOrderHistoryReadStore, readCustomerOrderDetail, toOrderMoneyHeader, toOrderMoneyItem } from "@openlup/platform/account-support";
@@ -113,6 +119,7 @@ async function refundBalance(env: LifecycleInstallation, orderId: string) {
   return (await env.runtime.query("SELECT public.payment_order_refund_balance($1) AS balance", [orderId])).rows[0].balance;
 }
 
+const truth = { dunningTemplateSlug: "dunning", recoveryUrlPath: "/recover", recoveryTemplateSlug: "recovered" };
 type Compose = NonNullable<Parameters<typeof createPostgresProviderPaymentRail>[0]["composeWebhook"]>;
 async function scopedRefundFixture(env: UsMixedInstallation, { live = false, ...options }: { plain?: boolean; unregistered?: boolean; /** Capture the payment in live mode. */ live?: boolean } = {}, compose?: Compose) {
   const { orderId, clientId, total, paymentScope, taxPostingSnapshot: posted } =
@@ -137,8 +144,7 @@ async function scopedRefundFixture(env: UsMixedInstallation, { live = false, ...
   await call(env.runtime, "payment_provider_attempt_finalize", [
     `finalize:${orderId}`, paymentIntent.id, paymentAttempt.id, key, hash, payment, null, "processing", null, request, {},
   ]);
-  const control = createPostgresPaymentWebhookControlPort(env.runtime,
-    { dunningTemplateSlug: "dunning", recoveryUrlPath: "/recover", recoveryTemplateSlug: "recovered" });
+  const control = createPostgresPaymentWebhookControlPort(env.runtime, truth);
   const ingress = createVerifiedPaymentIngress({ provider,
     verifyPort: createStripeWebhookVerifyPort({ webhookSigningSecrets: ["fixture"], clock: () => created }),
     paymentControlPort: control, ...(compose && { createPorts: event => ({ paymentControlPort: compose(event, control) }) }),
@@ -385,6 +391,35 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     });
   });
 
+  it.each((["down", "lost"] as const).flatMap(reply => [false, true].map(plain => [reply, plain] as const)))(
+    "corrects the tax once after restarts and pays a refund once when its tax failed (tax reply: %s, plain: %s)", async (reply, plain) => {
+    await taxedPurchase(getEnv(), { plain }, async ({ orderId, total, refunds, sends, tax, deliver, restart, record, sale }) => {
+      await record();
+      const amountMinor = plain ? total : 537;
+      const command: Parameters<typeof restart>[0] = { orderId, target: plain ? { kind: "remaining" } : { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] },
+        confirmed: { amountMinor, refundedMinor: 0 }, commandKey: randomUUID() };
+      expect(await refunds.refund(command)).toMatchObject({ ok: true, value: { status: "pending" } });
+      tax.reply = reply;
+      expect(await deliver()).toMatchObject({ status: 503 });
+      // Each new process finds the paid refund whose tax is open, while the tax provider still fails and after it recovered.
+      const answers = [{ ok: true, replayed: true, value: { status: "settled", amountMinor } }];
+      const open = { corrected: 0, uncorrected: [{ orderRef: orderId, reason: "tax_correction_pending" }] }, idle = { corrected: 0, uncorrected: [] };
+      expect(await restart(command)).toMatchObject({ found: "tax_correction", passes: [open, open], answers, left: "tax_correction" });
+      tax.reply = "ok";
+      const left = plain ? "refunded" : null;
+      expect(await restart(command)).toMatchObject({ found: "tax_correction", passes: [{ corrected: 1, uncorrected: [] }, idle], answers, left });
+      const asked = tax.calls.length;
+      expect(await restart(command)).toMatchObject({ found: left, passes: [idle, idle], answers, left });
+      expect(await deliver()).toMatchObject({ status: 200 });
+      expect(tax.calls).toHaveLength(asked);
+      expect(new Set(tax.calls.map(call => call.reversalRef)).size).toBe(1);
+      expect(tax.reversed.size).toBe(1);
+      expect(sends).toHaveLength(1);
+      expect(await sale()).toMatchObject({ status: plain ? "reversed" : "committed" });
+      expect(await refundBalance(getEnv(), orderId)).toMatchObject({ status: "confirmed", remainingMinor: total - amountMinor });
+    });
+  });
+
   it("refunds a plain taxed order only as a whole and reverses its tax once", async () => {
     await taxedPurchase(getEnv(), { plain: true }, async ({ orderId, total, refunds, olderHost, sends, tax, deliver, posting, record, sale }) => {
       await record();
@@ -437,7 +472,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
 
   it.each((["worker", "check", "event"] as const).flatMap(first => [false, true].map(plain => [first, plain] as const)))(
     "corrects the tax once when the worker, the operator's check and the event repeat it together (%s first, plain: %s)", async (first, plain) => {
-    await taxedPurchase(getEnv(), { plain }, async ({ orderId, total, refunds, sends, tax, deliver, worker, record }) => {
+    await taxedPurchase(getEnv(), { plain }, async ({ orderId, total, refunds, sends, tax, deliver, worker, posting, record }) => {
       await record();
       expect(await refunds.refund({ orderId, target: plain ? { kind: "remaining" } : { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] },
         confirmed: { amountMinor: plain ? total : 537, refundedMinor: 0 }, commandKey: randomUUID() })).toMatchObject({ ok: true, value: { status: "pending" } });
@@ -447,7 +482,8 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       const calls = tax.calls.length;
       let answer = () => {};
       tax.hold = new Promise<void>(done => { answer = done; });
-      const paths = { worker: () => worker.postUnposted(), check: () => refunds.check(orderId), event: deliver };
+      // The renewal command has its own process, so its limit of open tax calls is its own too.
+      const paths = { worker: () => worker.postUnposted(), command: () => posting.postUnposted(), check: () => refunds.check(orderId), event: deliver };
       const leading = paths[first]();
       try {
         await vi.waitFor(() => expect(tax.calls).toHaveLength(calls + 1));
@@ -455,7 +491,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
         expect(tax.calls).toHaveLength(calls + 1);
       } finally { answer(); }
       await leading;
-      await Promise.all([worker.postUnposted(), refunds.check(orderId), deliver()]);
+      await Promise.all([worker.postUnposted(), posting.postUnposted(), refunds.check(orderId), deliver()]);
       expect(new Set(tax.calls.map(call => call.reversalRef)).size).toBe(1);
       expect(tax.reversed.size).toBe(1);
       expect(sends).toHaveLength(1);
@@ -549,6 +585,8 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     await env.owner.query(`CREATE SEQUENCE public.exempt_proofs; GRANT USAGE ON SEQUENCE public.exempt_proofs TO PUBLIC; ${counted}`);
     try {
       const exempt = await scopedRefundFixture(env, { plain: true, unregistered: true });
+      const refunded = await scopedRefundFixture(env, { plain: true, unregistered: true });
+      expect(await refunded.refund({ providerEventId: randomUUID() }, refunded.total)).toMatchObject({ status: 200 });
       await taxedPurchase(env, { plain: true }, async ({ orderId: posted, record }) => {
         await record();
         const open = await scopedRefundFixture(env, { plain: true });
@@ -1111,6 +1149,49 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
   });
 }
 
+/** The store's refund commands in a new process with its own memory and connections. The worker passes over the tax twice, then
+ * the commands run. The card and tax providers keep running here, so they remember what they did. */
+export async function restartedHost(db: Pick<Pool, "options">, commands: Parameters<ReturnType<typeof composeOrderRefunds>["refund"]>[0][],
+  card?: Pick<NonNullable<Parameters<typeof composeOrderRefunds>[1]>["adapter"], "capabilities" | "createRefund">,
+  tax?: Parameters<typeof createTaxPosting>[0]["taxLifecycle"]) {
+  const providers: Record<string, ((input: never) => Promise<unknown>) | undefined> = {
+    "/refund": card?.createRefund?.bind(card), "/reverse": tax?.taxAdapter.reverse.bind(tax.taxAdapter), "/commit": tax?.taxAdapter.commit.bind(tax.taxAdapter) };
+  const server = createServer((request, response) => void (async () => {
+    let body = "";
+    for await (const part of request) body += String(part);
+    return JSON.stringify(await providers[request.url!]!(JSON.parse(body) as never));
+  })().then(answer => response.end(answer), () => response.writeHead(500).end())).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const host = (file: string) => JSON.stringify(new URL(`../../examples/neutral-store/host/${file}.ts`, import.meta.url).href);
+  const run = promisify(execFile)(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `
+import { readFileSync } from "node:fs";
+import { Pool } from "pg";
+import { composeOrderRefunds } from ${host("order-refund")};
+import { createTaxPosting } from ${host("tax-transactions")};
+const { database, origin, card, tax, commands } = JSON.parse(readFileSync(0, "utf8")), pool = new Pool(database), none = () => {};
+const ask = path => async input => {
+  const response = await fetch(origin + path, { method: "POST", body: JSON.stringify(input) });
+  if (!response.ok) throw new Error("no answer from the provider");
+  return response.json();
+};
+const posting = tax && createTaxPosting({ pool, includeSubscriptions: true, taxLifecycle: { offline: false, marketPack: tax.marketPack,
+  getCommitted: none, getPostingSnapshot: none, hydratePostingSnapshot: none, hydrateCommittedOriginal: none, reserveReverse: none,
+  reserveCommit: none, recordCommitted: none, taxAdapter: { capabilities: () => tax.capabilities, reverse: ask("/reverse"), commit: ask("/commit") } } });
+const refunds = composeOrderRefunds(pool, card && { provider: card.providerKind, mode: "test", adapter: { capabilities: card, createRefund: ask("/refund") } }, posting);
+const blocked = async () => (await refunds.preview({ orderId: commands[0].orderId })).value.blocked;
+try {
+  const found = await blocked(), passes = [], answers = [];
+  if (posting) passes.push(await posting.postUnposted(), await posting.postUnposted());
+  for (const command of commands) answers.push(await refunds.refund(command));
+  process.stdout.write(JSON.stringify({ found, passes, answers, left: await blocked() }));
+} finally { await pool.end(); }`], { timeout: 30_000 });
+  run.child.stdin!.end(JSON.stringify({ database: { connectionString: db.options.connectionString, options: db.options.options },
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, card: card?.capabilities, commands,
+    tax: tax && { marketPack: tax.marketPack, capabilities: tax.taxAdapter.capabilities() } }));
+  try { return JSON.parse((await run).stdout) as { found: string | null; passes: unknown[]; answers: unknown[]; left: string | null }; }
+  finally { server.closeAllConnections(); server.close(); }
+}
+
 /** A paid US order over an in-memory card and tax provider. The tax reference decides whether a repeat has a second effect. */
 async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolean; live?: boolean }, work: (shop: {
   orderId: string; total: number; sends: string[]; provider: { early: boolean };
@@ -1118,6 +1199,7 @@ async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolea
   refunds: ReturnType<typeof composeOrderRefunds>; /** The same store without its tax connection. */ untaxed: ReturnType<typeof composeOrderRefunds>; posting: ReturnType<typeof createTaxPosting>;
   /** The same tax connection in the background worker. */ worker: ReturnType<typeof createTaxPosting>;
   deliver: () => Promise<{ status: number }>; record: () => Promise<unknown>; sale: () => Promise<unknown>;
+  /** The host starts again and repeats one refund command. */ restart: (command: Parameters<typeof restartedHost>[1][0]) => ReturnType<typeof restartedHost>;
   /** The direct request of a host that never states that it follows the tax. */ olderHost: (extra?: { taxFollows: true }) => Promise<unknown>;
   /** Receive an approved return of the first lines. */ received: (lines: number) => Promise<string>;
   /** One unit refunded in the provider's dashboard: its signed event, then the reviewed procedure. A repeat uses the same command. */
@@ -1141,7 +1223,7 @@ async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolea
   const wired: { posting?: ReturnType<typeof createTaxPosting> } = {};
   const order = await scopedRefundFixture(env, options, (received, control) => composeWebhookWithTaxLifecycle(env.runtime,
     { refund: input => wired.posting!.refund(input), correct: id => wired.posting!.correct(id) },
-    (inner, port) => settleRefundWebhook(env.runtime, adapter, inner, port))(received, control));
+    (inner, port) => settleRefundWebhook(env.runtime as Pool, adapter, inner, port, db => createPostgresPaymentWebhookControlPort(db, truth)))(received, control));
   const { orderId, clientId, paymentScope, total, posted } = order;
   const deliver = () => order.refund({ providerEventId: event }, refunded);
   const taxLifecycle = {
@@ -1172,6 +1254,7 @@ async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolea
   const compose = () => createTaxPosting({ pool: env.runtime as Parameters<typeof createTaxPosting>[0]["pool"], taxLifecycle, includeSubscriptions: true });
   const posting = wired.posting = compose();
   await work({ orderId, total, sends, provider: state, tax, deliver, posting, worker: compose(),
+    restart: command => restartedHost(env.runtime as Pool, [command], adapter, taxLifecycle),
     olderHost: async extra => createPostgresOrderRefunds({ db: env.runtime, adapter }).request({ orderId, idempotencyKey: randomUUID(), target: { kind: "remaining" }, ...extra }),
     async received(lines) {
       const { returnRef, receive } = await approvedReturn(env, orderId, clientId, lines);
