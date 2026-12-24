@@ -550,8 +550,12 @@ recorded IDs, combine different failures or promote delta reports.
 
 For a fresh owner ruling explicitly covering the scope and one conditional
 repair, append `--conditional` to `regroup --summary "<approach>" --decision "<ref>"`.
-Use a unique reference. A one-round limit, plain ruling or merge grant
-cannot supply this permission. Choose full reviews ahead of time.
+Finish the panel before recording regroup. An early ruling stays recorded,
+but the writer waits for the required reports and any other assigned reviews.
+Intervening reports prevent progress credit. A one-round limit, plain ruling or merge grant
+cannot supply this permission. Delta review can qualify for PASS. Even
+one delta report prevents that panel from earning progress. Choose full
+reviews on both heads up front only when preserving that option matters.
 Recover missing reports and reconcile stale evidence yourself. A host
 denial blocks that action even when local evidence qualifies. Continue
 independent work and escalate only the unresolved decision.

@@ -506,8 +506,9 @@ is outside those grants, continue independent checks and raise only the gap.
    reviews. Diagnose without editing. Only the [bounded continuation](docs/platform/contributing/delivery.md#bounded-continuation)
    permits one more repair without a new human ruling. Otherwise present the
    accountable human with options and continue only within their ruling.
-9. **Preserve review coverage after PASS.** A test-only CI fix gets one reviewer
-   on the delta only and uses no review round. A delta that removes or weakens
+9. **Preserve review coverage after PASS.** A test-only CI fix uses no review
+   round. Review the delta with one reviewer unless protected paths or mode
+   changes require two. Read `requirements.floor` on the prepared candidate. A delta that removes or weakens
    an assertion, changes an expected value or adds a skip is a repair delta.
    When main moves without conflict, no action is required and the review
    carries over without expiring. A clean merge from main needs no reviewer.

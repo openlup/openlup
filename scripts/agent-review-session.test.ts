@@ -853,7 +853,10 @@ describe('native review decisions', () => {
     });
     expect(explainSession(session, first, time).nextAction).toContain('Stop automatic repairs');
     session = recordRegroup(session, 'Different approach', time);
-    expect(explainSession(session, second, time).campaignAdvisory).toMatchObject({ failedCandidates: 0, stopRepairs: false });
+    expect(explainSession(session, second, time)).toMatchObject({
+      campaignAdvisory: { failedCandidates: 0, panelPending: true, regroupReady: false, stopRepairs: true },
+      nextAction: expect.stringContaining('Regroup already recorded'),
+    });
     const unchanged = prepareCandidate(session, second, time);
     expect(unchanged.history).toEqual(session.history);
     const sameHead = recordReport(unchanged, fail('E', second.tree), time);
