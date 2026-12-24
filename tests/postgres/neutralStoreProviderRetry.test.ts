@@ -945,7 +945,7 @@ it('keeps the card while a payment of the renewal has no result, and when a run 
     await run.query("UPDATE public.subscription_retry_obligations SET updated_at=now() WHERE subscription_id=$1", [racing.id]);
     await run.query('COMMIT');
     expect(await settled).toBe('40001');
-  } finally { run.release(); }
+  } finally { await run.query('ROLLBACK'); run.release(); }
   expect(await cardOf(racing)).toBe(before);
 }), 180_000);
 
