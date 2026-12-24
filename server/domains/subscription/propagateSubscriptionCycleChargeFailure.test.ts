@@ -186,7 +186,7 @@ describe("propagateSubscriptionCycleChargeFailure", () => {
     );
   });
 
-  it("falls back to the ladder only when the cycle row could not be read at all", async () => {
+  it("holds an indeterminate failure when the cycle row could not be read", async () => {
     const { client, rpc } = makeClient({ cycleRow: null });
 
     await propagateSubscriptionCycleChargeFailure(
@@ -197,7 +197,7 @@ describe("propagateSubscriptionCycleChargeFailure", () => {
     expect(argsOf(rpc, "subscription_handle_payment_failure_dunning")).toEqual(
       expect.objectContaining({
         p_retry_attempt: 1,
-        p_next_retry_at: "2026-06-30T12:00:00.000Z",
+        p_failure_class: "indeterminate", p_next_retry_at: null,
       }),
     );
   });

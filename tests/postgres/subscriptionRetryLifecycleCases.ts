@@ -4,7 +4,7 @@ import { expect,it } from 'vitest';
 import { postgresBackendPid,waitForPostgresBlocker } from './postgresLockWitness.js';
 import { AT,alignmentInvariant,call,failure,later,positive,prepareOriginal,sandboxRenewal as renewal,request,unchangedIdentity } from './subscriptionNativeFixture.js';
 export function registerRetryCases(h:{pool:Pool}) {
-async function declined(classification='temporary') {
+async function declined(classification='soft_retryable') {
  const f=await renewal(h.pool);const original=await prepareOriginal(h.pool,f);
  const input=failure(0,AT,classification),key=`failure-${f.operation}`;
  const row=await call(h.pool,'subscription_retry_apply_failure',[f.operation,key,input]);
@@ -21,8 +21,9 @@ async function sandboxPositive(f:Awaited<ReturnType<typeof declined>>,key?:strin
 }
 it('selects a fresh eligible retry before the limit and fences unconfirmed customer action at prepare', async () => {
  const stopped: Awaited<ReturnType<typeof declined>>[] = [];
- for (const code of ['hard_do_not_retry', 'sca_required', 'mandate_dead', 'fix_and_retry_customer_action']) {
+ for (const code of ['hard_do_not_retry', 'sca_required', 'mandate_dead', 'fix_and_retry_customer_action', 'indeterminate', 'temporary', '']) {
   const f = await declined(code);
+  expect(f.row.next_retry_at).toBeNull();
   stopped.push(f);
   // A stale due date (including an imported hard stop) cannot grant authority.
   await h.pool.query('UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE id=$1', [f.row.id, later(1)]);
@@ -194,6 +195,12 @@ it('a class stop needs a consumed same-case token and durable healthy method evi
  await expect(call(h.pool,'subscription_retry_prepare',[f.operation,prepareKey,request(f),later(1)])).rejects.toThrow('subscription_retry_recovery_not_authorized');
  await h.pool.query("UPDATE public.subscription_method_states SET evidence_ref='usable-evidence' WHERE subscription_id=$1",[f.subscription]);
  await call(h.pool,'subscription_retry_prepare',[f.operation,prepareKey,request(f),later(1)]);
+ const dispatch = () => call(h.pool,'subscription_retry_decision',[f.row.id,later(1),'method-1']);
+ expect(await dispatch()).toEqual({route:'reconcile',reconcileReason:'prepared'});
+ await h.pool.query("UPDATE public.subscription_method_states SET evidence_ref='rotated' WHERE subscription_id=$1",[f.subscription]);
+ expect((await dispatch()).reconcileReason).not.toBe('prepared');
+ await h.pool.query("UPDATE public.subscription_method_states SET evidence_ref='usable-evidence' WHERE subscription_id=$1",[f.subscription]);
+ expect((await dispatch()).reconcileReason).toBe('prepared');
  await call(h.pool,'subscription_retry_record_recovery',[f.operation,`paid-${f.operation}`,await sandboxPositive(f,prepareKey,later(2))]);
  expect((await h.pool.query('SELECT consumed_at FROM public.subscription_retry_recovery_authorizations WHERE id=$1',[auth.id])).rows[0].consumed_at).not.toBeNull();
  await unchangedIdentity(h.pool,f);

@@ -15,6 +15,6 @@ audience: npm
 
 A payment adapter proves which order a payment belongs to with the new optional `intentRef` of its readback. A refused refund with the new optional `alreadyRefunded` ends the return of a payment that a person returned at the provider. The packaged card adapter reports the order when its client has the new optional `retrievePaymentIntentForRecovery`, which also gives the time of the charge, and lists payments when its client has the new optional `listCustomerPaymentIntents`. The packaged bank adapter has no list and no refund.
 
-After a payment that nobody could find for 72 hours (`provider_payment_unconfirmed`), only the customer's confirmation charges again. A renewal with a `net_fixed` price has no confirmation, so it stays open instead, and `settlePayments` counts it as `open`. Every refusal that the provider states keeps its retry date.
+After a payment that nobody could find for 72 hours (`provider_payment_unconfirmed`), only the customer's confirmation charges again. A renewal with a `net_fixed` price has no confirmation, so it stays open instead, and `settlePayments` counts it as `open`. Every refusal that the provider states follows the retry rule of its event.
 
 Migration: apply `20261219231840_renewal_payment_settles.sql`. It adds two functions, replaces `subscription_retry_decision` and `payment_order_refund_balance`, and changes no stored row. The new members of the adapter contract are optional.

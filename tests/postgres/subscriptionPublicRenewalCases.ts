@@ -135,7 +135,7 @@ export function retryDriver(d: Awaited<ReturnType<typeof deps>>, observation: "a
       { cycleSnapshot: snapshot, identityKey: row.identityKey, operationFingerprint: row.requestFingerprint } as RenewalReadback,
       { settlementIntentId: row.settlementIntentId, orderId: row.orderId }),
       executionIdempotencyKey: `${row.identityKey}:retry:${row.retryAttempt}`, externalIdempotencyKey: `${row.identityKey}:retry-provider:${row.retryAttempt}` }),
-    validateInput: d.input.policy.validateInput, classifyFailure: () => "temporary", failureTemplate: "failed", recoveredTemplate: "recovered", recoveryPath: "/recover",
+    validateInput: d.input.policy.validateInput, classifyFailure: () => "soft_retryable", failureTemplate: "failed", recoveredTemplate: "recovered", recoveryPath: "/recover",
     payments: { execute, readOutcome: async (prepared, snapshot) => {
       const attempt = await simulator.readAttempt({ settlementIntentId: prepared.settlementIntentId });
       if (!attempt) throw new Error("missing_saved_simulator_attempt");

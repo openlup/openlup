@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { demand } from './agent-review-decide.mjs';
 import { findBlockingQueuePrs, QUEUE_MESSAGE_FIELDS, queueMessageMethod, readLatestSourceJobs,
   readPullRequestChangedPaths } from './agent-review-queue.mjs';
+import { readSquashRecord } from './agent-review-queue-source.mjs';
 import { githubRead, graphRead, observeTimeline, timestamp } from './merge-queue-churn.mjs';
 
 const root = '/repos/openlup/openlup';
@@ -16,7 +17,7 @@ const removalEvidenceMs = 30 * 24 * 60 * 60 * 1000;
 
 async function livePull(read, number) {
   return graphRead(read, `isPrivate ${QUEUE_MESSAGE_FIELDS}
-    ref(qualifiedName:"refs/heads/main"){target{oid}} pullRequest(number:${number}){id number state isDraft merged baseRefName headRefOid mergeable title body
+    ref(qualifiedName:"refs/heads/main"){target{oid}} pullRequest(number:${number}){id number state isDraft merged baseRefName headRefOid headRefName headRepository{databaseId} mergeable title body
       autoMergeRequest{enabledAt} mergeQueueEntry{id}}`);
 }
 
@@ -80,6 +81,14 @@ async function removalGroups(read, number, head, now) {
     const group = await read([`${root}/commits/${event.beforeCommit}`]);
     demand(Array.isArray(group?.parents), 'queue removal commit parents are unavailable');
     const [base, source] = group.parents;
+    if (group.parents.length === 1 && sha(base?.sha) && group.sha === event.beforeCommit
+      && group.commit?.verification?.verified === true && sha(group.commit?.tree?.sha)
+      && group.commit.message?.split('\n', 1)[0].endsWith(` (#${number})`)) {
+      const record = await readSquashRecord({ get: path => read([path]), number, base: base.sha, head: event.beforeCommit });
+      demand(record.binding.tree === group.commit.tree.sha, 'historical squash tree changed');
+      groups.push({ ...event, head: record.binding.head, ref: record.binding.ref, base: base.sha, runId: record.run });
+      continue;
+    }
     // Use the historical group, even after a method change. Only a verified
     // two-parent GitHub queue commit for this PR
     // identifies the source as parent two; the timeline SHA is the group SHA.
@@ -92,7 +101,9 @@ async function removalGroups(read, number, head, now) {
   return groups;
 }
 
-async function passingRetest(read, removal, number) {
+async function passingRetest(read, removal, pr, now) {
+  const { number } = pr;
+  if (removal.runId !== undefined && (pr.headRefName !== removal.ref || pr.headRepository?.databaseId !== repositoryId)) return null;
   const branch = `gh-readonly-queue/main/pr-${number}-${removal.base}`;
   const listing = await read([`${root}/actions/workflows/published-tree-ci.yml/runs?event=merge_group&head_sha=${removal.beforeCommit}&per_page=100`]);
   const runs = listing?.workflow_runs;
@@ -104,6 +115,10 @@ async function passingRetest(read, removal, number) {
   // A new run or a green source run is insufficient. Observe a rerun of the
   // removed group and require every required job's latest result.
   const run = runs.reduce((latest, candidate) => !latest || latest.id < candidate.id ? candidate : latest, null);
+  if (removal.runId !== undefined) {
+    demand(run?.id === removal.runId, 'retest must use the original recorded run');
+    demand(run.run_attempt <= 2, 'only one failed-group retest is supported');
+  }
   if (!run || run.run_attempt < 2 || run.status !== 'completed' || run.conclusion !== 'success') return null;
   const attempt = await read([`${root}/actions/runs/${run.id}/attempts/${run.run_attempt}`]);
   demand(exactRun(attempt) && attempt.id === run.id && attempt.run_attempt === run.run_attempt &&
@@ -119,7 +134,19 @@ async function passingRetest(read, removal, number) {
       page.jobs.length === Math.min(100, total - index * 100)), 'exact group jobs are incomplete');
   const checks = readLatestSourceJobs(run, pages.flatMap(page => page.jobs));
   if (checks.some(job => job.status !== 'completed' || job.conclusion !== 'success')) return null;
+  let nativeExecution;
+  if (removal.runId !== undefined) {
+    // A partial rerun can give a carried job a new ID and attempt. Only a
+    // fresh execution verifies the signed eviction and current receipt.
+    const native = checks.find(job => job.name === 'native-review');
+    const start = timestamp(native?.startedAt);
+    const finish = timestamp(native?.completedAt);
+    if (native?.attempt !== run.run_attempt || start === null || finish === null ||
+      start < startedAt || finish < start || finish > now()) return null;
+    nativeExecution = { attemptStartedAt: startedAt, startedAt: start, completedAt: finish };
+  }
   return {
+    nativeExecution,
     witness: { group: removal.beforeCommit, runId: run.id, attempt: run.run_attempt },
     jobs: checks.map(({ id, name, attempt }) => ({ id, name, attempt })),
   };
@@ -143,12 +170,14 @@ export async function checkQueueArm({ number, head, read = githubRead, now = Dat
     if (pr.autoMergeRequest !== null) return outcome('held', 'already_armed');
     if (pr.mergeable === 'CONFLICTING') return outcome('held', 'merge_conflict');
     demand(pr.mergeable === 'MERGEABLE', 'mergeability is unknown; refresh and diagnose if it persists');
-    if (!queueMessageMethod(live)) return outcome('held', 'missing_synthetic_dco');
+    const method = queueMessageMethod(live);
+    if (!method) return outcome('held', 'missing_synthetic_dco');
+    if (method === 'SQUASH' && pr.headRepository?.databaseId !== repositoryId) return outcome('held', 'same_repository_required');
 
     const removals = (await removalGroups(read, number, head, now)).filter(event => event.head === head);
     if (removals.length >= 2) return outcome('held', 'repeated_same_head_removal');
     const removal = removals[0];
-    const retest = removal && failedRemoval.has(removal.reason) ? await passingRetest(read, removal, number) : null;
+    const retest = removal && failedRemoval.has(removal.reason) ? await passingRetest(read, removal, pr, now) : null;
     if (removal && !retest) return outcome('held', 'operator_diagnosis', { removal: removal.reason, group: removal.beforeCommit });
 
     const api = { get: path => path.startsWith('/graphql?query=')

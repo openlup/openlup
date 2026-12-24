@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { open, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import {
+  PROGRESS_REPAIR,
+  classifyRisk,
   computeRegroupAdvisory,
   deferFinding,
   demand,
@@ -185,12 +187,20 @@ export async function handlePrepare({ cwd, env, directory, path, session, args }
       restartInvalidReview = fresh && status === 'invalid' && campaign?.awaitingReview && !campaign.failedCandidates &&
         sameHead && sameBase && session.candidate.tree === observed.tree && sameTask();
       demand(!campaign?.stopRepairs || restartInvalidReview, nextAction, 'REGROUP_REQUIRED');
+      if (session.history.at(-1)?.progress === true) {
+        demand(campaign?.regroupReady && !fresh && sameTask() && sameBase && session.candidate.tree !== observed.tree &&
+          classifyRisk(session.candidate, observed.intent.risk) === classifyRisk(observed, observed.intent.risk),
+          'progress requires a distinct descendant with the same base, author, risk and intent, without --new', 'REGROUP_REQUIRED');
+      }
       demand(!campaign?.regroupReady || !sameHead, 'prepare the distinct regrouped head, not a reset of the same candidate', 'REGROUP_REQUIRED');
     }
   }
   if (!fresh && session?.candidate && session.candidate.head !== observed.head) {
     try { await git(cwd, 'merge-base', '--is-ancestor', session.candidate.head, observed.head); }
-    catch { throw new Error('invalid: rebased history; use prepare --new'); }
+    catch {
+      const action = session.history.at(-1)?.progress === true ? PROGRESS_REPAIR : 'use prepare --new';
+      throw new Error(`invalid: rebased history; ${action}`);
+    }
   }
   if (!fresh && session?.version === 3 && session.candidate &&
     session.candidate.base === observed.base && session.candidate.head !== observed.head &&
@@ -221,7 +231,7 @@ export async function handlePrepare({ cwd, env, directory, path, session, args }
       observed.integration = integration;
     }
   }
-  if (!fresh && session?.candidate.head !== observed.head) {
+  if (!fresh && session?.history.at(-1)?.progress !== true && session?.candidate.head !== observed.head) {
     const coverage = await captureCoverageEdge(cwd, session, observed, now); if (coverage) observed.coverage = coverage;
   }
   const next = prepareCandidate(session, observed, now, fresh, deferOptions);

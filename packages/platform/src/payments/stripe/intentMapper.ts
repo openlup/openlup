@@ -36,7 +36,13 @@ export function mapStripeIntent(intent: StripeIntentShape, knownCardOnlyRequest 
     };
   }
   const evidence = stripeFailureEvidence(intent, { source, knownCardOnlyRequest });
-  if (evidence) mapped.diagnosticFailureEvidence = evidence;
+  if (evidence) {
+    mapped.diagnosticFailureEvidence = evidence;
+    if (mapped.last_payment_error && evidence.refusalVerified) {
+      if (evidence.declineCode) mapped.last_payment_error.decline_code = evidence.declineCode;
+      if (evidence.adviceCode) mapped.last_payment_error.advice_code = evidence.adviceCode;
+    }
+  }
   return mapped;
 }
 

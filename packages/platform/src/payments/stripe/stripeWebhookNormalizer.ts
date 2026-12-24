@@ -1,3 +1,4 @@
+import { conflictsWithRefusal } from "./declineFailureHints.js";
 import { capturedAmountMinor } from "./intentMapper.js";
 import { stripeWebhookPayload } from "./stripeFailureEvidence.js";
 import { stripeRefundEvidence } from "./stripeRefundEvidence.js";
@@ -59,6 +60,9 @@ export function normalizeStripeWebhookEvent(
 
   const canonicalEventType = mapStripeEventType(eventType);
   const providerPaymentId = resolveLinkagePaymentId(eventType, object);
+  if (canonicalEventType === "payment.failed" && conflictsWithRefusal(object.status, object.amount_received)) {
+    throw new Error("Contradictory Stripe payment failure");
+  }
   const requested = readSuccessAmount(object.amount);
   const received = readSuccessAmount(object.amount_received);
   const malformedAmounts = [

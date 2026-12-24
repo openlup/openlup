@@ -151,7 +151,7 @@ export function createLifecycleNoticeHost(input: {
           AND link.notification_kind='payment_recovery' AND link.created_at>=n.created_at) AS superseded,
       to_char((CASE WHEN n.notification_kind='payment_expired'
         THEN n.created_at+make_interval(secs=>$4::integer)
-        ELSE greatest((n.payload->>'nextRetryAt')::timestamptz,n.created_at)+make_interval(secs=>
+        ELSE COALESCE((n.payload->>'nextRetryAt')::timestamptz,n.created_at)+make_interval(secs=>
           CASE WHEN operation.cycle_snapshot->>'settlementChannelKey'='sandbox' THEN $5::integer ELSE greatest($5::integer,$6::integer) END) END)
         AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at
       FROM public.subscription_dunning_notifications n

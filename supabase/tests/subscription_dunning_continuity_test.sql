@@ -20,6 +20,8 @@ BEGIN
   INSERT INTO public.commerce_payment_attempts(payment_intent_id,payment_id,provider,idempotency_key,status,amount_cents,currency)
     SELECT id,payment_id,'example','fixture-failure:'||cycle||':'||rung,'failed',amount_cents,currency
       FROM public.commerce_payment_intents WHERE id=intent RETURNING id INTO attempt;
+  UPDATE public.commerce_payment_attempts SET failure_class='soft_retryable' WHERE id=attempt;
+  UPDATE public.commerce_payment_intents SET active_attempt_id=attempt,status='failed' WHERE id=intent;
   INSERT INTO public.subscription_events(subscription_id,cycle_id,event_type,payload)
     SELECT subscription_id,id,CASE WHEN next_retry_at IS NULL THEN 'subscription.payment_failed' ELSE 'subscription.retry_scheduled' END,
       jsonb_build_object('paymentIntentId',intent,'paymentAttemptId',attempt,'retryAttempt',rung,'source','payment.control.v0')
@@ -117,7 +119,32 @@ SET LOCAL ROLE service_role;
 SELECT throws_ok($$SELECT public.commerce_payment_control_prepare_provider_attempt('active-repair-stale-rung',(SELECT id FROM _ari),'example','repair-stale-key','repair-stale-fingerprint','off_session_payment','pm_repair','{}')$$,'55000','payment_control_recovery_authority_invalid','authority from another retry rung cannot charge');
 RESET ROLE;
 UPDATE public.subscription_payment_recovery_tokens SET metadata=jsonb_set(metadata,'{authorizedRetryAttempt}','4') WHERE case_id=(SELECT case_id FROM _art);
+-- A scoped replacement leaves the original instrument behind, but cannot
+-- resolve uncertainty about collection on the old transaction.
+UPDATE public.commerce_payment_attempts SET provider_attempt_id='repair-original',
+ request_payload='{"paymentMethodRef":"pm_original"}' WHERE payment_intent_id=(SELECT id FROM _ari);
+INSERT INTO public.inbound_provider_events(provider,provider_event_id,event_type,payment_intent_id,
+ payment_attempt_id,provider_payment_id,signature_verified,amount_cents,currency,payload)
+ SELECT provider,'repair-stop','payment.failed',payment_intent_id,id,provider_attempt_id,true,
+ amount_cents,currency,'{"openlupEvidence":{"refusal":{"code":"hard_do_not_retry","hints":["credentialDead"]}}}'
+ FROM public.commerce_payment_attempts WHERE payment_intent_id=(SELECT id FROM _ari);
+SAVEPOINT unsettled;
+INSERT INTO public.commerce_payment_reconciliation_runs(provider,provider_payment_id,payment_intent_id,
+ payment_attempt_id,local_status,provider_status,idempotency_key,payload)
+ SELECT provider,provider_attempt_id,payment_intent_id,id,'processing','pending','repair-pending',
+ '{"normalizedStatus":"failed","providerStatus":"pending","providerPayload":{"status":"pending","failureClass":"soft_retryable"}}'
+ FROM public.commerce_payment_attempts WHERE payment_intent_id=(SELECT id FROM _ari);
 SET LOCAL ROLE service_role;
+SELECT is((SELECT count(*) FROM public.subscription_list_due_for_renewal()
+ WHERE subscription_id='e1200000-0000-4000-8000-000000000001'),0::bigint,'unsettled payment blocks even a scoped replacement');
+SELECT throws_ok($$SELECT public.commerce_payment_control_prepare_provider_attempt('active-repair-prepare',(SELECT id FROM _ari),'example','repair-provider-key','repair-fingerprint','off_session_payment','pm_repair','{}')$$,
+ '55000','payment_control_recovery_authority_invalid','unsettled payment blocks stale authorized dispatch');
+SELECT is((SELECT metadata ? 'dispatchKey' FROM public.subscription_payment_recovery_tokens WHERE case_id=(SELECT case_id FROM _art)),
+ false,'unsettled payment leaves authorization unconsumed');
+ROLLBACK TO SAVEPOINT unsettled;
+SET LOCAL ROLE service_role;
+SELECT is((SELECT provider_method_ref FROM public.subscription_list_due_for_renewal()
+ WHERE subscription_id='e1200000-0000-4000-8000-000000000001'),'pm_repair','stop on old method permits scoped replacement');
 CREATE TEMP TABLE _arp AS SELECT public.commerce_payment_control_prepare_provider_attempt('active-repair-prepare',(SELECT id FROM _ari),'example','repair-provider-key','repair-fingerprint','off_session_payment','pm_repair','{}') r;
 RESET ROLE;
 SELECT is((SELECT request_payload->>'paymentMethodRef' FROM public.commerce_payment_attempts WHERE id=(SELECT (r#>>'{paymentAttempt,id}')::uuid FROM _arp)),'pm_repair','durable dispatched attempt carries exact authorized method');

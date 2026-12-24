@@ -70,7 +70,7 @@ export function registerAdapterCases(h:{pool:Pool}) {
    correlate:()=>({status:'correlated',logicalCycleNumber:8,nativeRenewalCounter:2,activationCycleId:null,evidenceRef:'explicit-host-correlation'}),
    failureTemplate:'failed',recoveryPath:'/recover'});
   const handoff={idempotencyKey:`${f.identity}:failure-handoff`,subscriptionId:f.subscription,clientId:f.client,cycleId:original.cycleId,
-   orderId:original.orderId,paymentIntentId:original.settlementIntentId,retryAttempt:1,failureClass:'temporary',failureReason:'declined',
+   orderId:original.orderId,paymentIntentId:original.settlementIntentId,retryAttempt:1,failureClass:'soft_retryable',failureReason:'declined',
    nextRetryAt:null,occurredAt:AT,amountMinor:f.snapshot.totalAmountMinor,currency:'XXX'};
   const first=await binding.failureHandoff.handoffFailure(handoff);
   expect(await binding.failureHandoff.handoffFailure(handoff)).toMatchObject({caseId:first.caseId,replayed:true});
@@ -111,14 +111,14 @@ export function registerAdapterCases(h:{pool:Pool}) {
    failureTemplate:'failed',recoveryPath:'/recover'});
   const first=await binding.failureHandoff.handoffFailure({idempotencyKey:`${f.identity}:failure-handoff`,subscriptionId:f.subscription,
    clientId:f.client,cycleId:original.cycleId,orderId:original.orderId,paymentIntentId:original.settlementIntentId,
-   retryAttempt:1,failureClass:'temporary',failureReason:'declined',nextRetryAt:later(24),occurredAt:AT,
+   retryAttempt:1,failureClass:'soft_retryable',failureReason:'declined',nextRetryAt:later(24),occurredAt:AT,
    amountMinor:f.snapshot.totalAmountMinor,currency:'XXX'});
   const terminal={operationId:f.operation,eventKey:`${f.identity}:provider-refusal`,operationFingerprint:f.fingerprint,
    outcome:'refused' as const,externalRef:'original-ack',reason:'declined',occurredAt:AT};
   await binding.settlement.recordTerminalOutcome(terminal);
   const receipt=async()=>(await h.pool.query('SELECT * FROM public.subscription_retry_receipts WHERE receipt_key=$1',[terminal.eventKey])).rows;
   const initial=await receipt();
-  expect(initial).toHaveLength(1);expect(initial[0].input).toMatchObject({failureClass:'temporary',reason:'declined'});
+  expect(initial).toHaveLength(1);expect(initial[0].input).toMatchObject({failureClass:'soft_retryable',reason:'declined'});
   await store.prepare(f.operation,`prepare-${f.operation}`,request({...f,original}),later(24));
   await store.applyFailure(f.operation,`subsequent-${f.operation}`,{...failure(1,later(25),'hard_do_not_retry'),reason:'new-provider-reason'});
   await store.openCase(f.operation,'failed','/recover');
@@ -151,7 +151,7 @@ export function registerAdapterCases(h:{pool:Pool}) {
    failureTemplate:'failed',recoveryPath:'/recover'});
   const first=await binding.failureHandoff.handoffFailure({idempotencyKey:`${f.identity}:failure-handoff`,subscriptionId:f.subscription,
    clientId:f.client,cycleId:original.cycleId,orderId:original.orderId,paymentIntentId:original.settlementIntentId,
-   retryAttempt:1,failureClass:'temporary',failureReason:'declined',nextRetryAt:later(24),occurredAt:AT,
+   retryAttempt:1,failureClass:'soft_retryable',failureReason:'declined',nextRetryAt:later(24),occurredAt:AT,
    amountMinor:f.snapshot.totalAmountMinor,currency:'XXX'});
   const terminal={operationId:f.operation,eventKey:`${f.identity}:provider-refusal`,operationFingerprint:f.fingerprint,
    outcome:'refused' as const,externalRef:'original-ack',reason:'declined',occurredAt:AT};

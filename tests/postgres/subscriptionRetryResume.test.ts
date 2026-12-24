@@ -179,7 +179,7 @@ describe.each(lifecycleProfiles)("retry and timed resume on %s", profile => {
     const host = binding([2, 5]);
     const handoff = { idempotencyKey: `${f.identity}:failure-handoff`, subscriptionId: f.subscription, clientId: f.client,
       cycleId: original.cycleId, orderId: original.orderId, paymentIntentId: original.settlementIntentId,
-      retryAttempt: 1, nextRetryAt: later(24), failureClass: "temporary", failureReason: "declined", occurredAt: AT,
+      retryAttempt: 1, nextRetryAt: later(24), failureClass: "soft_retryable", failureReason: "declined", occurredAt: AT,
       amountMinor: f.snapshot.totalAmountMinor, currency: "XXX" };
     await host.failureHandoff.handoffFailure(handoff);
     const terminal = { operationId: f.operation, eventKey: `terminal:${f.operation}`, operationFingerprint: f.fingerprint,
@@ -189,7 +189,7 @@ describe.each(lifecycleProfiles)("retry and timed resume on %s", profile => {
     await binding([9]).failureHandoff.handoffFailure(handoff);
     await binding([9]).settlement.recordTerminalOutcome(terminal);
     expect(await lifecycleRows(env.owner)).toEqual(before);
-    expect(new Date((await createPostgresRetryStore(env.runtime).read(f.operation))!.nextRetryAt!).toISOString()).toBe(later(2));
+    expect(new Date((await createPostgresRetryStore(env.runtime).read(f.operation))!.nextRetryAt!).toISOString()).toBe(later(24));
   });
   it("rejects invalid SQL timing atomically and permits a zero-slot retry budget", async () => {
     const f = await renewal(env.owner); await prepareOriginal(env.owner, f);

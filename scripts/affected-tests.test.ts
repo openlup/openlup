@@ -336,6 +336,8 @@ describe("affected-tests", () => {
       "config/openlup-publication-catalog.json": "{}\n",
       "config/vitest-shard-weights.json": "{}\n",
       "config/ci-postgres-suite-closures.json": "{}\n",
+      "scripts/agent-review-queue-source.mjs": "// queue source\n",
+      "scripts/public-ci-reuse.test.ts": "// signed queue fixture\n",
       "config/ci-quarantine.json": "{}\n",
       "config/doc-routing.json": "{}\n",
       "supabase/migrations/20261123000000_init.sql": "-- sql\n",
@@ -384,6 +386,12 @@ describe("affected-tests", () => {
       findAffectedTests({ changedFiles: ["config/ci-postgres-suite-closures.json"], rootDir: dir }).affectedTests,
     ).toEqual([
       { path: "scripts/ci-test-scope.test.ts", reasons: ["contract-pin"] },
+    ]);
+
+    expect(
+      findAffectedTests({ changedFiles: ["scripts/agent-review-queue-source.mjs"], rootDir: dir }).affectedTests,
+    ).toEqual([
+      { path: "scripts/public-ci-reuse.test.ts", reasons: ["contract-pin"] },
     ]);
 
     expect(

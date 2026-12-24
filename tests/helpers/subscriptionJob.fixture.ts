@@ -63,7 +63,7 @@ export function bindSubscriptionJob(pool: Pool, f: RenewalSeed & { operation?: s
     readFrozenMandate: async () => ({ authorized: true, authorizationRef: "frozen-mandate", paymentMethodRef: "frozen-method" }),
     retryInput: (_snapshot: RenewalFrozenSnapshot, row: { settlementIntentId: string; orderId: string; retryAttempt: number }) => execution(row.settlementIntentId, row.orderId, `${f.identity}:retry:${row.retryAttempt}`),
     validateInput: () => {}, payments: { execute, readOutcome: async (prepared: { attemptSequence: number }) => evidence(`retry-${prepared.attemptSequence}`, `${f.identity}:retry-outcome:${prepared.attemptSequence}`) },
-    failureTemplate: "failed", recoveredTemplate: "recovered", recoveryPath: "/repair", classifyFailure: () => "temporary",
+    failureTemplate: "failed", recoveredTemplate: "recovered", recoveryPath: "/repair", classifyFailure: () => "soft_retryable",
   };
   const lease = vi.fn();
   const withRunLease = async <T>(population: string, work: () => Promise<T>): Promise<T | null> => {
@@ -84,7 +84,7 @@ export function bindSubscriptionJob(pool: Pool, f: RenewalSeed & { operation?: s
     policy: { executionInput: (_due, operation, prepared) => {
       operationId = operation.operationId;
       return execution(prepared.settlementIntentId, prepared.orderId, `${f.identity}:original`);
-    }, validateInput: () => {}, classifyFailure: () => "temporary", identityKey: row => row.subscriptionId === ambiguous?.subscription ? ambiguous.identity : f.identity },
+    }, validateInput: () => {}, classifyFailure: () => "soft_retryable", identityKey: row => row.subscriptionId === ambiguous?.subscription ? ambiguous.identity : f.identity },
     retry: retryOptions, failureTemplate: "failed", recoveryPath: "/repair", workerId: "composed", now: () => now,
     version: "0.24.0", catalogue: { version: "complete-test-catalogue", migration: "native-test-catalogue" }, readiness, cadenceSeconds: 60,
   });

@@ -6,7 +6,7 @@ audience: npm
 A renewal payment in the starter now ends by itself, without a second charge. When no event comes, when the run stops, or when the store lost the payment's reference, the renewal job asks the payment provider. It asks after one minute at first and at most six hours apart, and it records the answer.
 
 - Paid: the renewal is paid, also when the store had recorded a refusal. The waiting retry and the open payment links end.
-- Refused: the same case, message and retry date as after the provider's event, also when the provider names no cause.
+- Refused: the same case, message and retry rule as after the provider's event, also when the provider names no cause. Only a temporary refusal gets a retry date. A refusal code that the starter does not know is no answer: the renewal waits for the signed event or a person.
 - Never received: the provider's complete list of the customer's payments does not have it. Only then the next retry charges.
 - Collected twice: one payment is booked, and the other goes back to the customer once. The operator panel shows it until the money is back. A refund or dispute of that payment changes nothing about the paid order.
 - Not known: the store cannot prove that a collected payment is a second one, for example because the payment adapter cannot list payments. The store then returns nothing, and the panel asks an operator to check whether the customer paid twice.

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mapStripeIntent } from "../../../src/payments/stripe/intentMapper.js";
 import { readInvoicePaymentEvidence } from "@openlup/platform/invoicing";
 import { PSP_PROVIDER_KINDS } from "./testConstants.js";
 
@@ -259,6 +260,50 @@ describe("reconciliation provider absence probe", () => {
     amountMinor: 1_299,
     currency: "EUR",
   } as never;
+
+  it("checks remote identity before interpreting a same-price refusal or closing an intent", async () => {
+    const error = { type: "card_error", code: "card_declined", decline_code: "insufficient_funds", advice_code: "try_again_later" };
+    const refusal = { status: "requires_payment_method", amount: 1299, amount_received: 0, currency: "eur", last_payment_error: error };
+    const retrievePaymentIntent = vi.fn(async () => mapStripeIntent({ ...refusal, id: "pi_other" }));
+    const provider = createStripePaymentReconciliationProvider({ retrievePaymentIntent, cancelPaymentIntent: retrievePaymentIntent });
+    const input = { providerPaymentId: "pi_expected", attempt };
+    await expect(provider.readPayment(input)).rejects.toMatchObject({ code: "provider_payment_identity_mismatch" });
+    await expect(provider.closePayment?.(input)).rejects.toMatchObject({ code: "provider_payment_identity_mismatch" });
+    await expect(provider.readRecoveryPayment(input)).resolves.toMatchObject({
+      status: { status: "unknown" }, identityMatches: false, clientAction: null,
+    });
+    expect(classifyDeclineSpy).not.toHaveBeenCalled();
+    retrievePaymentIntent.mockResolvedValueOnce(mapStripeIntent({ ...refusal, id: input.providerPaymentId }));
+    await expect(provider.readPayment(input)).resolves.toMatchObject({
+      status: "failed", rawPayload: { failureClass: "soft_retryable", adviceCode: "try_again_later" },
+    });
+    expect(retrievePaymentIntent).toHaveBeenCalledTimes(4);
+    expect(classifyDeclineSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["canceled", "requires_payment_method"])("ignores unverified errors on %s", async status => {
+    const error = { type: "api_error", code: "processing_error", decline_code: "stolen_card", advice_code: "try_again_later" };
+    const intent = { id: "pi_existing", status, amount: 1299, currency: "eur", amount_received: 0, last_payment_error: error };
+    const retrievePaymentIntent = vi.fn(async () => mapStripeIntent(intent));
+    const provider = createStripePaymentReconciliationProvider({ retrievePaymentIntent });
+    const input = { providerPaymentId: intent.id, attempt };
+    const result = await provider.readPayment(input);
+    expect(result.status).toBe(status === "canceled" ? "failed" : "unknown");
+    expect(result.failureReason).toBe(status === "canceled" ? "stripe_canceled" : null);
+    expect(result.rawPayload).not.toHaveProperty("failureClass");
+    expect(result.rawPayload).not.toHaveProperty("neutralReasonHints");
+    expect(result.rawPayload).not.toHaveProperty("adviceCode");
+    expect((await provider.readRecoveryPayment(input)).status).toEqual(result);
+    expect(retrievePaymentIntent).toHaveBeenCalledTimes(2);
+    expect(classifyDeclineSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not use a previous charge to verify an API error", () => {
+    const intent = { id: "pi_api", status: "requires_payment_method", latest_charge: "ch_previous",
+      last_payment_error: { type: "api_error", code: "processing_error", advice_code: "try_again_later" } };
+    expect(normalize(mapStripeIntent(intent))).toMatchObject({ status: "unknown", failureReason: null });
+    expect(classifyDeclineSpy).not.toHaveBeenCalled();
+  });
 
   it("exposes findPaymentByLocalIntent when the client can search, querying metadata.paymentIntentId", async () => {
     const searchPaymentIntentsByMetadata = vi.fn(async () => ({ ids: [] as string[] }));

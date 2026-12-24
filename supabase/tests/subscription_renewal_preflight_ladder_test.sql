@@ -1,20 +1,6 @@
--- pgTAP: the durable ladder a renewal preflight block walks, one rung per key.
---
--- The runtime half of this claim is pinned in
--- server/domains/subscription/renewalPreflightLadderFreeze.test.ts, against a
--- store that MODELS the idempotency these boundaries enforce. This suite proves
--- the model against the boundaries themselves, in both directions:
---
---   * four distinct execution keys drive four rungs. Each mints its own attempt
---     row, applies its own result, and moves the cycle one step further up the
---     backoff ladder -- retry_attempt 1, 2, 3, 4 with next_retry_at at +24h,
---     +72h, +168h and then NULL. A NULL next retry is the ladder's terminal
---     condition. Dunning keeps the case open and the subscription active,
---     and mints a 30-day repair_payment token for the original cycle.
---   * re-presenting a key that has already been driven changes nothing. That is
---     the property the runtime relied on for its liveness before the keys were
---     retry-scoped: with one key for every tick, rung one was the only rung this
---     subscription would ever reach, and the customer heard about it once.
+-- Distinct preflight receipts increment the count, even when no automatic
+-- charge is permitted. Replaying a receipt must not increment it again.
+-- A revoked method never schedules a charge or pauses the subscription.
 --
 -- The key shapes are the runtime's own: `<cycle key>:payment-execution:attempt:N`
 -- with `:record-attempt`, `:apply-result` and `:dunning:<retry attempt>` suffixes,
@@ -144,13 +130,13 @@ SELECT is(
 
 SELECT is(
   (SELECT next_retry_at FROM public.subscription_cycles WHERE id = 'bd300000-0000-4000-8000-000000000001'),
-  '2026-06-02T09:00:00Z'::timestamptz, 'rung one schedules the next charge 24 hours out');
+  NULL::timestamptz, 'rung one cannot schedule a revoked method');
 
 SELECT public.subscription_handle_payment_failure_dunning(
   (SELECT value FROM _bd_cycle_key) || ':payment-execution:attempt:0:dunning:1',
   'bd300000-0000-4000-8000-000000000001', 'bd200000-0000-4000-8000-000000000001',
   'bd700000-0000-4000-8000-000000000001', 'bd900000-0000-4000-8000-000000000001',
-  1, '2026-06-02T09:00:00Z'::timestamptz, 'payment_method_revoked',
+  1, NULL, 'payment_method_revoked',
   '2026-06-01T09:00:00Z'::timestamptz, NULL, pg_temp.fixture_failed_attempt('bd900000-0000-4000-8000-000000000001', 'bd300000-0000-4000-8000-000000000001', 1));
 
 SELECT is(
@@ -182,7 +168,7 @@ SELECT is(
 
 SELECT is(
   (SELECT next_retry_at FROM public.subscription_cycles WHERE id = 'bd300000-0000-4000-8000-000000000001'),
-  '2026-06-02T09:00:00Z'::timestamptz,
+  NULL::timestamptz,
   'a re-presented key leaves the schedule where it already was');
 
 SELECT is(
@@ -208,13 +194,13 @@ SELECT is(
 
 SELECT is(
   (SELECT next_retry_at FROM public.subscription_cycles WHERE id = 'bd300000-0000-4000-8000-000000000001'),
-  '2026-06-05T09:00:00Z'::timestamptz, 'rung two schedules the next charge 72 hours out');
+  NULL::timestamptz, 'rung two cannot schedule a revoked method');
 
 SELECT public.subscription_handle_payment_failure_dunning(
   (SELECT value FROM _bd_cycle_key) || ':payment-execution:attempt:1:dunning:2',
   'bd300000-0000-4000-8000-000000000001', 'bd200000-0000-4000-8000-000000000001',
   'bd700000-0000-4000-8000-000000000001', 'bd900000-0000-4000-8000-000000000001',
-  2, '2026-06-05T09:00:00Z'::timestamptz, 'payment_method_revoked',
+  2, NULL, 'payment_method_revoked',
   '2026-06-02T09:00:00Z'::timestamptz, NULL, pg_temp.fixture_failed_attempt('bd900000-0000-4000-8000-000000000001', 'bd300000-0000-4000-8000-000000000001', 2));
 
 SELECT is(
@@ -240,13 +226,13 @@ SELECT is(
 
 SELECT is(
   (SELECT next_retry_at FROM public.subscription_cycles WHERE id = 'bd300000-0000-4000-8000-000000000001'),
-  '2026-06-12T09:00:00Z'::timestamptz, 'rung three schedules the last charge 168 hours out');
+  NULL::timestamptz, 'rung three cannot schedule a revoked method');
 
 SELECT public.subscription_handle_payment_failure_dunning(
   (SELECT value FROM _bd_cycle_key) || ':payment-execution:attempt:2:dunning:3',
   'bd300000-0000-4000-8000-000000000001', 'bd200000-0000-4000-8000-000000000001',
   'bd700000-0000-4000-8000-000000000001', 'bd900000-0000-4000-8000-000000000001',
-  3, '2026-06-12T09:00:00Z'::timestamptz, 'payment_method_revoked',
+  3, NULL, 'payment_method_revoked',
   '2026-06-05T09:00:00Z'::timestamptz, NULL, pg_temp.fixture_failed_attempt('bd900000-0000-4000-8000-000000000001', 'bd300000-0000-4000-8000-000000000001', 3));
 
 SELECT is(

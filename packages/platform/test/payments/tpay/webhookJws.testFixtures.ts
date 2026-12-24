@@ -3,6 +3,7 @@ import { sign } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createTpayWebhookVerifyPort } from "@openlup/platform/payments/tpay";
 
 /** Synthetic test-only chain; no provider material or persistent key fixture. */
 export function createTpayJwsFixture(rootDays = 1, leafDays = 1) {
@@ -31,4 +32,21 @@ export function createTpayJwsFixture(rootDays = 1, leafDays = 1) {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+/** A signed bank transaction for the native settlement and replay witness. */
+export function signedTransactionFixture(eventIdentityDialect: "legacy" | "qualified", title: string, intent: string, at: string) {
+  const chain = createTpayJwsFixture();
+  const allowedCertificateUrlPrefix = "https://example.test/certs/";
+  const verifyPort = createTpayWebhookVerifyPort({ rootCertificatePem: chain.rootCertificatePem,
+    allowedCertificateUrlPrefix, resolveCertificate: async () => chain.signingCertificatePem,
+    mode: "test", eventIdentityDialect });
+  function notification(tr_status: string, paymentErrorCode?: string) {
+    const body = JSON.stringify({ tr_id: title, tr_crc: intent, tr_amount: "2.00", tr_currency: "XXX",
+      tr_status, tr_paid: tr_status === "TRUE" ? "2.00" : "0.00",
+      ...(paymentErrorCode ? { payments: { attempts: [{ paymentErrorCode }] } } : {}) });
+    return { rawBody: Buffer.from(body), receivedAt: at,
+      headers: { "x-jws-signature": chain.signature(body, allowedCertificateUrlPrefix + "signer.pem", Date.parse(at) / 1000) } };
+  }
+  return { verifyPort, notification };
 }

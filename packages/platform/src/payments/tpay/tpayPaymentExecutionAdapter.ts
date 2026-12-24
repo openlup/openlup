@@ -1,3 +1,5 @@
+import { normalizeTpayTransaction } from "./tpayPaymentReconciliationProvider.js";
+import { readTransactionAmountEvidence } from "./tpayTransactionPayload.js";
 import { failureEvidencePayload } from "./paymentFailureEvidence.js";
 import { tpayFailureEvidence } from "./tpayFailureEvidence.js";
 import type { PaymentExecutionPort } from "./donorContracts.js";
@@ -108,11 +110,31 @@ export function createTpayPaymentExecutionAdapter({
       // only in the transaction's attempt log — never in the create response,
       // whose codes are generic. So ask for it the moment the provider says no,
       // instead of learning it hours later from the reconciliation poll.
-      // Fail-open: `null` means "read nothing", and every branch below then
-      // behaves exactly as it did before this read existed.
+      // A missed enrichment leaves the synchronous rejection intact. A
+      // conflicting response instead keeps the transaction in reconciliation.
+      let lookupConflict = false;
       const observation = rejection
-        ? await readAttemptDeclineObservation(client, response.transactionId)
+        ? await readAttemptDeclineObservation({
+          async getTransaction(id) {
+            const transaction = await client.getTransaction(id);
+            lookupConflict = transaction.transactionId !== id
+              || readTransactionAmountEvidence(transaction, transaction.payments ?? {}).paid.some(
+                field => "malformed" in field || field.amountMinor !== 0,
+              )
+              || normalizeTpayTransaction(transaction).status === "succeeded";
+            return transaction;
+          },
+        }, response.transactionId)
         : null;
+      if (lookupConflict) {
+        return {
+          provider: PROVIDER_KIND, providerAttemptId, providerSessionId: response.transactionId,
+          attemptStatus: "processing", providerDecline: null, nextActionKind: null,
+          redirectUrl: null, paymentMethodRef: null, webhookExpected: true, recoveryRequired: true,
+          requestPayload: { providerFlow: transient.flow, amountMinor: input.amountMinor, currency: input.currency },
+          responsePayload: { providerStatus: response.status, providerAttemptId, providerSessionId: response.transactionId },
+        };
+      }
       const attemptCode = observation?.code ?? null;
       // A code the table cannot read decides nothing. Promoting a known-unknown
       // such as `"100"` to a verdict would silence the message fallback for the

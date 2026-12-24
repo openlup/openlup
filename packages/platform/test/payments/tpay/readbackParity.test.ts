@@ -20,7 +20,7 @@ const amounts = [
 ];
 const statuses = [
   { label: "pending", values: ["pending"], kind: "pending", payments: {}, occurredAt: null },
-  { label: "refused", values: ["pending"], kind: "failed",
+  { label: "refused", values: ["failed"], kind: "failed",
     payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "51" }] }, occurredAt: "2026-08-12T10:00:00.000Z" },
   { label: "paid/correct", values: ["paid", "correct"], kind: "succeeded", payments: {}, occurredAt: null },
   { label: "chargeback", values: ["chargeback"], kind: "unknown", payments: {}, occurredAt: null },
@@ -43,11 +43,12 @@ it.each(statuses)("projects donor $label readback for both purposes and all paid
         const recovery = await donor.readRecoveryPayment({ providerPaymentId: identity.providerPaymentRef, attempt, purpose });
         expect(normalized, label).toEqual(recovery.status);
         const amountMinor = Math.round(Number(amount.paidAmount) * 100);
-        expect(normalized, label).toMatchObject({ status: row.kind,
-          amountMinor: row.kind === "succeeded" && amountMinor === 0 ? null : amountMinor,
-          occurredAt: row.occurredAt });
+        const conflict = row.kind === "failed" && amountMinor > 0;
+        expect(normalized, label).toMatchObject({ status: conflict ? "unknown" : row.kind,
+          amountMinor: row.kind === "failed" ? expectedMoney.amountMinor : row.kind === "succeeded" && amountMinor === 0 ? null : amountMinor,
+          occurredAt: conflict ? null : row.occurredAt });
         expect(recovery, label).toMatchObject({ identityMatches: true, configuredMoneyMatches: true,
-          manualReviewRequired: row.label === "chargeback"
+          manualReviewRequired: conflict || row.label === "chargeback"
             || (row.kind === "succeeded" && amountMinor !== expectedMoney.amountMinor) });
 
         // Pinned donor e0b142a77 host: paymentProviderReconciliationWorker.ts:215-225,
@@ -82,7 +83,7 @@ it.each(statuses)("projects donor $label readback for both purposes and all paid
         expect.soft(actual.identity, label).toBe(identity);
         expect.soft(actual.expectedMoney, label).toBe(expectedMoney);
         if (row.label === "refused") {
-          expect(actual.kind, label).toBe(amount.label === "under" || amount.label === "over" ? "unknown" : "failed");
+          expect(actual.kind, label).toBe(amount.label !== "zero" ? "unknown" : "failed");
         }
         expect(fetchImpl, label).toHaveBeenCalledTimes(2);
         observations += 1;

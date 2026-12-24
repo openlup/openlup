@@ -20,7 +20,7 @@ function subject(intent = { id: "pi_fixture", status: "requires_action", amount:
   return { client, config, adapter: createStripePaymentAdapter(config) };
 }
 function event(type: string, object: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
-  return { id: "evt_fixture", type, created: timestamp, data: { object: { id: "pi_fixture", amount: 2599, amount_received: 2599, currency: "eur", ...object } }, ...extra };
+  return { id: "evt_fixture", type, created: timestamp, data: { object: { id: "pi_fixture", amount: 2599, amount_received: type === "payment_intent.payment_failed" ? 0 : 2599, currency: "eur", ...object } }, ...extra };
 }
 function signed(raw: unknown, at = timestamp, key = "fixture") {
   const rawBody = Buffer.from(typeof raw === "string" ? raw : JSON.stringify(raw));
@@ -124,6 +124,128 @@ describe("opt-in payment factory", () => {
     const network = new Error("ambiguous transport"); client.createPaymentIntent.mockRejectedValueOnce(network);
     await expect(adapter.attemptPort.execute(input)).rejects.toBe(network);
   });
+  it.each([
+    ["payment_intent_action_required", undefined, "requires_payment_method", "sca_required"],
+    ["payment_intent_authentication_failure", "insufficient_funds", "requires_payment_method", "sca_required"],
+    ["payment_intent_mandate_invalid", undefined, "requires_payment_method", "mandate_dead"],
+    ["debit_not_authorized", undefined, "requires_payment_method", "hard_do_not_retry"],
+    ["authentication_required", undefined, "requires_payment_method", "sca_required"],
+    ["expired_card", undefined, "requires_payment_method", "hard_do_not_retry"],
+    ["incorrect_cvc", undefined, "requires_payment_method", "fix_and_retry_customer_action"],
+    ["expired_card", "insufficient_funds", "requires_payment_method", "hard_do_not_retry"],
+    ["card_declined", "insufficient_funds", "requires_payment_method", "soft_retryable"],
+    ["card_declined", "insufficient_funds", "requires_action", "sca_required"],
+  ] as const)("combines Stripe %s, %s and %s before retry advice", async (code, decline_code, status, expected) => {
+    const error = { type: "card_error", code, decline_code, advice_code: "try_again_later" };
+    const intent = { id: "pi_fixture", status, amount: 2599, amount_received: 0, currency: "eur",
+      client_secret: "transient_fixture", last_payment_error: error };
+    const { client, adapter } = subject(intent);
+    client.createPaymentIntent.mockRejectedValueOnce({ ...error, type: "StripeCardError", payment_intent: intent });
+    const input = { ...request, purpose: "renewal-unattended" as const, storedMethod: { reference: "pm_fixture", mandate: {} } };
+    const refusal = { code: expected, adviceCode: "try_again_later" };
+    expect(await adapter.attemptPort.execute(input)).toMatchObject({ outcome: { kind: "decline", refusal } });
+    expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.payment_failed", intent))))
+      .toMatchObject({ kind: "money", outcome: "failed", refusal });
+    expect(await createStripePaymentReconciliationProvider({ retrievePaymentIntent: async () => mapStripeIntent(intent) })
+      .readPayment({ providerPaymentId: intent.id })).toMatchObject({ status: "failed", rawPayload: { failureClass: expected } });
+    if (status === "requires_payment_method") {
+      expect(await adapter.readbackPort.readPayment({ identity: { provider: "stripe", providerPaymentRef: intent.id,
+        intentRef: "intent-a", attemptRef: "attempt-a" }, purpose: "recovery", expectedMoney: request.money }))
+        .toMatchObject({ kind: "failed", refusal });
+    }
+  });
+
+  it.each([
+    ["insufficient_funds", "stolen_card", "do_not_try_again", "stolen_card", "hard_do_not_retry"],
+    ["stolen_card", "insufficient_funds", "try_again_later", "stolen_card", "hard_do_not_retry"],
+    ["insufficient_funds", "insufficient_funds", "do_not_try_again", "insufficient_funds", "hard_do_not_retry"],
+    ["insufficient_funds", "payment_intent_mandate_invalid", "try_again_later", "payment_intent_mandate_invalid", "mandate_dead"],
+    ["insufficient_funds", "card_velocity_exceeded", "try_again_later", "card_velocity_exceeded", "soft_retry_delayed"],
+    ["insufficient_funds", "unknown_specific", "try_again_later", "unknown_specific", "indeterminate"],
+    ["insufficient_funds", "insufficient_funds", "try_again_later", "insufficient_funds", "soft_retryable"],
+  ])("retains the stricter correlated refusal for %s / %s / %s", async (outer, inner, advice, retained, code) => {
+    const { client, adapter } = subject();
+    const common = { charge: "ch_fixture", payment_method: "pm_fixture", code: "card_declined" };
+    client.createPaymentIntent.mockRejectedValueOnce({ ...common, type: "StripeCardError", decline_code: outer,
+      advice_code: "try_again_later", payment_intent: { id: "pi_fixture", status: "requires_payment_method",
+        latest_charge: common.charge, payment_method: common.payment_method, amount: 2599, amount_received: 0, currency: "eur",
+        last_payment_error: { ...common, type: "card_error", decline_code: inner, advice_code: advice } } });
+    expect(await adapter.attemptPort.execute({ ...request, purpose: "renewal-unattended",
+      storedMethod: { reference: "pm_fixture", mandate: {} } })).toMatchObject({
+      outcome: { kind: "decline", refusal: { code } },
+      persistence: { responsePayload: { failureEvidence: { declineCode: retained, adviceCode: advice } } },
+    });
+    expect(client.createPaymentIntent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ charge: "ch_old" }, { payment_method: { id: "pm_other" } }, { type: "api_error" }])(
+    "requires reconciliation for conflicting embedded evidence %o", async conflict => {
+      const { client, adapter } = subject();
+      const error = { type: "StripeCardError", charge: "ch_fixture", payment_method: "pm_fixture",
+        code: "card_declined", decline_code: "insufficient_funds", payment_intent: { id: "pi_fixture",
+          status: "requires_payment_method", last_payment_error: { type: "card_error", ...conflict } } };
+      client.createPaymentIntent.mockRejectedValueOnce(error);
+      await expect(adapter.attemptPort.execute({ ...request, purpose: "renewal-unattended",
+        storedMethod: { reference: "pm_fixture", mandate: {} } })).rejects.toBe(error);
+      expect(client.createPaymentIntent).toHaveBeenCalledTimes(1);
+    });
+
+  it.each([
+    { rawType: "api_error" },
+    { payment_intent: { status: "requires_payment_method", last_payment_error: "unreadable" } },
+    { payment_intent: { status: "requires_payment_method", payment_method: "pm_other" } },
+    { payment_intent: { status: "requires_payment_method", amount: 2600 } },
+  ])("holds a conflicting synchronous card error %o", async conflict => {
+    const { client, adapter } = subject();
+    const error = { type: "StripeCardError", code: "card_declined", decline_code: "insufficient_funds", ...conflict };
+    client.createPaymentIntent.mockRejectedValueOnce(error);
+    await expect(adapter.attemptPort.execute({ ...request, purpose: "renewal-unattended",
+      storedMethod: { reference: "pm_fixture", mandate: {} } })).rejects.toBe(error);
+  });
+
+  it("holds an unknown specific cause despite generic advice and transient hints", async () => {
+    const error = { type: "card_error", code: "unknown_specific", decline_code: "insufficient_funds", advice_code: "try_again_later" };
+    const intent = { id: "pi_fixture", status: "requires_payment_method", amount: 2599, amount_received: 0, currency: "eur",
+      client_secret: "transient_fixture", last_payment_error: error };
+    const { client, adapter } = subject(intent);
+    client.createPaymentIntent.mockRejectedValueOnce({ ...error, type: "StripeCardError", payment_intent: intent });
+    const refusal = { code: "indeterminate" };
+    expect(await adapter.attemptPort.execute({ ...request, purpose: "renewal-unattended",
+      storedMethod: { reference: "pm_fixture", mandate: {} } })).toMatchObject({ outcome: { kind: "decline", refusal } });
+    const delivery = signed(event("payment_intent.payment_failed", intent));
+    const verified = await adapter.verifyPort.verifyAndNormalize(delivery);
+    expect(verified).toMatchObject({ kind: "money", outcome: "failed", refusal });
+    expect(await adapter.verifyPort.verifyAndNormalize(delivery)).toEqual(verified);
+    expect(await createStripePaymentReconciliationProvider({ retrievePaymentIntent: async () => mapStripeIntent(intent) })
+      .readPayment({ providerPaymentId: intent.id })).toMatchObject({ status: "failed",
+        rawPayload: { failureClass: "indeterminate", failureEvidence: { adviceCode: "try_again_later" } } });
+    expect(await adapter.readbackPort.readPayment({ identity: { provider: "stripe", providerPaymentRef: intent.id,
+      intentRef: "intent-a", attemptRef: "attempt-a" }, purpose: "recovery", expectedMoney: request.money }))
+      .toMatchObject({ kind: "failed", refusal });
+  });
+
+  it("does not turn a signed API error into an issuer retry", async () => {
+    const { adapter } = subject();
+    const intent = { status: "requires_payment_method", last_payment_error: {
+      type: "api_error", code: "processing_error", advice_code: "try_again_later" } };
+    expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.payment_failed", intent))))
+      .toEqual({ kind: "refusal", reason: "malformed" });
+  });
+
+  it.each([1, 2599])("withholds a refusal reporting %i collected minor units", async amount_received => {
+    const intent = { id: "pi_fixture", status: "requires_payment_method", amount: 2599, amount_received, currency: "eur",
+      client_secret: "transient_fixture", last_payment_error: { type: "card_error", code: "card_declined", advice_code: "try_again_later" } };
+    const { client, adapter } = subject(intent);
+    expect(await adapter.readbackPort.readPayment({ identity: { provider: "stripe", providerPaymentRef: intent.id,
+      intentRef: "intent-a", attemptRef: "attempt-a" }, purpose: "recovery", expectedMoney: request.money }))
+      .toMatchObject({ kind: "unknown", reason: "indeterminate" });
+    expect(mapStripeIntent(intent).diagnosticFailureEvidence).toMatchObject({ disposition: "unreadable", refusalVerified: false });
+    expect(await createStripePaymentReconciliationProvider(client).readPayment({ providerPaymentId: intent.id }))
+      .toMatchObject({ status: "unknown", failureReason: null });
+    expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.payment_failed", intent))))
+      .toEqual({ kind: "refusal", reason: "malformed" });
+  });
+
   it("verifies untouched bytes with secret rotation, rejects bad signatures and stale timestamps", async () => {
     const { config } = subject();
     const adapter = createStripePaymentAdapter({ ...config, webhookSigningSecrets: ["old", "fixture"] });
@@ -588,9 +710,11 @@ describe("opt-in payment factory", () => {
     const last_payment_error = { type: "card_error", code: "card_declined", decline_code: "stolen_card" };
     expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.payment_failed", { last_payment_error }))))
       .toMatchObject({ outcome: "failed", refusal: { code: "hard_do_not_retry" } });
-    const canceled = await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.canceled", { status: "canceled", last_payment_error })));
+    const canceled = await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.canceled", { status: "canceled", amount_received: 0, last_payment_error })));
     expect(canceled).toMatchObject({ outcome: "failed" });
     expect(canceled).not.toHaveProperty("refusal");
+    expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.canceled",
+      { status: "canceled", amount_received: 2599, last_payment_error })))).toEqual({ kind: "refusal", reason: "malformed" });
   });
   it("names the payments of one order from the list of its customer, and passes on whether the list is complete", async () => {
     const { config, adapter } = subject();
@@ -602,17 +726,20 @@ describe("opt-in payment factory", () => {
     expect(await listed({ intentRef: "intent-c", customerRef: "cus_long" })).toEqual({ complete: false, providerPaymentRefs: [] });
     expect(listCustomerPaymentIntents.mock.calls).toEqual([["cus_fixture"], ["cus_long"]]);
   });
-  it("gives a refused payment the same class by readback as by its signed event", async () => {
+  it("gives a declined payment the same class by readback as by its signed event, and a cancelled one none", async () => {
     const { config, adapter } = subject();
-    for (const last_payment_error of [{ code: "card_declined", decline_code: "insufficient_funds" }, { code: "card_declined", decline_code: "stolen_card" },
+    for (const facts of [{ code: "card_declined", decline_code: "insufficient_funds" }, { code: "card_declined", decline_code: "stolen_card" },
       { code: "card_declined", decline_code: "expired_card" }, { code: "authentication_required", decline_code: "authentication_required" }, { code: "synthetic_code" }]) {
+      const last_payment_error = { type: "card_error", ...facts };
       const signedEvent = await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.payment_failed", { last_payment_error })));
-      // Also after somebody cancelled the declined payment.
       for (const status of ["requires_payment_method", "canceled"]) {
         const read = await createStripePaymentAdapter({ ...config, client: { ...config.client, retrievePaymentIntentForRecovery: async () => ({ localIntentId: "intent-a", chargedAt: null,
           intent: { id: "pi_fixture", status, amount: 2599, amount_received: 0, currency: "eur", last_payment_error } }) } })
           .readbackPort.readPayment({ identity: { provider: "stripe", providerPaymentRef: "pi_fixture", intentRef: "intent-a", attemptRef: "attempt-a" }, expectedMoney: request.money, purpose: "recovery" });
-        expect(read).toMatchObject({ kind: "failed", intentRef: "intent-a", refusal: (signedEvent as { refusal: object }).refusal });
+        expect(read).toMatchObject({ kind: "failed", intentRef: "intent-a" });
+        // A cancellation keeps the earlier decline and states no refusal of its own.
+        if (status === "canceled") expect(read).not.toHaveProperty("refusal");
+        else expect(read).toMatchObject({ refusal: (signedEvent as { refusal: object }).refusal });
         expect(read).not.toHaveProperty("unfinished");
       }
     }
@@ -805,7 +932,7 @@ describe("readbackPort.readPayment active_checkout handoff recovery", () => {
       { ...declinedIntent, amount_received: 2599 },
     ]) {
       const result = await readerOf(intent).readbackPort.readPayment(baseRead("active_checkout"));
-      expect(result).toMatchObject({ kind: "failed", purpose: "active_checkout" });
+      expect(result).toMatchObject({ kind: "amount_received" in intent ? "unknown" : "failed", purpose: "active_checkout" });
       expect(result).not.toHaveProperty("handoff");
     }
   });

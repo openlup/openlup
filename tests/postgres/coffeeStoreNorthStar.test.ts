@@ -563,7 +563,7 @@ describe("Coffee Store North Star E2E & Verified Upgrade Survival", () => {
         attemptSequence: 0,
         logicalCycleNumber: 3,
         occurredAt: cycleAt,
-        failureClass: "temporary",
+        failureClass: "soft_retryable",
         reason: "declined",
         externalRef: "attempt-0",
         evidenceKey: "decline-0",

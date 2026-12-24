@@ -12433,13 +12433,60 @@
         ]
       },
       {
+        "row": "retry-authority",
+        "path": "db/platform/migrations/20261219231833_retry_authority.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_retry_apply_failure(uuid,text,jsonb,jsonb)",
+            "beforeSha256": "443b49967f2b8b835db3c753ccc93ebe182355df1d17dab5c3bccfa4faf81237",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+            "beforeSha256": "010e1f8c7b426e4cb34d7984ce733ac88d18532f11bdbb4f5f0bcafb2a397af5",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
+            "beforeSha256": "fd65c8b5e86013589a743b69550ea3461d3aae10340cb03ad95becda0542b045",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_retry_schedule_recovery(uuid,text,uuid,timestamptz)",
+            "beforeSha256": "75d746438d1b3c2168fe0e0a0aeef66c513ef78c6f9ad853848ce0c8aeaabb9d",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.dunning_lifecycle_handle_failure(uuid,timestamptz,text,text,integer,timestamptz,text,text)",
+            "beforeSha256": "445578959cd43bf23bb5caa71a1e531533e678b334bced24f7eacac8be6e4df0",
+            "searchPath": "public, pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_reconciliation_open_dunning_from_failed_result(text,uuid,text,text,timestamptz,text,uuid,text,text)",
+            "beforeSha256": "485d359ab53c4a5a200e8152a0f431366303acdbe3ce62109b5917da0cf7e0a8",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+            "beforeSha256": "494ebde16eb75171a05c5174850f642960cd2d3b467173a59e21a6446bef5982",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": [
+          "UPDATE public.subscription_retry_obligations o\nSET next_retry_at=greatest(repair.due_at,o.renewal_quarantined_until)\nFROM (\n  SELECT w.id,greatest((r.result->>'next_retry_at')::timestamptz,\n    CASE WHEN w.failure_class='soft_retry_delayed' THEN w.failed_at+(ARRAY[24,72,168])[w.retry_attempt]*interval '1 hour' END) AS due_at\n  FROM public.subscription_retry_obligations w\n  JOIN public.subscription_retry_receipts r ON r.obligation_id=w.id AND r.kind='failure' AND r.attempt_sequence=w.attempt_sequence\n  JOIN public.subscriptions s ON s.id=w.subscription_id AND s.status='active'\n  JOIN public.subscription_cycles c ON c.id=w.cycle_id AND c.status='payment_pending'\n  JOIN public.commerce_settlement_intents i ON i.id=w.settlement_intent_id AND i.status='failed'\n  WHERE w.state='waiting' AND w.failure_class IN ('soft_retryable','soft_retry_delayed') AND w.retry_attempt BETWEEN 1 AND 3\n    AND w.retry_attempt=w.attempt_sequence+1 AND r.result->>'next_retry_at' IS NOT NULL\n) repair\nWHERE o.id=repair.id AND o.next_retry_at<repair.due_at\n  AND public.subscription_retry_decision(o.id,repair.due_at)->>'route'='retry';",
+          "UPDATE public.subscription_dunning_cases d\nSET next_retry_at=o.next_retry_at\nFROM public.subscription_retry_obligations o\nJOIN public.subscription_retry_receipts r ON r.obligation_id=o.id AND r.kind='failure' AND r.attempt_sequence=o.attempt_sequence\nJOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'\nJOIN public.subscription_cycles c ON c.id=o.cycle_id AND c.status='payment_pending'\nJOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.status='failed'\nWHERE d.id=o.case_id AND d.cycle_id=o.cycle_id AND d.subscription_id=o.subscription_id AND d.status='open'\n  AND o.state='waiting' AND d.retry_attempt=o.retry_attempt AND d.next_retry_at<o.next_retry_at\n  AND o.retry_attempt=o.attempt_sequence+1 AND r.result->>'next_retry_at' IS NOT NULL\n  AND d.next_retry_at<greatest((r.result->>'next_retry_at')::timestamptz,\n    CASE WHEN o.failure_class='soft_retry_delayed' THEN o.failed_at+(ARRAY[24,72,168])[o.retry_attempt]*interval '1 hour' END)\n  AND public.subscription_retry_decision(o.id,o.next_retry_at)->>'route'='retry';"
+        ]
+      },
+      {
         "row": "renewal-payment-settles",
         "path": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
         "replacedFunctions": [
           {
             "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
             "searchPath": "pg_catalog, pg_temp",
-            "beforeSha256": "010e1f8c7b426e4cb34d7984ce733ac88d18532f11bdbb4f5f0bcafb2a397af5"
+            "beforeSha256": "968ba377ec5e69620412fa6f998bc24f9dc487e7e17e578fb64e82e7a9fac64a"
           },
           {
             "signature": "public.payment_order_refund_balance(uuid)",
@@ -19180,13 +19227,54 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
-      "sha256": "730f5b522c124203c20c059a06671f1f4a687f11cc52fbc23764c6cb9f666e17",
+      "path": "db/platform/migrations/20261219231833_retry_authority.sql",
+      "sha256": "6601db0bf6a4711de2aa3fc7c386af3c1782b0e55b88da418dedaca34a33e1bd",
       "functions": [
+        {
+          "signature": "public.subscription_retry_apply_failure(uuid,text,jsonb,jsonb)",
+          "beforeSha256": "443b49967f2b8b835db3c753ccc93ebe182355df1d17dab5c3bccfa4faf81237",
+          "afterSha256": "55be06b430c4df0ba88d78f24c33dbd2eb6d6ca950d75fcfdf4113e352fb594c"
+        },
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": "010e1f8c7b426e4cb34d7984ce733ac88d18532f11bdbb4f5f0bcafb2a397af5",
-          "afterSha256": "1c9cc907a6cdd4389b2ea3a1507a13ca4399eb1b67dde9bfbc6a3b0cf1703dd2"
+          "afterSha256": "968ba377ec5e69620412fa6f998bc24f9dc487e7e17e578fb64e82e7a9fac64a"
+        },
+        {
+          "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",
+          "beforeSha256": "fd65c8b5e86013589a743b69550ea3461d3aae10340cb03ad95becda0542b045",
+          "afterSha256": "6c12e023e7b92dfa16986df8bdb6ef6f784a2cc6aed4a1d670787cee7409b9b1"
+        },
+        {
+          "signature": "public.subscription_retry_schedule_recovery(uuid,text,uuid,timestamptz)",
+          "beforeSha256": "75d746438d1b3c2168fe0e0a0aeef66c513ef78c6f9ad853848ce0c8aeaabb9d",
+          "afterSha256": "2942f5f26ac7e97194b3717287b7d386be244ee5b19d0c44d5aaf3b74e2ba35a"
+        },
+        {
+          "signature": "public.dunning_lifecycle_handle_failure(uuid,timestamptz,text,text,integer,timestamptz,text,text)",
+          "beforeSha256": "445578959cd43bf23bb5caa71a1e531533e678b334bced24f7eacac8be6e4df0",
+          "afterSha256": "ce3f1419c463ea724ee3ea1985fc18deba032b1b1672fceef783d4d104280ec3"
+        },
+        {
+          "signature": "public.payment_reconciliation_open_dunning_from_failed_result(text,uuid,text,text,timestamptz,text,uuid,text,text)",
+          "beforeSha256": "485d359ab53c4a5a200e8152a0f431366303acdbe3ce62109b5917da0cf7e0a8",
+          "afterSha256": "e45ddf96d90b93068d10269071cd9685c080e2f3c533fd7bdeabac3c9ebaab0c"
+        },
+        {
+          "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+          "beforeSha256": "494ebde16eb75171a05c5174850f642960cd2d3b467173a59e21a6446bef5982",
+          "afterSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
+      "sha256": "33026ccf4e91d523451247a10a5b02b00f1ca252464da35d6be4f13571300d75",
+      "functions": [
+        {
+          "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+          "beforeSha256": "968ba377ec5e69620412fa6f998bc24f9dc487e7e17e578fb64e82e7a9fac64a",
+          "afterSha256": "e32a0a4777644b80b6f0dbe1deed685c39ec22dd94c1d5a04a58ee51db7c81eb"
         },
         {
           "signature": "public.payment_order_refund_balance(uuid)",
@@ -19299,7 +19387,7 @@
     },
     {
       "path": "supabase/migrations/20261219231834_managed_retry_authority.sql",
-      "sha256": "4db2f9e828187cf6beabdf9d5e5b1d9cc7057459a726b9c2b9caa4469a3d6005",
+      "sha256": "6d8a3366441b2d40807e2a409dd8e698c223a9c478228002f00385c2975f07b5",
       "prefixSha256": "88a364166832839c8b14918228b72476652fc9c7d64415634d77b3bf6f45f206"
     }
   ]

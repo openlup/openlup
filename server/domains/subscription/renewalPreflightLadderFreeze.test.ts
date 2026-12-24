@@ -33,11 +33,8 @@ import { recordSubscriptionRenewalPreflightBlock } from "./recordSubscriptionRen
  *
  * What happens now. The preflight path mints its key with the charge path's own
  * `buildExecutionIdempotencyKey`, from the cycle's current `retry_attempt`. Four
- * ticks mint four keys, so four attempt rows are created, four results apply,
- * and the cycle walks 1 -> 2 -> 3 -> 4 with `next_retry_at` at +24h, +72h,
- * +168h and finally null. A null next retry is the ladder's terminal condition:
- * downstream it closes the case as expired, pauses the subscription and mints
- * the resume link. The customer hears about each rung once.
+ * manually injected ticks mint four keys. Revocation never schedules any
+ * of those ticks. Each simulated stale invocation must keep the date null.
  *
  * The store below models exactly the idempotency the real boundaries enforce,
  * and nothing else: an attempt row unique on `(payment intent, key)`, a result
@@ -71,9 +68,7 @@ const AMOUNT_MINOR = 12999;
 const SETTLEMENT_CURRENCY = "XTS";
 
 /**
- * The cron ticks that matter: the first failure, then each moment the ladder
- * schedules next (+24h, +72h, +168h). Each tick is the `next_retry_at` the
- * previous rung wrote, so the traversal below is the customer's actual week.
+ * Inject the old cadence as stale work after revocation.
  */
 const TICKS = [
   "2026-06-01T09:00:00.000Z",
@@ -165,7 +160,7 @@ function renewalStore() {
       if (appliedResults.has(input.idempotencyKey)) return { replayed: true };
       appliedResults.set(input.idempotencyKey, input.occurredAt);
       cycle.retryAttempt += 1;
-      cycle.nextRetryAt = nextRetryAttemptAt(input.occurredAt, cycle.retryAttempt);
+      cycle.nextRetryAt = nextRetryAttemptAt(input.occurredAt, cycle.retryAttempt, undefined, input.failureClassification.failureClass);
       return { replayed: false };
     },
     async readCycleRetryState() {
@@ -244,7 +239,7 @@ describe("renewal preflight block — ladder traversal across cron ticks", () =>
     expect(results.map((result) => result.retryAttempt)).toEqual([1, 2, 3, 4]);
   });
 
-  it("tells the customer once per rung, at the cadence the ladder defines", () => {
+  it("never promises another charge for a revoked method", () => {
     expect([...store.dunningWrites.keys()]).toEqual([
       `${CYCLE_KEY}:payment-execution:attempt:0:dunning:1`,
       `${CYCLE_KEY}:payment-execution:attempt:1:dunning:2`,
@@ -252,21 +247,15 @@ describe("renewal preflight block — ladder traversal across cron ticks", () =>
       `${CYCLE_KEY}:payment-execution:attempt:3:dunning:4`,
     ]);
     expect([...store.dunningWrites.values()]).toEqual([
-      // +24h, +72h, +168h from each rung's own tick, then the end of the ladder.
-      { retryAttempt: 1, nextRetryAt: "2026-06-02T09:00:00.000Z" },
-      { retryAttempt: 2, nextRetryAt: "2026-06-05T09:00:00.000Z" },
-      { retryAttempt: 3, nextRetryAt: "2026-06-12T09:00:00.000Z" },
+      { retryAttempt: 1, nextRetryAt: null },
+      { retryAttempt: 2, nextRetryAt: null },
+      { retryAttempt: 3, nextRetryAt: null },
       { retryAttempt: 4, nextRetryAt: null },
     ]);
   });
 
-  it("reaches the end of the ladder, which is what expires the case and pauses the row", () => {
-    // A null next retry IS the terminal condition: the dunning boundary reads it
-    // as the end of the journey and answers with an expired case, a paused
-    // subscription and a resume link. Reaching it exactly once is the whole
-    // point of this traversal.
-    const terminal = [...store.dunningWrites.values()].filter((write) => write.nextRetryAt === null);
-    expect(terminal).toEqual([{ retryAttempt: 4, nextRetryAt: null }]);
+  it("retains a null cycle date after each stale invocation", () => {
+    expect([...store.dunningWrites.values()].every(write => write.nextRetryAt === null)).toBe(true);
     expect(store.cycle.nextRetryAt).toBeNull();
   });
 

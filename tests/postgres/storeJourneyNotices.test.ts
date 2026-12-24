@@ -37,6 +37,13 @@ it("dispatches transferred paid and failed-renewal notices once through durable 
   ]);
   const notice = notices.filter(row => row.recipient_kind === "customer");
   expect(notice).toHaveLength(1);
+  // The queued notice and durable promise must retain all six fractional digits.
+  expect((await source.runtime.query(`SELECT o.failure_class,
+    o.next_retry_at = (n.payload->>'nextRetryAt')::timestamptz AS notice_matches,
+    o.next_retry_at = $2::timestamptz + interval '24 hours' AS exact_delay
+    FROM public.subscription_retry_obligations o JOIN public.subscription_dunning_notifications n ON n.case_id=o.case_id
+    WHERE n.id=$1`, [notice[0].id, at])).rows[0])
+    .toEqual({ failure_class: "soft_retryable", notice_matches: true, exact_delay: true });
   expect(notice[0].recovery_url_path).toBe("/recover");
   const before = await journeyCensus(source.owner), packet = await captureStoreJourney(source.owner, "notices-pending");
   expect(await restoreConnectedNativeStore({ owner: target.owner, installation: journeySelection, packet, freshTarget: pristine }))

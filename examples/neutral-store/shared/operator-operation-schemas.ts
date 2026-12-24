@@ -638,6 +638,8 @@ export const settingsReadResult = z.strictObject({
   returnReasons: z.array(z.strictObject({ code: text })),
   defaultCadenceDays: count,
 });
+/** What a count starts from: the recorded count and the last units that left the stock. Both are null before the first. */
+export const stockCountBasis = z.strictObject({ countKey: text.nullable(), movementId: guid.nullable() });
 export const catalogStockListInput = z.strictObject({ locale, page: count.max(1_000_000).optional(),
   includeSku: text.min(1).max(160).regex(/^[A-Za-z0-9._:-]+$/u).optional() });
 export const catalogStockListResult = z.strictObject({
@@ -654,7 +656,13 @@ export const catalogStockListResult = z.strictObject({
     /** Present when the SKU is active, so its price can change. */
     variantId: guid.optional(),
     availableQuantity: minor.nullable(),
-    allocation: z.strictObject({ observed: minor.nullable(), held: minor, renewalDemand: minor }).optional(),
+    allocation: z.strictObject({ observed: minor.nullable(), held: minor, renewalDemand: minor,
+      /** The part of the count that may still be sold: units that left since are not in it. */
+      sellable: minor.nullable().optional() }).optional(),
+    /** Send it back with the next count. */
+    basis: stockCountBasis.optional(),
+    /** When units last left the stock: a parcel handover or a paid renewal. */
+    movedAt: date.nullable().optional(),
     source: nullableText,
     ageSeconds: minor.nullable(),
     stale: z.boolean(),
@@ -662,7 +670,7 @@ export const catalogStockListResult = z.strictObject({
   })),
 });
 export const stockCountInput = z.strictObject({ sku: text.trim().min(1).max(160).regex(/^[A-Za-z0-9._:-]+$/u),
-  quantity: minor.max(1_000_000), locale });
+  quantity: minor.max(1_000_000), basis: stockCountBasis.optional(), locale });
 export const stockCountResult = z.strictObject({ sku: text, quantity: minor });
 export const systemDiagnosticsInput = z.strictObject({ locale, expectedPrincipalId: uuid.optional() });
 export const systemDiagnosticsResult = z.strictObject({

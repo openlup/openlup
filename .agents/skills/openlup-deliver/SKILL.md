@@ -6,7 +6,9 @@ description: Use when writing, checking, or handing off a repository contributio
 # Deliver a change
 
 1. Run `git status --short --branch` and `git merge-base HEAD origin/main` in
-   the assigned worktree. For plans check [freshness and predecessors](../../../CONTRIBUTING.md#instruction-freshness-and-handoffs) at start and resume. For a migration, check open PRs for slot collisions
+   the assigned worktree. Check [freshness and predecessors](../../../CONTRIBUTING.md#instruction-freshness-and-handoffs) at start and resume.
+   When guidance changed, check the local CLI before using a new option.
+   Preserve older gates, history and local edits. For a migration, check open PRs for slot collisions
    and run `npm run migration:sync -- --next-slot`. [Worktree and slot rules](../../../CONTRIBUTING.md#deliver-a-change) · [Slot planner](../../../docs/platform/contributing/delivery.md#derived-landing-carriers)
 2. Match the existing record to impact. For a small edit without contract
    changes give the outcome, check and result. For behavior name the owner,
@@ -14,7 +16,8 @@ description: Use when writing, checking, or handing off a repository contributio
    SQL, control paths and money always need spec review before implementation.
    Retain risk and authority in the PR. Estimate size when it drives a split.
    Use the applicable owner for a setting or an adopter-code contribution.
-   Choose each proof from the failure it must detect. Extend the owning test
+   For a renamed field or format, search tracked consumers for the old name
+   and check the closest affected fixture. Choose proof by failure mode. Extend the owning test
    first; add another layer only for a failure the first cannot detect. A bug
    fix's witness fails on the base. If a failure could repeat a charge, refund,
    order, notice, stock or ledger effect, prove it at the owner that blocks the
@@ -35,12 +38,11 @@ description: Use when writing, checking, or handing off a repository contributio
      default and unset paths, including bytes and ordering. Always do this for
      a budget redesign. Reconcile any size estimate with `git diff --numstat <base>`.
      [Parity and size](../../../docs/platform/contributing/delivery.md#changes-that-cross-a-contract-boundary)
-4. Run `npx --no -- ast-grep scan --error=no-suppress-all --error=unused-suppression`
-   after edits and `npm run lint` before committing.
+4. Follow the root guide’s structural scan after edits and lint before commit.
    [Contribution checks](../../../CONTRIBUTING.md#contribution-checks)
 5. Run `git commit --signoff`, then run `npm run preflight -- --affected` once
    on the final committed HEAD as the budget-capped blocking gate before push
-   and prepare. Require exit zero or use the host-limit proof, act on `FAIL <check>`
+   and prepare. Wait for its result before either step. Require exit zero or use the host-limit proof, act on `FAIL <check>`
    and its indented diagnostics, and explain each `WARN` in the task record:
    - **Budget-cap `WARN hosted tests`** is expected and passing (exit 0): copy
      the narrowed/deferred summary into the task record and push so hosted
@@ -99,13 +101,13 @@ description: Use when writing, checking, or handing off a repository contributio
    within the agreed delivery scope. Follow [Deliver a change](../../../CONTRIBUTING.md#deliver-a-change)
    through the authorized endpoint without repeating approval requests.
 
-7. Record the assigned batch on one stable head. Check `status --explain`
-   before assigning a fresh writer one combined fix for all open cards,
-   rulings and known CI failures. Keep the same worktree and session.
-   Two FAIL votes on one head count once. At the second failed head stop
-   before editing. Follow `nextAction` and the repair rules below. A material
-   failure after regroup goes to the owner. At about 150 turns,
-   stop and report progress and remaining work. [Repair rules](../../../CONTRIBUTING.md#deliver-a-change) · [Session limits](../../../docs/platform/contributing/delivery.md#agent-coordination-harness)
+7. Record the whole assigned batch on one stable head before editing.
+   Follow `status --explain` and the [repair rules](../../../CONTRIBUTING.md#deliver-a-change).
+   Count distinct failed heads. Pause edits at the second and on material
+   failure after regroup. Resolve missing evidence autonomously.
+   Before assigning panels or escalating, check [bounded continuation](../../../docs/platform/contributing/delivery.md#bounded-continuation)
+   for full review and duplicate findings. Use progress only when offered and authorized.
+   Keep the same worktree and review history across [writer handoffs](../../../docs/platform/contributing/delivery.md#agent-coordination-harness).
 8. Follow the [landing merge rule](../../../docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).
    Use the verified receipt and queue steps within merge authority.
    [Merge queue](../../../docs/platform/contributing/delivery.md#merge-queue)

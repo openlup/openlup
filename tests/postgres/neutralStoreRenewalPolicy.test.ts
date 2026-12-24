@@ -31,7 +31,9 @@ function scheduled(clock: () => string, afterRun?: RenewalPolicy) {
     },
     native: { executor, withTransaction: transaction, codec, settlement: db => api.createPostgresRenewalSettlementPort(db, codec),
       inventory: inventory.createPostgresRenewalReservationPort(executor), paymentRails: sandbox.paymentRails,
-      policy: sandbox.policy, retry: sandbox.retry, failureTemplate: 'failed', recoveryPath: '/recover', workerId: 'owned-policy-proof',
+      // This fixture simulates a confirmed temporary refusal on every retry.
+      policy: { ...sandbox.policy, classifyFailure: reason => reason === 'sandbox_refused'
+        ? 'soft_retryable' : sandbox.policy.classifyFailure(reason) }, retry: sandbox.retry, failureTemplate: 'failed', recoveryPath: '/recover', workerId: 'owned-policy-proof',
       now: clock, catalogue: { version: 'complete-test-catalogue', migration: 'native-test-catalogue' },
       readiness: async () => ({ state: 'ready', candidate: { artifact: 'fixture', configuration: 'supplements',
         environment: 'disposable', database: 'fixture', schema: 'complete' }, loadedPackages: [], issues: [] }) },

@@ -95,16 +95,8 @@ export type CycleHandlerStatus = "planned" | "payment_pending" | "paid" | "payme
  * Whether the class of a refusal, rather than the rung it reached, ends the
  * ladder.
  *
- * Fails OPEN in three separate ways, because a wrong `true` here withholds a
- * charge the customer expected while a wrong `false` merely retries as before:
- * an absent class does not terminate, a class the cadence does not list does not
- * terminate, and a listed class the taxonomy does not recognise does not
- * terminate. The last check is why a typo in configuration cannot stop a ladder.
- *
- * The final word belongs to {@link failureClassDecision}, not to the list: a
- * cadence that lists a class the decision table still permits retrying is
- * incoherent, and the table wins. That keeps the schedule from ever contradicting
- * the kernel that already ruled on whether the instrument may be charged again.
+ * This legacy configuration query does not establish automatic eligibility.
+ * Use shouldScheduleRetry or nextRetryAttemptAt for that decision.
  *
  * @beta
  */

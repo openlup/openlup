@@ -44,8 +44,12 @@ for multi-lane contributor and agent workflows:
   preflight over 10–15 minutes instead of raising timeouts or retrying blindly.
 - Wake the lead only for a state change that needs attention, such as a push,
   a merge, a blocker or a decision.
-- Start each repair round in a fresh writer session with the open findings and rulings in its brief.
-- At about 150 turns, the writer stops and reports progress and remaining work to the lead.
+- Keep one writer for a routine repair while context and progress hold. On
+  lost context, recurring cause or redesign, pause and report the gap to the lead.
+  Stop the prior writer before handing the approved repair to a fresh writer.
+  Preserve local work, the review session and the supervisor's `authorSessionId`.
+  Pass that ID explicitly when the worker's `CODEX_THREAD_ID` differs. A change
+  of supervisor requires full review. Keep reviewers independent.
 - Forward one-line verdicts and leave raw output in the originating session.
 
 ## Write a change specification
@@ -57,6 +61,10 @@ For a trivial fix, state the change and expected check in a few lines and append
 the observed result after running it. Omit headings and empty fields, and include
 applicable simplicity and DX decisions. A small diff that changes a supported
 contract needs proof at that contract's boundary.
+
+For equally safe and correct designs, prefer the shortest clear path from the
+normal entry point to the owning rule and its test. Use searchable names and
+extend the existing owner before adding indirection. Keep failure paths explicit.
 
 Use one current specification per PR or independently verifiable delivery step.
 The program plan owns the target and dependency order. The change specification
@@ -528,13 +536,55 @@ merge preflight.
 For further edits, apply the [repair rules](../../../CONTRIBUTING.md#deliver-a-change)
 and run `node scripts/agent-review-session.mjs regroup --summary "<cause and new approach>"`
 once. The next distinct prepared head must complete review. More reports on
-the old head do not spend this attempt. If the regrouped approach fails on
-a material finding, stop. Only after a further human ruling, append
-`--decision "<fresh ruling reference>"` to the regroup command. An older
-summary alone cannot clear an outstanding ruling. The lead checks
-the actual ruling and the assigned reviews. Use public-safe summaries and
-references because they travel with the receipt. These local checks leave
-hosted admission unchanged.
+the old head do not spend this attempt. For a material failure on
+that candidate, stop edits and follow the decision below.
+
+### Bounded continuation
+
+Finish every assigned review. Diagnose during a pause. Trace the invariant
+through its owner, old states, conflicting inputs and asynchronous callers.
+Reuse the design challenge. Before recording, use one identical finding
+object only for independently confirmed identical state, repro, cause and
+fix. Preserve both votes and separate reviewer evidence. Never rewrite
+recorded IDs, combine different failures or promote delta reports.
+
+For a fresh owner ruling explicitly covering the scope and one conditional
+repair, append `--conditional` to `regroup --summary "<approach>" --decision "<ref>"`.
+Finish the panel before recording regroup. An early ruling stays recorded,
+but the writer waits for the required reports and any other assigned reviews.
+Intervening reports prevent progress credit. A one-round limit, plain ruling or merge grant
+cannot supply this permission. Delta review can qualify for PASS. Even
+one delta report prevents that panel from earning progress. Choose full
+reviews on both heads up front only when preserving that option matters.
+Recover missing reports and reconcile stale evidence yourself. A host
+denial blocks that action even when local evidence qualifies. Continue
+independent work and escalate only the unresolved decision.
+
+On a clean matching candidate, `status --explain` may offer
+`--progress` once after the first plain regroup or the latest explicitly
+conditional ruling. An intervening regroup cannot renew that budget. This requires full independent
+reviews on both heads, explicit closure of every carried finding, fewer open
+material findings and only new IDs and summaries. Deferrals cannot earn progress.
+
+The lead checks assignments and authority. If the base changed before
+the second panel, verify the approved dependency landed and the ruling
+still applies. Rebuild evidence on that base, including SQL approvals.
+A base-specific grant cannot transfer. Confirm independently that the
+remaining gaps predate the repair and have a distinct cause. A lower count
+alone is insufficient. A regression, recurring cause, exhausted budget,
+unresolved financial decision or change of scope, design, risk or contract
+needs the accountable human. A ruling cannot override a host refusal or narrower instructions.
+
+When eligible, run `regroup --summary "<cause and repair>" --progress` in that order.
+Keep the same task, author identity and base. Prepare one
+distinct descendant without `--new`. Require full review, starting with the
+carried findings. Intervening evidence cancels the option. A fresh owner
+ruling can supersede an unused continuation if the base or task must change.
+After spending the option another material failure requires a fresh ruling. For that or any ineligible material failure after regroup,
+present options and use `--decision "<fresh ruling reference>"` only after
+the ruling. An old summary or merge grant cannot substitute. Keep summaries
+and references public-safe. Neither route supplies PASS, waives checks or
+authorizes publication, merge or release.
 
 `verify` confirms local review evidence. Before printing a receipt, `receipt`
 runs the merge preflight against the locally fetched `origin/main`, subject to
@@ -599,13 +649,20 @@ sharded unit/integration suite on the new merged tree, and reuses only unaffecte
 heavy lanes (`install-proof`, `managed-services`, `pgtap`, `blob-s3`) when the
 merged-tree and base-move diffs stay outside their scope inputs and attempt-1
 evidence is intact; whenever evidence is absent or any control path changes, the
-queue runs the full suite. Native admission requires the group parents to
-match the event base and reviewed source in that order. A group with only one
-parent lacks this proof, even when the trees match. A source review carries over
-when its base is on main and the group tree is the reviewed tree or the clean
-`git merge-tree` result on the queue base. A clean registry-carrier union or verified derived landing also
-preserves review; only the remaining resolution needs review. The required checks
-on that tree cover interaction with main.
+queue runs the full suite.
+
+For MERGE, native admission requires the event base and reviewed source as
+the two group parents, in that order. A source review carries over when its
+base is on main and the group tree is the reviewed tree or the clean
+`git merge-tree` result on the queue base. A clean registry-carrier union or
+verified derived landing also preserves review. Only the remaining resolution
+needs review. The required checks on that tree cover interaction with main.
+
+For SQUASH, the event base must be the signed group's only parent. Native
+admission checks the locked queue entry against the original Queue Handoff
+record, reconstructs the tree from the base and reviewed source even when
+the trees match, then checks the entry again. See the
+[CI evidence requirements](ci-checks.md#required-and-raw-checks).
 
 Before each external write, recheck actual authority, the live head and the
 applicable receipt. A known failed required check needs diagnosis. Conflicting
@@ -627,6 +684,24 @@ files, including the old side of a rename. Retry after the named PRs leave
 the queue. An unverifiable historical removal holds the request even after
 a method change. The preflight reports `ready` only with complete evidence. Keep the head match and recheck authority,
 required checks and the receipt before the separate write.
+
+Before switching the queue method, enable the repository Actions variable
+`OPENLUP_SQUASH_EVIDENCE=enabled` for the first squash group. Leave it unset
+during ordinary MERGE operation. The read-only `source` job in Queue Handoff
+records the original locked PR, entry, base, group and tree from trusted main.
+It runs separately from the App job. Each rebuilt group needs a distinct
+record. A rerun cannot create one. Preserve the records during rollback.
+
+A squash group must come from this repository. A fork needs a separately
+reviewed same-repository branch. If the record is missing or expired, hold
+admission. Check the original `source` job and the signed removal before
+deciding whether to submit a fresh PR. For an authorized retest after a
+failed check or timeout, rerun all jobs on the original squash group once.
+Keep the same source branch, repository and head. Attempt two must run
+`native-review` after eviction and pass with a current receipt. A partial
+rerun can carry an earlier success and consume the only retest. A successful
+retest still needs fresh delivery authority. Never automatically resubmit a
+manual withdrawal.
 
 Where activated, trusted `Queue Handoff` can insert a still-armed exact head once
 after the required source successes and current native proof. At each of its two

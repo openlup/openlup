@@ -75,7 +75,7 @@ export async function prepareOriginal(pool:Db,f:Renewal,acknowledge=true) {
  if (acknowledge) await call(pool,'commerce_acknowledge_subscription_renewal_attempt',[f.operation,f.fingerprint,'original-ack',AT]);
  return prepared;
 }
-export function failure(sequence=0,at=AT,classification='temporary') {
+export function failure(sequence=0,at=AT,classification='soft_retryable') {
  return {attemptSequence:sequence,logicalCycleNumber:3,occurredAt:at,failureClass:classification,reason:'declined',externalRef:`attempt-${sequence}`,evidenceKey:`failure-evidence-${sequence}`,firstRecordedAt:at};
 }
 export const request=(f:Renewal & {original:{settlementIntentId:string;orderId:string}},_sequence=1)=>({paymentIntentId:f.original.settlementIntentId,orderRef:f.original.orderId,amountMinor:f.snapshot.totalAmountMinor,currency:f.snapshot.currency,idempotencyKey:`execution-${randomUUID()}`,providerIdempotencyKey:`provider-${randomUUID()}`,providerRequestFingerprint:'f'.repeat(64),paymentMethodRef:'method-1'});

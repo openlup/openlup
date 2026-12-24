@@ -241,7 +241,7 @@ it.each([true, false])("backs off a delivery independently and suppresses custom
   await prepareOriginal(admin, f);
   const failed = await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(0, new Date().toISOString(), "sca_required")]);
   const opened = await call(runtime, "subscription_retry_open_case", [f.operation, "failed", "/repair"]);
-  expect(failed.next_retry_at).toBeTruthy();
+  expect(failed.next_retry_at).toBeNull();
   const messages: NativeLifecycleNotice[] = [];
   const worker = binding("UTC", { ...accepted, async send() {
     return { state: "failed", deliveryReference: null, retryable: true };
@@ -256,11 +256,11 @@ it.each([true, false])("backs off a delivery independently and suppresses custom
   expect(messages.find(item => item.id === standalone.noticeId)?.payload.nextRetryAt).toBeTruthy();
   const mailed = await notice(opened.notificationId);
   expect(mailed).toMatchObject({ status: "queued", attempt_count: 1 });
-  expect(mailed.scheduled_at.getTime()).toBeLessThan(Date.parse(failed.next_retry_at));
+  expect(mailed.scheduled_at.getTime()).toBeGreaterThanOrEqual(Date.parse(failed.failed_at));
   const rendered = messages.find(item => item.id === opened.notificationId);
   expect(rendered?.payload.failureClass).toBe("sca_required");
   expect(rendered?.payload.nextRetryAt).toBeUndefined();
-  expect(mailed.payload.nextRetryAt).toBeTruthy();
+  expect(mailed.payload.nextRetryAt ?? null).toBeNull();
   expect(await call(runtime, "subscription_retry_read", [f.operation])).toMatchObject({
     next_retry_at: failed.next_retry_at, attempt_sequence: 0, retry_attempt: 1,
   });
@@ -382,7 +382,7 @@ it("withdraws the original exhaustion alert when the replacement fails on the sa
   await call(runtime, "subscription_retry_schedule_recovery", [f.operation, randomUUID(), auth.id, at]);
   await call(runtime, "subscription_retry_prepare", [f.operation, randomUUID(), request({ ...f, original }), at]);
   await call(runtime, "subscription_retry_apply_failure", [f.operation, randomUUID(), decline(1, at, "sca_required"), { backoffHours: [] }]);
-  expect(await open()).toMatchObject({ notificationId: first.notificationId, retryAttempt: 2 });
+  expect(await open()).toMatchObject({ notificationId: expect.not.stringMatching(first.notificationId), retryAttempt: 2 });
   const bound: string[] = [];
   await binding("UTC", accepted, { async bind(value) {
     bound.push(value.id);

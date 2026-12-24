@@ -15,8 +15,10 @@ describe.each(lifecycleProfiles)("payment reference contract witnesses on %s", p
     const authorization = await call(env.runtime, "subscription_retry_authorize_recovery", [f.operation.toUpperCase(), f.token.toUpperCase(), method, "verified-method", later(1)]);
     await call(env.runtime, "subscription_retry_schedule_recovery", [f.operation.toUpperCase(), `schedule:${f.operation}`, authorization.id, later(1)]);
     const before = await lifecycleRows(env.owner), execute = vi.fn();
+    await expect(call(env.runtime, "subscription_retry_prepare", [f.operation, `early:${f.operation}`,
+      { ...request(f), paymentMethodRef: method }, later(1)])).rejects.toThrow("subscription_retry_not_due_or_ambiguous");
     const prepareAndDispatch = async () => {
-      const prepared = await call(env.runtime, "subscription_retry_prepare", [f.operation.toUpperCase(), `mismatch:${f.operation}`, { ...request(f), paymentMethodRef: method.toUpperCase() }, later(1)]);
+      const prepared = await call(env.runtime, "subscription_retry_prepare", [f.operation.toUpperCase(), `mismatch:${f.operation}`, { ...request(f), paymentMethodRef: method.toUpperCase() }, later(24)]);
       if (prepared.execute) execute();
     };
     await expect(prepareAndDispatch()).rejects.toThrow("subscription_retry_method_mismatch");

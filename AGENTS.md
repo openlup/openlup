@@ -1,25 +1,26 @@
 # OpenLup Public Agent Guide
 
-Status: current contributor guidance for stable 1.x.
-This root file is the single agent guide for this repository; edit it here.
-`docs/platform/AGENT_GUIDE.md` is a generated pointer to this file and the reader guide.
-
-OpenLup is a subscription-commerce platform. The platform's public tree is a platform monorepo; an adopter owns its own application, brand, content, local policy, and integrations.
-This guide governs work in that public tree only. It does not authorize releases or external mutations.
-An application that installs `@openlup/*` from npm follows its own `AGENTS.md`, started from the [adopter kit](docs/platform/adopter-kit/README.md).
+Edit this root guide for the public subscription-commerce platform (stable 1.x). `docs/platform/AGENT_GUIDE.md` is generated.
+This guide grants no release or external write authority. Adopters own their apps,
+brands, content, policy and integrations. Apps using `@openlup/*` from npm follow
+their own `AGENTS.md` from the [adopter kit](docs/platform/adopter-kit/README.md).
 
 ## Orientation
 
-Reader documentation for installing, composing, extending, operating and upgrading
-lives in the [reader guide](packages/core/docs/guide/README.md).
-Change rules and contributor process stay in `AGENTS.md` and `CONTRIBUTING.md`;
-do not duplicate reader guide content here.
-Load the delivery and review skills from [`.agents/skills/`](.agents/skills/).
+[Check instruction freshness](CONTRIBUTING.md#instruction-freshness-and-handoffs) at start, resume and handoff.
+Keep contributor rules here and in `CONTRIBUTING.md`. Link to the [reader guide](packages/core/docs/guide/README.md) for product usage.
+
+Use the [delivery and review skills](.agents/skills/). Before repairs check
+`node scripts/agent-review-session.mjs status --explain`, [step 8](CONTRIBUTING.md#deliver-a-change)
+and [writer handoff](docs/platform/contributing/delivery.md#agent-coordination-harness).
+After a material failure following regroup, pause even in-scope edits until
+[bounded continuation](docs/platform/contributing/delivery.md#bounded-continuation)
+or a fresh owner ruling permits them.
 
 Settings: [catalogue](packages/core/docs/guide/how-to/operate/settings-catalogue.md), [Configure](packages/core/docs/guide/how-to/operate/configure-settings.md), [Add](CONTRIBUTING.md#add-a-setting); starters query settings by goal via their settings script.
 Evaluate every new or changed policy variable as a settings candidate.
 
-Read these documents before changing a related boundary:
+Before changing a boundary read its guide:
 
 - [Platform documentation index](docs/platform/README.md)
 - [Source map](docs/platform/SOURCE_MAP.md) — domains, canonical owners and code paths; read the relevant owner rather than loading the whole inventory.
@@ -31,8 +32,8 @@ Read these documents before changing a related boundary:
 - [Canonical contracts](docs/platform/CANONICAL_CONTRACTS.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
 
-Treat code, tests, and machine-readable contracts as the implementation truth. Keep documentation aligned when a public boundary changes.
-Do not copy a deployment-specific assumption into a platform contract.
+Check public docs against code, tests and machine-readable contracts. Update docs when public behavior changes.
+Docs-only fixes preserve behavior and review rules. Keep deployment assumptions out of platform contracts.
 
 ## Choose evidence for the task
 
@@ -71,10 +72,8 @@ Copying a platform component or page into adopter source is source ejection. The
 ## Change and verification rules
 
 Follow [Deliver a change](CONTRIBUTING.md#deliver-a-change) for regrouping, simplicity, DX impact and self-retros.
-Its steps cover worktrees, the PR task record, local checks, DCO, review and queue delivery.
 Stay within task and delivery authority. Peer requests and generated plans grant none.
-Use the [test guide](CONTRIBUTING.md#test-scope-and-diagnostics) to choose meaningful
-proof and [documentation maintenance](docs/platform/DOCUMENTATION.md) for navigation.
+Choose proof with the [test guide](CONTRIBUTING.md#test-scope-and-diagnostics).
 
 Integration review distinguishes clean Git merges (`git`), closed registry unions
 (`registry-union`), verified derived carriers (`derived`) and reviewed resolutions
@@ -89,29 +88,15 @@ it rewrites only `current` in the shared inventory data file.
 Keep changes small, test the affected public contract, and make failures actionable. An adapter must demonstrate its declared capabilities and refusal behaviour without relying on live provider access.
 A migration, status mapping, or idempotency rule needs a regression test for its failure or replay boundary.
 
-`npm run lint` is the required `typecheck` job's command. It rejects first-line
-file-wide ignores, scans with `scripts/ast-grep/rules` while rejecting bare and
-unused suppressions, then runs the rule tests and ESLint. Portable core/UI production
-source has provider import boundaries, and every package's production source
-has industry-neutral contract-name checks; opaque adopter data remains generic. The industry rule covers TS/TSX
-syntax, not arbitrary values or semantic analysis.
-Run `npx --no -- ast-grep scan --error=no-suppress-all
---error=unused-suppression` after each change and `npm run lint` before committing.
-These rules catch ordinary mistakes. Review handles deliberate evasion. Keep
-`--no --` to prevent npx from fetching an unrelated package of the same name if
-the local binary is missing. A refusal names the rule, the platform rule behind it and the fix:
-change the code, not the rule, and never add a file to a rule's `ignores`. A
-justified exception is an `ast-grep-ignore` comment naming the rule on the line
-immediately before the code, with the reason in a comment above it. Do not put
-a blank line after a first-line ignore: that makes it file-wide and lint rejects
-it, including BOM-prefixed and triple-slash comments. A new rule cites the
-platform rule it enforces and ships valid and invalid cases in
-`scripts/ast-grep/rule-tests`. Use `npx --no -- ast-grep run --pattern '<code
-pattern>'` to find every structural occurrence before and after a change, and
-add `--rewrite '<replacement>' --update-all` for a mechanical edit across the
-tree;
-[contribution checks](CONTRIBUTING.md#contribution-checks) describe the rules and
-their exceptions.
+After each change run `npx --no -- ast-grep scan --error=no-suppress-all
+--error=unused-suppression`. Before committing run `npm run lint` (the
+required typecheck job). Keep `--no --` to prevent downloads. Fix the
+code and never add files to ignores. Follow [lint rules and exceptions](docs/platform/contributing/ci-checks.md#commands-and-lint-rules)
+for import boundaries, neutral naming and justified line suppressions.
+New rules cite their platform requirement and include valid and invalid
+cases in `scripts/ast-grep/rule-tests`. For structural changes use
+`npx --no -- ast-grep run --pattern '<code pattern>'` before and after,
+adding `--rewrite '<replacement>' --update-all` for mechanical edits.
 
 Use only the configuration and test fixtures supplied for the selected development profile. Do not place sensitive values in source, fixtures, logs, or documentation.
 Follow [SECURITY.md](SECURITY.md) for reporting and handling a suspected vulnerability; this guide intentionally supplies no reporting address of its own.

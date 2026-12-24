@@ -25,6 +25,11 @@ const CORE_VITEST_PATTERN = /^packages\/core\/test\/.+\.(?:test|spec)\.(?:ts|tsx
 
 const CONTRACT_PIN_RULES = [
   {
+    // The reuse fixture mirrors the signed queue payload across an indirect import.
+    match: (filePath) => filePath === "scripts/agent-review-queue-source.mjs",
+    tests: ["scripts/public-ci-reuse.test.ts"],
+  },
+  {
     match: (filePath) =>
       /^packages\/platform\/src\/[^/]+\/settings-data\.json$/u.test(filePath)
       || filePath === "packages/platform/settings-catalog.json",

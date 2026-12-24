@@ -42,7 +42,7 @@ it.each(["legacy", "bootstrap", "admin-managed"] as const)("upgrades the waiting
       return found;
     };
     const attributes = async () => await Promise.all(edited.map(name => routine(store.owner, name)));
-    expect(await routes()).toEqual(["retry", "manual", "retry"]);
+    expect(await routes()).toEqual(["retry", "manual", "customer"]);
     const rows = await lifecycleRows(store.owner), before = await attributes();
 
     expect((await store.runner.apply()).applied[0]).toBe(forward);
@@ -50,7 +50,7 @@ it.each(["legacy", "bootstrap", "admin-managed"] as const)("upgrades the waiting
 
     expect(await lifecycleRows(store.owner)).toEqual(rows);
     expect(await attributes()).toEqual(before);
-    expect(await routes()).toEqual(["retry", "manual", "retry"]);
+    expect(await routes()).toEqual(["retry", "manual", "customer"]);
     // Every refusal from before the upgrade can still turn out to be paid, so the store asks about each one.
     expect((await store.runtime.query("SELECT operation_id,phase FROM public.subscription_renewal_payments_due($1,$2,10) ORDER BY 1", [later(2), channel])).rows)
       .toEqual([plain, net, unknown].map(({ operation }) => ({ operation_id: operation, phase: "refused" })).sort((a, b) => a.operation_id < b.operation_id ? -1 : 1));

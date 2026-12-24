@@ -10,13 +10,17 @@ describe("Tpay webhook normalizer", () => {
     ["TRUE", "TR-123"], ["true", "TR-123"],
     ["CHARGEBACK", "TR-123:chargeback"], ["chargeback", "TR-123:chargeback"],
     ["FALSE", "TR-123"], ["false", "TR-123"],
-    ["ERROR", "TR-123"], ["DECLINED", "TR-123"],
-    ["ERROR:DECLINED", "TR-123"],
   ])("characterizes byte-exact transaction identity for %s", (status, id) => {
     const { event } = normalizeTpayWebhook(new URLSearchParams({ tr_id: "TR-123", tr_status: status }).toString());
     expect(event.provider_event_id).toBe(id);
     expect(event.payment_provider_id).toBe("TR-123");
   });
+
+  it.each(["ERROR", "DECLINED", "ERROR:DECLINED", "PENDING", "UNRECOGNIZED"])(
+    "does not assign a terminal transaction identity to %s", status => {
+      expect(() => normalizeTpayWebhook(new URLSearchParams({ tr_id: "TR-123", tr_status: status }).toString()))
+        .toThrow("tpay_webhook_unsupported_status");
+    });
 
   it.each(["2026-10-21", "2026-10-21T01:00:00Z", "invalid", ""])(
     "keeps operational receipt time regardless of tr_date=%s", tr_date => {

@@ -407,6 +407,7 @@ export const reviewedPinnedIntroductions = [
   ["supabase/migrations/20261024184000_inventory_reserve_order_uses_seam.sql", "41a99e7306f33bbb85ad504b9158aaf8074bd4c577d284ab6fb82af748514993", [["ui-15", 0, 2]]],
   ["supabase/migrations/20261024185000_provider_refund_evidence.sql", "1c5960eb1aced19f91b4a20a8333503a7978f7d5ab60c95fe7515d4da866d215", [["ui-13", 0, 7]]],
   ["supabase/migrations/20261024185100_m07_refund_parity.sql", "a4e2fb59eed52f5f16313a465a7a1884fde44ab2f0f84271b11886998685f1ee", [["ui-13", 0, 7]]],
+  ["supabase/migrations/20261219231834_managed_retry_authority.sql", "6d8a3366441b2d40807e2a409dd8e698c223a9c478228002f00385c2975f07b5", [["ui-13", 0, 8], ["ui-14", 0, 3]]],
 ];
 const nativePaymentIntroductionPaths = new Set([
   "db/platform/migrations/20261114100000_payment_provider_attempt_store.sql",

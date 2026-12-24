@@ -143,7 +143,8 @@ the renewal is paid, or the customer gets a message. Do not create a new order f
 same delivery.
 
 The case stays open while the provider still works on the payment, does not answer, or
-reports another amount, currency or account than the renewal has. A renewal with sales tax
+reports another amount, currency or account than the renewal has, or refuses it with a code that the
+store does not know. A person can cancel such a payment at the provider. A renewal with sales tax
 on top also stays open when nobody can find its payment, because nothing proves that the
 customer was not charged. If a case is still open after three days, look for the payment at
 the provider. If the customer paid, the command below records it.

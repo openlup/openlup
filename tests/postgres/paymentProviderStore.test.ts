@@ -611,14 +611,15 @@ it("records one attributed renewal failure before truth reuses its settlement an
 it.each([0, 1])("records a same-attempt expiry after decline at renewal sequence %s without another retry stage and replays it without writes", async sequence => {
   const f = await providerRenewal(); let a = f.a;
   if (sequence === 1) await recordRenewalMethod(env.runtime, f.r, "method-primary");
-  await result(f, `decline:${a.paymentAttemptId}`);
+  await control().applyPaymentResult({ idempotencyKey: `decline:${a.paymentAttemptId}`, paymentIntentId: f.intent,
+    paymentEventId: null, resultStatus: "failed", occurredAt: AT, failureReason: "declined", failureClass: "soft_retryable" });
   if (sequence === 1) {
     const prepare = { ...f.prepare, idempotencyKey: `prepare:${f.intent}:1`, providerIdempotencyKey: `provider:${f.intent}:1` };
     await call(env.owner, "subscription_retry_prepare", [f.r.operation, `retry:${f.intent}:1`,
       { ...prepare, orderRef: f.order, amountMinor: f.r.snapshot.totalAmountMinor, currency: "XXX" }, "2026-11-14T12:00:00Z"]);
     a = await prepared({ ...f, prepare });
     await control().applyPaymentResult({ idempotencyKey: `decline:${a.paymentAttemptId}`, paymentIntentId: f.intent,
-      paymentEventId: null, resultStatus: "failed", occurredAt: "2026-11-14T12:00:00Z", failureReason: "declined" });
+      paymentEventId: null, resultStatus: "failed", occurredAt: "2026-11-14T12:00:00Z", failureReason: "declined", failureClass: "soft_retryable" });
   }
   const e = await event(f, a.paymentAttemptId), before = await business(f);
   const input = { idempotencyKey: `expiry:${a.paymentAttemptId}`, paymentIntentId: f.intent, paymentEventId: e.paymentEventId,
@@ -667,7 +668,7 @@ it("retains the 24/72/168/exhausted failure ladder and cross-writer duplicate ab
     }
     const key = `failure:${a.paymentAttemptId}`;
     expect(await control().applyPaymentResult({ idempotencyKey: key, paymentIntentId: f.intent, paymentEventId: null,
-      resultStatus: "failed", occurredAt: times[sequence], failureReason: "declined" })).toMatchObject({ kind: "state_changed" });
+      resultStatus: "failed", occurredAt: times[sequence], failureReason: "declined", failureClass: "soft_retryable" })).toMatchObject({ kind: "state_changed" });
     const receipt = (await env.owner.query("SELECT input,result FROM public.subscription_retry_receipts WHERE receipt_key=$1", [`${key}:truth`])).rows[0];
     expect(receipt.input).toMatchObject({ paymentAttemptId: a.paymentAttemptId, attemptSequence: sequence, logicalCycleNumber: 3 });
     expect(receipt.result.retry_attempt).toBe(sequence + 1);

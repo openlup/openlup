@@ -78,6 +78,23 @@ FROM (
       (SELECT current_as_of - interval '1 hour' FROM _due_dates))
 ) AS fixture(cycle_id, subscription_id, scheduled_at, engine_idempotency_key, next_retry_at);
 
+-- Supply a confirmed failure for each scheduled cycle. A timer alone is insufficient.
+DO $declines$
+DECLARE row record; intent uuid; order_id uuid;
+BEGIN
+ FOR row IN SELECT c.*,s.client_id,s.currency FROM public.subscription_cycles c
+   JOIN public.subscriptions s ON s.id=c.subscription_id WHERE c.id::text LIKE 'b7300000-%' LOOP
+   order_id:=gen_random_uuid();
+   INSERT INTO public.commerce_orders(id,client_id,currency,region_code,status,total_cents,subtotal_cents,mode,subscription_id,subscription_cycle_id)
+     VALUES(order_id,row.client_id,row.currency,'ZZ','draft',100,100,'subscription_cycle',row.subscription_id,row.id);
+   intent:=(public.commerce_payment_control_create_intent('fixture-create:'||row.id,'subscription_cycle',
+     order_id,row.subscription_id,row.id,100,row.currency,'{}')#>>'{paymentIntent,id}')::uuid;
+   UPDATE public.subscription_cycles SET retry_attempt=0,status='payment_failed',next_retry_at=NULL WHERE id=row.id;
+   PERFORM public.commerce_payment_control_record_attempt('fixture-attempt:'||row.id,intent,'example',NULL,NULL,'processing',NULL,'{}','{}');
+   PERFORM public.commerce_payment_control_apply_result('fixture-result:'||row.id,intent,NULL,'failed',
+     row.next_retry_at-interval '24 hours','declined','soft_retryable','neutral_hint');
+ END LOOP;
+END; $declines$;
 SELECT is(
   (SELECT count(*)::integer
      FROM public.subscription_list_due_for_renewal()

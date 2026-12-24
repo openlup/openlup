@@ -66,7 +66,7 @@ describeUnattendedChargeConformance({
     paymentMethodRecurringModel: "O" as const,
   },
   createSoftDecliningPort: () => conformanceAdapter(
-    conformanceClient([{ errorCode: "103", errorMessage: "Brak srodkow", fieldName: null }]),
+    conformanceClient([{ errorCode: "101", errorMessage: "Declined", fieldName: null }]),
   ),
   createNonDeclineFailurePort: () => conformanceAdapter(
     conformanceClient(new Error("connection reset")),
@@ -792,14 +792,13 @@ describe("synchronous decline handling", () => {
     expect(JSON.stringify(result)).not.toContain(knownMandateRefusal.errorMessage);
   });
 
-  it("attaches its own neutral reading of a coded refusal", async () => {
+  it("retains an opaque refusal without granting a retry", async () => {
     const codedRefusal = { errorCode: "103", errorMessage: "Brak srodkow", fieldName: null };
     const result = await adapter(declining([codedRefusal])).execute(recurringBlikInput);
 
     expect(result.providerDecline).toEqual({
       code: "103",
       mandateUnsupported: false,
-      neutralReasonHints: ["transient"],
     });
   });
 
@@ -848,7 +847,21 @@ describe("synchronous decline handling", () => {
       listPaymentChannels: vi.fn(),
     } as unknown as TpayHttpClient);
 
-    it("classifies a mandate refusal from the last attempt code, with no message to read", async () => {
+    it.each([
+      ["01HX", "failed", "2.00"], ["01HX", "correct", undefined], ["another", "failed", "0.00"],
+    ] as const)("reconciles conflicting rejection lookup %s %s %s", async (transactionId, status, amountPaid) => {
+      const client = decliningWithAttempts([]);
+      vi.mocked(client.getTransaction).mockResolvedValueOnce({ transactionId, title: "TR-123", status,
+        amount: 2, currency: "PLN", payments: { amountPaid, attempts: [{ paymentErrorCode: "104" }] },
+        transactionPaymentUrl: null, requestId: null });
+      const result = await adapter(client).execute(recurringBlikInput);
+      expect(result).toMatchObject({ providerDecline: null, attemptStatus: "processing", recoveryRequired: true });
+      expect(result.responsePayload).not.toHaveProperty("failureEvidence.refusalVerified", true);
+      expect(client.createTransaction).toHaveBeenCalledTimes(1);
+      expect(client.getTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it("retains the last attempt code without inventing a mandate refusal", async () => {
       const client = decliningWithAttempts([
         { paymentErrorCode: "100", date: "26.08.2026 09:14" },
         { paymentErrorCode: "105", date: "26.08.2026 09:15" },
@@ -859,8 +872,7 @@ describe("synchronous decline handling", () => {
       expect(client.getTransaction).toHaveBeenCalledWith("01HX");
       expect(result.providerDecline).toEqual({
         code: "payment_failed",
-        mandateUnsupported: true,
-        neutralReasonHints: ["mandateUnsupported"],
+        mandateUnsupported: false,
       });
       expect(result.responsePayload.declineEvidence).toBe("attempt_code:105");
       // The message said nothing about a mandate; only the code did.
@@ -902,9 +914,8 @@ describe("synchronous decline handling", () => {
       expect(result.providerDecline).toEqual({
         code: "103",
         mandateUnsupported: false,
-        neutralReasonHints: ["transient"],
-      });
-      expect(result.responsePayload.declineEvidence).toBe("error_code:103");
+        });
+      expect(result.responsePayload.declineEvidence).toBe("none");
     });
 
     it.each([
@@ -969,7 +980,7 @@ describe("synchronous decline handling", () => {
   describe("one verdict per refusal, whichever rail observed it", () => {
     const attemptsRefusedWith = (code: string) => ({
       transactionId: "01HX",
-      status: "pending",
+      status: "failed",
       payments: { attempts: [{ date: "26.08.2026 09:15", paymentErrorCode: code }] },
     });
 
@@ -1016,14 +1027,10 @@ describe("synchronous decline handling", () => {
       },
     );
 
-    it("keeps the bank claim where a mandate is actually being registered", async () => {
-      // The other half of the fix, and the reason it is not simply "delete the
-      // row": on a REGISTRATION the execution path can establish the context the
-      // claim needs, so it still states it — and now states strictly more than
-      // the poll, which by design cannot.
+    it("keeps 105 opaque even during registration", async () => {
       const result = await executed("105", recurringBlikInput);
 
-      expect(result).toEqual({ hints: ["mandateUnsupported"], failureClass: "mandate_dead" });
+      expect(result).toEqual({ hints: [], failureClass: "indeterminate" });
       expect(polled("105").hints).toEqual([]);
     });
   });

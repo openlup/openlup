@@ -38,7 +38,7 @@ const codeEvidence = async (recurring: boolean) => {
 };
 const tpayReadback = async () => {
   const result = await createTpayPaymentReconciliationProvider({ getTransaction: async () => ({ transactionId: "tx_test", title: "tx_test",
-    status: "pending", amount: null, currency: null, transactionPaymentUrl: null, requestId: null,
+    status: "failed", amount: null, currency: null, transactionPaymentUrl: null, requestId: null,
     payments: { attempts: [{ paymentErrorCode: "63" }] } }) }).readPayment({ providerPaymentId: "tx_test" });
   return result.rawPayload.failureEvidence as Parameters<typeof normalizeTpayFailureEvidence>[0];
 };

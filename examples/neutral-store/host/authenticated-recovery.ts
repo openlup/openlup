@@ -151,7 +151,8 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
           || row.frozen_authorization !== row.authorization_ref || !row.authorization_ref || !row.unattended_charge_authorized_at) {
           return success('method_unavailable');
         }
-        if (payload.action === 'read') return success(row.next_retry_at === null ? 'exhausted' : 'awaiting_confirmation');
+        // A payment that nobody could find has no retry date and no used-up ladder. It waits for this confirmation.
+        if (payload.action === 'read') return success(row.next_retry_at === null && !row.unconfirmed ? 'exhausted' : 'awaiting_confirmation');
         const store = createPostgresRetryStore(db);
         if (row.recorded) await nameCaseInConsent(db, row);
         const authorization = await store.authorizeRecovery(row.operation_id, row.token_id, row.method_ref, row.evidence_ref, row.server_now);

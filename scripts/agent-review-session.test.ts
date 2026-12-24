@@ -742,6 +742,97 @@ describe('native review decisions', () => {
       });
     }
   });
+  it('offers progress only on a complete, shrinking, distinct full review', () => {
+    const first = { ...observed, rules: { version: 3 }, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
+    const fail = (id: string, tree: string, closes: string[] = [], summary = id) => report({
+      reviewer: id, tree, verdict: 'FAIL', findings: [{ id, material: true, summary }], closes,
+    });
+    let session = recordReport(prepare(first), fail('A', first.tree), time);
+    const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    session = prepareCandidate(session, second, time);
+    for (const id of ['B', 'C']) session = recordReport(session, fail(id, second.tree), time);
+    const grouped = recordRegroup(session, 'Address carried gaps', time);
+    const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
+    const start = prepareCandidate(grouped, third, time);
+    const partial = recordReport(start, fail('D', third.tree, ['A', 'B', 'C']), time);
+    const eligible = recordReport(partial, fail('E', third.tree), time);
+    expect(explainSession(eligible, third, time)).toMatchObject({
+      campaignAdvisory: { progressEligible: true, stopRepairs: true }, nextAction: expect.stringContaining('--progress'),
+    });
+    expect(verdict(eligible, third, time).ok).toBe(false);
+    expect(explainSession(eligible, second, time).campaignAdvisory.progressEligible).toBeUndefined();
+    const fourth = { ...third, head: 'a'.repeat(40), tree: 'b'.repeat(40) };
+    const successor = (ruling: typeof eligible) => {
+      const prepared = prepareCandidate(ruling, fourth, time);
+      const one = recordReport(prepared, fail('F', fourth.tree, ['D', 'E']), time);
+      return recordReport(one, { ...fail('F', fourth.tree), reviewer: 'second independent' }, time);
+    };
+    const ordinary = recordRegroup(eligible, 'Scoped repair', time, 'owner-1');
+    expect(explainSession(successor(ordinary), fourth, time).campaignAdvisory.progressBlocker).toContain('No conditional');
+    expect(() => recordRegroup(ordinary, 'Reuse', time, 'owner-1', false, true)).toThrow('fresh decision');
+    expect(() => recordRegroup(eligible, 'Missing', time, undefined, false, true)).toThrow('fresh decision');
+    const conditional = recordRegroup(eligible, 'Scoped repair', time, 'owner-2', false, true);
+    const movedBase = { ...fourth, base: '6'.repeat(40) };
+    const rebased = prepareCandidate(conditional, movedBase, time, true);
+    const checked = recordReport(recordReport(rebased, fail('F', fourth.tree, ['D', 'E']), time),
+      report({ reviewer: 'other', tree: fourth.tree }), time);
+    expect(explainSession(checked, movedBase, time).nextAction).toContain('approved landed dependency');
+    const shrunk = successor(conditional);
+    expect(explainSession(shrunk, fourth, time).campaignAdvisory.progressEligible).toBe(true);
+    expect(verdict(shrunk, fourth, time).ok).toBe(false);
+    const spent = recordRegroup(shrunk, 'New gap', time, undefined, true);
+    const fifth = { ...fourth, head: 'c'.repeat(40), tree: 'd'.repeat(40) };
+    const late = recordReport(prepareCandidate(spent, fifth, time), fail('G', fifth.tree, ['F']), time);
+    expect(explainSession(late, fifth, time).nextAction).toContain('Finish assigned reviews first');
+    const done = recordReport(late, report({ reviewer: 'other', tree: fifth.tree }), time);
+    expect(explainSession(done, fifth, time).campaignAdvisory.progressBlocker).toContain('spent');
+    const pending = recordRegroup(eligible, 'Distinct pre-existing gap', time, undefined, true);
+    for (const base of [third.base, '6'.repeat(40)]) {
+      const moved = { ...third, head: '7'.repeat(40), tree: '8'.repeat(40), base };
+      const { status, nextAction } = explainSession(pending, moved, time);
+      expect(status).toBe('stale');
+      expect(nextAction).not.toContain('--new');
+      expect(nextAction).toContain('same base');
+      expect(nextAction).toContain('--decision');
+    }
+    const carried = recordReport(start, fail('D', third.tree, ['A', 'B']), time);
+    const pass = report({ reviewer: 'other', tree: third.tree });
+    for (const refused of [
+      partial, recordReport(carried, pass, time),
+      recordReport(partial, fail('renamed', third.tree, [], '  a '), time),
+      recordReport(eligible, fail('F', third.tree), time),
+      recordReport(partial, { ...pass, ordinary: true }, time),
+    ]) expect(explainSession(refused, third, time).campaignAdvisory.progressEligible).toBeUndefined();
+  });
+
+  it('requires a full PASS even for a progress successor with a zero prose floor', () => {
+    const first = { ...observed, changedPaths: ['README.md'], rules: { version: 3 },
+      intent: { ...intent, risk: 'prose' }, authorSessionId: 'author' };
+    const fail = (id: string, tree: string, closes: string[] = []) => report({
+      reviewer: id, tree, verdict: 'FAIL', findings: [{ id, material: true, summary: id }], closes,
+    });
+    let session = recordReport(prepare(first), fail('A', first.tree), time);
+    const second = { ...first, head: '2'.repeat(40), tree: '3'.repeat(40) };
+    session = recordReport(prepareCandidate(session, second, time), fail('B', second.tree), time);
+    session = recordRegroup(session, 'Address A and B', time);
+    const third = { ...first, head: '4'.repeat(40), tree: '5'.repeat(40) };
+    session = recordReport(prepareCandidate(session, third, time), fail('C', third.tree, ['A', 'B']), time);
+    expect(explainSession(session, third, time).campaignAdvisory.progressEligible).toBe(true);
+    session = recordRegroup(session, 'Independent existing gap', time, undefined, true);
+    const last = { ...first, head: '6'.repeat(40), tree: '7'.repeat(40) };
+    session = prepareCandidate(session, last, time);
+    expect(candidateFloor(last, 'prose')).toBe(0);
+    const invalid = recordReport(session, report({ reviewer: 'bad', tree: last.tree, ordinary: 'true', closes: ['C'] }), time);
+    expect(explainSession(invalid, last, time).status).toBe('invalid');
+    const restarted = prepareCandidate(invalid, last, time, true);
+    expect(verdict(restarted, last, time).ok).toBe(false);
+    expect(explainSession(restarted, last, time).requirements.floor).toBe(1);
+    session = recordReport(session, report({ reviewer: 'delta', tree: last.tree, ordinary: true, closes: ['C'] }), time);
+    expect(verdict(session, last, time).ok).toBe(false);
+    session = recordReport(session, report({ reviewer: 'full', tree: last.tree, closes: ['C'] }), time);
+    expect(verdict(session, last, time).ok).toBe(true);
+  });
+
   it('counts failed heads once, retains superseded failures and escalates after regroup', () => {
     const rules = { version: 3 };
     const first = { ...observed, rules, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
@@ -762,7 +853,10 @@ describe('native review decisions', () => {
     });
     expect(explainSession(session, first, time).nextAction).toContain('Stop automatic repairs');
     session = recordRegroup(session, 'Different approach', time);
-    expect(explainSession(session, second, time).campaignAdvisory).toMatchObject({ failedCandidates: 0, stopRepairs: false });
+    expect(explainSession(session, second, time)).toMatchObject({
+      campaignAdvisory: { failedCandidates: 0, panelPending: true, regroupReady: false, stopRepairs: true },
+      nextAction: expect.stringContaining('Regroup already recorded'),
+    });
     const unchanged = prepareCandidate(session, second, time);
     expect(unchanged.history).toEqual(session.history);
     const sameHead = recordReport(unchanged, fail('E', second.tree), time);

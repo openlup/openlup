@@ -64,6 +64,13 @@ the approved base or stack dependency; an active branch needs no rebase, reset o
 main merge solely to read current instructions. If a required tool is absent on
 that code base, report the incompatibility rather than simulate its check.
 
+After refreshing main, compare only the applicable paths, for example
+`git diff --name-status <policy-sha> origin/main -- AGENTS.md CONTRIBUTING.md .agents/skills docs/platform/contributing`.
+On first use compare HEAD. Read changed guidance with
+`git show origin/main:<path>` and keep the full revision from `git rev-parse origin/main`.
+Check local instructions, untracked plans and the host's loaded context separately.
+An unchanged policy needs no repeat read.
+
 For planned work, compare the approved step with its current owner and the
 landed predecessor at start, resume and handoff. Check the actual file even
 when untracked (for example, compare it with `git show origin/main:<path>`).
@@ -427,7 +434,9 @@ is outside those grants, continue independent checks and raise only the gap.
      security, and admission or review machinery. Declare `behavior` risk at
      `prepare` for money, payments, authorization, permissions or security; the
      tool enforces two for its protected paths and for file-mode changes;
-   - zero (CI only) for Markdown changes outside the rule files;
+   - zero (CI only) for ordinary Markdown. Pages shipped from
+     `packages/core/docs/guide/` keep one review, even in a mixed docs change.
+     See [candidateFloor](scripts/agent-review-decide.mjs) for path classification;
    - one for rule files: `CONTRIBUTING.md`, `AGENTS.md`, the agent guide,
      `.github` policies and agent instruction files. Admission or review machinery
      retains its higher floor.
@@ -458,18 +467,19 @@ is outside those grants, continue independent checks and raise only the gap.
    receipt as a PR comment, then request auto-merge once within merge authority.
    Pending checks may finish afterwards; required source and group checks must
    pass before the queue merges. Confirm the merge on `main`.
-8. **Record FAIL and repair within two rounds.** Aim for one initial commit
+8. **Repair by cause and pause at the second failed head.** Aim for one initial commit
    and one combined repair. Give the required reviewers the same stable head.
    Record the whole assigned batch before editing. Missing approvals while a
    blocker remains do not call for more votes. Group findings by cause, check
-   related paths and give a fresh writer all open IDs, rulings and known CI
-   failures in one brief. Commit the fix once, then
-   review only the cumulative delta since the last candidate, with the open finding cards, the full review
+   related paths and combine open IDs, rulings and known CI failures in one
+   [repair assignment](docs/platform/contributing/delivery.md#agent-coordination-harness). Commit the fix once, then
+   normally review only the cumulative delta since the last candidate, with the open finding cards, the full review
    floor and one fresh reviewer (a prior reviewer may also return). Take a full
    review if no such candidate exists, the base, intent or author changed, or the
-   repair history is no longer linear and merge-free. A new protected path or
-   mode change keeps the two-reviewer floor. Ordinary Markdown alone needs no
-   delta reviewer. Close each blocker explicitly and return to PASS when review
+   repair history is no longer linear and merge-free. Choose full panels on
+   both heads up front to preserve bounded continuation after regroup. A new protected path or
+   mode change keeps the two-reviewer floor. For Markdown use the path
+   classifications in step 6. Close each blocker explicitly and return to PASS when review
    succeeds.
 
    Count distinct failed heads, even if the remaining findings change or
@@ -483,7 +493,7 @@ is outside those grants, continue independent checks and raise only the gap.
    budget, write a one-paragraph design choice and have a fresh read-only reviewer
    challenge it once. Have the reviewer independently identify each invariant's
    authoritative owner and root cause, the smallest design that prevents recurrence
-   on every path, what survives, a PR split sized for review and the DX impact.
+   on every path (including queued work, upgrades and callbacks), what survives, a PR split sized for review and the DX impact.
    Always include byte and ordering parity with main on default and unset paths
    in the design challenge criteria. The lead may decline the proposed split
    when the parts cannot land or be reverted independently, recording the reason.
@@ -491,12 +501,14 @@ is outside those grants, continue independent checks and raise only the gap.
    change in scope, design or contract to the accountable human before
    implementing the regrouped approach once. Carry prior open findings and rulings
    into the next campaign's brief and check them in its first round before
-   reviewing the rest of the change. If the regrouped approach still fails on
-   a material finding, stop and give the accountable human options. Follow the
-   [local review commands](docs/platform/contributing/delivery.md#native-review-and-accountability)
-   to record the decision and continue only within that ruling.
-9. **Preserve review coverage after PASS.** A test-only CI fix gets one reviewer
-   on the delta only and uses no review round. A delta that removes or weakens
+   reviewing the rest of the change. After a material
+   failure on the regrouped candidate, pause edits and finish all assigned
+   reviews. Diagnose without editing. Only the [bounded continuation](docs/platform/contributing/delivery.md#bounded-continuation)
+   permits one more repair without a new human ruling. Otherwise present the
+   accountable human with options and continue only within their ruling.
+9. **Preserve review coverage after PASS.** A test-only CI fix uses no review
+   round. Review the delta with one reviewer unless protected paths or mode
+   changes require two. Read `requirements.floor` on the prepared candidate. A delta that removes or weakens
    an assertion, changes an expected value or adds a skip is a repair delta.
    When main moves without conflict, no action is required and the review
    carries over without expiring. A clean merge from main needs no reviewer.

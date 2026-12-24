@@ -1,37 +1,6 @@
--- pgTAP: a refusal the issuer marked `hard_do_not_retry` stops consuming the
--- retry ladder, and nothing else does.
---
--- This is the activation proof for `20260829120000`, which fills
--- `v_terminating_classes` with exactly one member. Its predecessors proved the
--- seam was inert; this file proves the one member is live and the rest of the
--- taxonomy is untouched.
---
--- It drives the REAL apply body rather than injecting a schedule. That matters:
--- `subscription_dunning_open_without_retry_test.sql` already pins what the
--- dunning boundary makes of an absent schedule at rung one, but it hands that
--- absence to the boundary directly. Nothing yet proved a classified refusal
--- PRODUCES the absence. Here the class goes in at
--- `commerce_payment_control_apply_result` and the whole chain is read back.
---
--- Four arms, and the three controls are the point as much as the first:
---
---   A  TERMINATES.   hard_do_not_retry at rung one -> next_retry_at NULL, cycle
---      payment_failed, subscription.payment_failed event; and downstream the
---      case OPEN with no expiry, subscription still ACTIVE with no pause event,
---      a 14-day repair_payment token, no resume token, and the attempt-numbered
---      failed notice queued.
---   B  DOES NOT.     soft_retryable at rung one -> the unchanged +24h rung.
---   C  DOES NOT.     no class at all at rung one -> the unchanged +24h rung.
---   D  EXHAUSTED. an unclassified refusal at rung four stops automatic retries:
---      case open, subscription active without a pause, 30-day repair token.
---
--- Arms B and C are the fail-open proof. If either ever goes red, the terminating
--- guard has stopped being an explicit-membership test and has started shortening
--- ladders nobody listed — the one outcome this activation may not have.
---
--- `mandate_dead` is deliberately absent from every arm. It is the class one
--- literal away from being listed and it terminates a different population; the
--- wave that lists it brings its own proof.
+-- Issuer stops and absent evidence both withhold an automatic charge.
+-- An explicitly retryable soft refusal still earns the 24-hour rung.
+-- Exhaustion leaves the subscription active and recovery available.
 --
 -- Fixture literals stay neutral for the reason the sibling suites' do: these
 -- writes read neither provider, nor currency, nor region, so all three use the
@@ -258,7 +227,7 @@ SELECT is(
   'B: and the cycle is retry_scheduled, byte for byte the pre-activation verdict');
 
 -- ===========================================================================
--- ARM C: no class at all at rung one — the ladder is untouched
+-- ARM C: no class at rung one leaves the schedule empty
 -- ===========================================================================
 INSERT INTO public.clients (id, email)
 VALUES ('9a000000-0000-4000-8000-00000000c001', 'no-class@example.invalid');
@@ -292,10 +261,10 @@ SELECT public.commerce_payment_control_apply_result(
   '2026-06-01T12:00:00Z'::timestamptz, 'provider_declined');
 
 SELECT is(
-  (SELECT next_retry_at::text || '|' || retry_attempt::text || '|' || status
+  (SELECT coalesce(next_retry_at::text,'held') || '|' || retry_attempt::text || '|' || status
      FROM public.subscription_cycles WHERE id = '9c000000-0000-4000-8000-00000000c001'),
-  '2026-06-02 12:00:00+00|1|retry_scheduled',
-  'C: an unclassified refusal walks the full cadence, unchanged by a filled terminating set');
+  'held|1|payment_failed',
+  'C: an unclassified refusal holds the first rung');
 
 -- ===========================================================================
 -- ARM D: rung four still exhausts — the far end of the ladder is untouched

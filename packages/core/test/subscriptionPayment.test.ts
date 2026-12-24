@@ -199,6 +199,7 @@ describe("subscription payment lifecycle", () => {
       cycle: planned.cycle,
       failedAt: "2026-06-10T12:00:00.000Z",
       reason: "insufficient_funds",
+      failureClass: "soft_retryable",
     }));
 
     expect(failed.cycle).toMatchObject({
@@ -210,6 +211,20 @@ describe("subscription payment lifecycle", () => {
       failureReason: "insufficient_funds",
     });
     expect(subscription.nextCycleAt).toBe(firstCycleAt);
+  });
+
+  it("reconciles an ambiguous attempt and preserves a later promise across classes", () => {
+    const planned = unwrap(planSubscriptionCycle({
+      subscription: makeSubscription(), cycleNumber: 2, now, pricingSnapshot, idempotencyKey: "later-promise",
+    }));
+    const cycle = { ...planned.cycle, retryAttempt: 1, nextRetryAt: "2026-07-01T12:00:00.000Z" };
+    const input = { cycle, failedAt: "2026-06-10T12:00:00.000Z", failureClass: "soft_retryable" };
+    expect(recordPaymentFailure({ ...input, reason: "provider_execution_indeterminate" })).toMatchObject({
+      ok: false, error: { code: "invalid_transition" },
+    });
+    expect(unwrap(recordPaymentFailure({ ...input, reason: "provider_declined" })).cycle)
+      .toMatchObject({ retryAttempt: 2, nextRetryAt: cycle.nextRetryAt });
+    expect(unwrap(recordPaymentFailure({ ...input, reason: "payment_method_revoked" })).cycle.nextRetryAt).toBeNull();
   });
 
   it("stops retries after the configured backoff attempts", () => {

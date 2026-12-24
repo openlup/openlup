@@ -7,7 +7,7 @@ import { createPostgresPaymentMethodStore, createPostgresPaymentWebhookControlPo
 import type { ProviderPaymentAttemptInput } from "@openlup/platform/payments";
 import type { PaymentAdapter, PaymentExecutionEnvelope } from "@openlup/platform/payments/contracts";
 import { createScriptedPaymentFake } from "@openlup/platform/payments/testing";
-import { createNativeSubscriptionBinding, createPostgresProviderRenewalBinding, createPostgresRenewalSettlementPort,
+import { createPostgresRetryStore, createNativeSubscriptionBinding, createPostgresProviderRenewalBinding, createPostgresRenewalSettlementPort,
   type AutomaticRenewalPolicy, type SubscriptionQueryExecutor } from "@openlup/platform/subscriptions";
 import type { RenewalExecutionRequest, RenewalFrozenSnapshot } from "@openlup/platform/subscriptions/contracts";
 import { createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
@@ -20,7 +20,7 @@ import { readPlatformMigrationManifest, type PlatformMigrationManifest } from ".
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { createInventoryRunner, installAccountMutationsBeforeForward, type AccountMutationsStore } from "./customerAccountMutations.fixture.js";
 import { AT, codec, later, lifecycleDeclined, truth } from "./subscriptionLifecycleClosureFixture.js";
-import { call, type Db } from "./subscriptionNativeFixture.js";
+import { call, failure, prepareOriginal, request, sandboxRenewal, type Db } from "./subscriptionNativeFixture.js";
 
 const signature = "public.payment_provider_attempt_record(text,uuid,text,text,text,text,text,jsonb,jsonb)";
 const channel = "card_rail";
@@ -771,7 +771,7 @@ async function portableSubscription(store: AccountMutationsStore, f: Declined) {
     now: prior[0], address: { recipientName: "Synthetic recipient", line1: "1 Example Street", city: "Example", postalCode: "00000", country: "ZZ" } });
 }
 
-function portableWorker(store: AccountMutationsStore, f: Declined, now: string, retry: boolean) {
+function portableWorker(store: AccountMutationsStore, f: Declined, now: string, retry: boolean, method = paymentMethod(f)) {
   const trace: SqlCall[] = [], clocks: Normalization = new Map();
   const executor = tracedRuntime(store, trace, clocks);
   const withTransaction = <T>(work: (db: SubscriptionQueryExecutor) => Promise<T>) =>
@@ -795,7 +795,7 @@ function portableWorker(store: AccountMutationsStore, f: Declined, now: string, 
       refundCreate: "unsupported", authorizationCaptureSplit: "unsupported" },
     attemptPort: { validateInput(input) {
       expect(input).toMatchObject({ purpose: "renewal-unattended", money, customerRef: providerCustomer(f),
-        storedMethod: { reference: paymentMethod(f) } });
+        storedMethod: { reference: method } });
     }, async execute({ intentRef: intent }) {
       const facts = (await store.owner.query(`SELECT i.status AS intent,s.status AS subscription,a.id
         FROM public.payment_provider_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id
@@ -824,7 +824,7 @@ function portableWorker(store: AccountMutationsStore, f: Declined, now: string, 
     externalIdempotencyKey: `${identityKey}:${sequence === null ? "provider" : `retry-provider:${sequence}`}`, requestFingerprint: fingerprint,
     paymentIntentId: intentId, orderRef: orderId, orderId, amountMinor: snapshot.pricingSnapshot.totalAmountMinor,
     currency: snapshot.pricingSnapshot.currency, mode: "subscription", flow: "off_session",
-    customerRef: providerCustomer(f), paymentMethodRef: paymentMethod(f), recurringModel: null, clientId: f.client, payer: null,
+    customerRef: providerCustomer(f), paymentMethodRef: method, recurringModel: null, clientId: f.client, payer: null,
   });
   const policy: AutomaticRenewalPolicy = {
     identityKey: due => `subscription:${due.subscriptionId}:cycle:${due.scheduledAt}`,
@@ -836,20 +836,21 @@ function portableWorker(store: AccountMutationsStore, f: Declined, now: string, 
   const worker = createNativeSubscriptionBinding({ enabled: true, population: "synthetic", executor, withTransaction,
     withRunLease: async (_population, work) => work(), codec, settlement,
     inventory: createPostgresRenewalReservationPort(executor), paymentRails: provider.paymentRails, providerLifecycle: provider.lifecycle, policy,
-    retry: { readFrozenMandate: async snapshot => ({ authorized: true, authorizationRef: snapshot.authorizationRef, paymentMethodRef: paymentMethod(f) }),
+    retry: { readFrozenMandate: async snapshot => ({ authorized: true, authorizationRef: snapshot.authorizationRef, paymentMethodRef: method }),
       retryInput: (snapshot, row) => execution(snapshot, row.identityKey, row.requestFingerprint, row.orderId, row.settlementIntentId, row.retryAttempt),
       payments: provider.retryPayments, recoveredTemplate: truth.recoveryTemplateSlug },
     failureTemplate: truth.dunningTemplateSlug, recoveryPath: truth.recoveryUrlPath, workerId: "synthetic-worker", now: () => now,
     catalogue: { version: "fixture", migration: "fixture" }, readiness: async () => ({ state: "ready", candidate: { artifact: "fixture",
       configuration: "fixture", environment: "fixture", database: "fixture", schema: "fixture" }, loadedPackages: [], issues: [] }) });
-  return { worker, trace, clocks, prepared, handle, fake };
+  return { worker, trace, clocks, prepared, handle, fake, execution, retryPayments: provider.retryPayments };
 }
 
 const intentsFor = async (store: AccountMutationsStore, f: Declined) => (await store.owner.query(`SELECT i.id,o.id AS "order",c.id AS cycle
   FROM public.commerce_settlement_intents i JOIN public.commerce_orders o ON o.id=i.order_id
   JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id WHERE c.subscription_id=$1 ORDER BY c.scheduled_at,i.id`, [f.subscription])).rows;
 
-async function portableRetrySubject(store: AccountMutationsStore) {
+async function portableRetrySubject(store: AccountMutationsStore, failureClass: "soft_retryable" | "soft_retry_delayed" | "indeterminate" | null = "soft_retryable",
+  timing?: { at: string; hours: number }) {
   const f = await declined(store);
   await customer(store.runtime, f, "pause");
   await portableSubscription(store, f);
@@ -864,13 +865,15 @@ async function portableRetrySubject(store: AccountMutationsStore) {
   const { intent, id: paymentAttemptId } = prepared[0]!;
   const next = (await intentsFor(store, f)).find(row => row.id === intent)!;
   const { operation } = (await store.owner.query("SELECT renewal_operation_id AS operation FROM public.commerce_settlement_intents WHERE id=$1", [intent])).rows[0];
-  const at = new Date(Date.parse(now) + 60_000).toISOString();
+  const at = timing?.at ?? new Date(Date.parse(now) + 60_000).toISOString();
   const { paymentEventId } = await createPostgresPaymentWebhookControlPort(store.runtime, truth).ingestPaymentEvent({
     provider: channel, providerEventId: `verified-decline:${intent}`, providerPaymentId: handle, eventType: "payment.failed",
     paymentIntentId: intent, amountMinor: null, currency: "XXX", occurredAt: at, rawPayload: { synthetic: true },
   });
-  expect(await control(store.runtime).applyPaymentResult({ idempotencyKey: `verified-decline:${intent}`, paymentIntentId: intent,
-    paymentEventId, resultStatus: "failed", failureReason: "declined", failureClass: "soft_retryable", occurredAt: at,
+  const port = timing ? createPostgresProviderPaymentControlPort(store.runtime,
+    { ...truth, retryCadence: { backoffHours: [timing.hours, 72, 168] } }) : control(store.runtime);
+  expect(await port.applyPaymentResult({ idempotencyKey: `verified-decline:${intent}`, paymentIntentId: intent,
+    paymentEventId, resultStatus: "failed", failureReason: "declined", failureClass, occurredAt: at,
   })).toMatchObject({ paymentAttemptId, status: "failed" });
   await call(store.owner, "subscription_retry_open_case", [operation, truth.dunningTemplateSlug, truth.recoveryUrlPath]);
   expect((await store.owner.query(`SELECT input FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations o
@@ -940,6 +943,190 @@ async function portableRenewalOrRetry(store: AccountMutationsStore, f: Declined,
     original: original && normalizedCensus(original, values, persistedClocks) };
 }
 
+const authority = "db/platform/migrations/20261219231833_retry_authority.sql";
+
+it("restores waiting promises shortened by a predecessor method callback before reserving stock", async () => {
+  const seed = await installAccountMutationsBeforeForward(manifest, authority, "bootstrap", "waiting-retry");
+  const store = createPostgresRetryStore(seed.runtime);
+  try {
+    // Use the predecessor callback's database clock. Its old timer would fail
+    // the starter's 72-hour age check by the time the promise is due.
+    const at = (await seed.owner.query("SELECT now()-interval '1 hour' AS at")).rows[0].at.toISOString();
+    const f = await portableRetrySubject(seed, "soft_retryable", { at, hours: 168 });
+    const row = (await store.read(f.operation))!;
+    const due = new Date(Date.parse(at) + 168 * 3600000).toISOString();
+    const early = new Date(Date.parse(due) - 1).toISOString();
+    expect(new Date(row.nextRetryAt!).toISOString()).toBe(due);
+    await seed.owner.query("UPDATE public.payment_method_refs SET updated_at=now() WHERE subscription_id=$1", [f.subscription]);
+    const observe = () => call(seed.runtime, "subscription_try_schedule_recovery_retry", [row.caseId, paymentMethod(f), at, "method_ref_webhook"]);
+    expect(await observe()).toMatchObject({ scheduled: true });
+    const shortened = (await store.read(f.operation))!.nextRetryAt!;
+    expect(Date.parse(shortened)).toBeLessThan(Date.parse(due) - 72 * 3600000);
+    expect((await seed.runner.apply()).applied[0]).toBe(authority);
+    expect(await observe()).toMatchObject({ scheduled: false });
+    const state = async () => (await seed.owner.query(`SELECT o.next_retry_at AS live,c.next_retry_at AS notice,
+      o.state,o.attempt_sequence,r.status AS stock FROM public.subscription_retry_obligations o
+      JOIN public.subscription_dunning_cases c ON c.id=o.case_id
+      JOIN public.fulfillment_inventory_reservations r USING(renewal_operation_id) WHERE o.renewal_operation_id=$1`, [f.operation])).rows[0];
+    expect.soft(await state()).toMatchObject({ live: new Date(due), notice: new Date(due), stock: "released" });
+    // Even an out-of-date timer must not authorize selection or a stale prepare.
+    const restored = (await store.read(f.operation))!.nextRetryAt!;
+    const timer = (value: string) => seed.owner.query("UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE renewal_operation_id=$1", [f.operation, value]);
+    await timer(shortened);
+    const jobs = async (now: string) => (await seed.runtime.query("SELECT renewal_operation_id FROM public.subscription_retry_job_candidates($1,1,'native')", [now])).rows;
+    expect.soft(await jobs(early)).toEqual([]);
+    expect.soft(await store.candidates(1, early)).toEqual([]);
+    const run = portableWorker(seed, f, due, true);
+    const request = run.execution(codec.decode((await call(seed.runtime, "subscription_retry_read", [f.operation])).cycle_snapshot),
+      row.identityKey, row.requestFingerprint, row.orderId, row.settlementIntentId, row.retryAttempt);
+    const prepare = (now: string) => store.prepare(f.operation, request.executionIdempotencyKey, {
+      paymentIntentId: f.intent, orderRef: f.order, amountMinor: f.amount, currency: request.currency,
+      idempotencyKey: request.executionIdempotencyKey, providerIdempotencyKey: request.externalIdempotencyKey,
+      providerRequestFingerprint: request.requestFingerprint, paymentMethodRef: paymentMethod(f),
+    }, now);
+    await expect(prepare(early)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+    expect(await state()).toMatchObject({ state: "waiting", attempt_sequence: 0, stock: "released" });
+    await timer(restored);
+    expect(await jobs(due)).toEqual([{ renewal_operation_id: f.operation }]);
+    expect(await store.candidates(1, due)).toMatchObject([{ operationId: f.operation }]);
+    expect(await run.worker.services.run()).toMatchObject({ retries: [{ status: "awaiting_provider" }] });
+    expect(await prepare(due)).toMatchObject({ execute: false, replayed: true });
+    expect(await state()).toMatchObject({ state: "prepared", attempt_sequence: 1, stock: "committed" });
+    expect(run.fake.calls.filter(entry => entry.call === "create")).toHaveLength(1);
+    run.fake.assertDrained();
+  } finally { await seed.close(); }
+}, timeout);
+
+// Reuse the prepared-winner installation. These independent sandbox obligations
+// exercise the early-return path without a recorded method or recovery grant.
+async function waitingControls(db: Pool) {
+  async function subject(code = "soft_retryable", hours?: number[]) {
+    const f = await sandboxRenewal(db);
+    const original = await prepareOriginal(db, f);
+    const args = [f.operation, randomUUID(), failure(0, AT, code), ...(hours ? [{ backoffHours: hours }] : [])];
+    const row = await call(db, "subscription_retry_apply_failure", args);
+    await call(db, "subscription_retry_open_case", [f.operation, "failed", "/recover"]);
+    const prepare = (at: string) => call(db, "subscription_retry_prepare", [f.operation, randomUUID(), request({ ...f, original }), at]);
+    const timer = (at: string | null) => db.query("UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE id=$1", [row.id, at]);
+    return { id: String(row.id), prepare, timer };
+  }
+  const first = await subject(), second = await subject("soft_retryable", [24, 72, 168]), postponed = await subject();
+  await postponed.timer(later(26));
+  const held = await subject(), unset = await subject("soft_retryable", []);
+  await held.timer(null);
+  const controls = [first, second, postponed, held, unset].map(f => f.id);
+  const snapshot = async () => (await db.query(`SELECT
+    (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id)::text FROM public.subscription_retry_obligations o WHERE o.id=ANY($1)) AS retained,
+    (SELECT jsonb_agg(x ORDER BY position)::text FROM jsonb_array_elements(public.subscription_retry_candidates(50,$2))
+      WITH ORDINALITY AS rows(x,position) WHERE (x->>'id')::uuid=ANY($1)) AS candidates,
+    (SELECT jsonb_agg(to_jsonb(q)-'ordinality' ORDER BY q.ordinality)::text FROM public.subscription_retry_job_candidates($2,50,'native')
+      WITH ORDINALITY q WHERE q.id=ANY($1)) AS jobs`, [controls, later(26)])).rows[0];
+  const before = await snapshot();
+  const order = [...[first.id, second.id].sort(), postponed.id];
+  for (const rows of [before.jobs, before.candidates]) expect(JSON.parse(rows).map((r: Row) => r.id)).toEqual(order);
+  const delayed = await subject("soft_retry_delayed", [1]);
+  const shortened = await subject();
+  await shortened.timer(later(1));
+  return async () => {
+    expect(await snapshot()).toEqual(before);
+    await expect(postponed.prepare(later(25))).rejects.toThrow("subscription_retry_not_due");
+    await unset.timer(later(1));
+    await expect(unset.prepare(later(25))).rejects.toThrow("subscription_retry_recovery_not_authorized");
+    for (const f of [shortened, delayed]) {
+      expect((await db.query("SELECT next_retry_at FROM public.subscription_retry_obligations WHERE id=$1", [f.id])).rows)
+        .toEqual([{ next_retry_at: new Date(later(24)) }]);
+      await f.timer(later(1));
+      await expect(f.prepare(later(23))).rejects.toThrow("subscription_retry_recovery_not_authorized");
+      expect(await f.prepare(later(24))).toMatchObject({ execute: true });
+      expect(await call(db, "subscription_retry_decision", [f.id, later(24), "method-1"])).toEqual({ route: "reconcile", reconcileReason: "prepared" });
+    }
+  };
+}
+
+it("revalidates committed preparation winners across the retry authority upgrade", async () => {
+  const seed = await installAccountMutationsBeforeForward(manifest, authority, "bootstrap", "prepared-retry");
+  const store = createPostgresRetryStore(seed.runtime);
+  try {
+    const winners: {
+      f: Awaited<ReturnType<typeof portableRetrySubject>>;
+      failureClass: Parameters<typeof portableRetrySubject>[1];
+      grant: "valid" | "revoked" | "wrong_dispatch" | null;
+      worker: ReturnType<typeof portableWorker>;
+      request: RenewalExecutionRequest;
+      prepare: () => ReturnType<typeof store.prepare>;
+    }[] = [];
+    for (const [failureClass, grant] of [
+      ["indeterminate", null], [null, null], ["soft_retry_delayed", null], ["soft_retryable", null],
+      ["indeterminate", "valid"], ["indeterminate", "revoked"], ["soft_retryable", "wrong_dispatch"],
+    ] as const) {
+      const f = await portableRetrySubject(seed, failureClass);
+      const row = (await store.read(f.operation))!;
+      expect(row).toMatchObject({ failureClass, nextRetryAt: expect.any(String) });
+      let now = new Date(Date.parse(row.nextRetryAt!) + 1000).toISOString();
+      let method = paymentMethod(f);
+      if (grant) {
+        method = `replacement_${f.subscription}`;
+        const replacement = await createPostgresPaymentMethodStore(seed.runtime).upsert({ key: randomUUID(), clientId: f.client,
+          subscriptionId: f.subscription, provider: channel, methodKind: "card", customer: providerCustomer(f),
+          reference: method, mandate: null, status: "active", active: true, expiresAt: null, consent: { recoveryCaseId: row.caseId }, payload: {} });
+        const hash = randomUUID().replaceAll("-", "").repeat(2);
+        await seed.owner.query("SELECT public.dunning_lifecycle_issue_recovery_token($1,$2,now()+interval '30 days')", [row.caseId, hash]);
+        const token = (await seed.owner.query("SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1", [hash])).rows[0].id;
+        const auth = await store.authorizeRecovery(f.operation, token, method, replacement.id, now);
+        expect(await store.scheduleRecovery(f.operation, randomUUID(), String(auth.id), now)).toMatchObject({ scheduled: true });
+        now = new Date(Math.max(Date.parse(now), Date.parse((await store.read(f.operation))!.nextRetryAt!) + 1000)).toISOString();
+      }
+      const worker = portableWorker(seed, f, now, true, method);
+      const request = worker.execution(codec.decode((await call(seed.runtime, "subscription_retry_read", [f.operation])).cycle_snapshot),
+        row.identityKey, row.requestFingerprint, row.orderId, row.settlementIntentId, row.retryAttempt);
+      if (failureClass === "soft_retry_delayed") {
+        // A legacy method observation moved the mutable timer ahead of the promised date.
+        await seed.owner.query("UPDATE public.subscription_retry_obligations SET next_retry_at=failed_at WHERE renewal_operation_id=$1", [f.operation]);
+      }
+      const prepare = () => store.prepare(f.operation, request.executionIdempotencyKey, {
+        paymentIntentId: request.paymentIntentId, orderRef: f.order, amountMinor: f.amount, currency: request.currency,
+        idempotencyKey: request.executionIdempotencyKey, providerIdempotencyKey: request.externalIdempotencyKey,
+        providerRequestFingerprint: request.requestFingerprint, paymentMethodRef: method,
+      }, failureClass === "soft_retry_delayed" ? row.occurredAt : now);
+      expect(await prepare()).toMatchObject({ execute: true, replayed: false });
+      winners.push({ f, failureClass, grant, worker, request, prepare });
+    }
+    const checkWaiting = await waitingControls(seed.owner);
+    expect((await seed.runner.apply()).applied[0]).toBe(authority);
+    await checkWaiting();
+    for (const { f, failureClass, grant, worker, request, prepare } of winners) {
+      expect(await prepare()).toMatchObject({ execute: false, replayed: true });
+      if (grant === "revoked") await seed.owner.query(`UPDATE public.commerce_checkout_recovery_tokens SET revoked_at=now()
+        WHERE id IN (SELECT token_id FROM public.payment_method_recovery_authorities WHERE subscription_id=$1)`, [f.subscription]);
+      if (grant === "wrong_dispatch") await seed.owner.query(`UPDATE public.payment_method_recovery_authorities SET dispatch_key='another-request'
+        WHERE subscription_id=$1 AND dispatch_key IS NOT NULL`, [f.subscription]);
+      const allowed = grant === "valid" || (!grant && failureClass === "soft_retryable");
+      const outcome = await worker.retryPayments.execute(request).catch((error: Error) => error.message);
+      if (allowed) await expect(worker.retryPayments.execute(request)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+      expect.soft(worker.fake.calls.filter(entry => entry.call === "create"), `${failureClass} / ${grant}`).toHaveLength(allowed ? 1 : 0);
+      expect.soft((await seed.owner.query("SELECT id FROM public.payment_provider_attempts WHERE settlement_intent_id=$1", [f.intent])).rows)
+        .toHaveLength(allowed ? 2 : 1);
+      if (allowed) expect(outcome).toMatchObject({ status: "pending" });
+      else expect.soft(outcome).toBe("subscription_retry_recovery_not_authorized");
+    }
+  } finally { await seed.close(); }
+}, timeout);
+
+it("cannot dispatch a provider retry on a predecessor without the admission function", async () => {
+  const seed = await installAccountMutationsBeforeForward(manifest, forward, "bootstrap", "portable-retry-admission");
+  try {
+    const fixture = await portableRetrySubject(seed);
+    const { next_retry_at: due } = (await seed.owner.query(
+      "SELECT next_retry_at FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1", [fixture.operation])).rows[0];
+    const { worker, prepared, fake } = portableWorker(seed, fixture, new Date(due.getTime() + 1000).toISOString(), true);
+    expect(await worker.services.run()).toMatchObject({ retries: [{ status: "error" }] });
+    expect((await seed.owner.query("SELECT to_regprocedure('public.subscription_retry_decision(uuid,timestamptz,text)') AS decision")).rows)
+      .toEqual([{ decision: null }]);
+    expect(prepared).toEqual([]);
+    expect(fake.calls.filter(entry => entry.call === "create")).toEqual([]);
+  } finally { await seed.close(); }
+}, timeout);
+
 it.each(["next renewal after resume", "same-intent dunning retry"] as const)("preserves the composed %s", async scenario => {
   const seed = await installAccountMutationsBeforeForward(manifest, forward, "bootstrap", "portable-renewal");
   try {
@@ -954,6 +1141,14 @@ it.each(["next renewal after resume", "same-intent dunning retry"] as const)("pr
     const { predecessor, candidate, close } = await forkSeededStore(seed);
     try {
       await upgrade(candidate);
+      if (isRetry) {
+        // Both workers need the later retry admission function. Isolate the
+        // recorder change by restoring its exact predecessor on the reference fork.
+        const original = await routine(predecessor.owner);
+        await upgrade(predecessor);
+        await predecessor.migrator.query(sourceBodies().before.replace(/^CREATE /u, "CREATE OR REPLACE "));
+        expect(await routine(predecessor.owner)).toEqual(original);
+      }
       const before = await portableRenewalOrRetry(predecessor, fixture, isRetry);
       expect(await portableRenewalOrRetry(candidate, fixture, isRetry)).toEqual(before);
     } finally { await close(); }

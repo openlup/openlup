@@ -143,12 +143,14 @@ test('the pending-attempt journeys run in groups of their own, so subscription c
   const second = / (?:en|pl): pending attempt (?:re-read shows the late settlement |after 60 readings |loop reading without a token |shown twice )/u;
   assert.equal(pending.filter(title => second.test(title)).length, 10);
   for (const title of pending) assert.deepEqual(groupsOf(title), [second.test(title) ? 8 : 7], title);
-  // Only the reschedule and first-parcel journeys, two agreements each, share a pending-attempt group from this spec:
+  // Only the reschedule and first-parcel journeys, two agreements each, and the stock count journey, four orders,
+  // share a pending-attempt group from this spec:
   // care and portal have no room for their creates.
   const guests = new Set<string>();
   for (const locale of ['en', 'pl']) {
     for (const name of ['reschedule submits the chosen date',
-      'portal operator prepares the first parcel or releases a renewal that waits for one']) {
+      'portal operator prepares the first parcel or releases a renewal that waits for one',
+      'a new count sells units again after a handover, and a handover during the count asks for another']) {
       const journey = `browser/acquisition.spec.ts database subscription care ${locale}: ${name}`;
       const expected = `supplements ${journey}`;
       assert.equal(titles.filter(title => title === expected).length, 1, expected);

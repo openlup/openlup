@@ -1,3 +1,4 @@
+import { stripeFailureEvidence } from "./stripeFailureEvidence.js";
 import { stripePaymentProviderProfile } from "./providerProfile.js";
 import { createHash } from "node:crypto";
 import { classifyPaymentFailure, isPaymentRetryAdviceCode, type PaymentMethodLifecycleEvent } from "@openlup/core/payment";
@@ -12,7 +13,7 @@ import { createStripePaymentReconciliationProvider, readStripeIntentStatus, type
 import { noIssuerWasAsked } from "./stripeIntentConfirmationEvidence.js";
 import { normalizeStripeWebhookEvent } from "./stripeWebhookNormalizer.js";
 import { parseStripeSignatureHeader, verifyStripeSignature } from "./webhookSignature.js";
-import { declineCodeHints } from "./declineFailureHints.js";
+import { stripeRefusalSignals } from "./declineFailureHints.js";
 import type { PaymentExecutionResult } from "./donorContracts.js";
 
 /** Standalone webhook verification config; requires no Stripe API execution client. */
@@ -204,6 +205,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
         return { answer: unknownReadback(base, input.includeDiagnostic && "money_mismatch") };
       }
       const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose);
+      if (rawStatus.status === "unknown") return { answer: unknownReadback(base) };
       const activeClientAction = input.purpose === "active_checkout"
         && (noIssuerWasAsked(intent) || declinedAwaitingAnotherMethod(intent)
           || intent.status === "requires_action" || intent.status === "requires_confirmation");
@@ -217,16 +219,23 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
         ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
         : undefined;
       const canceled = intent.status === "canceled", facts = { canceled, closed: canceled && intent.amount_received === 0 };
-      const answer = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      let answer = readback(base, status, ownAccountRef, handoff, input.includeDiagnostic);
+      if (answer.kind === "failed" && !canceled) {
+        const evidence = intent.diagnosticFailureEvidence ?? stripeFailureEvidence(intent, { source: "readback" });
+        if (evidence?.disposition === "unreadable") return { answer: unknownReadback(base) };
+        if (evidence?.refusalVerified) answer = { ...answer, refusal: neutralDecline({
+          code: evidence.code ?? "provider_declined", mandateUnsupported: false,
+          ...stripeRefusalSignals(evidence.code, evidence.declineCode, intent.status, evidence.adviceCode),
+        }) };
+      }
       if (!recovered || !("observedMoney" in answer)) return { answer, ...facts };
       const { localIntentId, chargedAt } = recovered;
       // Only a paid read gets a time. With one, a renewal run would record a refusal that it cannot classify.
       const paidAt = answer.kind === "succeeded" && Number.isSafeInteger(chargedAt) && chargedAt! > 0 ? new Date(chargedAt! * 1000).toISOString() : null;
-      // A cancelled payment keeps the decline that came before. Its signed event names the same cause.
+      // A cancelled payment keeps the decline that came before, so it did not end unfinished.
       const declined = canceled || intent.status === "requires_payment_method" ? intent.last_payment_error : null;
       return { ...facts, answer: { ...answer, providerOccurredAt: answer.providerOccurredAt ?? paidAt,
         ...(localIntentId ? { intentRef: localIntentId } : {}),
-        ...(answer.kind === "failed" && declined ? { refusal: declinedIntent(declined) } : {}),
         ...(answer.kind === "succeeded" || canceled || declined ? {} : { unfinished: true as const }) } };
     } catch { return { answer: unknownReadback(base) }; }
   };
@@ -344,13 +353,6 @@ function neutralDecline(decline: NonNullable<PaymentExecutionResult["providerDec
     ...(decline.adviceCode && isPaymentRetryAdviceCode(decline.adviceCode) ? { adviceCode: decline.adviceCode } : {}) };
 }
 
-/** The signed event and the read of the same declined payment must give the same class. */
-function declinedIntent(error: { decline_code?: unknown; advice_code?: unknown }): PaymentRefusalEnvelope {
-  return neutralDecline({ code: "provider_declined", mandateUnsupported: false,
-    neutralReasonHints: declineCodeHints(typeof error.decline_code === "string" ? error.decline_code : undefined),
-    adviceCode: typeof error.advice_code === "string" ? error.advice_code : undefined });
-}
-
 function unknownReadback(base: Pick<PaymentReadbackEnvelope, "identity" | "expectedMoney" | "purpose">,
   diagnostic?: PaymentReadbackDiagnostic): PaymentReadbackEnvelope {
   return { ...base, kind: "unknown", reason: "indeterminate", ...(diagnostic ? { diagnostic } : {}) };
@@ -432,12 +434,15 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
       ? { amountMinor: normalized.amountMinor!, currency: normalized.currency } : null;
     const snapshot = normalized.rawPayload.stripeRefundSnapshot as { chargeId: string; amountRefundedMinor: number } | undefined;
     if (outcome === "refunded" && (!snapshot || !money)) return refusal("malformed");
+    // Cancellation retains an earlier decline but supplies no new refusal.
+    const failure = outcome === "failed" && raw.type !== "payment_intent.canceled" && object.last_payment_error
+      ? stripeFailureEvidence(object, { source: "webhook", confirmedFailureEvent: true }) : null;
+    if (failure?.disposition === "unreadable") return refusal("malformed");
     result = { ...identity, ...(normalized.reusableMethod ? { reusableMethod: registrationFacts(normalized.reusableMethod) } : {}), kind: "money", providerPaymentRef: normalized.providerPaymentId, intentRef, attemptRef: null, outcome, money,
       ...(snapshot && money ? { refund: { kind: "cumulative-snapshot" as const, operationId: snapshot.chargeId,
         originalPaymentMoney: money, refundedMoney: { amountMinor: snapshot.amountRefundedMinor, currency: money.currency } } } : {}),
-      // A cancelled payment keeps the error of its old decline. It says nothing new about the method.
-      ...(outcome === "failed" && raw.type !== "payment_intent.canceled" && object.last_payment_error && typeof object.last_payment_error === "object"
-        ? { refusal: declinedIntent(object.last_payment_error) } : {}),
+      ...(failure ? { refusal: neutralDecline({ code: "provider_declined", mandateUnsupported: false,
+        ...stripeRefusalSignals(failure.code, failure.declineCode, object.status, failure.adviceCode) }) } : {}),
     };
   }
   // The old Stripe receipt preferred the requested amount. This alternate
