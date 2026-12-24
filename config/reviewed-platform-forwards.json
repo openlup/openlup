@@ -19244,7 +19244,7 @@
       "prefixSha256": "ba30b21a87ca83a8ecfaed5e2c71e2c4dbbfa480766f92c465d977d7ebf575b5"
     },
     {
-      "path": "supabase/migrations/20261219231829_managed_retry_authority.sql",
+      "path": "supabase/migrations/20261219231834_managed_retry_authority.sql",
       "sha256": "4db2f9e828187cf6beabdf9d5e5b1d9cc7057459a726b9c2b9caa4469a3d6005",
       "prefixSha256": "88a364166832839c8b14918228b72476652fc9c7d64415634d77b3bf6f45f206"
     }
