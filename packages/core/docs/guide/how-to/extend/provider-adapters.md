@@ -147,6 +147,13 @@ Refund creation is available only when your client has `createRefund` and
 `listRefunds`. Exact absence of a payment and separate authorization/capture are
 unavailable. Establish account-specific readiness before live use.
 
+Implement the optional `retrievePaymentIntentForRecovery` in your client. In one read
+it returns the payment, the store's payment ID from its metadata and the time of its
+charge. Without it, an operator cannot record a renewal payment that they found at the
+provider, and a renewal run cannot settle a payment whose event never came. In your own
+adapter, return `intentRef` from the readback for the same proof, and only as the
+provider reports it: a copy of the ID that the store asked for proves nothing.
+
 For portable PostgreSQL, the 0.42.0 source example
 `examples/neutral-store/host/provider-portable.ts` (`composeStripePortableRail`)
 binds the neutral factory to the native payment and renewal owners. Keep its
