@@ -1247,10 +1247,10 @@
     },
     {
       "file": "db/platform/migrations/20261219231831_inventory_consumption_coverage.sql",
-      "sha256": "e833eb367a5844171a29b49bd3d4d62ac6a2bad0bfc2b62687393ea50a09c45c"
+      "sha256": "56045882ab70d524b9e7d4e634efce54c18ff919c505e1a0f82abfc9455588a9"
     }
   ],
-  "objectInventorySha256": "bf2d28ab824fb9d424235c12e24907f23656785bdd5563d834a65830945eb865",
+  "objectInventorySha256": "fc5c1492e2e8fcc09e49bedca78459b4cafec0734c3996356030e7d6596fad9c",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2523,15 +2523,15 @@
       },
       {
         "file": "db/platform/migrations/20261219231831_inventory_consumption_coverage.sql",
-        "sha256": "e833eb367a5844171a29b49bd3d4d62ac6a2bad0bfc2b62687393ea50a09c45c"
+        "sha256": "56045882ab70d524b9e7d4e634efce54c18ff919c505e1a0f82abfc9455588a9"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "128c19ef5ceebfb137a282e9d4b2b5eb831b58224c0299d0d8c35aeb9ade431e"
+        "withRestore": "db7dbbbe46c52354a9deff750fdfb11b4cac12c64c1d521476df1224b1b40735"
       },
       "separateMigrator": {
-        "withRestore": "c7a4f558674a94e2d090a85c2beaf4b51be25ab11ef672f71b47fe1b7dc65f36"
+        "withRestore": "569216e019f1ae8a16d0f8003e754236c1ec79ab7462d5100868dab3f2c2f9f9"
       }
     }
   },
@@ -3799,12 +3799,12 @@
       },
       {
         "file": "db/platform/migrations/20261219231831_inventory_consumption_coverage.sql",
-        "sha256": "e833eb367a5844171a29b49bd3d4d62ac6a2bad0bfc2b62687393ea50a09c45c"
+        "sha256": "56045882ab70d524b9e7d4e634efce54c18ff919c505e1a0f82abfc9455588a9"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "2020e50069c47a277ed6075d0f8abf487a5698fe737c7d2bb10075c4cd037598",
-      "operatorProvisioned": "6d6761ffa46ed5e2782d71dfad00d0cd778e91b48276ad243505aa53f8618de6"
+      "installerManaged": "163b6fd1723ff335aed727257ee4b1cd14c89711dfb39df1cb20520fe581197b",
+      "operatorProvisioned": "cb529ac270c0cd43db5d61cb77b22d5529c4151d48f658f4dc33b2e7941b9dfa"
     }
   }
 }

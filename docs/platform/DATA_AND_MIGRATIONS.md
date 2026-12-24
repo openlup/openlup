@@ -216,8 +216,9 @@ Drain writes, reconcile earlier consumption and verify the
 before resuming sales. Preserve these columns on restore. Deleting and
 recreating a stock row discards the limit and requires reconciliation.
 
-The invoker trigger on a held or committed reservation becoming consumed locks
-the order's stock rows in SKU order, then debits only that reservation's lines.
+When a held or committed reservation becomes consumed, the invoker trigger
+locks the stock rows for the purchase order or current renewal, ordered by
+source key and then SKU. It debits only the lines of the consumed reservation.
 A missing source row refuses the transaction with
 `inventory_consumption_stock_missing`. Restore the count and retry the original
 operation. The observation trigger can only lower the ceiling, even after a

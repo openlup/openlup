@@ -352,6 +352,46 @@ for (const profile of lifecycleProfiles) describe(`operator shipment commands on
       purchase: used, renewal: used, preview: { providerForSale: 1, activeHolds: 0, availableForNewPurchases: 0 },
     });
   });
+  it('locks only the mixed-source order pairs in source then SKU order even when the last source consumes first', async () => {
+    const f = await stockSubject(false);
+    // Source order opposes SKU order. The other two combinations are unrelated stock.
+    const source = `z-${randomUUID()}`, sku = `A-${randomUUID()}`, reservation = randomUUID();
+    await h.owner.query(`INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,
+      reserved_unavailable_quantity,inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
+      SELECT source,sku,100,100,0,'sellable',$5,'2099-01-01',source,source||sku,repeat('a',64)
+      FROM (VALUES ($1::text,$4::text),($3::text,$2::text),($3,$4)) AS pairs(source,sku)`,
+    [f.source, f.sku, source, sku, at]);
+    await h.owner.query(`INSERT INTO public.fulfillment_inventory_reservations(id,purchase_order_id,operation_fingerprint,source_key,status)
+      VALUES($1,$2,repeat('a',64),$3,'committed')`, [reservation, f.order, source]);
+    await h.owner.query(`INSERT INTO public.fulfillment_inventory_reservation_lines(reservation_id,operation_fingerprint,sku,quantity)
+      VALUES($1,repeat('a',64),$2,1)`, [reservation, sku]);
+    const blocker = await h.owner.connect(), consumer = await h.runtime.connect(), observer = await h.owner.connect();
+    const unlocked = async () => (await observer.query(`SELECT source_key,sku,pending_consumption::int AS units
+      FROM public.fulfillment_stock_current WHERE source_key IN ($1,$2) ORDER BY source_key,sku FOR UPDATE SKIP LOCKED`,
+    [f.source, source])).rows;
+    const cross = [{ source_key: f.source, sku, units: 0 }, { source_key: source, sku: f.sku, units: 0 }];
+    try {
+      const holder = await postgresBackendPid(blocker), waiter = await postgresBackendPid(consumer);
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT 1 FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2 FOR UPDATE', [source, sku]);
+      await consumer.query('BEGIN');
+      // Pick the first trigger invocation explicitly, independent of the planner's UPDATE order.
+      const consume = (id: string) => consumer.query("UPDATE public.fulfillment_inventory_reservations SET status='consumed',expires_at=NULL WHERE id=$1", [id]);
+      const pending = consume(reservation).catch(error => error);
+      await waitForPostgresBlocker(observer, waiter, holder);
+      expect(await unlocked()).toEqual(cross);
+      await blocker.query('ROLLBACK');
+      expect(await pending).toMatchObject({ rowCount: 1 });
+      expect(await unlocked()).toEqual(cross);
+      await consume(f.reservation);
+      await consumer.query('COMMIT');
+      expect(await unlocked()).toEqual([cross[0], { source_key: f.source, sku: f.sku, units: 1 },
+        { source_key: source, sku, units: 1 }, cross[1]]);
+    } finally {
+      await blocker.query('ROLLBACK'); await consumer.query('ROLLBACK');
+      blocker.release(); consumer.release(); observer.release();
+    }
+  });
   it('refuses consumption without a count and leaves the reservation intact', async () => {
     const f = await stockSubject(false);
     await h.owner.query('DELETE FROM public.fulfillment_stock_current WHERE source_key=$1', [f.source]);
@@ -394,6 +434,18 @@ for (const profile of lifecycleProfiles) describe(`operator shipment commands on
     await expect(confirm(delayed.requestKey, f.reservation, randomUUID())).rejects.toThrow('inventory_stock_confirmation_stale');
     const corrected = observation(4);
     await writer.recordProviderStockCurrent(corrected);
+    const acl = await h.owner.query(`SELECT p.prosecdef,
+      has_function_privilege('anon',p.oid,'EXECUTE') AS anon,
+      has_function_privilege('authenticated',p.oid,'EXECUTE') AS authenticated,
+      has_function_privilege(to_regrole('service_role'),p.oid,'EXECUTE') AS service,
+      EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) WHERE grantee=0 AND privilege_type='EXECUTE') AS public
+      FROM pg_proc p WHERE p.oid='public.inventory_confirm_stock_count(text,text,text,uuid)'::regprocedure`);
+    expect(acl.rows).toEqual([{ prosecdef: false, anon: false, authenticated: false, service: profile === 'legacy' ? null : true, public: false }]);
+    const unconfirmed = await current();
+    expect(unconfirmed).toMatchObject({ for_sale_quantity: 4, pending_consumption: 1, sale_ceiling: 2 });
+    await expect(h.actor(f.actor, db => db.query('SELECT public.inventory_confirm_stock_count($1,$2,$3,$4)',
+      [f.source, f.sku, corrected.requestKey, f.reservation]))).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('inventory_confirm_stock_count') });
+    expect(await current()).toEqual(unconfirmed);
     expect(await confirm(corrected.requestKey)).toBe(true);
     expect(await confirm(corrected.requestKey)).toBe(false);
     expect(await current()).toMatchObject({ for_sale_quantity: 4, pending_consumption: 0, sale_ceiling: 4 });

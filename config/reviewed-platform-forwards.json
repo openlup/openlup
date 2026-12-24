@@ -19092,7 +19092,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231831_inventory_consumption_coverage.sql",
-      "sha256": "e833eb367a5844171a29b49bd3d4d62ac6a2bad0bfc2b62687393ea50a09c45c",
+      "sha256": "56045882ab70d524b9e7d4e634efce54c18ff919c505e1a0f82abfc9455588a9",
       "functions": [
         {
           "signature": "public.inventory_available_to_promise(text,text,timestamptz,boolean)",
@@ -19112,7 +19112,7 @@
         {
           "signature": "public.inventory_withhold_consumption()",
           "beforeSha256": null,
-          "afterSha256": "06d4e78025945902db28bbaf690f3b242e95fecc011584c5e9117f7e51df5db4"
+          "afterSha256": "aee45949344c7993e809aa4e5b13bf2f96968c732b2285f300370f9101635db3"
         },
         {
           "signature": "public.inventory_limit_observed_stock()",

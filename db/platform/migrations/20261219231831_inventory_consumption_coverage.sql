@@ -10,14 +10,14 @@ LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE changed integer;
 BEGIN
  IF NEW.status <> 'consumed' OR OLD.status NOT IN ('held','committed') THEN RETURN NULL; END IF;
- -- A single handoff can update several rows in any order. Acquire the whole
- -- order's stock set first, in the same SKU order as admission and batch sync.
+ -- A single handoff can update reservations from several sources in any order.
+ -- Lock the exact stock pairs for the purchase or current renewal before debiting.
  PERFORM s.sku FROM public.fulfillment_stock_current s
- WHERE s.source_key=NEW.source_key AND s.sku IN (
-  SELECT l.sku FROM public.fulfillment_inventory_reservation_lines l
+ WHERE (s.source_key,s.sku) IN (
+  SELECT r.source_key,l.sku FROM public.fulfillment_inventory_reservation_lines l
   JOIN public.fulfillment_inventory_reservations r ON r.id=l.reservation_id
   WHERE r.id=NEW.id OR r.purchase_order_id=NEW.purchase_order_id
- ) ORDER BY s.sku FOR UPDATE OF s;
+ ) ORDER BY s.source_key,s.sku FOR UPDATE OF s;
  UPDATE public.fulfillment_stock_current s
  SET pending_consumption=s.pending_consumption+l.quantity,
      sale_ceiling=GREATEST(0,COALESCE(s.sale_ceiling,s.for_sale_quantity)-l.quantity),
