@@ -901,10 +901,12 @@ docker compose --project-name <store> exec database psql -U starter_install -d n
    **After several restores, or after you went back to a newer backup, first settle
    which state of a customer is right.** It is the state in the store that you used
    before the first of these restores. A customer who is not listed under a database
-   has the same state there as here. Add what the customer asked for or paid later in
-   another store, but not your own corrections there. `lastEventAt` is the time of
-   the last change in each previous database. If this store differs from the right state, follow the table for the
-   database that has it. If this store is right, look at the entry for the customer:
+   has the same state there as here, but only if that database could be read. One that
+   is shown as `unreadable` tells you nothing about any customer. Add what the
+   customer asked for or paid later in another store, but not your own corrections
+   there. `lastEventAt` is the time of the last change in each previous database. If
+   this store differs from the right state, follow the table for the database that has
+   it. If this store is right, look at the entry for the customer:
 
    - Nothing under `stopsRelease`: change nothing.
    - Active here: follow the row “that is the older state”.

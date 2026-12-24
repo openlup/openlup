@@ -139,7 +139,7 @@ A restored database does not know what happened after its backup. A renewal that
    | A renewal sent to the provider without a result, and its order is not here | Pause the subscription without an end, or cancel it. After the release, look the payment up at the provider. Resume the subscription only when the provider has a final result. If it was paid, the next date must be at least one interval after the day of the payment, and the parcel follows the row above. |
    | An erased customer | Repeat the erasure. |
 
-   An entry with `here: null` is a subscription whose number this store does not know. The same purchase can have a new number here, because the payment event that you sent again in step 3 created the subscription again. The release does not stop for it, so find the customer by e-mail and follow the table.
+   An entry with `here: null` is a subscription whose number this store does not know. The same purchase can have a new number here, because the payment event that you sent again in step 3 created the subscription again. The release does not stop for it, so find the customer by e-mail and follow the table. Change only the subscription that began with that payment. If there is none here, change nothing.
 
    If the panel refuses a pause or a cancellation because a payment is open, first send the event with the result of that payment again, also when it was declined. Then repeat the step. If the panel still refuses, record the payment with `renewal-result`, also when its order is already paid, and repeat the step. That command works while the jobs are held.
 
@@ -158,7 +158,7 @@ A restored database does not know what happened after its backup. A renewal that
    - Move the date at once after the resume, then compare its day and time again. If it is still earlier, move it to the next day, because a move within one day of the store's time zone changes nothing.
    - If the panel refuses the move, pause without an end again and repeat these steps later. An earlier date charges the customer too early.
 
-5. Read `./lifecycle jobs` again, then use the command that it shows:
+5. Read `./lifecycle jobs` again. Keep its output until every step after the release is done, because the lists are gone then, and you still need `nextDateAfterPause`. Then use the command that it shows:
 
    ```sh
    ./lifecycle jobs release <held-since>
