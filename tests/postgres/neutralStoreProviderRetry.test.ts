@@ -18,7 +18,7 @@ import { createOriginPolicy } from '../../examples/neutral-store/host/origin-pol
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { createCardPaymentIntentClient, openTestProvider } from '../../examples/neutral-store/host/provider-transport.ts';
 import { readQuoteAcceptanceKeyring } from '../../examples/neutral-store/host/quote-secret.ts';
-import { runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { recordRenewalPayment, runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { readRecoveryCase } from '../../examples/neutral-store/host/renewal-review.ts';
 import { createApplication } from '../../examples/neutral-store/host/server.ts';
 import { countUnconfirmedRenewals, readExceptions } from '../../examples/neutral-store/host/support-exceptions.ts';
@@ -119,7 +119,7 @@ const secret = 'synthetic-signature', account = 'acct_OwnerSample01', hour = 3_6
 const expired = { type: 'card_error', code: 'card_declined', decline_code: 'expired_card' };
 const insufficient = { type: 'card_error', code: 'card_declined', decline_code: 'insufficient_funds' };
 interface Row { id: string; status: string; amount: number; amount_received: number; currency: string; customer: string | null;
-  payment_method: string | null; metadata: Record<string, string>; setup_future_usage: string | null; off: boolean; last_payment_error?: object; latest_charge: string | null }
+  payment_method: string | null; metadata: Record<string, string>; setup_future_usage: string | null; off: boolean; last_payment_error?: object; latest_charge: string | { id: string; created: number } | null }
 
 /** The provider at its HTTP boundary. The real transport, SDK client and card adapter run above it. */
 function cardProvider() {
@@ -466,6 +466,43 @@ const exceptions = async (subject: Subject) => {
 const minutesPass = (subject: Subject) => owner.query(`BEGIN; SET LOCAL session_replication_role=replica;
   UPDATE public.subscription_retry_receipts r SET created_at=now()-interval '6 minutes' FROM public.subscription_retry_obligations o
     WHERE o.id=r.obligation_id AND r.kind='prepare' AND o.subscription_id='${subject.id}'; COMMIT`);
+
+it('never charges a renewal again whose payment an operator recorded, and records nothing while a retry has no result', () => withStore(async (provider, store, adapter) => {
+  const record = async (subject: Subject, row: Row, hours: number) => await recordRenewalPayment(runtimeUrl, config, { operationId: (await subject.facts()).operation,
+    providerPaymentRef: row.id, operator: 'operator', reason: 'Found at the provider' }, { paymentAdapter: adapter, paymentRailMode: 'test', now: () => subject.at(hours).toISOString() });
+  /** The provider has the money, although the store recorded a refusal of this payment. */
+  const paidAfterAll = (subject: Subject, row: Row) => {
+    delete row.last_payment_error;
+    return Object.assign(row, { status: 'succeeded', amount_received: row.amount, latest_charge: { id: 'ch_late', created: Math.floor(subject.at(1).getTime() / 1000) } });
+  };
+
+  // A retry was sent and its reply was lost. Neither payment can be recorded by hand, and the provider's event still finishes it.
+  const open = await subscribed(store, provider, adapter);
+  const refused = await declineLater(open, provider, 0), sent = await lost(open, provider, 25), before = await open.facts();
+  for (const row of [sent, refused]) expect(await record(open, row, 26)).toMatchObject({ kind: 'refused', code: 'payment_ambiguous' });
+  expect(await open.facts()).toEqual(before);
+  await paid(open, 27);
+
+  // The refused payment succeeded after all. The record ends the retry that waited for its date.
+  const settled = await subscribed(store, provider, adapter);
+  const late = paidAfterAll(settled, await declineLater(settled, provider, 0));
+  expect(await settled.facts()).toMatchObject({ state: 'waiting', decision: { route: 'retry' } });
+  expect(await record(settled, late, 2)).toMatchObject({ kind: 'recorded', result: 'succeeded' });
+  const done = await settled.facts();
+  expect(done).toMatchObject({ state: 'recovered', cycle: 'paid', failures: 1 });
+  for (const hours of [3, 25, 24 * 5]) await settled.run(hours);
+  expect(await settled.event('payment_intent.succeeded', late, 25)).toBe(200);
+  await settled.run(24 * 5);
+  expect(settled.mine()).toEqual([late]);
+  expect(await settled.facts()).toEqual(done);
+
+  // After a decline in the reply the attempt has no reference of its own, so nothing is recorded. The retry finds the money and charges nothing.
+  const unsettled = await subscribed(store, provider, adapter);
+  const kept = paidAfterAll(unsettled, await decline(unsettled, provider, 0));
+  expect(await record(unsettled, kept, 2)).toMatchObject({ kind: 'refused', code: 'payment_not_recordable' });
+  for (const hours of [25, 49]) await unsettled.run(hours);
+  expect(unsettled.mine()).toEqual([kept]);
+}), 240_000);
 
 it('books the payment of a retry once when its reply was lost, and shows the renewal until then', () => withStore(async (provider, store, adapter) => {
   const subject = await subscribed(store, provider, adapter);
