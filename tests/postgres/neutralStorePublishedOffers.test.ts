@@ -186,8 +186,8 @@ async function page(slug) {
   const response = await fetch(base + '/products/' + slug), html = await response.text(), offers = [];
   const structured = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/u.exec(html)?.[1];
   if (structured) JSON.parse(structured, (key, value) => { if (key === 'offers') offers.push(...[value].flat()); return value; });
-  const state = stateOf(html);
-  return { status: response.status, products: state.catalogueProducts, state: state.offersBySku, soldOut: /<button type="button" disabled="">Out of stock<\/button>/u.test(html),
+  const state = stateOf(html), large = /data-openlup-value="unit_price">[^<]*?([\d.]+)</u.exec(html)?.[1];
+  return { status: response.status, large, products: state.catalogueProducts, state: state.offersBySku, soldOut: /<button type="button" disabled="">Out of stock<\/button>/u.test(html),
     offers: offers.map(offer => { const to = new URL(offer.url); return { mode: to.searchParams.get('mode'), price: offer.price,
       availability: offer.availability.split('/').at(-1), path: to.pathname + to.search }; }),
     visible: html.replace(/<script[\s\S]*?<\/script>/gu, ' ').replace(/<[^>]+>/gu, ' ').replace(/(?:&nbsp;|\s)+/gu, ' ') };
@@ -261,10 +261,10 @@ async function smallestQuote(sku, mode) {
 async function parity() {
   const rows = [];
   for (const { sku, slug } of config.offer.products) {
-    const { offers, status } = await page(slug);
+    const { offers, status, large, products } = await page(slug), modes = products.find(item => item.sku === sku)?.permittedPurchaseModes ?? [];
     for (const mode of ['one_time', 'subscription']) {
       const offer = offers.find(item => item.mode === mode);
-      rows.push({ sku, mode, status, offer: offer ?? null, quote: await smallestQuote(sku, mode), link: offer ? await follow(offer.path) : null });
+      rows.push({ sku, mode, status, large: mode === 'one_time' || !modes.includes('one_time') ? large : null, offer: offer ?? null, quote: await smallestQuote(sku, mode), link: offer ? await follow(offer.path) : null });
     }
   }
   return rows;
@@ -439,13 +439,15 @@ describe('a created store', () => {
 });
 
 describe('every offer that the quote accepts stays published, at its price', () => {
-  type Row = { sku: string; mode: Offer['mode']; status: number; offer: Offer | null; quote: Quote; link: Link | null };
+  /** `large` is the price in the page's heading, beside the offer that it belongs to. */
+  type Row = { sku: string; mode: Offer['mode']; status: number; large?: string | null; offer: Offer | null; quote: Quote; link: Link | null };
   /** `accepted` keeps the proof from passing on a store that sells nothing. */
   function agree(rows: Row[], accepted: number) {
     expect(rows.filter(row => row.quote.ok), JSON.stringify(rows.map(row => [row.sku, row.mode, row.quote]))).toHaveLength(accepted);
-    for (const { sku, mode, status, offer, quote, link } of rows) {
+    for (const { sku, mode, status, large, offer, quote, link } of rows) {
       expect.soft(status, sku).toBe(200);
       expect.soft(offer?.price ?? null, `${sku} ${mode}`).toBe(quote.ok ? decimal(quote.unitMinor) : null);
+      if (offer && large !== null) expect.soft(large, `${sku} ${mode}, large price`).toBe(offer.price);
       if (offer && quote.ok) expect.soft([offer.availability, new URLSearchParams(offer.path.split('?')[1]).get('line'), link?.quote], `${sku} ${mode}`)
         .toEqual(['InStock', quote.line, { ok: true, unitMinor: quote.unitMinor }]);
     }
@@ -606,7 +608,7 @@ describe('every offer that the quote accepts stays published, at its price', () 
     agree(seen.missing, 3);
   }, 95_000);
   it('a store whose minimum product amount is above the price of one unit', async () => {
-    const seen = await observe<{ rows: Row[]; between: Row[]; page: Page; none: Page; unread: string[] }>(join(work, 'demo'), 'offers_floor', String.raw`
+    const seen = await observe<Record<'rows' | 'between' | 'estimatedAbove' | 'estimatedBelow', Row[]> & { page: Page; none: Page; unread: string[] }>(join(work, 'demo'), 'offers_floor', String.raw`
   const store = structuredClone(selectConfiguration()), [, , dusk] = store.offer.products;
   store.quote.acquisition.minimumProductPayableMinor = 3000;
   await install(store);
@@ -619,6 +621,16 @@ describe('every offer that the quote accepts stays published, at its price', () 
   between.offer.subscriptionDiscountBps = 100;
   await mount(between);
   seen.between = await parity();
+  // The same where a buyer can only subscribe, so that the page's large price is the subscription's.
+  for (const item of [...between.offer.products, ...between.subscriptionEditing.catalogue]) if (item.sku === dusk.sku) item.permittedPurchaseModes = ['subscription'];
+  await mount(between);
+  seen.estimatedAbove = await parity();
+  // The other way round: the file's estimate never reaches the minimum with the one unit that a buyer can take.
+  const below = structuredClone(between);
+  below.quote.acquisition.minimumProductPayableMinor = 2600;
+  Object.assign(below.offer, { subscriptionDiscountBps: 3000, maxUnits: 1 });
+  await mount(below);
+  seen.estimatedBelow = await parity();
   // Two units never reach this amount, so nothing is for sale and nothing is broken.
   const high = structuredClone(store);
   high.quote.acquisition.minimumProductPayableMinor = 9000;
@@ -629,6 +641,8 @@ describe('every offer that the quote accepts stays published, at its price', () 
 `);
     agree(seen.rows, 6);
     agree(seen.between, 6);
+    agree(seen.estimatedAbove, 5);
+    agree(seen.estimatedBelow, 5);
     const pairs = (rows: Row[]) => rows.filter(row => row.offer?.path.includes('%3A2')).map(row => `${row.sku} ${row.mode}`);
     expect(pairs(seen.rows)).toEqual(['ASTER-DUSK-30 one_time', 'ASTER-DUSK-30 subscription']);
     expect(pairs(seen.between)).toEqual(['ASTER-DUSK-30 subscription']);
