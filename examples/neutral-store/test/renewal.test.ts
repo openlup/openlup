@@ -6,7 +6,7 @@ import { configurations } from '../owned/store.config.ts';
 import { choice } from '../shared/policy.ts';
 import { demoConfigurations } from './fixtures/demo-store.ts';
 import { composeSubscriptionCare } from '../host/native-composition.ts';
-import { admitCareCommand, assertRenewalConfig, assertSubscriptionCare, careActions, careAvailability, nativePauseChoices, saveOfferKind, saveRescheduleTarget, type CareAction, type PortalSubscription } from '../shared/renewal-config.ts';
+import { admitCareCommand, assertRenewalConfig, assertSubscriptionCare, careActions, careAvailability, nativePauseChoices, retryMaxAgeHours, saveOfferKind, saveRescheduleTarget, type CareAction, type PortalSubscription } from '../shared/renewal-config.ts';
 
 test('the demo store keeps renewals off until its owner turns them on', () => {
   for (const { renewal } of Object.values(demoConfigurations)) assert.equal(renewal.enabled, false);
@@ -133,6 +133,18 @@ test('startup accepts three retry rungs and refuses budgets inconsistent with SQ
   const config = structuredClone(Object.values(configurations)[0]!);
   config.renewal.retryBackoffHours = [24, 72, 168];
   assert.doesNotThrow(() => assertConfig(config));
+});
+test('the age limit of a provider retry is optional and takes whole hours of at most one year', () => {
+  const config = structuredClone(Object.values(configurations)[0]!);
+  delete config.renewal.retryMaxAgeHours;
+  assertConfig(config);
+  assert.equal(retryMaxAgeHours(config.renewal), 72);
+  for (const hours of [0, -1, 1.5, 8761, NaN, '72' as never]) {
+    config.renewal.retryMaxAgeHours = hours;
+    assert.throws(() => assertConfig(config), { message: 'starter_renewal_configuration_invalid' });
+  }
+  config.renewal.retryMaxAgeHours = 8760;
+  assertConfig(config);
 });
 
 test('today\'s owned action table preserves available actions per status and payment state', () => {

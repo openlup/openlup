@@ -258,6 +258,13 @@ delivery or confirmation may receive 503 and must retry. Test cancellation,
 lost replies, late callbacks and the next eligible renewal on your adapter
 before enabling it.
 
+With this option, the customer can also replace the card while a declined
+renewal waits for its next retry. That retry and all later renewals of the
+subscription then use the new card. A card event of the provider can start the
+retry before its planned date. If the old card was refused for good, the customer
+also confirms the payment link. The card cannot be replaced while a payment of
+the renewal is on its way, or when sales tax is added on top.
+
 ### Link profile settings and order actions
 
 In this candidate the scaffold owns the exact account path. Keep its orders

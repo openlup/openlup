@@ -3,7 +3,7 @@ import { starterDiagnostic } from './refusals.ts';
 import type { SubscriptionCommandAdmission, SubscriptionLifecycleTerms } from '@openlup/platform/subscriptions/contracts';
 import type { NativeLifecycleMessagesOptions } from '@openlup/platform/subscriptions';
 import { assertChoice, type Choice } from './policy.ts';
-import { assertLocaleCopy, supportedLocales, configuredLocales, type Locale, type LocaleCopy } from './locales.ts';
+import { assertLocaleCopy, supportedLocales, configuredLocales, isPolish, type Locale, type LocaleCopy } from './locales.ts';
 
 export interface RenewalNoticeText {
   upcoming?: { shipping: string; cutoff: string; prior: string; cadence: string; estimated: string; changed: string; expired: string };
@@ -21,6 +21,8 @@ export interface RenewalConfig {
   subscriptionCare: SubscriptionCareConfig;
   enabled: boolean;
   retryBackoffHours: number[];
+  /** Hours after its planned date in which a retry may still be charged by a payment provider. The default is 72. */
+  retryMaxAgeHours?: number;
   population: string;
   cadenceSeconds: number;
   batchLimit: number;
@@ -30,12 +32,15 @@ export interface RenewalConfig {
   notices: { locale: Locale; countryLocales?: Record<string, Locale>; copy: LocaleCopy<RenewalNoticeText> };
 }
 
+export const retryMaxAgeHours = (config: Pick<RenewalConfig, 'retryMaxAgeHours'>) => config.retryMaxAgeHours ?? 72;
+
 export function assertRenewalConfig(config: RenewalConfig, locales: readonly Locale[] = configuredLocales): void {
   if (!config || !Array.isArray(config.retryBackoffHours) || config.retryBackoffHours.some(value => !Number.isInteger(value) || value < 1 || value > 2147483647) || typeof config.enabled !== 'boolean' || typeof config.population !== 'string'
     || !/^[a-zA-Z0-9:-]{1,100}$/.test(config.population)
     || [config.cadenceSeconds, config.leaseSeconds, config.recovery?.activeGraceSeconds,
       config.recovery?.exhaustedTtlSeconds].some(value => !Number.isSafeInteger(value) || value < 1 || value > 2147483647)
     || config.leaseSeconds < 60 || config.leaseSeconds > 3600
+    || !Number.isInteger(retryMaxAgeHours(config)) || retryMaxAgeHours(config) < 1 || retryMaxAgeHours(config) > 8760
     || !Number.isSafeInteger(config.batchLimit) || config.batchLimit < 1 || config.batchLimit > 100
     || !['succeeded', 'declined', 'ambiguous'].includes(config.sandbox?.initial)
     || !['succeeded', 'declined', 'ambiguous'].includes(config.sandbox?.retry)
@@ -149,6 +154,10 @@ export function careAvailability(row: PortalSubscription, action: CareAction, co
   if (!row.nextCycleAt || row.editCutoffAt && Date.parse(row.editCutoffAt) <= now) return 'edit_window_closed';
   return null;
 }
+/** What works in every store when a card is refused for good. Replacing the card needs an adapter that the store writes itself. */
+export const newOrderAdvice = (locale: Locale) => isPolish(locale)
+  ? 'Anuluj subskrypcję na swoim koncie i złóż nowe zamówienie z inną kartą. Obowiązuje w nim cena z dnia zakupu.'
+  : 'Cancel the subscription in your account and place a new order with another card. The new order has the price of that day.';
 export type SaveOfferKind = 'skip' | 'reschedule' | 'pause';
 export function assertRetention(config: SubscriptionCareConfig): void {
   const policy = config.retention;

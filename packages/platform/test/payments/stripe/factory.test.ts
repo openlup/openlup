@@ -548,13 +548,49 @@ describe("opt-in payment factory", () => {
     const { config } = subject(); let canceled = false;
     const cancelPaymentIntent = vi.fn(async () => { canceled = true; return { id: "pi_fixture", status: "canceled", amount: 2599, currency: "eur" }; });
     const adapter = createStripePaymentAdapter({ ...config, client: { ...config.client, cancelPaymentIntent,
-      retrievePaymentIntent: async () => ({ id: "pi_fixture", status: canceled ? "canceled" : "processing", amount: 2599, currency: "eur" }) } });
+      retrievePaymentIntent: async () => ({ id: "pi_fixture", status: canceled ? "canceled" : "processing", amount: 2599, amount_received: 0, currency: "eur" }) } });
     const input = { identity: { provider: "stripe", providerPaymentRef: "pi_fixture", intentRef: "intent-a", attemptRef: "attempt-a" }, expectedMoney: request.money, purpose: "recovery" as const };
     expect(await adapter.readbackPort.close!({ ...input, expectedMoney: { amountMinor: 1, currency: "EUR" } })).toMatchObject({ kind: "unknown" });
     expect(cancelPaymentIntent).not.toHaveBeenCalled();
     expect(await adapter.readbackPort.close!(input)).toMatchObject({ kind: "failed", purpose: "recovery" });
     expect(cancelPaymentIntent).toHaveBeenCalledExactlyOnceWith("pi_fixture");
     expect(adapter.capabilities.close).toBe("supported");
+  });
+  it("closes a payment only when it reads back as cancelled with nothing collected", async () => {
+    const { config } = subject();
+    const declined = { status: "requires_payment_method", last_payment_error: { code: "card_declined" } };
+    for (const [name, before, after, cancel, kind, calls] of [
+      ["declined, then cancelled", declined, { status: "canceled" }, "ok", "failed", 1],
+      ["cancelled, but the reply was lost", declined, { status: "canceled" }, "throws", "failed", 1],
+      ["not cancelled", declined, declined, "throws", "unknown", 1],
+      ["still running", { status: "processing" }, { status: "processing" }, "throws", "pending", 1],
+      ["paid while it was cancelled", declined, { status: "succeeded", amount_received: 2599 }, "throws", "succeeded", 1],
+      ["already cancelled", { status: "canceled" }, null, "ok", "failed", 0],
+      ["cancelled after a part was collected", { status: "canceled", amount_received: 1 }, null, "ok", "unknown", 0],
+      ["cancelled without a collected amount", { status: "canceled", amount_received: undefined }, null, "ok", "unknown", 0],
+      ["already paid", { status: "succeeded", amount_received: 2599 }, null, "ok", "succeeded", 0],
+    ] as const) {
+      let state: object = before;
+      const cancelPaymentIntent = vi.fn(async () => {
+        if (after) state = after;
+        if (cancel === "throws") throw new Error("synthetic");
+        return { id: "pi_fixture", status: "canceled", amount: 2599, currency: "eur" };
+      });
+      const adapter = createStripePaymentAdapter({ ...config, client: { ...config.client, cancelPaymentIntent,
+        retrievePaymentIntent: async () => ({ id: "pi_fixture", status: "processing", amount: 2599, amount_received: 0, currency: "eur", ...state }) } });
+      const answer = await adapter.readbackPort.close!({ identity: { provider: "stripe", providerPaymentRef: "pi_fixture", intentRef: "intent-a", attemptRef: "attempt-a" },
+        expectedMoney: request.money, purpose: "recovery" });
+      expect([name, answer.kind, cancelPaymentIntent.mock.calls.length]).toEqual([name, kind, calls]);
+    }
+  });
+  it("reports a cancelled payment without the refusal of its old decline", async () => {
+    const { adapter } = subject();
+    const last_payment_error = { type: "card_error", code: "card_declined", decline_code: "stolen_card" };
+    expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.payment_failed", { last_payment_error }))))
+      .toMatchObject({ outcome: "failed", refusal: { code: "hard_do_not_retry" } });
+    const canceled = await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.canceled", { status: "canceled", last_payment_error })));
+    expect(canceled).toMatchObject({ outcome: "failed" });
+    expect(canceled).not.toHaveProperty("refusal");
   });
   it("preserves pure structural mapper results without constructing an SDK", () => {
     expect(mapStripeIntent({ id: "pi_fixture", status: "succeeded", amount: 2599, currency: "eur", customer: { id: "cus_fixture" },

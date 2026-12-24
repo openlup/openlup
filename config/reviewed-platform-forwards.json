@@ -12362,6 +12362,20 @@
         "existingTableStatements": [
           "ALTER TABLE public.commerce_return_receipts ADD COLUMN refund_id uuid;"
         ]
+      },
+      {
+        "row": "operator-recovery-link-lead",
+        "path": "db/platform/migrations/20261219231831_operator_recovery_link_lead.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.customer_support_issue_recovery(uuid,uuid,uuid,text,text,text,timestamptz,text)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "0b90fec4f9bf5046743d260f8ea948810df5566047e1291c2af2815a01a972c9"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19032,6 +19046,17 @@
           "signature": "public.tax_calculation_order_exempt(uuid)",
           "beforeSha256": null,
           "afterSha256": "077698ea5de87aead1770ce17999bbe1e32c7126052a8c5721fc90a3b0051a4c"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261219231831_operator_recovery_link_lead.sql",
+      "sha256": "84894e37abe9a7ffa1df9aa8c90713e7f99b10c7fdc2542153a4b0be7901432b",
+      "functions": [
+        {
+          "signature": "public.customer_support_issue_recovery(uuid,uuid,uuid,text,text,text,timestamptz,text)",
+          "beforeSha256": "0b90fec4f9bf5046743d260f8ea948810df5566047e1291c2af2815a01a972c9",
+          "afterSha256": "8571f549c9e613e2cd6384046ff204b174f539961f2c1063ecde3884cab1de58"
         }
       ]
     }

@@ -590,7 +590,8 @@ with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
   the payment. The renewal waits, and the store does not charge it again. The
   provider's signed event normally finishes it if the payment succeeded. If no event
   comes, `./lifecycle renewal-result` records the payment after it reads it at the
-  provider. After a refusal the case stays open, and nobody can close it from the
+  provider. The command cannot record a retry. For a retry, ask the provider to send
+  the event of that payment again. After a refusal the case stays open, and nobody can close it from the
   panel yet. An event that an earlier release accepted has no effect.
 
 Until the renewal has a final result, the operator panel shows it under Exceptions as

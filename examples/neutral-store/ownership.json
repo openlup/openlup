@@ -115,6 +115,7 @@
     "host/lifecycle-notices.ts",
     "host/notice-artifact.ts",
     "host/portable-rail-composition.ts",
+    "host/provider-retry.ts",
     "host/renewal-job.ts",
     "host/renewal-review.ts",
     "host/renewal-sandbox.ts",
