@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -54,7 +57,7 @@ const own = Object.fromEntries((['supplements', 'coffee'] as const).map(id => {
 // Both shipped demos accept the database of the other one. The second one was installed after the first one had sold.
 describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('%s sold here, then %s was installed', (seller, other) => {
   let container: PostgresContainer, owner: Pool, migration: Pool, runtime: Pool, runtimeUrl: string;
-  const bindings = {} as Record<Id, ApplicationBindings>;
+  const bindings = {} as Record<Id, ApplicationBindings>, captureDirectory = mkdtempSync(join(tmpdir(), 'ownership-mail-'));
   const mail = new Map<string, Record<string, unknown>>();
   const capture = { async writeOnce(key: string, record: never) { if (!mail.has(key)) mail.set(key, structuredClone(record)); },
     async read(key: string) { return mail.get(key) ?? null; } } as ReturnType<typeof createPrivateCapture>;
@@ -63,7 +66,7 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
   async function install(id: Id) {
     await applyDemoSeed(own[id], { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime',
       stock: createPostgresFulfillmentStockSyncPort(runtime, { sourceKey: `starter-demo:${id}`, readLocalInventoryStock: async () => [] }), close: async () => {} });
-    bindings[id] = await composeNativeBindings(runtimeUrl, createOriginPolicy(own[id], 4319), own[id], { current: 'k'.repeat(48) });
+    bindings[id] = await composeNativeBindings(runtimeUrl, createOriginPolicy(own[id], 4319), own[id], { current: 'k'.repeat(48) }, undefined, { captureDirectory });
   }
   async function buy(id: Id, outcome: string | null = 'captured', mode = 'subscription') {
     const config = own[id];
@@ -146,6 +149,7 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
   afterAll(async () => {
     for (const each of Object.values(bindings)) await each.close();
     await closePostgres(container, [owner, migration, runtime].filter(Boolean));
+    rmSync(captureDirectory, { recursive: true, force: true });
   }, postgresTeardownTimeoutMs);
 
   it('`up` refuses the second demo before the migrations and first names the installed one', async () => {
@@ -450,6 +454,10 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     const waiting = async () => (await owner.query('SELECT state,count(*)::int AS count FROM public.subscription_stock_wait_cases GROUP BY state')).rows;
     expect(await waiting()).toEqual([{ state: 'waiting', count: 3 }]);
     await stock(1000);
+    // The list before a release names them, because the next pass charges them.
+    const client = await connectInstaller('neutral_store', { connectionString: container.connectionString }), state = await holdStoreJobs(client, own[seller], { reason: 'restored', backupAt: new Date().toISOString() });
+    try { expect(await readHeldJobs(client, own[seller])).toMatchObject({ dueRenewals: [{ waitsForStock: true }, { waitsForStock: true }, { waitsForStock: true }] }); }
+    finally { await putBackStoreJobs(client, state); await client.end(); }
     const before = await facts();
     refusedByNobody(await renewal(own[other], { now: () => days(100, 1) }));
     expect(await facts()).toEqual(before);

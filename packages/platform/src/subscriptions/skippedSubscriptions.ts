@@ -3,7 +3,7 @@ import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** Return true to leave a subscription for another worker, for example of another store in the same database. */
 export type SkipSubscription = (subscriptionId: string) => Promise<boolean>;
 
-/** At most this many rows are read to find those that are not skipped. */
+/** One query reads at most this many rows, those that are not skipped included. */
 export const longestPage = 500;
 
 /** Read a page of at most `limit` rows that are not skipped. Skipped rows keep their place in a queue, so a page without

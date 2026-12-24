@@ -546,16 +546,20 @@ Some work is still shared in such a database:
   unpaid order. The recovery plans the reminder with the running store's schedule.
 - Whichever store runs first makes the win-back plan, with the consent known then.
 - Support cases and messages to your staff can come from either store.
-- A job looks past at most 500 rows of the other store to find its own. When more
-  are due first, its own rows can wait. An automatic resume can then also resume a
-  subscription of the other store. Only the warning about a renewal at risk looks further.
+- A job looks only at the first 500 rows that are due, its own included. When rows of
+  the other store fill them, its own can wait. An automatic resume can then also resume
+  a subscription of the other store whose pause is over, as it can when that pause
+  changes during the pass. Only the warning about a renewal at risk looks further.
+- The renewal job of either store releases expired stock reservations and closes stock
+  waits that no longer apply. The other store takes such a renewal up again by itself.
 
 A store that was restored from a backup can hold its jobs. Then `./lifecycle up`
 says since when, every job answers `starter_jobs_held`, and `./lifecycle jobs`
 shows what waits. Read “Release held recurring jobs” in
 `node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md` before
 you release them. An authenticated `/api/cron/<instanceKey>` call answers `503`
-with the same code. A job that is switched off says that instead. The upkeep jobs `promotion-claim-sweep` and
+with the same code. A checkout recovery that
+is switched off says that instead. The upkeep jobs `promotion-claim-sweep` and
 `platform-watchdog` go on.
 
 Each job repeats by itself, so a slow job delays no other job. The time counts

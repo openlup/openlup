@@ -363,8 +363,8 @@ describe("retained renewal pricing characterization", () => {
     const codec = createNativeRenewalCodec(), schedule = { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) };
     const snapshot = codec.freeze(row(), schedule);
     const wire = codec.encode(snapshot);
-    const makeDriver = (pending: boolean, restricted = false, addedMeanwhile = false) => {
-      const withTransaction = vi.fn(), freshOperationIds = new Set<string>();
+    const makeDriver = (pending: boolean, restricted = false, addedMeanwhile = false, removedDuringProbe = false) => {
+      const withTransaction = vi.fn(), freshOperationIds = new Set<string>(removedDuringProbe ? ["op-1"] : []);
       const transaction = {
         query: async (sql: string) => {
           if (sql.includes("subscription_retry_read")) return { rows: [{ response: null }] };
@@ -377,7 +377,7 @@ describe("retained renewal pricing characterization", () => {
         ...(restricted ? { freshOperationIds } : {}),
         executor: {
           query: vi.fn(async (sql: string) => {
-            if (sql.includes("to_regprocedure")) return { rows: [{ installed: true }] };
+            if (sql.includes("to_regprocedure")) { if (removedDuringProbe) freshOperationIds.delete("op-1"); return { rows: [{ installed: true }] }; }
             if (sql.includes("SELECT * FROM public.subscription_retry_job_candidates(")) {
               if (addedMeanwhile) freshOperationIds.add("op-1");
               return { rows: [{
@@ -422,6 +422,8 @@ describe("retained renewal pricing characterization", () => {
     const added = makeDriver(true, true, true);
     expect(await added.driver.run(at, 10)).toEqual([]);
     expect(added.withTransaction).toHaveBeenCalledOnce();
+    const removed = makeDriver(true, true, false, true);
+    expect(await removed.driver.run(at, 10)).toEqual([]);
   });
 
   it("round-trips taxPostingSnapshot through nativeRenewalCodec on net_fixed snapshots and refuses it on non-net_fixed or untaxed snapshots", () => {
