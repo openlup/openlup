@@ -863,7 +863,8 @@ customers in the meantime. There is no single command for the way back. Run thes
 steps in the store's directory, and stop at the first one that fails. Replace
 `<store>` with the name that the restore prints first, `20270110_091500` with the
 time in the name of the previous database, and `20270112_080000` with the present
-time in UTC.
+time in UTC. Keep the same times until the last step. If the database does not run,
+start the store with its usual `./lifecycle up` first.
 
 1. Check the hold of the previous database:
 
@@ -881,7 +882,8 @@ time in UTC.
    docker compose --project-name <store> stop application
    ```
 
-3. Exchange the databases. This changes both names or none:
+3. Exchange the databases. This changes both names or none. If you do not see the
+   answer, run the step again: `already exists` means that the first run worked.
 
    ```sh
    docker compose --project-name <store> exec -T database psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c BEGIN \
@@ -889,7 +891,9 @@ time in UTC.
      -c 'ALTER DATABASE neutral_store_before_20270110_091500 RENAME TO neutral_store' -c COMMIT
    ```
 
-4. Exchange the catalogue builds:
+4. Exchange the catalogue builds. Do this only after step 3 has worked. If you do
+   not see the answer, run the step again: `File exists` means that the first run
+   worked.
 
    ```sh
    docker run --rm --network none -v <store>_catalogue-builds:/builds -w /builds --entrypoint sh \

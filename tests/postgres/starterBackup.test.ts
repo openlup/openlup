@@ -199,6 +199,9 @@ it("backs up and restores the store of the directory, and leaves the other store
   expect(isHeld!()).toBe("1");
   expect(steps).toHaveLength(3);
   for (const step of steps) step();
+  // A second run changes nothing, and says what the guide explains.
+  expect(steps[1]).toThrow("already exists");
+  expect(steps[2]).toThrow("File exists");
   succeed(coffee, ["up", "--configuration", "coffee"], { COMPOSE_PROJECT_NAME: coffee.project, OPENLUP_STARTER_PORT: coffee.port });
   expect(orders(coffee)).toBe("coffee-1,coffee-3,coffee-4");
   expect(builds(coffee, "ls /builds/packs; cat /builds/.publication-password").trim()).toBe("one.json\ntwo.json\nsecret");
