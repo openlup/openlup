@@ -1098,6 +1098,63 @@ describe('native review decisions', () => {
       );
       expect(cumulativeRepairPrefix(withValidAndBad)).toBeUndefined();
     });
+
+    it.each([
+      ['bad-fail-full-pass-regroup-bad-pass', ['badFail', 'fullPass', 'regroup', 'badScopePass']],
+      ['bad-scope-pass-full-pass-bad-fail-regroup', ['wrongDeltaPass', 'fullPass', 'badFail', 'regroup']],
+    ] as const)('retains upgraded full floor 2 when a malformed PASS arrives (%s)', (_name, sequence) => {
+      const rules = { version: 3 };
+      const anchor = { ...observed, changedPaths: ['config/settings.json', 'source.txt'], rules, intent: { ...intent, risk: 'routine' }, authorSessionId: 'author' };
+      let session = recordReport(prepare(anchor), report({ reviewer: 'a1', tree: anchor.tree }), time);
+      session = recordReport(session, report({ reviewer: 'a2', tree: anchor.tree }), time + 1);
+      const deltaDigest = 'a'.repeat(64);
+      const repair = {
+        ...anchor,
+        changedPaths: ['config/settings.json', 'source.txt'],
+        head: '2'.repeat(40),
+        tree: '3'.repeat(40),
+        coverage: {
+          kind: 'repair',
+          previous: digest(session.history),
+          from: { base: anchor.base, head: anchor.head, tree: anchor.tree },
+          delta: deltaDigest,
+          proof: { paths: ['source.txt'], modeChanged: false },
+        },
+      };
+      session = prepareCandidate(session, repair, time + 2);
+      const events: Record<string, (at: number) => void> = {
+        badFail: at => {
+          session = recordReport(session, report({ reviewer: 'r-bad-fail', tree: repair.tree, verdict: 'FAIL', ordinary: 'true', findings: [{ id: 'MF-1', summary: 'bad fail', material: true }] }), at);
+        },
+        fullPass: at => {
+          session = recordReport(session, report({ reviewer: 'r-full-pass', tree: repair.tree }), at);
+        },
+        regroup: at => {
+          session = recordRegroup(session, 'Ruling for repair', at, 'ruling-floor-2');
+        },
+        badScopePass: at => {
+          session = recordReport(session, report({ reviewer: 'r-bad-pass', tree: repair.tree, ordinary: 'true' }), at);
+        },
+        wrongDeltaPass: at => {
+          session = recordReport(session, report({ reviewer: 'r-wrong-delta', tree: repair.tree, ordinary: true, delta: 'wrong' }), at);
+        },
+      };
+      let at = time + 2;
+      for (const step of sequence) events[step](++at);
+      expect(explainSession(session, repair, ++at)).toMatchObject({
+        status: 'invalid',
+        requirements: { floor: 2, scope: 'full' },
+        campaignAdvisory: { panelPending: true, regroupReady: false, stopRepairs: true },
+      });
+      // Completing with a second valid full vote unlocks regroupReady while keeping status invalid for the malformed PASS.
+      session = recordReport(session, report({ reviewer: 'r-full-2', tree: repair.tree }), ++at);
+      expect(explainSession(session, repair, ++at)).toMatchObject({
+        status: 'invalid',
+        requirements: { floor: 2, scope: 'full' },
+        campaignAdvisory: { regroupReady: true, stopRepairs: false },
+      });
+      expect(verdict(session, repair, at).ok).toBe(false);
+    });
   });
 
   it.each([false, true])('retains a carried failure until qualification (closure first=%s)', closureFirst => {

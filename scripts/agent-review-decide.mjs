@@ -381,39 +381,43 @@ function resolveCoveragePolicy(session, options = {}) {
       deltaPaths = delta; deltaDigest = edge.delta; modeChanged = edge.proof.modeChanged === true;
     }
   }
-  const ordinaryAllowed = Boolean(deltaPaths && deltaDigest);
-  const roundRequiresPass = currentReports(session).some(report => {
-    const kind = classifyReportScope(report, candidate, { ordinaryAllowed, deltaDigest });
+  const policyDeltaPaths = deltaPaths;
+  const policyDeltaDigest = deltaDigest;
+  const ordinaryAllowed = Boolean(policyDeltaPaths && policyDeltaDigest);
+  const roundReports = currentReports(session);
+  const hasValidFullPass = roundReports.some(report =>
+    report.verdict === 'PASS' && classifyReportScope(report, candidate, { ordinaryAllowed, deltaDigest: policyDeltaDigest }) === 'full');
+  const roundRequiresPass = roundReports.some(report => {
+    const kind = classifyReportScope(report, candidate, { ordinaryAllowed, deltaDigest: policyDeltaDigest });
     return report.verdict === 'FAIL' || kind === 'disallowed-delta' || kind === 'invalid' || report.closes.length > 0 || (report.acceptsDefer?.length ?? 0) > 0;
   });
-  if (floor === 0 && roundRequiresPass) floor = 1;
-  return { candidate, event, inherited, floor, scope, deltaPaths, deltaDigest, ordinaryAllowed, modeChanged, progressElevated, roundRequiresPass };
+  if (policyDeltaPaths && hasValidFullPass) {
+    inherited = undefined;
+    floor = candidateFloor(candidate, event.intent.risk);
+    scope = 'full';
+    deltaPaths = undefined;
+    deltaDigest = undefined;
+    modeChanged = Boolean(candidate.modeChanged);
+  }
+  if (floor === 0 && ((policyDeltaPaths && hasValidFullPass && progressElevated) || roundRequiresPass || (!policyDeltaPaths && progressElevated))) {
+    floor = 1;
+  }
+  return {
+    candidate, event, inherited, floor, scope, deltaPaths, deltaDigest, modeChanged,
+    policyOrdinaryAllowed: ordinaryAllowed, policyDeltaPaths, policyDeltaDigest,
+  };
 }
 export function coverageRequirement(session, options = {}, policy = resolveCoveragePolicy(session, options)) {
-  const { candidate, event, ordinaryAllowed, progressElevated, roundRequiresPass } = policy;
-  const policyDeltaPaths = policy.deltaPaths;
-  const policyDeltaDigest = policy.deltaDigest;
-  let { inherited, floor, scope, deltaPaths, deltaDigest, modeChanged } = policy;
+  const { candidate, inherited, floor, scope, deltaPaths, deltaDigest, modeChanged, policyOrdinaryAllowed, policyDeltaPaths, policyDeltaDigest } = policy;
   const passes = currentReports(session).filter(report => report.verdict === 'PASS');
   demand(passes.every(report => report.ordinary === undefined || report.ordinary === false || report.ordinary === true), 'review scope must be full or delta-only');
-  const fullReports = passes.filter(report => classifyReportScope(report, candidate, { ordinaryAllowed, deltaDigest: policyDeltaDigest }) === 'full');
-  const deltaReports = ordinaryAllowed ? passes.filter(report => report.ordinary === true) : [];
-  let reports = fullReports;
+  const fullReports = passes.filter(report => classifyReportScope(report, candidate, { ordinaryAllowed: policyOrdinaryAllowed, deltaDigest: policyDeltaDigest }) === 'full');
+  const deltaReports = policyOrdinaryAllowed ? passes.filter(report => report.ordinary === true) : [];
   if (policyDeltaPaths) {
-    demand(deltaReports.every(report => classifyReportScope(report, candidate, { ordinaryAllowed, deltaDigest: policyDeltaDigest }) === 'delta'), 'delta reviewer must confirm the exact delta');
-    if (fullReports.length) {
-      inherited = undefined;
-      floor = candidateFloor(candidate, event.intent.risk);
-      if (floor === 0 && (progressElevated || roundRequiresPass)) floor = 1;
-      scope = 'full';
-      deltaPaths = undefined;
-      deltaDigest = undefined;
-      modeChanged = Boolean(candidate.modeChanged);
-    } else {
-      reports = deltaReports;
-    }
+    demand(deltaReports.every(report => classifyReportScope(report, candidate, { ordinaryAllowed: policyOrdinaryAllowed, deltaDigest: policyDeltaDigest }) === 'delta'), 'delta reviewer must confirm the exact delta');
   }
-  return { candidate, event, inherited, floor, reports, scope, deltaPaths, deltaDigest, modeChanged };
+  const reports = policyDeltaPaths && !fullReports.length ? deltaReports : fullReports;
+  return { candidate, event: policy.event, inherited, floor, reports, scope, deltaPaths, deltaDigest, modeChanged };
 }
 export function coverageState(session, options = {}) {
   const { candidate, inherited, floor, reports } = coverageRequirement(session, options);
@@ -728,8 +732,7 @@ export function explainSession(session, observed = session?.candidate, now = Dat
     validateSessionReports(session, now, options);
     if (session.version === 3) {
       const policy = resolveCoveragePolicy(session, options);
-      ({ floor: policyFloor, scope, deltaPaths, deltaDigest: policyDeltaDigest, ordinaryAllowed: policyOrdinaryAllowed, modeChanged } = policy);
-      deltaDigest = policyDeltaDigest;
+      ({ floor: policyFloor, scope, deltaPaths, deltaDigest, modeChanged, policyOrdinaryAllowed, policyDeltaDigest } = policy);
       ({ floor, reports, scope, deltaPaths, deltaDigest, modeChanged } = coverageRequirement(session, options, policy));
       effectiveRisk = classifyRisk(session.candidate, intent.risk);
       twoReviewerPaths = (deltaPaths ?? session.candidate.changedPaths ?? []).filter(twoReviewerPath);
