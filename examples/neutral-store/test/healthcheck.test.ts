@@ -162,6 +162,13 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
     const unusedSeam = JSON.parse(failed.stdout).findings[0];
     assert.equal(unusedSeam.code, 'starter_email_provider_unused');
     assert.match(unusedSeam.fix, /providerBindings\.emailTransport.*owned\/email-transport\.ts.*no order or account email would reach the provider/u);
+    for (const code of ['starter_trusted_proxy_invalid', 'starter_trusted_proxy_conflict']) {
+      const refused = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'],
+        { cwd: directory, env: { PATH: bin, HOME: home, FAIL_APP: '1', APP_CODE: code }, encoding: 'utf8' });
+      const finding = JSON.parse(refused.stdout).findings[0];
+      assert.equal(finding.code, code);
+      assert.match(finding.fix, /trusted proxy|OPENLUP_STARTER_TRUSTED_PROXY/u);
+    }
   } finally { await Promise.all([directory, home].map(path => rm(path, { recursive: true, force: true }))); }
 });
 

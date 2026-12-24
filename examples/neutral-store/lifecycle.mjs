@@ -442,7 +442,8 @@ if (command === 'refusals') {
       const appSince = new Date().toISOString();
       composeRun(compose, ['-f', 'compose.yaml', '-f', '-', 'up', '--wait', 'application'], JSON.stringify(override),
         () => serviceFinding(compose, 'application', appSince,
-          [runtimeReadFailed, runtimeAuthFailed, ...Object.keys(storeGuidance), ...Object.values(unusedSeamCodes)]));
+          [runtimeReadFailed, runtimeAuthFailed, 'starter_trusted_proxy_invalid', 'starter_trusted_proxy_conflict',
+            ...Object.keys(storeGuidance), ...Object.values(unusedSeamCodes)]));
       progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
@@ -518,7 +519,10 @@ if (command === 'refusals') {
     const { prepareDemonstrationQuoteKey } = await import('./installation/install.ts');
     const keyFile = await freshRuntimeRead(runtimeConnectionString(options.databaseUrl),
       connection => prepareDemonstrationQuoteKey(connection, resolve(root, '.context'), config));
-    process.argv = [process.execPath, resolve(moduleDir, 'host/server.ts'), ...args,
+    const proxy = env.OPENLUP_STARTER_TRUSTED_PROXY;
+    const proxyArguments = proxy
+      ? ['--trusted-proxy', (await import('./host/requester.ts')).containerTrustedProxy(proxy)] : [];
+    process.argv = [process.execPath, resolve(moduleDir, 'host/server.ts'), ...args, ...proxyArguments,
       '--quote-acceptance-key-file', keyFile, '--worker'];
     await import('./host/server.ts');
   } catch (error) {

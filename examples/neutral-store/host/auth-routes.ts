@@ -276,11 +276,11 @@ export async function handleAuthHttpRequest(
   response: ServerResponse,
   url: URL,
   handlers: HostAuthHandlers | undefined,
-  options: { padMs?: number } = {},
+  options: { padMs?: number; requesterKey?: typeof requesterKeyFor | undefined } = {},
 ): Promise<boolean> {
   if (!url.pathname.startsWith('/api/auth/')) return false;
   const padMs = options.padMs ?? 400;
-  const clientIp = requesterKeyFor(request) ?? 'unknown';
+  const clientIp = (options.requesterKey ?? requesterKeyFor)(request) ?? 'unknown';
 
   const otpMatch = /^\/api\/auth\/(customer|operator)\/otp\/(request|verify)$/u.exec(url.pathname);
   if (otpMatch) {

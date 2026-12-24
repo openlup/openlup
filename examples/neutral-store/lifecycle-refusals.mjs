@@ -245,6 +245,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   },
   starter_client_static_root_conflict: fixtureStartup('Remove --static-root when using host.client.'),
   starter_dev_origin_invalid: fixtureStartup('Use a canonical HTTP localhost, 127.0.0.1 or [::1] origin on a separate port, with a loopback listener.'),
+  starter_trusted_proxy_invalid: fixtureStartup('Name the one IP address from which the reverse proxy connects, for a host with a database. A Compose store also accepts OPENLUP_STARTER_TRUSTED_PROXY=gateway.'),
+  starter_trusted_proxy_conflict: fixtureStartup('Remove the trusted proxy option, or remove requesterKey from owned/host-mount.ts.'),
   starter_dev_platform_unsupported: fixtureStartup('Run the development command on macOS or Linux.'),
   starter_host_policy_invalid: fixtureStartup('Use canonical HTTPS or loopback HTTP origins in font-src, img-src, style-src, connect-src or media-src in owned/host-policy.json.'),
   starter_proof_database_configuration_count: {
