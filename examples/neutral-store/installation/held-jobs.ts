@@ -18,8 +18,9 @@ export async function connectInstaller(database: string, address: pg.ClientConfi
   return client;
 }
 
-/** The pause of a held job. The release knows its own pauses by it. An operator can have chosen it too, before the first hold. */
-const forever = '9999-12-31T00:00:00Z';
+/** The pause of a held job. The release knows its own pauses by it. It has microseconds, because the pause options of the
+ * job command write whole milliseconds, so no operator chooses it by chance. */
+const forever = '9999-12-30T23:59:58.417233Z';
 type Db = pg.ClientBase;
 type Row = Record<string, unknown>;
 
@@ -56,7 +57,7 @@ export async function holdStoreJobs(db: Db, config: StoreConfig, { reason, backu
     await db.query(`INSERT INTO public.platform_job_controls (job_name,active_driver) SELECT unnest($1::text[]),'scheduler' ON CONFLICT DO NOTHING`,
       [[`subscription-renewal:${config.renewal.population}`, `subscription-care:${config.id}`, `starter-checkout:${config.id}`]]);
     const paused = Object.fromEntries((await jobs()).filter(job => !upkeepJobs.includes(job.name))
-      .map(job => [job.name, job.held && record ? before?.paused[job.name] ?? null : job.until]));
+      .map(job => [job.name, job.held ? before?.paused[job.name] ?? null : job.until]));
     await db.query('UPDATE public.platform_job_controls SET paused_until=$1 WHERE job_name=ANY($2::text[])', [forever, Object.keys(paused)]);
     const hold: JobsHold = { backupAt: before && Date.parse(before.backupAt) < Date.parse(since) ? before.backupAt : since,
       heldAt: new Date().toISOString(), reason, paused };
