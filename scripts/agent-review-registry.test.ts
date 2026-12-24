@@ -1331,4 +1331,36 @@ describe('portable review on real Git objects', () => {
     }
   });
 
+  it('replays and admits v3 receipt after delta-panel recovery and rejects invalid scope on receipt', async () => {
+    const f = await fixture();
+    await f.cli('prepare', f.request);
+    await f.report({ verdict: 'FAIL', findings: [{ id: 'R1', summary: 'base issue', material: true }] });
+    await f.report({ verdict: 'FAIL' });
+
+    await f.write('scripts/agent-review-extra.mjs', 'export const x = 1;\n');
+    f.commit();
+    await f.cli('prepare', f.request);
+    const d1 = await f.state();
+    await f.report({ ordinary: true, delta: d1.candidate.coverage.delta, verdict: 'FAIL', findings: [{ id: 'R2', summary: 'delta issue', material: true }], closes: ['R1'] });
+    await f.cli('regroup', '--summary', 'Fix delta issue cleanly');
+    await f.report({ ordinary: true, delta: 'wrong-digest' });
+    await expect(f.cli('verify')).rejects.toThrow('exact delta');
+    await f.report({ ordinary: true, delta: d1.candidate.coverage.delta });
+    // Even after a valid second vote unlocks regroupReady, the head with the invalid PASS report cannot admit a receipt.
+    await expect(f.cli('receipt', '12')).rejects.toThrow('exact delta');
+
+    await f.write('app.ts', 'export const y = 2;\n');
+    const head = f.commit();
+    await f.cli('prepare', f.request);
+    const d2 = await f.state();
+    // Prior round contained an invalid PASS, so cumulative repair edge is disqualified and d2 requires full review.
+    expect(d2.candidate.coverage).toBeUndefined();
+    await f.report({ closes: ['R2'] });
+    await f.report({});
+    await expect(f.cli('verify')).resolves.toBe(0);
+    const receipt = receiptSummary(await f.state(), 12, Date.now());
+    const body = receiptBody(receipt);
+    await expect(admitSourceReceipt(f.cwd, f.base, head, body)).resolves.toEqual(receipt);
+  });
+
 });

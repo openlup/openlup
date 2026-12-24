@@ -1,6 +1,6 @@
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { admit, candidateFloor, classifyRisk, COMPRESSED_RECEIPT_MARKER, computeRegroupAdvisory, coverageRequirement, deferFinding, digest, ECONOMY_RECEIPT_MARKER, explainSession, integrationReviewContext, prepareCandidate, receiptBody, RECEIPT_MARKER, receiptSummary, recordRegroup, recordReport, requiredReviewers, verdict } from './agent-review-decide.mjs';
+import { admit, candidateFloor, classifyReportScope, classifyRisk, COMPRESSED_RECEIPT_MARKER, computeRegroupAdvisory, coverageRequirement, cumulativeRepairPrefix, deferFinding, digest, ECONOMY_RECEIPT_MARKER, explainSession, fullReviewReports, integrationReviewContext, prepareCandidate, receiptBody, RECEIPT_MARKER, receiptSummary, recordRegroup, recordReport, requiredReviewers, verdict } from './agent-review-decide.mjs';
 import { parseReceipt } from './agent-review-queue.mjs';
 import { classifyAuthoredProductionPath, evaluateLocBudget, extractSqlObjects, parseDiffNumstat } from './agent-review-session.mjs';
 
@@ -890,6 +890,270 @@ describe('native review decisions', () => {
     expect(explainSession(session, second, time)).toMatchObject({
       status: 'invalid', reason: expect.stringContaining('review scope'),
       campaignAdvisory: { failedCandidates: 2, stopRepairs: true }, nextAction: expect.stringContaining('Stop automatic repairs'),
+    });
+  });
+
+  describe('unified report scope classification and delta-panel recovery', () => {
+    it('classifies full, delta, disallowed-delta, and invalid reports uniformly', () => {
+      const cand = { tree: 'a'.repeat(40) };
+      const valid = { cold: true, tree: cand.tree, verdict: 'PASS' };
+      expect(classifyReportScope(valid, cand)).toBe('full');
+      expect(classifyReportScope({ ...valid, ordinary: false }, cand)).toBe('full');
+      expect(classifyReportScope({ ...valid, ordinary: true }, cand, { ordinaryAllowed: false })).toBe('disallowed-delta');
+      expect(classifyReportScope({ ...valid, ordinary: true, delta: 'd'.repeat(64) }, cand, { ordinaryAllowed: true, deltaDigest: 'd'.repeat(64) })).toBe('delta');
+      expect(classifyReportScope({ ...valid, ordinary: true, delta: 'wrong' }, cand, { ordinaryAllowed: true, deltaDigest: 'd'.repeat(64) })).toBe('invalid');
+      expect(classifyReportScope({ ...valid, ordinary: 'true' }, cand, { ordinaryAllowed: true, deltaDigest: 'd'.repeat(64) })).toBe('invalid');
+      expect(classifyReportScope({ ...valid, cold: false }, cand)).toBe('invalid');
+    });
+
+    const setupFloor2Delta = (firstType: 'full' | 'delta') => {
+      const rules = { version: 3 };
+      const anchor = { ...observed, changedPaths: ['config/settings.json'], rules, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
+      let session = recordReport(prepare(anchor), report({
+        reviewer: 'a1', tree: anchor.tree, verdict: 'FAIL', findings: [{ id: 'B1', summary: 'base bug', material: true }],
+      }), time);
+      session = recordReport(session, report({ reviewer: 'a2', tree: anchor.tree, verdict: 'FAIL' }), time + 1);
+      const deltaDigest = 'd'.repeat(64);
+      const candidate = {
+        ...anchor,
+        head: '2'.repeat(40),
+        tree: '3'.repeat(40),
+        coverage: {
+          kind: 'repair',
+          previous: digest(session.history),
+          from: { base: anchor.base, head: anchor.head, tree: anchor.tree },
+          delta: deltaDigest,
+          proof: { paths: ['source.txt'], modeChanged: false },
+        },
+      };
+      session = prepareCandidate(session, candidate, time + 2);
+      const firstReport = firstType === 'full'
+        ? report({ reviewer: 'r1', tree: candidate.tree, verdict: 'FAIL', findings: [{ id: 'B2', summary: 'still broken', material: true }], closes: ['B1'] })
+        : report({ reviewer: 'r1', tree: candidate.tree, verdict: 'FAIL', ordinary: true, delta: deltaDigest, findings: [{ id: 'B2', summary: 'still broken', material: true }], closes: ['B1'] });
+      session = recordReport(session, firstReport, time + 3);
+      session = recordRegroup(session, 'Try a different approach', time + 4, 'ruling-1');
+      return { session, candidate, deltaDigest };
+    };
+
+    const variantCases = [
+      { firstType: 'full' as const, secondKind: 'missing', expectReady: false, expectStatus: 'needs_agent_review', expectFull: 0 },
+      { firstType: 'full' as const, secondKind: 'validFullPass', expectReady: true, expectStatus: 'needs_agent_review', expectFull: 2 },
+      { firstType: 'full' as const, secondKind: 'validFullFail', expectReady: true, expectStatus: 'needs_agent_review', expectFull: 2 },
+      { firstType: 'full' as const, secondKind: 'validDelta', expectReady: false, expectStatus: 'needs_agent_review', expectFull: 0 },
+      { firstType: 'full' as const, secondKind: 'wrongDigest', expectReady: false, expectStatus: 'invalid', expectFull: 0 },
+      { firstType: 'full' as const, secondKind: 'missingDigest', expectReady: false, expectStatus: 'invalid', expectFull: 0 },
+      { firstType: 'full' as const, secondKind: 'badTypeString', expectReady: false, expectStatus: 'invalid', expectFull: 0 },
+      { firstType: 'full' as const, secondKind: 'badTypeNum', expectReady: false, expectStatus: 'invalid', expectFull: 0 },
+      { firstType: 'delta' as const, secondKind: 'missing', expectReady: false, expectStatus: 'needs_agent_review', expectFull: 0 },
+      { firstType: 'delta' as const, secondKind: 'validFullPass', expectReady: true, expectStatus: 'needs_agent_review', expectFull: 0 },
+      { firstType: 'delta' as const, secondKind: 'validDelta', expectReady: true, expectStatus: 'needs_agent_review', expectFull: 0 },
+      { firstType: 'delta' as const, secondKind: 'wrongDigest', expectReady: false, expectStatus: 'invalid', expectFull: 0 },
+      { firstType: 'delta' as const, secondKind: 'missingDigest', expectReady: false, expectStatus: 'invalid', expectFull: 0 },
+      { firstType: 'delta' as const, secondKind: 'badTypeString', expectReady: false, expectStatus: 'invalid', expectFull: 0 },
+      { firstType: 'delta' as const, secondKind: 'badTypeNull', expectReady: false, expectStatus: 'invalid', expectFull: 0 },
+    ];
+
+    it.each(variantCases)(
+      'handles $firstType FAIL followed by $secondKind on floor 2 without premature resume',
+      ({ firstType, secondKind, expectReady, expectStatus, expectFull }) => {
+        const { session: base, candidate, deltaDigest } = setupFloor2Delta(firstType);
+        let session = base;
+        if (secondKind !== 'missing') {
+          const extra =
+            secondKind === 'validFullPass' ? { ordinary: false } :
+              secondKind === 'validFullFail' ? { verdict: 'FAIL', ordinary: false } :
+                secondKind === 'validDelta' ? { ordinary: true, delta: deltaDigest } :
+                  secondKind === 'wrongDigest' ? { ordinary: true, delta: 'wrong' } :
+                    secondKind === 'missingDigest' ? { ordinary: true } :
+                      secondKind === 'badTypeString' ? { ordinary: 'true' } :
+                        secondKind === 'badTypeNum' ? { ordinary: 1 } :
+                          { ordinary: null };
+          session = recordReport(session, report({ reviewer: 'r2', tree: candidate.tree, ...extra }), time + 5);
+        }
+        const explained = explainSession(session, candidate, time + 6);
+        expect(explained.status).toBe(expectStatus);
+        expect(explained.campaignAdvisory.regroupReady).toBe(expectReady);
+        expect(explained.campaignAdvisory.stopRepairs).toBe(!expectReady);
+        expect(fullReviewReports(session)?.length ?? 0).toBe(expectFull);
+        expect(verdict(session, candidate, time + 6).ok).toBe(false);
+
+        if (!expectReady && secondKind !== 'missing') {
+          // Recover with a fresh independent reviewer without altering prior recorded reports or auto-PASSing.
+          expect(() => recordReport(session, report({ reviewer: 'r2', tree: candidate.tree, ordinary: true, delta: deltaDigest }), time + 7))
+            .toThrow('already used in this round');
+          const recoveryVote = firstType === 'full'
+            ? report({ reviewer: 'r3', tree: candidate.tree, ordinary: false })
+            : report({ reviewer: 'r3', tree: candidate.tree, ordinary: true, delta: deltaDigest });
+          const recovered = recordReport(session, recoveryVote, time + 7);
+          const after = explainSession(recovered, candidate, time + 8);
+          expect(after.campaignAdvisory.regroupReady).toBe(true);
+          expect(after.campaignAdvisory.stopRepairs).toBe(false);
+          expect(verdict(recovered, candidate, time + 8).ok).toBe(false);
+        }
+      },
+    );
+
+    it('supports reversed order and late vote while preserving floor 1/2 thresholds', () => {
+      const { session: base, candidate, deltaDigest } = setupFloor2Delta('delta');
+      const withBad = recordReport(base, report({ reviewer: 'r2', tree: candidate.tree, ordinary: 'true' }), time + 5);
+      expect(explainSession(withBad, candidate, time + 6).campaignAdvisory).toMatchObject({ regroupReady: false, stopRepairs: true });
+      const withValidDelta = recordReport(withBad, report({ reviewer: 'r3', tree: candidate.tree, ordinary: true, delta: deltaDigest }), time + 7);
+      expect(explainSession(withValidDelta, candidate, time + 8).campaignAdvisory).toMatchObject({ regroupReady: true, stopRepairs: false });
+
+      // Floor 1 delta FAIL followed by malformed PASS holds until valid PASS, and reversed order (invalid PASS before FAIL) also holds.
+      const r1Base = { ...observed, rules: { version: 3 }, intent: { ...intent, risk: 'routine' }, authorSessionId: 'author' };
+      let s1 = recordReport(prepare(r1Base), report({ reviewer: 'b1', tree: r1Base.tree, verdict: 'FAIL', findings: [{ id: 'R1', summary: 'r1', material: true }] }), time);
+      const delta1 = 'e'.repeat(64);
+      const c1 = {
+        ...r1Base,
+        head: '5'.repeat(40),
+        tree: '6'.repeat(40),
+        coverage: { kind: 'repair', previous: digest(s1.history), from: { base: r1Base.base, head: r1Base.head, tree: r1Base.tree }, delta: delta1, proof: { paths: ['source.txt'], modeChanged: false } },
+      };
+      s1 = prepareCandidate(s1, c1, time + 1);
+      const invalidFirst = recordReport(s1, report({ reviewer: 'bad', tree: c1.tree, ordinary: 'true', closes: ['R1'] }), time + 2);
+      expect(explainSession(invalidFirst, c1, time + 3).status).toBe('invalid');
+      const lateFail = recordReport(invalidFirst, report({ reviewer: 'f1', tree: c1.tree, verdict: 'FAIL', ordinary: true, delta: delta1, findings: [{ id: 'R2', summary: 'late fail', material: true }] }), time + 4);
+      expect(explainSession(lateFail, c1, time + 5)).toMatchObject({
+        status: 'invalid',
+        requirements: { floor: 1 },
+        openFindings: [expect.objectContaining({ id: 'R2' })],
+      });
+    });
+
+    it('rejects malformed first FAIL without losing findings, consumes reviewer ID, and prevents zero-floor auto-PASS', () => {
+      const rules = { version: 3 };
+      const proseCandidate = { ...observed, changedPaths: ['README.md'], rules, intent: { ...intent, risk: 'prose' }, authorSessionId: 'author' };
+      const p0 = prepare(proseCandidate);
+      const badFirstFail = recordReport(p0, report({
+        reviewer: 'bad-fail',
+        tree: proseCandidate.tree,
+        verdict: 'FAIL',
+        ordinary: 'true',
+        findings: [{ id: 'PF-1', summary: 'broken doc link', material: true }],
+      }), time + 1);
+      const badWithoutFindings = recordReport(p0, report({
+        reviewer: 'bad-fail-empty',
+        tree: proseCandidate.tree,
+        verdict: 'FAIL',
+        ordinary: 'true',
+        findings: [],
+      }), time + 1);
+      expect(verdict(badWithoutFindings, proseCandidate, time + 2).ok).toBe(false);
+      expect(explainSession(badWithoutFindings, proseCandidate, time + 2)).toMatchObject({
+        status: 'needs_agent_review',
+        requirements: { floor: 1, acceptedReports: 0, missingReports: 1 },
+      });
+      expect(explainSession(badFirstFail, proseCandidate, time + 2)).toMatchObject({
+        status: 'needs_agent_review',
+        openFindings: [expect.objectContaining({ id: 'PF-1' })],
+        requirements: { floor: 1, acceptedReports: 0, missingReports: 1 },
+      });
+      // Disallowed delta closure on zero-floor round cannot auto-PASS with zero accepted reports (S6).
+      const closedByDisallowed = recordReport(badFirstFail, report({
+        reviewer: 'disallowed-delta',
+        tree: proseCandidate.tree,
+        verdict: 'PASS',
+        ordinary: true,
+        closes: ['PF-1'],
+      }), time + 3);
+      expect(verdict(closedByDisallowed, proseCandidate, time + 4).ok).toBe(false);
+      expect(explainSession(closedByDisallowed, proseCandidate, time + 4)).toMatchObject({
+        status: 'needs_agent_review',
+        openFindings: [],
+        requirements: { floor: 1, acceptedReports: 0, missingReports: 1 },
+      });
+      expect(() => recordReport(closedByDisallowed, report({ reviewer: 'bad-fail', tree: proseCandidate.tree }), time + 5))
+        .toThrow('already used in this round');
+      const validPass = recordReport(closedByDisallowed, report({ reviewer: 'fresh-full', tree: proseCandidate.tree }), time + 5);
+      expect(verdict(validPass, proseCandidate, time + 6).ok).toBe(true);
+    });
+
+    it('excludes malformed reports from v3 computeRegroupAdvisory, cumulativeRepairPrefix, and progressBlocker', () => {
+      const rules = { version: 3 };
+      const c1 = { ...observed, rules, intent: { ...intent, risk: 'behavior' }, authorSessionId: 'author' };
+      let s = recordReport(prepare(c1), report({ reviewer: 'r1', tree: c1.tree, verdict: 'FAIL', ordinary: 'true', findings: [{ id: 'M1', summary: 'm1', material: true }] }), time);
+      // Cycle 1 had only a malformed FAIL (0 valid failedReports), cycle 2 has 1 valid FAIL -> nonConvergingCycles must be 1 (not 2) and triggered false.
+      const c2 = { ...c1, head: '2'.repeat(40), tree: '3'.repeat(40) };
+      s = recordReport(prepareCandidate(s, c2, time + 2), report({ reviewer: 'r3', tree: c2.tree, verdict: 'FAIL', findings: [{ id: 'M2', summary: 'm2', material: true }] }), time + 3);
+      s = recordReport(s, report({ reviewer: 'r4', tree: c2.tree, verdict: 'FAIL', ordinary: 'true' }), time + 4);
+      expect(computeRegroupAdvisory(s, undefined, { supersedeTrailing: true })).toMatchObject({ triggered: false, nonConvergingCycles: 1 });
+      // Complete round 2 cleanly with a second valid full FAIL -> cumulative/progress checks reject mixed/malformed round.
+      const sValid2 = recordReport(s, report({ reviewer: 'r5', tree: c2.tree, verdict: 'FAIL' }), time + 5);
+      expect(fullReviewReports(sValid2)).toHaveLength(2);
+
+      // Malformed delta report on repair candidate blocks cumulativeRepairPrefix even when a valid delta FAIL exists.
+      const anchor = recordReport(recordReport(prepare(c1), report({ reviewer: 'a1', tree: c1.tree, verdict: 'FAIL', findings: [{ id: 'K1', summary: 'k1', material: true }] }), time),
+        report({ reviewer: 'a2', tree: c1.tree, verdict: 'FAIL' }), time + 1);
+      const cDelta = {
+        ...c1,
+        head: '8'.repeat(40),
+        tree: '9'.repeat(40),
+        coverage: { kind: 'repair', previous: digest(anchor.history), from: { base: c1.base, head: c1.head, tree: c1.tree }, delta: 'f'.repeat(64), proof: { paths: ['source.txt'], modeChanged: false } },
+      };
+      const withValidAndBad = recordReport(
+        recordReport(prepareCandidate(anchor, cDelta, time + 2), report({ reviewer: 'd1', tree: cDelta.tree, verdict: 'FAIL', ordinary: true, delta: 'f'.repeat(64) }), time + 3),
+        report({ reviewer: 'd2', tree: cDelta.tree, verdict: 'FAIL', ordinary: 'true' }),
+        time + 4,
+      );
+      expect(cumulativeRepairPrefix(withValidAndBad)).toBeUndefined();
+    });
+
+    it.each([
+      ['bad-fail-full-pass-regroup-bad-pass', ['badFail', 'fullPass', 'regroup', 'badScopePass']],
+      ['bad-scope-pass-full-pass-bad-fail-regroup', ['wrongDeltaPass', 'fullPass', 'badFail', 'regroup']],
+    ] as const)('retains upgraded full floor 2 when a malformed PASS arrives (%s)', (_name, sequence) => {
+      const rules = { version: 3 };
+      const anchor = { ...observed, changedPaths: ['config/settings.json', 'source.txt'], rules, intent: { ...intent, risk: 'routine' }, authorSessionId: 'author' };
+      let session = recordReport(prepare(anchor), report({ reviewer: 'a1', tree: anchor.tree }), time);
+      session = recordReport(session, report({ reviewer: 'a2', tree: anchor.tree }), time + 1);
+      const deltaDigest = 'a'.repeat(64);
+      const repair = {
+        ...anchor,
+        changedPaths: ['config/settings.json', 'source.txt'],
+        head: '2'.repeat(40),
+        tree: '3'.repeat(40),
+        coverage: {
+          kind: 'repair',
+          previous: digest(session.history),
+          from: { base: anchor.base, head: anchor.head, tree: anchor.tree },
+          delta: deltaDigest,
+          proof: { paths: ['source.txt'], modeChanged: false },
+        },
+      };
+      session = prepareCandidate(session, repair, time + 2);
+      const events: Record<string, (at: number) => void> = {
+        badFail: at => {
+          session = recordReport(session, report({ reviewer: 'r-bad-fail', tree: repair.tree, verdict: 'FAIL', ordinary: 'true', findings: [{ id: 'MF-1', summary: 'bad fail', material: true }] }), at);
+        },
+        fullPass: at => {
+          session = recordReport(session, report({ reviewer: 'r-full-pass', tree: repair.tree }), at);
+        },
+        regroup: at => {
+          session = recordRegroup(session, 'Ruling for repair', at, 'ruling-floor-2');
+        },
+        badScopePass: at => {
+          session = recordReport(session, report({ reviewer: 'r-bad-pass', tree: repair.tree, ordinary: 'true' }), at);
+        },
+        wrongDeltaPass: at => {
+          session = recordReport(session, report({ reviewer: 'r-wrong-delta', tree: repair.tree, ordinary: true, delta: 'wrong' }), at);
+        },
+      };
+      let at = time + 2;
+      for (const step of sequence) events[step](++at);
+      expect(explainSession(session, repair, ++at)).toMatchObject({
+        status: 'invalid',
+        requirements: { floor: 2, scope: 'full' },
+        campaignAdvisory: { panelPending: true, regroupReady: false, stopRepairs: true },
+      });
+      // Completing with a second valid full vote unlocks regroupReady while keeping status invalid for the malformed PASS.
+      session = recordReport(session, report({ reviewer: 'r-full-2', tree: repair.tree }), ++at);
+      expect(explainSession(session, repair, ++at)).toMatchObject({
+        status: 'invalid',
+        requirements: { floor: 2, scope: 'full' },
+        campaignAdvisory: { regroupReady: true, stopRepairs: false },
+      });
+      expect(verdict(session, repair, at).ok).toBe(false);
     });
   });
 
