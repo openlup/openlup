@@ -2286,7 +2286,7 @@ sent. Each run checks it again:
 | `earlier_payment_unresolved` | Check the earlier payment of this renewal at the provider. If it is open, cancel it there. If it collected money, the store may not be able to book it: the event of a payment that was declined in the direct reply has no effect. Send no new payment link, and give the case to the person who operates the store. |
 | `earlier_payment_account_unknown` | The earlier payment has no saved account, or it belongs to another account or mode. Nothing cancels it. Agree another way to pay with the customer. |
 | `provider_close_unsupported` | The payment adapter cannot cancel a payment. Agree another way to pay with the customer. |
-| `retry_overdue` | The retry is older than `renewal.retryMaxAgeHours`, and the link in the customer's message has ended. First check at the provider that no earlier payment of this renewal collected money. Then send a new payment link. |
+| `retry_overdue` | The retry is older than `renewal.retryMaxAgeHours`, and the link in the customer's message has ended. First check at the provider that no earlier payment of this renewal collected money. Then send a new payment link. If the page refuses the customer's confirmation, see [failed renewals](../../reference/limits.md#failed-renewals-with-a-payment-provider). |
 | `renewal_consent_withdrawn` | The terms no longer hold the permission that the renewal started with. Ask the customer to allow renewal charges. |
 | `payment_method_unavailable` | Check the saved payment method of this subscription. |
 | `customer_confirmation_ended` | The confirmation of the customer can no longer be used. Send a new payment link. |
