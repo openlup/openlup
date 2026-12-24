@@ -14,6 +14,7 @@ import { runCheckoutRecovery } from '../../examples/neutral-store/host/paid-mail
 import type { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { postPendingSales } from '../../examples/neutral-store/host/tax-transactions.ts';
+import { connectInstaller, holdStoreJobs, putBackStoreJobs, readHeldJobs } from '../../examples/neutral-store/installation/held-jobs.ts';
 import { installationFinding } from '../../examples/neutral-store/installation/refusals.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
@@ -363,6 +364,25 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
   const refusedByNobody = (result: unknown) => expect(result).not.toMatchObject({ kind: 'refused' });
   const care = (config: StoreConfig) => runScheduledCare(runtimeUrl, config, { publicOrigin, capture });
 
+  it('the list of a held store counts the due renewals of the other one apart', async () => {
+    const client = await connectInstaller('neutral_store', { connectionString: container.connectionString });
+    const { rows: dates } = await owner.query('SELECT id,next_cycle_at::text AS next FROM public.subscriptions');
+    const state = await holdStoreJobs(client, own[seller], { reason: 'restored', backupAt: new Date().toISOString() });
+    try {
+      await owner.query("UPDATE public.subscriptions SET next_cycle_at=now()-interval '1 minute'");
+      const [mine, theirs] = [await readHeldJobs(client, own[seller]), await readHeldJobs(client, own[other])];
+      if (!('dueRenewals' in mine) || !('dueRenewals' in theirs)) throw new Error('fixture_must_be_held');
+      expect(mine.dueRenewals.map(row => (row as { subscription?: unknown }).subscription)).toEqual(expect.arrayContaining([first.subscriptionId, second.subscriptionId, active.subscriptionId]));
+      expect(mine.release).toMatchObject({ renewalsChargedAtOnce: mine.dueRenewals.length });
+      expect(mine.release).not.toHaveProperty('dueRenewalsOfOtherStore');
+      expect(theirs.dueRenewals).toEqual([]);
+      expect(theirs.release).toMatchObject({ renewalsChargedAtOnce: 0, totalMinor: {}, dueRenewalsOfOtherStore: mine.dueRenewals.length });
+    } finally {
+      for (const { id, next } of dates) await owner.query('UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1', [id, next]);
+      await putBackStoreJobs(client, state);
+      await client.end();
+    }
+  }, 60_000);
   it('renewal: the other worker claims nothing, and older foreign ones do not fill a batch of one', async () => {
     const before = await facts(), now = () => days(40);
     refusedByNobody(await renewal(own[other], { now }));
