@@ -50,16 +50,16 @@ export async function holdStoreJobs(db: Db, config: StoreConfig, { reason, backu
   return change(db, async () => {
     const { rows: [record = null] } = await db.query('SELECT value_minor,value_text,updated_at::text FROM public.commerce_settings WHERE key=$1', [jobsHoldKey]);
     const before = await readJobsHold(db);
-    // The rows stay locked, so that no pause which an operator sets in the meantime is lost.
-    const jobs = async () => (await db.query(`SELECT job_name AS name,paused_until::text AS until,paused_until IS NOT DISTINCT FROM $1::timestamptz AS held
+    // A job that never ran has no row yet, and its first run would create one without a pause.
+    if (before !== 'unreadable') await db.query(`INSERT INTO public.platform_job_controls (job_name,active_driver) SELECT unnest($1::text[]),'scheduler' ON CONFLICT DO NOTHING`,
+      [[`subscription-renewal:${config.renewal.population}`, `subscription-care:${config.id}`, `starter-checkout:${config.id}`]]);
+    // One reading serves the record and the undo. The rows stay locked, so that no pause which an operator sets meanwhile is lost.
+    const jobs = (await db.query(`SELECT job_name AS name,paused_until::text AS until,paused_until IS NOT DISTINCT FROM $1::timestamptz AS held
       FROM public.platform_job_controls ORDER BY job_name FOR UPDATE`, [forever])).rows as { name: string; until: string | null; held: boolean }[];
-    const pauses = Object.fromEntries((await jobs()).map(job => [job.name, job.until]));
+    const pauses = Object.fromEntries(jobs.map(job => [job.name, job.until]));
     // The store is held already. A new record would lose the earlier pauses, which only the damaged one names.
     if (before === 'unreadable') return { record, pauses };
-    // A job that never ran has no row yet, and its first run would create one without a pause.
-    await db.query(`INSERT INTO public.platform_job_controls (job_name,active_driver) SELECT unnest($1::text[]),'scheduler' ON CONFLICT DO NOTHING`,
-      [[`subscription-renewal:${config.renewal.population}`, `subscription-care:${config.id}`, `starter-checkout:${config.id}`]]);
-    const paused = Object.fromEntries((await jobs()).filter(job => !upkeepJobs.includes(job.name))
+    const paused = Object.fromEntries(jobs.filter(job => !upkeepJobs.includes(job.name))
       .map(job => [job.name, job.held ? before?.paused[job.name] ?? null : job.until]));
     await db.query('UPDATE public.platform_job_controls SET paused_until=$1 WHERE job_name=ANY($2::text[])', [forever, Object.keys(paused)]);
     const hold: JobsHold = { backupAt: before && Date.parse(before.backupAt) < Date.parse(since) ? before.backupAt : since,

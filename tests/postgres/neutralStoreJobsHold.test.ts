@@ -191,6 +191,18 @@ describe('the hold and its release', () => {
     await holdStoreJobs(watched as never, config, { reason: 'restored', backupAt: new Date().toISOString() });
     expect(blocked).toEqual(['55P03']);
   });
+  it('a failed restore keeps the pause of a job whose first row appears while the hold begins', async () => {
+    await owner.query('DELETE FROM public.platform_job_controls WHERE job_name=$1', [names.renewal]);
+    const watched = { query: async (text: string, values?: unknown[]) => {
+      if (text.includes('INSERT INTO public.platform_job_controls'))
+        await owner.query("INSERT INTO public.platform_job_controls (job_name,active_driver,paused_until) VALUES ($1,'scheduler','2030-01-01T00:00:00Z')", [names.renewal]);
+      return client.query(text, values);
+    } };
+    const state = await holdStoreJobs(watched as never, config, { reason: 'replaced', backupAt: new Date().toISOString() });
+    expect(await controls()).toMatchObject({ [names.renewal]: forever });
+    await putBackStoreJobs(client, state);
+    expect(await controls()).toMatchObject({ [names.renewal]: '2030-01-01 00:00:00+00' });
+  });
   it('one of two releases at once releases', async () => {
     await hold();
     const at = await heldAt(), other = await connect(name);
@@ -235,6 +247,14 @@ describe('the hold and its release', () => {
     // The operator repairs the record, and the release then knows both pauses.
     await write(good!); expect(await release()).toMatchObject({ released: true });
     expect(await controls()).toMatchObject({ [names.renewal]: '2030-01-01 00:00:00+00', [names.care]: '2031-01-01 00:00:00+00', [names.checkout]: null });
+  });
+  it('a saved pause that is no time makes the record unreadable, and one without an end stays', async () => {
+    await owner.query('INSERT INTO public.platform_job_controls (job_name,active_driver,paused_until) VALUES ($1,$2,$3) ON CONFLICT (job_name) DO UPDATE SET paused_until=EXCLUDED.paused_until', [names.renewal, 'scheduler', 'infinity']);
+    await hold(); const at = await heldAt(), good = await record();
+    await owner.query("UPDATE public.commerce_settings SET value_text=replace(value_text,'infinity','now') WHERE key='starter_jobs_hold'");
+    expect(await releaseStoreJobs(client, at, connect)).toMatchObject({ released: false, code });
+    await owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='starter_jobs_hold'", [good]);
+    expect(await release()).toMatchObject({ released: true }); expect(await controls()).toMatchObject({ [names.renewal]: 'infinity' });
   });
   it('a failed step of the release leaves the store held', async () => {
     await hold('replaced');
