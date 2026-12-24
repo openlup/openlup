@@ -189,7 +189,7 @@ export function createSettingsBindings({ db, configuration }: {
           "assertSubscriptionCare checks the budget as an integer from 1 through 2147483647.",
         ),
         effect: {
-          appliesTo: "On the next scheduled run using this config, the budget limits dunning claims and filters the event and reminder dispatch query. At-risk and operator notices run outside this cap.",
+          appliesTo: "On the next scheduled run using this config, the budget limits dunning claims and filters the event and reminder dispatch query. An event or reminder that never left the store is then tried once a day until it is 30 days old. At-risk and operator notices run outside this cap.",
           frozenOn: [],
           impact: 'operations',
         },

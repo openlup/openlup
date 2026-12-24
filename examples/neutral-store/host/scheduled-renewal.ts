@@ -73,6 +73,8 @@ export interface ScheduledRenewalOptions {
   now?: () => string;
   capture?: PrivateCapture;
   publicOrigin?: string;
+  /** False leaves the pending sales and corrections to `runScheduledTaxPosting`, which the worker repeats beside this pass. */
+  taxPosting?: false;
 }
 
 type RecordInput = Parameters<ProviderRenewalPaymentRecorder['recordProviderPayment']>[0];
@@ -130,6 +132,37 @@ async function scheduledEmail(receipts: ReturnType<typeof createPostgresTransact
   return createStoreEmailDelivery({ env, receipts, signs: storeMailSigns(config), ...(createTransport ? { createTransport } : {}) });
 }
 
+async function assertRuntimeRole(pool: pg.Pool) {
+  const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
+    FROM pg_roles WHERE rolname=current_user`)).rows[0];
+  if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
+    || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+}
+
+const loadSlot = async () => (await (await import('./store-operations.ts')).loadStoreMount()).providerBindings;
+
+/** The store's own tax connection: from its mount, or else from its owned module. */
+async function ownedTaxLifecycle(config: StoreConfig, slot: Awaited<ReturnType<typeof loadSlot>>) {
+  if (config.purchase.taxBasis !== 'tax_exclusive' || !config.purchase.taxExclusive) return undefined;
+  const adapter = (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>) ?? await loadOwnedTaxQuoteAdapter();
+  return adapter ? createUsTaxLifecycleBridge({ config, adapter }) : undefined;
+}
+
+/** The tax step of a renewal pass on its own. A tax provider that never answers takes 30 seconds for each order, so the
+ * worker repeats it beside the renewal pass, where it holds back no order mail and no renewal. Each posting holds the
+ * lock of its order and reads it again, so this pass, the command and the webhook never post one sale twice. */
+export async function runScheduledTaxPosting(connectionString: string, config: StoreConfig) {
+  const pool = new pg.Pool({ connectionString, max: 4 });
+  try {
+    await assertStoreDatabase(pool, config);
+    await assertNoMountedPayment(config, loadSlot);
+    await assertRuntimeRole(pool);
+    const admission = await admitStoreJobs(pool, 'recurring');
+    if (!admission.admitted) return refusedJob(admission);
+    return await postPendingSales(pool, async () => ownedTaxLifecycle(config, await loadSlot()), otherStores(config));
+  } finally { await pool.end(); }
+}
+
 /** One invocation from the existing lifecycle command; construction starts no scheduler. */
 export async function runScheduledRenewal(
   connectionString: string,
@@ -162,14 +195,9 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
   let postTaxAfterFailure: (() => Promise<unknown>) | undefined;
   try {
     await assertStoreDatabase(pool, config);
-    const { loadStoreMount } = await import('./store-operations.ts');
-    const loadSlot = async () => (await loadStoreMount()).providerBindings;
     // An adapter that the caller passes replaces every adapter that this function would load.
     if (!options.paymentAdapter) await assertNoMountedPayment(config, loadSlot);
-    const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
-      FROM pg_roles WHERE rolname=current_user`)).rows[0];
-    if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
-      || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+    await assertRuntimeRole(pool);
     // An operator starts the record of a payment, so a hold of the recurring jobs does not stop it.
     const admission = recordPayment ? { admitted: true as const } : await admitStoreJobs(pool, 'recurring');
     if (!admission.admitted) return { ...refusedJob(admission), paidMail: refusedMail(admission.code), taxPosting: undefined,
@@ -178,16 +206,11 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
     const composeTax = async () => {
       const slot = await loadSlot();
-      const ownedTaxAdapter = !options.dynamicTax && !options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
-        ? (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
-          ?? await loadOwnedTaxQuoteAdapter()
-        : undefined;
-      return { slot, effectiveTaxLifecycle: options.taxLifecycle
-        ?? (ownedTaxAdapter ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter }) : undefined) };
+      return { slot, effectiveTaxLifecycle: options.taxLifecycle ?? (options.dynamicTax ? undefined : await ownedTaxLifecycle(config, slot)) };
     };
     let tax: ReturnType<typeof composeTax> | undefined;
     // Paid sales that are not posted yet need no renewal switch. Without such a sale the store's mount stays unloaded.
-    const postTax = async () => config.purchase.taxBasis === 'tax_exclusive'
+    const postTax = async () => options.taxPosting !== false && config.purchase.taxBasis === 'tax_exclusive'
       ? postPendingSales(pool, async () => (await (tax ??= composeTax())).effectiveTaxLifecycle, otherStores(config)) : undefined;
     if (!recordPayment) postTaxAfterFailure = postTax;
     const sendPaidMail = async () => {
@@ -540,9 +563,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
   });
   try {
     await assertStoreDatabase(pool, config);
-    const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
-      FROM pg_roles WHERE rolname=current_user`)).rows[0];
-    if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime' || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+    await assertRuntimeRole(pool);
     const admission = await admitStoreJobs(pool, 'recurring');
     if (!admission.admitted) return refusedJob(admission);
     // A broken handoff roster must not stop scheduled buyer notices.
@@ -566,7 +587,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
     const extra = createCareCapture({ config, publicOrigin, capture, receipts, email });
     // The subscriptions of another demo in this database wait for its own worker.
     const other = await otherStoreSubscriptions(pool, config), skip = other ? { skipSubscription: other } : {};
-    const notices = createPostgresLifecycleMessages({ ...local, ...skip, requireUpcomingCharge: true, bindOperator: extra.bindOperator,
+    const notices = createPostgresLifecycleMessages({ ...local, ...skip, requireUpcomingCharge: true, requireEnrollmentTerms: true, spreadRetries: true, bindOperator: extra.bindOperator,
       delivery: {
         send: command => command.recipientReference.startsWith('operator:') ? extra.delivery.send(command) : local.delivery.send(command),
         async readReceipt(key) {
@@ -574,7 +595,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
           return record && typeof record === 'object' && !Array.isArray(record) && record.kind === 'operator_escalation'
             ? extra.delivery.readReceipt(key) : local.delivery.readReceipt(key);
         },
-      }, withSession, reconcileChanges: true, reconcileDeliverySchedule: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
+      }, withSession, reconcileChanges: true, reconcileDeliverySchedule: true, reportDeclinedRenewals: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
     const winback = createPostgresSubscriptionWinback({ ...skip, withSession, bind: extra.bindWinback, delivery: extra.delivery });
     const outcome = await withSession(async db => {
       const name = `subscription-care:${config.id}`;

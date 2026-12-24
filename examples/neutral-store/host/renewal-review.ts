@@ -23,6 +23,12 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
   // A stale operation must never turn a frozen net-price obligation into an automatic retry.
   const manual = `coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)
            OR coalesce(r.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)`;
+  // Staff cancelled the unpaid order after the decline. The retry decision then knows no outcome, but the provider's
+  // refusal stands. With any sign of a collected payment the outcome stays unknown.
+  const dropped = `coalesce((${manual}) AND r.state='waiting' AND i.status='cancelled'
+    AND EXISTS (SELECT FROM public.commerce_orders o WHERE o.id=r.order_id AND o.status='cancelled')
+    AND EXISTS (SELECT FROM public.payment_provider_attempt_read(i.id,NULL) attempt WHERE attempt#>>'{paymentAttempt,status}'='failed'
+      AND attempt->>'observedSuccess'='false' AND attempt->>'captureReviewRequired'='false'),false)`;
   return `WITH cases AS (
   SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, c.id AS client_id, c.principal_id, r.retry_attempt,
          r.id AS obligation_id, r.attempt_sequence,
@@ -30,7 +36,8 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
            AND sc.subscription_id=s.id AND r.subscription_id=s.id AND r.cycle_id=sc.id
            AND r.order_id=i.order_id AND r.settlement_intent_id=i.id THEN d.id END AS case_id,
          decision->>'route' AS retry_route,
-         CASE WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
+         CASE WHEN ${dropped} THEN COALESCE(r.failure_class, op.terminal_reason)
+              WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
               WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
               WHEN decision->>'route' IN ('retry','authorized') AND ${overdue} THEN 'retry_overdue'
               ELSE COALESCE(decision->>'failureClass', r.failure_class, op.terminal_reason) END AS failure_code,
@@ -38,6 +45,8 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
          public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'token_id' AS confirmed_token,
          CASE WHEN public.subscription_method_uses_recorded_refs(s.id) THEN ${refusedCard('s.id', 'i.id', 'decision')} END AS card_refused,
          (${manual}) AS net_fixed,
+         -- The same condition as the notice of a declined renewal with tax on top.
+         ${dropped} OR coalesce((${manual}) AND r.state='waiting' AND i.status='failed' AND decision->>'route'='manual',false) AS net_declined,
          i.order_id, i.amount_minor, i.currency_code,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
          -- Only an in-flight attempt is processing. Other reconcile causes need review.
@@ -130,7 +139,10 @@ function renewalIssue(row: Record<string, unknown>): Review['issue'] {
     case 'payment_method_revoked': case 'missing_provider_method_ref': case 'payment_method_unavailable': return 'method';
     case 'hard_do_not_retry': return 'final';
     case 'soft_retryable': case 'soft_retry_delayed': case 'temporary': return 'transient';
-    default: return 'unclassified';
+    // A decline without a usable reason. With tax on top the customer has to act on it.
+    case 'indeterminate': return row.net_fixed === true ? 'final' : 'unclassified';
+    // The provider can also report a decline without any reason, for example when the payment is canceled there.
+    default: return row.net_declined === true ? 'final' : 'unclassified';
   }
 }
 

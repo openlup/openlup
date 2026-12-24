@@ -72,6 +72,85 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     expect(unlocked).toHaveLength(1);
   });
 
+  const failing = (id: string, daily: boolean) => ({ id, source: "event", subscription_id: `sub-${id}`, client_id: "cli-1",
+    kind: "subscription.activated", payload: {}, outbox: false, daily });
+  const heldRows = "to_jsonb(x.occurred_at)";
+  const spreading = (rows: Record<string, unknown>[], extra: Record<string, unknown>) => {
+    const queries: string[] = [], tried: string[] = [];
+    const options = {
+      withSession: (work: (db: never) => Promise<unknown>) => work({ async query(text: string, values?: unknown[]) {
+        queries.push(text);
+        if (text.includes("pg_try_advisory_lock")) { tried.push(String(values?.[0])); return { rows: [{ locked: false }] }; }
+        return { rows: rows.filter(row => text.includes(heldRows) ? row.at : text.includes("AS stock_key") ? row.stock_key : text.includes("WITH sources AS") && !row.stock_key && !row.at) };
+      } } as never),
+      delivery: { readReceipt: vi.fn(), send: vi.fn() }, bind: vi.fn(), ...extra,
+    } as unknown as Parameters<typeof createPostgresLifecycleMessages>[0];
+    return { queries, tried, run: (limit: number) => createPostgresLifecycleMessages(options).run(limit) };
+  };
+
+  it("spreads retries only with current-state reconciliation and transport evidence", () => {
+    for (const extra of [{}, { reconcileChanges: true }, { hasPriorAttempt: vi.fn() }]) {
+      expect(() => spreading([], { spreadRetries: true, ...extra }).run(1)).toThrow("subscription_notice_options_invalid");
+    }
+  });
+
+  it("holds a confirmation for its renewal terms only with current-state reconciliation, and counts the held ones", async () => {
+    expect(() => spreading([], { requireEnrollmentTerms: true }).run(1)).toThrow("subscription_notice_options_invalid");
+    const held = "FROM public.subscription_renewal_terms t WHERE t.subscription_id=s.id";
+    const waiting = ["other", "own", "later"].map((name, day) => ({ subscription_id: name, at: `2026-01-0${day + 1}` }));
+    const strict = spreading(waiting, { requireEnrollmentTerms: true, reconcileChanges: true, skipSubscription: async (id: string) => id === "other" });
+    expect(await strict.run(1)).toMatchObject({ waitingForTerms: { count: 2, oldestAt: "2026-01-02" } });
+    expect(strict.queries.find(text => text.includes("WITH sources AS"))).toContain(held);
+    expect(strict.queries.filter(text => text.includes(heldRows) && text.includes(held))).toHaveLength(1);
+    const plain = spreading([], { reconcileChanges: true });
+    expect(await plain.run(1)).not.toHaveProperty("waitingForTerms");
+    expect(plain.queries.filter(text => text.includes(held))).toEqual([]);
+  });
+
+  it("keeps the order and the final attempt limit without the option", async () => {
+    const host = spreading([], { reconcileChanges: true, hasPriorAttempt: vi.fn() });
+    await host.run(1);
+    expect(host.queries.filter(text => text.includes("interval '1 day'") || text.includes("available_at") || text.includes("md5("))).toEqual([]);
+  });
+
+  it("gives the place of a daily try with unclear transport evidence to the next notice", async () => {
+    const onError = vi.fn(), unavailable = new Error("evidence_unavailable");
+    const hasPriorAttempt = vi.fn(async (key: string) => { if (key.endsWith("broken")) throw unavailable; return key.endsWith(":sent"); });
+    const host = spreading([failing("broken", true), failing("sent", true), failing("unsent", true), failing("quick", false)],
+      { spreadRetries: true, reconcileChanges: true, hasPriorAttempt, onError });
+    expect(await host.run(1)).toMatchObject({ failed: 1, busy: 1 });
+    expect(host.tried).toEqual(["subscription-notice:event:unsent"]);
+    expect(onError).toHaveBeenCalledExactlyOnceWith({ source: "event", id: "broken", subscriptionId: "sub-broken" }, unavailable);
+  });
+
+  it("gives stock notices the same new order, daily try and evidence check", async () => {
+    const stock = (name: string) => ({ ...failing(name, true), kind: "subscription_stock_wait.started", stock_key: `subscription_stock_wait:${name}:started` });
+    const host = spreading([stock("sent"), stock("unsent")], { spreadRetries: true, reconcileChanges: true,
+      hasPriorAttempt: async (key: string) => key.includes(":sent:") });
+    await host.run(1);
+    expect(host.tried).toEqual(["subscription_stock_wait:unsent:started"]);
+    const query = host.queries.find(text => text.includes("AS stock_key"));
+    expect(query).toContain("ORDER BY md5(e.id::text||now()::text)");
+    expect(query).toContain("e.created_at>now()-interval '30 days'");
+  });
+
+  it.each([
+    ["the option, reconciliation and the decision function", { reconcileChanges: true, reportDeclinedRenewals: true }, true, true],
+    ["no option", { reconcileChanges: true }, true, false],
+    ["no reconciliation", { reportDeclinedRenewals: true }, true, false],
+    ["an older database without the decision function", { reconcileChanges: true, reportDeclinedRenewals: true }, false, false],
+  ])("reads declined renewals with %s", async (_name, options, installed, read) => {
+    const queries: string[] = [];
+    await createPostgresLifecycleMessages({ ...options, bind: vi.fn(), delivery: { readReceipt: vi.fn(), send: vi.fn() },
+      withSession: work => work({ async query(text) {
+        queries.push(text);
+        return { rows: /^SELECT EXISTS \(SELECT FROM pg_catalog/.test(text) ? [{ decision_installed: installed }] : [] };
+      } }) }).run();
+    expect(queries.find(text => text.includes("WITH sources AS"))?.includes("'subscription.renewal_declined'")).toBe(read);
+    // The payment result can only be judged by the installed function.
+    expect(queries.some(text => text.includes("subscription_retry_decision("))).toBe(read);
+  });
+
   it("checks communications_notification_control_enabled at most once in runAtRiskNotices regardless of batch size", async () => {
     const policy = {
       renewalMinSeconds: 3600,

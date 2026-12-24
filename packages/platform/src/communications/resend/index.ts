@@ -419,7 +419,7 @@ async function getResendEmail(input: {
         httpStatus: res.status,
         lastEvent: null,
         recipientEmail: null,
-        providerError: providerErrorFromBody(parsed, res.status),
+        providerError: providerErrorFromBody(parsed, res.status, input.apiKey),
       };
     }
     const lastEvent = typeof parsed.last_event === "string" ? parsed.last_event : null;
@@ -436,7 +436,7 @@ async function getResendEmail(input: {
       httpStatus: 0,
       lastEvent: null,
       recipientEmail: null,
-      providerError: error instanceof Error ? sanitizeProviderText(error.message) : "fetch_failed",
+      providerError: error instanceof Error ? sanitizeProviderText(error.message, input.apiKey) : "fetch_failed",
     };
   } finally {
     scope.cleanup();

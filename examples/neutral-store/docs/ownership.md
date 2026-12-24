@@ -278,6 +278,12 @@ produce a new forecast. Check the subscription and
 `subscription-delivery-rescheduled` mail controls before retrying. Never
 confirm a replacement to clear a queue entry before actual arrival.
 
+The worker also enables `reportDeclinedRenewals`. When a renewal with tax on
+top is declined, the customer gets one notice, because no retry follows. A
+decline older than 72 hours stays silent. `declinedRenewalAdvice` in
+`shared/renewal-config.ts` holds the advice for the notice and the account.
+Switch the mail off with the `subscription-renewal-declined` control.
+
 To change reminder timing, run
 `npm run settings -- list --goal 'at-risk notices' --json` and
 `npm run settings -- show renewal.subscriptionCare.notices --json`.
@@ -313,9 +319,27 @@ The worker checks the recipient and delivery controls again after rendering.
 A package resize during enrollment rendering defers the confirmation until
 the next run. An eligible contact edit during rendering can also defer a
 staged confirmation. For an upcoming charge reminder, a changed recipient
-permanently stops that reminder instead. A paused enrollment omits the
-charge date. Address and package confirmations describe the accepted
+permanently stops that reminder instead. Address and package confirmations describe the accepted
 change even if the schedule moves.
+
+The confirmation of a new subscription names the next charge, its delivery cost,
+its planned date and, for a starter pack, the amount from the third delivery. The
+numbers come from the platform's estimate, which also serves the account page and
+the reminder. The confirmation waits until the renewal terms exist. The result of
+`./lifecycle care` counts the waiting ones in `messages.waitingForTerms`, with the
+time of the oldest. If that number does not fall, complete the start with
+`./lifecycle repair-activation <order>`. A paused subscription, a charge that is
+already due and terms that the estimate cannot read get a confirmation without
+numbers. It sends the buyer to the account.
+
+In test mode a send can be refused before the provider gets it, for example
+because the recipient is not approved. The text of a confirmation is then
+corrected before the next try, in the language of the first one. After the quick tries, six by default, the store
+tries such a notice once a day until it is 30 days old or no longer true. A
+failure before the send, for example because the store cannot read a stored
+message, uses no try, so the store repeats it in each run. When the provider may have received a message, its
+text stays as it was. In capture mode the stored text is the delivery and never
+changes.
 
 With `reconcileChanges`, the host can detect a stale private capture or
 a changed mailbox after a recorded attempt during binding. The worker
@@ -518,7 +542,8 @@ that option. The worker needs no other command or scheduler.
 
 | Job | When it runs | What it does |
 | --- | --- | --- |
-| `renewal` | Every `renewal.cadenceSeconds`, 90 seconds by default | Writes order mail, posts pending tax sales and renews due subscriptions. |
+| `renewal` | Every `renewal.cadenceSeconds`, 90 seconds by default | Writes order mail and renews due subscriptions. |
+| `tax` | As often as `renewal`, in a store that adds sales tax to its prices | Posts pending tax sales and corrects the tax of refunds that the store sent. The `renewal` command does this work itself. |
 | `care` | Every five minutes | Resumes paused subscriptions, sends subscription notices and checks staffed exceptions. |
 | `checkout-recovery` | Every five minutes | Sends checkout reminders and closes expired checkouts. |
 

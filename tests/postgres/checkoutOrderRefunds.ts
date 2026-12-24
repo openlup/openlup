@@ -472,7 +472,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
 
   it.each((["worker", "check", "event"] as const).flatMap(first => [false, true].map(plain => [first, plain] as const)))(
     "corrects the tax once when the worker, the operator's check and the event repeat it together (%s first, plain: %s)", async (first, plain) => {
-    await taxedPurchase(getEnv(), { plain }, async ({ orderId, total, refunds, sends, tax, deliver, worker, record }) => {
+    await taxedPurchase(getEnv(), { plain }, async ({ orderId, total, refunds, sends, tax, deliver, worker, posting, record }) => {
       await record();
       expect(await refunds.refund({ orderId, target: plain ? { kind: "remaining" } : { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] },
         confirmed: { amountMinor: plain ? total : 537, refundedMinor: 0 }, commandKey: randomUUID() })).toMatchObject({ ok: true, value: { status: "pending" } });
@@ -482,7 +482,8 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       const calls = tax.calls.length;
       let answer = () => {};
       tax.hold = new Promise<void>(done => { answer = done; });
-      const paths = { worker: () => worker.postUnposted(), check: () => refunds.check(orderId), event: deliver };
+      // The renewal command has its own process, so its limit of open tax calls is its own too.
+      const paths = { worker: () => worker.postUnposted(), command: () => posting.postUnposted(), check: () => refunds.check(orderId), event: deliver };
       const leading = paths[first]();
       try {
         await vi.waitFor(() => expect(tax.calls).toHaveLength(calls + 1));
@@ -490,7 +491,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
         expect(tax.calls).toHaveLength(calls + 1);
       } finally { answer(); }
       await leading;
-      await Promise.all([worker.postUnposted(), refunds.check(orderId), deliver()]);
+      await Promise.all([worker.postUnposted(), posting.postUnposted(), refunds.check(orderId), deliver()]);
       expect(new Set(tax.calls.map(call => call.reversalRef)).size).toBe(1);
       expect(tax.reversed.size).toBe(1);
       expect(sends).toHaveLength(1);
@@ -584,6 +585,8 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     await env.owner.query(`CREATE SEQUENCE public.exempt_proofs; GRANT USAGE ON SEQUENCE public.exempt_proofs TO PUBLIC; ${counted}`);
     try {
       const exempt = await scopedRefundFixture(env, { plain: true, unregistered: true });
+      const refunded = await scopedRefundFixture(env, { plain: true, unregistered: true });
+      expect(await refunded.refund({ providerEventId: randomUUID() }, refunded.total)).toMatchObject({ status: 200 });
       await taxedPurchase(env, { plain: true }, async ({ orderId: posted, record }) => {
         await record();
         const open = await scopedRefundFixture(env, { plain: true });

@@ -42,8 +42,12 @@ test('--worker is a host switch without a value, and every ordinary start comman
 test('care and checkout recovery run every 300 seconds, renewal at the configured cadence, and a pass is stuck after 15 minutes or two intervals', () => {
   for (const [cadence, stuck] of [[77, 900], [1000, 2000]] as const) {
     const config = store(changed => { changed.renewal.cadenceSeconds = cadence; });
-    assert.deepEqual(storeWorkerJobs(start.connectionString, config, start.publicOrigin).map(job => [job.name, job.everySeconds, job.stuckAfterSeconds]),
-      [['renewal', cadence, stuck], ['care', 300, 900], ['checkout-recovery', 300, 900]]);
+    // Only a store that adds sales tax has sales to post. That job never waits for the renewal pass, nor the pass for it.
+    for (const [taxBasis, tax] of [['tax_inclusive', []], ['tax_exclusive', [['tax', cadence, stuck]]]] as const) {
+      config.purchase.taxBasis = taxBasis;
+      assert.deepEqual(storeWorkerJobs(start.connectionString, config, start.publicOrigin).map(job => [job.name, job.everySeconds, job.stuckAfterSeconds]),
+        [['renewal', cadence, stuck], ...tax, ['care', 300, 900], ['checkout-recovery', 300, 900]]);
+    }
   }
 });
 

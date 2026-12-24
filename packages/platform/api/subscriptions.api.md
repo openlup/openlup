@@ -1665,6 +1665,16 @@ type NoticeReceipt = {
 export interface NativeLifecycleMessagesOptions {
     /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
     requireUpcomingCharge?: boolean;
+    /** With reconcileChanges, hold the confirmation of a new subscription until its renewal terms exist. A held one uses
+     * no attempt and no place in the batch, and run() reports it in `waitingForTerms`. The payload gains `enrollmentCharge`:
+     * the next charge from the same estimate as the reminder, or null when there is none. */
+    requireEnrollmentTerms?: boolean;
+    /** With reconcileChanges and hasPriorAttempt, a notice that keeps failing makes room and is not dropped early.
+     * The order of event, reminder and stock notices is new in each run, so none of them keeps the first place in the batch.
+     * After the last attempt of the budget, an event, reminder or stock notice is tried once a day until it is 30 days old
+     * or hasPriorAttempt finds transport evidence. A warning about a missing payment method waits 5 minutes after a
+     * failure, then twice as long each time, at most 6 hours. Dunning and operator messages keep their own rules. */
+    spreadRetries?: boolean;
     /** Native care worker owns stock outbox messages, reactivations and current-state reconciliation. */
     reconcileChanges?: boolean;
     /** Return true to leave the customer messages of a subscription for another worker. No text, receipt, refusal or attempt is
@@ -1673,6 +1683,10 @@ export interface NativeLifecycleMessagesOptions {
     skipSubscription?: SkipSubscription;
     /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
     reconcileDeliverySchedule?: boolean;
+    /** With reconcileChanges, tell the customer once about a declined renewal that is never tried again, because its tax is
+     * added on top of the price. `bind` gets the kind `subscription.renewal_declined` with `operationId`, `amountMinor`,
+     * `currency` and `temporary`: true only when the same card can be expected to pay the next delivery. */
+    reportDeclinedRenewals?: boolean;
     /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
     isObsoleteCapture?(error: unknown): boolean;
     /** With reconcileChanges, check separate durable transport evidence before suppression or refusal
@@ -1748,6 +1762,10 @@ export declare function createPostgresLifecycleMessages(options: NativeLifecycle
         skipped: number;
         busy: number;
         stale: number;
+        waitingForTerms?: {
+            count: number;
+            oldestAt: string | null;
+        };
     }>;
 };
 export {};

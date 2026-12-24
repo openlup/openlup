@@ -301,6 +301,7 @@ export const taxQuoteAdapter: TaxCalculationPortV1 = {
     record({ op: 'commit', calculationRef: request.calculationRef.ref, request });
     const fault = existsSync(${JSON.stringify(adapterLogPath + '.tax-fault')}) ? readFileSync(${JSON.stringify(adapterLogPath + '.tax-fault')}, 'utf8') : '';
     if (fault === 'slow') await new Promise(resolve => setTimeout(resolve, 2_000));
+    if (fault.startsWith('silent:') && request.transactionRef.endsWith(fault.slice(7))) await new Promise(() => {});
     if (fault === 'lost') throw new Error('synthetic_secret_from_provider');
     if (fault === 'refuse') {
       return { kind: 'refused', code: 'tax_calculation_unusable', field: 'calculationRef', remedy: 'Synthetic lasting refusal.' };
@@ -1779,7 +1780,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           const id = 'pi_' + randomUUID();
           attempts.push({ ...request, id, key: options.idempotencyKey });
           if (createResponse === 'lost') throw new ProviderUnavailable();
-          if (decline) throw new CardRejection('card_declined');
+          if (decline) throw new CardRejection('card_declined', cardFailure);
           return { id, status: request.off_session ? 'processing' : 'requires_payment_method', amount: request.amount,
             currency: request.currency, customer: request.customer, payment_method: request.payment_method,
             client_secret: request.off_session ? null : 'synthetic_handoff', ...createResponse };
@@ -1804,9 +1805,9 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   let commandKey = randomUUID();
   const call = (action: string, payload: object) => dispatchAction(bindings, action, payload, { actor, commandKey, config });
   function paymentEvent(attempt: typeof attempts[number], withMethod = false,
-    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; bank?: boolean; refund?: boolean; refundMinor?: number; disputeMinor?: number; providerEventId?: string } = {}) {
+    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; canceled?: boolean; bank?: boolean; refund?: boolean; refundMinor?: number; disputeMinor?: number; providerEventId?: string } = {}) {
     const created = Math.floor(Date.now() / 1000);
-    const rawBody = Buffer.from(JSON.stringify({ id: override.providerEventId ?? 'evt_' + randomUUID(), type: override.disputeMinor ? 'charge.dispute.created' : override.refund ? 'charge.refunded' : override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
+    const rawBody = Buffer.from(JSON.stringify({ id: override.providerEventId ?? 'evt_' + randomUUID(), type: override.disputeMinor ? 'charge.dispute.created' : override.refund ? 'charge.refunded' : override.canceled ? 'payment_intent.canceled' : override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
       created, livemode: override.live ?? false, account: override.account,
       data: { object: override.disputeMinor ? { id: 'dp_' + attempt.id, payment_intent: attempt.id,
         currency: attempt.currency, amount: override.disputeMinor } : override.refund ? { id: 'ch_' + attempt.id, payment_intent: attempt.id, currency: attempt.currency,
@@ -1814,7 +1815,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         id: attempt.id, latest_charge: 'ch_' + attempt.id, metadata: attempt.metadata, amount: override.amount ?? attempt.amount,
         payment_method_types: ['card'],
         currency: attempt.currency, customer: attempt.customer,
-        ...(override.failed ? { amount_received: 0, last_payment_error: cardFailure, status: 'requires_payment_method' }
+        ...(override.canceled ? { amount_received: 0, status: 'canceled' } : override.failed ? { amount_received: 0, last_payment_error: cardFailure, status: 'requires_payment_method' }
           : { amount_received: override.amount ?? attempt.amount, status: 'succeeded' }),
         ...(withMethod ? { payment_method: override.bank ? { type: 'us_bank_account', id: 'pm_ach' } : 'pm_test_' + cardBuyer,
           setup_future_usage: 'off_session' } : {}) } } }));
@@ -1895,6 +1896,156 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         .rejects.toThrow('subscription_retry_recovery_not_authorized');
       expect(await read()).toEqual(before);
       return before;
+    }
+    // No retry and no operator action can settle such a delivery, so one mail has to name a way out that works.
+    async function verifyDeclineNotices(sub: string) {
+      const { runScheduledCare } = await installed('host/scheduled-renewal.ts');
+      const { careAvailability } = await installed('shared/renewal-config.ts');
+      const { renewalFacts } = await installed('shared/account-client.ts');
+      const { createGuardedEmailTransport } = require('@openlup/platform/communications');
+      const inbox: { to: string; subject: string; text: string }[] = [], stored = new Map<string, object>();
+      let approved = input.email, onRead = async (_key: string) => {};
+      const capture = {
+        async writeOnce(key: string, record: object) { if (!stored.has(key)) stored.set(key, structuredClone(record)); },
+        async replace(key: string, previous: object, record: object) { expect(stored.get(key)).toEqual(previous); stored.set(key, structuredClone(record)); },
+        async read(key: string) { await onRead(key); return stored.get(key) ?? null; },
+      };
+      const care = async () => (await runScheduledCare(connection.href, config, { publicOrigin: baseURL, capture, email: {
+        env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_TEST_RECIPIENT: approved, OPENLUP_EMAIL_API_KEY: 'synthetic' },
+        createTransport: (policy: never) => createGuardedEmailTransport({ policy, providerKind: 'synthetic', async send(message: typeof inbox[number], decision: { mode: string; reason: string }) {
+          return { outcome: { ok: true, resendId: 'id-' + inbox.push(message), httpStatus: 200, providerError: null,
+            aborted: false, egressMode: decision.mode, egressReason: decision.reason }, providerResponse: null };
+        } }) } })).messages;
+      const mails = () => inbox.filter(message => message.subject === 'Your renewal payment did not go through').map(message => message.text);
+      const buyer = (await installer!.query('SELECT c.id,c.principal_id FROM public.clients c JOIN public.subscriptions s ON s.client_id=c.id WHERE s.id=$1', [sub])).rows[0];
+      const own = () => ({ config, actor: { ...actor, principalRef: buyer.principal_id, customerRef: buyer.id }, commandKey: randomUUID() });
+      const account = async () => {
+        const row = (await bindings.actions['account.read']({}, own())).value.renewal.subscriptions.find((item: { subscriptionId: string }) => item.subscriptionId === sub);
+        return { offered: ['pause', 'resume', 'cancel', 'reactivate'].filter(action => careAvailability(row, action, config.renewal.subscriptionCare) === null),
+          advice: renewalFacts(row, 'en', true).join(' ') };
+      };
+      const command = async (action: string, more: object = {}) => expect(await bindings.actions['subscription.command'](
+        { subscriptionRef: sub, locale: 'en', action, ...more }, own())).toMatchObject({ ok: true });
+      const reference = async () => (await installer!.query(`SELECT renewal_operation_id AS id FROM public.subscription_retry_obligations
+        WHERE subscription_id=$1 AND state='waiting' ORDER BY created_at DESC LIMIT 1`, [sub])).rows[0].id;
+      const again = async (code: string, byEvent?: 'failed' | 'canceled') => {
+        await command('pause', { pausePreset: '2_weeks' });
+        expect((await account()).offered).toEqual(['resume', 'cancel']);
+        await command('resume');
+        cardFailure.decline_code = code;
+        const count = attempts.length, sent = mails().length;
+        decline = !byEvent;
+        await makeDue(1);
+        expect((await run(Date.now())).renewals).toContainEqual(expect.objectContaining({ subscriptionId: sub, status: byEvent ? 'awaiting_provider' : 'refused' }));
+        expect(attempts.slice(count)).toMatchObject([{ payment_method: 'pm_test_mixed' }]);
+        if (!byEvent) return;
+        await care();
+        expect(mails()).toHaveLength(sent);
+        expect((await account()).advice).toContain('Payment outcome unknown. Wait for verification before paying again.');
+        expect(await paymentEvent(attempts.at(-1)!, false, { [byEvent]: true })()).toMatchObject({ status: 200 });
+      };
+
+      // Nothing is sent, and nothing is settled, while the decline is old or no longer stands.
+      for (const [change, undo] of [
+        ["public.subscription_retry_obligations SET created_at=created_at-interval '73 hours'", "public.subscription_retry_obligations SET created_at=created_at+interval '53 hours'"],
+        ["public.subscriptions SET status='paused'", "public.subscriptions SET status='active'"],
+        ["public.subscription_cycles SET status='skipped'", "public.subscription_cycles SET status='payment_pending'"],
+      ] as const) {
+        const where = change.includes('subscriptions ') ? 'id=$1' : change.includes('cycles ')
+          ? 'id=(SELECT cycle_id FROM public.subscription_retry_obligations WHERE subscription_id=$1)' : 'subscription_id=$1';
+        await installer!.query(`UPDATE ${change} WHERE ${where}`, [sub]);
+        await care();
+        expect(mails(), change).toEqual([]);
+        await installer!.query(`UPDATE ${undo} WHERE ${where}`, [sub]);
+      }
+      // The buyer is not approved yet. The stored text may still change, because it never left the store.
+      approved = 'other@example.test'; config.supportEmail = 'old@example.test';
+      await care();
+      approved = input.email; config.supportEmail = 'help@example.test';
+      await care(); await care();
+      expect(mails()).toHaveLength(1);
+      const first = await reference();
+      expect(mails()[0]).toContain('This delivery is not sent, and you were not charged for it. No automatic retry follows,');
+      expect(mails()[0]).toContain('Pause the subscription in your account. The next delivery after the pause is charged to the same card.');
+      for (const text of ['Unpaid delivery: $58.99', `Renewal reference: ${first}`, `sub=${sub}`, 'Questions: help@example.test']) expect(mails()[0]).toContain(text);
+      expect(mails()[0]).not.toMatch(/another card|old@example/);
+      expect(await account()).toEqual({ offered: ['pause', 'cancel'], advice: expect.stringContaining('is charged to the same card') });
+
+      // The date after the pause uses the same card. An expired one is declined again, and only a new order helps.
+      // The provider first leaves this payment open. Its later event is the only word of the decline.
+      await again('expired_card', 'failed');
+      await care(); await care();
+      expect(mails()).toHaveLength(2);
+      expect(mails()[1]).toContain('Cancel the subscription in your account and place a new order with another card. The new order has the price of that day.');
+      expect(mails()[1]).toContain(`Renewal reference: ${await reference()}`);
+      expect(mails()[1]).not.toMatch(/pause/i);
+      expect((await account()).advice).toContain('place a new order with another card');
+
+      // A payment that is canceled at the provider gives no reason. The mail and the account still say the same.
+      await again('generic_decline', 'canceled');
+      await care(); await care();
+      expect(mails()).toHaveLength(3);
+      for (const text of [mails()[2], (await account()).advice]) {
+        expect(text).toContain('Cancel the subscription in your account and place a new order with another card.');
+        expect(text).toContain(`Renewal reference${text === mails()[2] ? ':' : ''} ${await reference()}`);
+      }
+      // Staff may cancel the unpaid order. The way out stays the same for the customer.
+      const before = (await account()).advice;
+      const { createPostgresCommerceOmsPort } = require('@openlup/platform/commerce/server/postgres');
+      await createPostgresCommerceOmsPort(runtime).cancelOrder({ idempotencyKey: randomUUID(), reason: 'Unpaid', actorUserId: null,
+        orderId: (await installer!.query('SELECT order_id AS id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1', [await reference()])).rows[0].id });
+      expect(await account()).toEqual({ offered: ['pause', 'cancel'], advice: before });
+      // A success that the provider signs later makes the outcome unknown again.
+      const { renewalReview, reviewFor } = await installed('host/renewal-review.ts');
+      const operation = await reference(), late = await installer!.connect();
+      try {
+        const issue = async () => reviewFor((await late.query(`${renewalReview()} SELECT * FROM cases WHERE id=$1`, [operation])).rows[0]).issue;
+        await late.query('BEGIN');
+        expect(await issue()).toBe('final');
+        expect((await late.query(`INSERT INTO public.payment_provider_attempt_evidence SELECT (jsonb_populate_record(e,
+          jsonb_build_object('id',gen_random_uuid(),'event_type','payment.succeeded','provider_event_id','evt_late','event_fingerprint',repeat('b',64)))).*
+          FROM public.payment_provider_attempt_evidence e JOIN public.subscription_retry_obligations o ON o.settlement_intent_id=e.settlement_intent_id
+          WHERE o.renewal_operation_id=$1 AND e.event_type='payment.failed'`, [operation])).rowCount).toBe(1);
+        expect(await issue()).toBe('unresolved');
+      } finally { await late.query('ROLLBACK'); late.release(); }
+
+      // The customer acts while the mail is being written.
+      await again('generic_decline');
+      onRead = async key => { if (key.startsWith('subscription-notice:event:')) await installer!.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1", [sub]); };
+      await care();
+      onRead = async () => {};
+      await installer!.query("UPDATE public.subscriptions SET status='active' WHERE id=$1", [sub]);
+      await care();
+      expect(mails()).toHaveLength(3);
+      expect((await account()).advice).toContain('place a new order with another card');
+      // Staff find what became of each notice in the mail history of the subscription.
+      const { mailHistory } = await installed('host/mail-history.ts');
+      const declined = (await installer!.query('SELECT id FROM public.subscription_retry_obligations WHERE subscription_id=$1', [sub])).rows.map(row => row.id);
+      const { items } = await mailHistory(runtime, { capture, delivery: { mode: 'test' } }, config, { scope: 'agreement', reference: sub, locale: 'en' });
+      expect(items.filter((item: { messageId: string }) => declined.includes(item.messageId))
+        .map((item: { suppression: string | null; evidence: { state: string } }) => item.suppression ?? item.evidence.state)).toEqual(['change_superseded', 'accepted', 'accepted', 'accepted']);
+
+      // Cancelling ends the last unpaid delivery as the pauses ended the others. The same buyer can order again and pay.
+      await command('cancel');
+      expect((await installer!.query(`SELECT o.status,c.status AS cycle,i.status AS settlement FROM public.subscription_retry_obligations d
+        JOIN public.commerce_orders o ON o.id=d.order_id JOIN public.subscription_cycles c ON c.id=d.cycle_id
+        JOIN public.commerce_settlement_intents i ON i.id=d.settlement_intent_id WHERE d.subscription_id=$1 ORDER BY d.created_at`, [sub])).rows)
+        .toEqual(['skipped', 'skipped', 'skipped', 'cancelled'].map(cycle => ({ status: 'cancelled', cycle, settlement: 'cancelled' })));
+      // The restart is offered where the command accepts it.
+      expect((await account()).offered).toEqual(['reactivate']);
+      await command('reactivate', { confirmedChargeTiming: true });
+      expect((await account()).offered).toEqual(['pause', 'cancel']);
+      await command('cancel');
+      decline = false; config.offer.purchaseSelectionVersion = 2; commandKey = randomUUID();
+      const { value: { expectedTotal, quoteAcceptance, renewalNotice: { disclosureVersion, renderedDisclosure } } } = await call('offer.validate', input);
+      const order = await call('checkout.create', { ...input, expectedTotal, quoteAcceptance, disclosureVersion, renderedDisclosure });
+      expect(order).toMatchObject({ ok: true, value: { paymentHandoff: { kind: 'client-confirmed' } } });
+      expect(await paymentEvent(attempts.at(-1)!, true)()).toMatchObject({ status: 200 });
+      expect((await installer!.query('SELECT status,count(*)::int FROM public.subscriptions WHERE client_id=$1 GROUP BY status ORDER BY status', [buyer.id])).rows)
+        .toEqual([{ status: 'active', count: 1 }, { status: 'cancelled', count: 1 }]);
+      await care();
+      expect(mails()).toHaveLength(3);
+      cardFailure.decline_code = 'insufficient_funds'; delete config.supportEmail;
     }
     if (scenario === 'boxes') {
       await purchaseBox();
@@ -2081,6 +2232,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       FROM public.subscription_retry_obligations obligation
       LEFT JOIN public.subscription_retry_job_candidates(now()+interval '8 days',100,'native') candidate USING (id)
       WHERE obligation.subscription_id=$1`, [sub])).rows).toEqual([{ queued: false }]);
+    await verifyDeclineNotices(sub);
 
     // Missing or contradictory dispatch evidence leaves one prepared attempt for reconciliation.
     config.offer.purchaseSelectionVersion = 2;
@@ -2890,7 +3042,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
 }
 
 describe.sequential('keeps paid subscriptions independent of tax', () => {
-  const tax = (fault: '' | 'refuse' | 'unsent' | 'slow' | 'lost') => writeFileSync(adapterLogPath + '.tax-fault', fault);
+  const tax = (fault: '' | 'refuse' | 'unsent' | 'slow' | 'lost' | `silent:${string}`) => writeFileSync(adapterLogPath + '.tax-fault', fault);
   const paidReadback = (on: boolean | string) => writeFileSync(adapterLogPath + '.paid-readback', on === true ? 'on' : on || 'off');
   const config = buildUsConfiguration();
   // Each purchase has its own buyer, so the attempt limit per email never applies.
@@ -3536,4 +3688,79 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await off.read()).toEqual({ ...closed(off.charge.remote), runs: 1 });
     } finally { paidReadback(false); }
   }, 240_000);
+
+  it('sends order mail and starts a renewal while the tax provider never answers for one sale, and still posts the next sale', async () => {
+    // Renewals that an earlier case settled without a tax job are posted first, so only the two sales below are open.
+    tax('');
+    expect(worker().taxPosting).toMatchObject({ unposted: [] });
+    tax('refuse');
+    const silent = await start(), behind = await start();
+    for (const { orderId, charge } of [silent, behind]) expect(await deliver(charge, 'evt_waits_' + orderId)).toBe(200);
+    tax(`silent:${silent.orderId}`);
+    const from = commits(), asked = () => sent(from).map(request => request!.transactionRef), sale = (order: { orderId: string }) => `sale:${order.orderId}`;
+    // The jobs of the store's own worker, each in its own loop. Only the pause between two passes is shorter.
+    const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+      const { runWorker, storeWorkerJobs } = await import('./host/worker.ts');
+      const { selectConfiguration } = await import('./owned/store.config.ts');
+      const { env } = await import('node:process');
+      const config = structuredClone(selectConfiguration('us-owned'));
+      config.renewal.cadenceSeconds = 1;
+      await runWorker({ connectionString: env.WORKER_DATABASE, configuration: config.id, jobs: storeWorkerJobs(env.WORKER_DATABASE, config, env.WORKER_ORIGIN),
+        signal: new AbortController().signal, ready() {}, print: line => console.log(line), lost: () => process.exit(1) });`],
+    { cwd: app, env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance', WORKER_DATABASE: runtimeUrl, WORKER_ORIGIN: baseURL }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let said = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', text => { said += String(text); });
+    try {
+      await vi.waitFor(() => expect(asked(), said).toEqual([sale(silent)]), { timeout: 30_000, interval: 100 });
+      // Paid and due only now, so a pass that began earlier cannot have done this work.
+      const next = await start();
+      expect(await deliver(next.charge, 'evt_next_' + next.orderId)).toBe(200);
+      const subscription = (await installer!.query('SELECT subscription_id AS id FROM public.subscription_activations WHERE order_id=$1', [next.orderId])).rows[0].id;
+      const at = new Date(Date.now() - 120_000).toISOString();
+      await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=$2::timestamptz-interval '28 days' WHERE subscription_id=$1", [subscription, at]);
+      await installer!.query('UPDATE public.subscriptions SET next_cycle_at=$2::timestamptz WHERE id=$1', [subscription, at]);
+      await vi.waitFor(async () => {
+        expect(await paidMail(next.orderId), said).toEqual([{ status: 'processed', attempts: 1 }]);
+        const renewals = await installer!.query('SELECT o.status FROM public.commerce_orders o JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id WHERE op.subscription_id=$1', [subscription]);
+        expect(renewals.rows, said).toEqual([{ status: 'pending_payment' }]);
+      }, { timeout: 20_000, interval: 200 });
+      // The tax job still waits for its first answer: it has not reached the second sale. The webhook posted the new one.
+      expect(asked()).toEqual([sale(silent), sale(next)]);
+      await vi.waitFor(async () => expect(await state(behind.orderId), said).toMatchObject({ tax: 'committed' }), { timeout: 40_000, interval: 500 });
+      expect(await state(silent.orderId)).toMatchObject({ ...started, tax: 'pending' });
+    } finally {
+      child.kill('SIGKILL');
+      if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
+    }
+    // The command still posts tax itself, with the same request.
+    tax('');
+    expect(worker().taxPosting).toMatchObject({ posted: 1, unposted: [] });
+    const requests = sent(from).filter(request => request!.transactionRef === sale(silent));
+    expect(requests.length).toBeGreaterThan(1);
+    for (const request of requests) expect(request).toEqual(requests[0]);
+    expect(asked().filter(ref => ref === sale(behind))).toHaveLength(1);
+  }, 180_000);
+
+  it('posts a sale once when two tax jobs and the renewal command meet, and posts none while the jobs are held', async () => {
+    const { runScheduledTaxPosting } = await import(/* @vite-ignore */ pathToFileURL(join(app, 'host/scheduled-renewal.ts')).href);
+    const url = new URL(runtimeUrl); url.password = 'synthetic-conformance';
+    const job = () => runScheduledTaxPosting(url.toString(), config);
+    tax('refuse');
+    const shared = await start();
+    expect(await deliver(shared.charge, 'evt_two_jobs')).toBe(200);
+    tax('slow');
+    const before = commits();
+    await installer!.query("INSERT INTO public.commerce_settings (key,value_text) VALUES ('starter_jobs_hold',$1)", [JSON.stringify({
+      backupAt: new Date(Date.now() - 60_000).toISOString(), heldAt: new Date().toISOString(), reason: 'restored', paused: {} })]);
+    try { expect(await job()).toMatchObject({ kind: 'refused', code: 'starter_jobs_held' }); }
+    finally { await installer!.query("DELETE FROM public.commerce_settings WHERE key='starter_jobs_hold'"); }
+    expect(commits()).toBe(before);
+    const runs = await Promise.all([job(), job(), direct({ renewal: false }).then(run => run.taxPosting)]);
+    expect(sent(before).map(request => request!.transactionRef)).toEqual([`sale:${shared.orderId}`]);
+    expect(runs.reduce((sum, run) => sum + run.posted, 0)).toBe(1);
+    expect(commits()).toBe(before + 1);
+    expect(await state(shared.orderId)).toMatchObject({ ...started, tax: 'committed' });
+    expect(await job()).toMatchObject(nothing);
+    expect(commits()).toBe(before + 1);
+  }, 120_000);
 });

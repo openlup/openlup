@@ -112,7 +112,10 @@ export function createPostgresAccountReadSources<Extension, ChargeEvidence = Acc
         pauseStartedAt: text(row.starts_at), pauseEndsAt: nullableText(row.ends_at) }]));
     },
     async readPaymentEvidence(ids) {
-      const result = await rows(`SELECT s.id,CASE WHEN public.subscription_method_uses_recorded_refs(s.id)
+      // The health read covers active subscriptions only. Resume and restart need a card that can be charged.
+      const result = await rows(`SELECT s.id,CASE WHEN s.status IN('paused','cancelled') AND public.subscription_method_uses_recorded_refs(s.id)
+        THEN CASE WHEN public.subscription_method_chargeable_unattended(s.id,now()) THEN 'healthy' END
+        WHEN public.subscription_method_uses_recorded_refs(s.id)
         THEN public.subscription_method_health_read(s.id)->>'health_state' ELSE method.health_state END AS health_state,terms.unattended_charge_authorized_at,
         (SELECT wait.state FROM public.subscription_stock_wait_cases wait WHERE wait.subscription_id=s.id
           AND wait.scheduled_at=s.next_cycle_at AND wait.state IN('waiting','stock_secured')

@@ -127,6 +127,7 @@ starter. If you use an older starter, including 1.5.1, upgrade the starter first
 | `job_constraint_host_margin_exceeded` | Configured job timeout or `softBudgetMs` violated the minimum 2 s host margin. | Lower job timeout/budget or raise `hostTimeoutBudgetSeconds` to leave at least 2 s headroom. |
 | `job_runtime_identity_unseeded` / `job_runtime_identity_mismatch` | Runtime identity fence is unseeded or belongs to a restored snapshot from another environment. | Keep cron paused until the environment runtime identity is seeded or intentionally repaired. |
 | `store_job_double_lease_forbidden` | Both an internal SQL lock (`self_fenced`) and an outer scheduler lease were configured. | Remove the outer `lease` from `self_fenced` jobs; see [Background jobs](how-to/operate/background-jobs.md). |
+| `waitingForTerms` with a `count` above 0 | The confirmation of a new subscription waits because its renewal terms do not exist yet. `oldestAt` is the time of the oldest one. | One run later the count should fall. If it does not, the start of a subscription stopped halfway. In the starter, complete it with `./lifecycle repair-activation <order>`. The next run sends the confirmation. |
 
 Run `npx openlup jobs explain <code-or-job-id>` or inspect the [Jobs catalogue](how-to/operate/jobs-catalogue.md) for constraint and linked-policy details.
 

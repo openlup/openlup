@@ -673,7 +673,15 @@ test('US governed subscription M3-A E2E: ROSCA/ARL UI order, O-19/D07 guard, off
     assert.ok(createdEmail, `expected subscription.created email; care=${JSON.stringify(careAfterEnroll)} notices=${JSON.stringify(noticesAfterEnroll)}`);
     assert.equal(createdEmail.subject, { pl: 'Potwierdzenie subskrypcji', en: 'Subscription enrollment confirmation' }[primaryLocale]);
     assert.match(String(createdEmail.body), /30/);
-    assert.match(String(createdEmail.body), /net_fixed/);
+    assert.match(String(createdEmail.body), {
+      pl: /^Następna płatność: .+ plus podatek, planowana na .+\. Termin może się przesunąć na później, gdy dotrze przesyłka\.$/m,
+      en: /^Next charge: .+ plus tax, planned for .+\. The date can move later when a parcel arrives\.$/m,
+    }[primaryLocale]);
+    assert.ok(String(createdEmail.body).split('\n').includes({
+      pl: 'Należny podatek jest obliczany przy każdym odnowieniu.',
+      en: 'Applicable sales tax is calculated at each renewal.',
+    }[primaryLocale]), String(createdEmail.body));
+    assert.doesNotMatch(String(createdEmail.body), /net_fixed/);
     assert.match(String(createdEmail.body), new RegExp(`${routes.account[primaryLocale].replace('/', '\\/')}\\?sub=${subRow.id}#subscriptions`));
 
     // --- 3. Admin reprices SKU from P1 to P2 -> existing active subscription stays locked at P1! ---

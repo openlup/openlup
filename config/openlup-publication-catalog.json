@@ -12294,6 +12294,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/communications/resend/readKey.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/communications/resend/testSender.test.ts",
       "class": "public-output"
     },
@@ -33719,6 +33723,10 @@
     },
     {
       "path": "tests/postgres/neutralStoreJobsHold.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreLifecycleMail.test.ts",
       "class": "public-output"
     },
     {

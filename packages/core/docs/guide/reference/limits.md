@@ -439,6 +439,7 @@ nor blocks the paid receipt.
 | --- | --- | --- |
 | Collect retention consent in the portal | No retention-consent capture is provided. Newsletter preferences do not grant retention consent; scheduled winback uses the native retention gate. | —; no consent capture control |
 | Use signed unsubscribe or a legacy participant unsubscribe source | Signed unsubscribe is unbound. The legacy action has no participant source and refuses locally. | `host_binding_required` for signed unsubscribe; `native_legacy_tester_source_unavailable` for the legacy action |
+| Retry a declined renewal with tax added on top | A store with a payment provider sends the customer one notice and does not try the payment again. The notice and the account name what helps: after a temporary refusal a pause, otherwise cancelling and a new order with another card. The operator panel lists the renewal under **Exceptions** and **Dunning & Failed Renewals**, but cannot charge, pause or cancel it. If earlier payment evidence is incomplete, no notice goes out. If the saved card expired before the renewal, the store does not ask the provider and sends no such notice, and the account sends the customer to the store. If staff cancel the unpaid order after a temporary refusal that the provider reported only later, by an event, the account names a new order with another card instead of the pause. Both still work. | `subscription_lifecycle_payment_blocked` |
 
 The starter requests a current price with `requireUpcomingCharge` on
 `createPostgresLifecycleMessages`. Other hosts retain the original payload
@@ -448,6 +449,21 @@ matching future date and available renewal terms. A blocked or obsolete
 reminder records a suppression. The amount includes shipping and reflects
 the retained discount. For net pricing the amount excludes unsettled tax.
 Follow the account link to check which changes are still available.
+
+With `reconcileChanges` and `requireEnrollmentTerms`, the confirmation of a new
+subscription waits until its renewal terms exist. Its payload then includes
+`payload.enrollmentCharge` with the next charge, or `null` when there is no
+certain one. The result of `run()` counts the waiting confirmations in
+`waitingForTerms`. The planned date can still move when a parcel arrives late.
+
+With `reconcileChanges`, `hasPriorAttempt` and `spreadRetries`, a notice that
+used up `dispatch.maxAttempts` is tried once a day. The daily tries end when the
+notice is 30 days old, when it is no longer true, or when `hasPriorAttempt`
+finds that the transport may already have it. A mail that was lost in an outage
+of the provider is therefore not sent again. A warning about a missing payment
+method waits 5 minutes after a failure, then twice as long each time, at most 6
+hours. The starter sets this option. With it the order of the notices is new in
+each run, so with a small batch the turn of a notice is likely, not guaranteed.
 
 After binding and before dispatch, the worker checks the exact renewal
 time, projected charge including items, and current recipient again.
@@ -535,6 +551,7 @@ duty, retry and delivery evidence, including for guest orders.
 
 | Action | What happens | Refusal code |
 | --- | --- | --- |
+| Leave a one-time order unpaid in a starter with the default settings | The order and its stock hold expire after 30 minutes (`purchase.reservationMinutes`), before the first reminder is due after one hour (`checkoutRecoveryReminders`). A buyer without a payment in progress gets the message about the expired checkout and no reminder. | — |
 | Install a changed reminder schedule during an open reminder episode | The refusal counts pending-payment orders with blocking waves and no pin for that reminder kind. See the [reminder installation guide](../how-to/build/checkout-recovery.md#install-reminder-stages-and-hours) for the checkout and cart conditions and when to retry. | `checkout_recovery_schedule_change_blocked_open_episodes` |
 | Run a cart reminder job under a separate database role without the episode helper grant | The job stops before enqueueing. As the database owner, run the `GRANT EXECUTE` statement in the error hint for that role, then retry. | `checkout_recovery_cart_runtime_grant_required` |
 | Send a later checkout-recovery stage after a wave was compacted | With a schedule installed, the compacted wave consumes both stages and the later stage is skipped. Without a schedule row, historical hours identify the stage. Abandoned-cart stages keep their event types after compaction. | — |
@@ -795,7 +812,9 @@ order](../how-to/build/checkout-recovery.md) has separate admission rules.
 The US tax-exclusive example uses a seeded product. A quote marked
 `tax_calculated_at_address` can open the address form. Review the updated
 total including tax before accepting terms. An expired quote requires a
-refresh. These demonstrations use simulated payments.
+refresh. These demonstrations use simulated payments. With the supplied tax
+setup, a store that adds sales tax sells only to the states in
+`registeredSubdivisions`.
 
 For a US one-time order, the native starter accepts one automatic
 `promotion-engine.v2` fixed amount on the order's products. Configure

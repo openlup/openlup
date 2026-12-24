@@ -39,6 +39,20 @@ test('exclusive durable publication reconciles identical competing writers and p
   });
 });
 
+test('a correction replaces only the bytes that it names', async () => {
+  await fixture(async (_root, directory) => {
+    const capture = createPrivateCapture(directory), next = { ...record, body: 'Corrected' };
+    await assert.rejects(capture.replace!(messageKey, record, next), /starter_private_capture_unavailable/);
+    await capture.writeOnce(messageKey, record);
+    await assert.rejects(capture.replace!(messageKey, next, next), /starter_private_capture_unavailable/);
+    assert.deepEqual(await capture.read(messageKey), record);
+    await capture.replace!(messageKey, record, next);
+    assert.deepEqual(await createPrivateCapture(directory).read(messageKey), next);
+    assert.deepEqual(await readdir(directory), [filename]);
+    assert.equal((await stat(join(directory, filename))).mode & 0o777, 0o600);
+  });
+});
+
 test('corrupt, changed-key, unsafe permission and symlink artifacts refuse with a neutral code', async () => {
   await fixture(async (root, directory) => {
     const capture = createPrivateCapture(directory);

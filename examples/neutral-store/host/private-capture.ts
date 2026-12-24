@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, link, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, link, rename, unlink } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 
 export type CaptureValue = null | boolean | number | string | CaptureValue[] | { [key: string]: CaptureValue };
 export interface PrivateCapture {
   /** Existing identical bytes are reused; differing bytes are never overwritten. */
   writeOnce(key: string, record: CaptureValue): Promise<void>;
+  /** Swap the committed record for another one. The caller holds the message's lock. Other bytes than `previous` are refused. */
+  replace?(key: string, previous: CaptureValue, record: CaptureValue): Promise<void>;
   /** Missing is distinct from corrupt/unreadable. A retry must refuse missing. */
   read(key: string): Promise<CaptureValue | null>;
 }
@@ -61,30 +63,38 @@ export function createPrivateCapture(directory = resolve('.context/captured-mess
       } finally { await handle.close(); }
     } catch { throw unavailable(); }
   }
-  return {
-    read,
-    async writeOnce(key, record) {
-      let temporary: string | undefined;
-      try {
-        // null is reserved for absent readback, never a committed message.
-        if (record === null) throw unavailable();
-        const bytes = canonical({ version: 1, key, record }) + '\n';
-        const path = filename(key);
-        await checkDirectory(true);
-        temporary = join(directory, '.pending-' + randomUUID());
-        const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-        try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
+  async function write(key: string, record: CaptureValue, previous?: CaptureValue) {
+    let temporary: string | undefined;
+    try {
+      // null is reserved for absent readback, never a committed message.
+      if (record === null) throw unavailable();
+      const bytes = canonical({ version: 1, key, record }) + '\n';
+      const path = filename(key);
+      await checkDirectory(true);
+      temporary = join(directory, '.pending-' + randomUUID());
+      const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
+      if (previous === undefined) {
         try { await link(temporary, path); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-        await syncDirectory();
-        const committed = await read(key);
-        if (committed === null || canonical(committed) !== canonical(record)) throw unavailable();
-      } catch { throw unavailable(); }
-      finally {
-        if (temporary) {
-          await unlink(temporary).catch(() => {});
-        }
+      } else {
+        const stored = await read(key);
+        if (stored === null || canonical(stored) !== canonical(previous)) throw unavailable();
+        await rename(temporary, path); temporary = undefined;
       }
-    },
+      await syncDirectory();
+      const committed = await read(key);
+      if (committed === null || canonical(committed) !== canonical(record)) throw unavailable();
+    } catch { throw unavailable(); }
+    finally {
+      if (temporary) {
+        await unlink(temporary).catch(() => {});
+      }
+    }
+  }
+  return {
+    read,
+    writeOnce: (key, record) => write(key, record),
+    replace: (key, previous, record) => write(key, record, previous),
   };
 }

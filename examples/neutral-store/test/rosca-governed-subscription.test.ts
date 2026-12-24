@@ -169,18 +169,6 @@ test('lifecycle-notices renders enrollment confirmation and cancellation confirm
             if (sql.includes('SELECT status FROM public.subscriptions')) {
               return { rows: [{ status: currentStatus }] };
             }
-            if (sql.includes('subscription_renewal_terms')) {
-              return {
-                rows: [{
-                  cadence_days: 30,
-                  next_cycle_at: '2099-12-31T12:00:00.000000Z',
-                  currency_code: 'USD',
-                  shipping_amount_minor: 500,
-                  pricing_mode: 'net_fixed',
-                  subtotal_minor: '3400',
-                }],
-              };
-            }
             return { rows: [] };
           },
         });
@@ -200,7 +188,8 @@ test('lifecycle-notices renders enrollment confirmation and cancellation confirm
         clientId,
         kind: 'subscription.created',
         templateSlug: 'subscription-welcome',
-        payload: { cadenceDays: 30 },
+        payload: { nextCycleAt: '2099-12-31T12:00:00.000000Z', enrollmentCharge: { amountMinor: 3900, currency: 'USD', shippingMinor: 500,
+          taxPending: true, cadenceDays: 30, regularAmountMinor: 4500, regularCadenceDays: 45 } },
         recoveryUrlPath: null,
       },
       { email: 'subscriber@example.test', firstName: 'Alex', country: 'US' },
@@ -211,9 +200,10 @@ test('lifecycle-notices renders enrollment confirmation and cancellation confirm
     assert.equal(createdArtifact.kind, 'subscription.created');
     assert.equal(createdArtifact.subject, { pl: 'Potwierdzenie subskrypcji', en: 'Subscription enrollment confirmation' }[locale]);
     assert.match(createdArtifact.body, /30/);
-    assert.match(createdArtifact.body, /net_fixed/);
-    assert.match(createdArtifact.body, /3400/);
-    assert.match(createdArtifact.body, /500/);
+    assert.match(createdArtifact.body, /(?:Next charge: \$39\.00 plus tax|Następna płatność: 39,00\sUSD plus podatek)/);
+    assert.match(createdArtifact.body, /(?:Shipping included: \$5\.00|W tym dostawa: 5,00\sUSD)/);
+    assert.match(createdArtifact.body, /(?:third delivery: \$45\.00 plus tax every 45 days|trzeciej dostawy: 45,00\sUSD plus podatek co 45 dni)/);
+    assert.match(createdArtifact.body, /December 31, 2099|31 grudnia 2099/);
     assert.match(createdArtifact.body, /applicable sales tax|podatek/i);
     assert.match(createdArtifact.body, new RegExp(`\\?sub=${subscriptionId}#subscriptions`));
 

@@ -2607,6 +2607,7 @@
     "tests/postgres/neutralStarterE4.test.ts": 310526,
     "tests/postgres/neutralStoreCataloguePacks.test.ts": 27605,
     "tests/postgres/neutralStoreJobsHold.test.ts": 60000,
+    "tests/postgres/neutralStoreLifecycleMail.test.ts": 47000,
     "tests/postgres/neutralStoreOwnedAdapters.test.ts": 230561,
     "tests/postgres/neutralStoreOwnership.test.ts": 40000,
     "tests/postgres/neutralStorePaidMail.test.ts": 43827,

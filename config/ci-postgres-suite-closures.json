@@ -785,6 +785,9 @@
       "packages/core/docs/guide/upgrade/database-migrations.md",
       "tests/helpers/recipeShapedPaymentAdapter.ts"
     ],
+    "tests/postgres/neutralStoreLifecycleMail.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/neutralStoreOwnedAdapters.test.ts": [
       "@starter"
     ],
