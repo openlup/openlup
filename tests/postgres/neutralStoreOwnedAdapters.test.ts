@@ -1899,6 +1899,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         if (!byEvent) return;
         await care();
         expect(mails()).toHaveLength(sent);
+        expect((await account()).advice).toContain('Payment outcome unknown. Wait for verification before paying again.');
         expect(await paymentEvent(attempts.at(-1)!, false, { [byEvent]: true })()).toMatchObject({ status: 200 });
       };
 
@@ -1946,6 +1947,25 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         expect(text).toContain('Cancel the subscription in your account and place a new order with another card.');
         expect(text).toContain(`Renewal reference${text === mails()[2] ? ':' : ''} ${await reference()}`);
       }
+      // Staff may cancel the unpaid order. The way out stays the same for the customer.
+      const before = (await account()).advice;
+      const { createPostgresCommerceOmsPort } = require('@openlup/platform/commerce/server/postgres');
+      await createPostgresCommerceOmsPort(runtime).cancelOrder({ idempotencyKey: randomUUID(), reason: 'Unpaid', actorUserId: null,
+        orderId: (await installer!.query('SELECT order_id AS id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1', [await reference()])).rows[0].id });
+      expect(await account()).toEqual({ offered: ['pause', 'cancel'], advice: before });
+      // A success that the provider signs later makes the outcome unknown again.
+      const { renewalReview, reviewFor } = await installed('host/renewal-review.ts');
+      const operation = await reference(), late = await installer!.connect();
+      try {
+        const issue = async () => reviewFor((await late.query(`${renewalReview()} SELECT * FROM cases WHERE id=$1`, [operation])).rows[0]).issue;
+        await late.query('BEGIN');
+        expect(await issue()).toBe('final');
+        expect((await late.query(`INSERT INTO public.payment_provider_attempt_evidence SELECT (jsonb_populate_record(e,
+          jsonb_build_object('id',gen_random_uuid(),'event_type','payment.succeeded','provider_event_id','evt_late','event_fingerprint',repeat('b',64)))).*
+          FROM public.payment_provider_attempt_evidence e JOIN public.subscription_retry_obligations o ON o.settlement_intent_id=e.settlement_intent_id
+          WHERE o.renewal_operation_id=$1 AND e.event_type='payment.failed'`, [operation])).rowCount).toBe(1);
+        expect(await issue()).toBe('unresolved');
+      } finally { await late.query('ROLLBACK'); late.release(); }
 
       // The customer acts while the mail is being written.
       await again('generic_decline');
