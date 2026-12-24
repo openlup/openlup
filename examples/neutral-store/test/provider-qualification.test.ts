@@ -596,6 +596,11 @@ test('a synchronous renewal refusal forwards only recognized issuer codes and ad
     [{ code: 'authentication_required', decline_code: 'authentication_required' },
       { code: 'sca_required', hints: ['authenticationRequired'] }],
     [{ decline_code: sentinel, advice_code: sentinel }, { code: 'indeterminate', hints: [] }],
+    // The provider reports these refusals with their own code, and sometimes without a decline code.
+    [{ code: 'expired_card' }, { code: 'hard_do_not_retry', hints: ['credentialDead'] }],
+    [{ code: 'expired_card', decline_code: sentinel }, { code: 'hard_do_not_retry', hints: ['credentialDead'] }],
+    [{ code: 'processing_error' }, { code: 'soft_retryable', hints: ['transient'] }],
+    [{ code: 'incorrect_cvc' }, { code: 'fix_and_retry_customer_action', hints: ['dataInvalid'] }],
   ] as const) {
     const { execute, writes, evidence } = await renewalRefusal(error);
     const result = await execute();

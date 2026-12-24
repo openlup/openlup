@@ -497,6 +497,7 @@ shows the reason and the next step with `--diagnostics`.
 | No event comes for a prepared retry, for example because the process stopped or the customer withdrew the permission before the payment was sent | After five minutes the operator panel lists the renewal under Exceptions, and the background worker counts it. The customer cannot pause or cancel the subscription. Nothing in the store ends this yet. An operator looks for the payment at the provider. If it succeeded, the operator asks the provider to send its event again. If the provider refused it or never received it, the operator agrees with the customer how to continue. |
 | The signed event of a retry names one payment, and the late reply names another | The store books the payment of the event once. It records the other payment as the event `subscription.renewal_payment_review` of the subscription and does not book it. The panel does not show this event, and the log says only that the retry failed. A person who finds it returns that payment at the provider. |
 | A newer payment link is sent | It ends the older link and a confirmation through it that was not used yet. The older page says so. |
+| The provider refuses the payment of a renewal with a code that the starter does not know | The result stays unknown. The store sends no retry and no message. After five minutes the operator panel lists the renewal under Exceptions. |
 | A renewal with separate sales tax is declined | It has no automatic retry. |
 
 ## Account and operator bindings

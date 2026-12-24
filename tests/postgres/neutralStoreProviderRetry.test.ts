@@ -121,7 +121,7 @@ function cardProvider() {
   const intents: Row[] = [];
   const state: { renewal: 'declined' | 'processing' | 'succeeded' | 'lost'; before?: (call: 'create' | 'read' | 'cancel', row?: Row) => void;
     /** Runs after the provider has the payment and before its reply arrives. It can change the reply. */
-    reply?: (row: Row) => Promise<Row>; decline: typeof insufficient } = { renewal: 'declined', decline: insufficient };
+    reply?: (row: Row) => Promise<Row>; decline: { type: string; code: string; decline_code?: string } } = { renewal: 'declined', decline: insufficient };
   const reply = (body: object, status = 200) => Object.assign(new sdk.HttpClientResponse(status, {}), { toJSON: async () => structuredClone(body), getRawResponse: () => ({}) });
   const shown = (row: Row) => reply({ ...row, object: 'payment_intent', client_secret: `${row.id}_secret` });
   const http = async (_host: string, _port: string, path: string, method: string, _headers: object, data?: string) => {
@@ -716,6 +716,39 @@ for (const [name, reason] of [
   expect(subject.mine()).toHaveLength(2);
   await paid(subject, 25);
 }), 120_000);
+
+it('tells the customer about an expired card and sends no automatic retry with it', () => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  // The provider's own answer for an expired card: a code of its own, and no decline code.
+  provider.state.decline = { type: 'card_error', code: 'expired_card' };
+  await decline(subject, provider, 0);
+  expect(await subject.facts()).toMatchObject({ state: 'waiting', retry_attempt: 1, failures: 1, notices: 1, failure_class: 'hard_do_not_retry' });
+  for (const hours of [25, 49, 8 * 24]) await subject.run(hours);
+  expect(subject.mine()).toHaveLength(1);
+  expect(await subject.facts()).toMatchObject({ attempt_sequence: 0, failures: 1, notices: 1 });
+  expect((await customer(subject, subject.at(0))).expiresAt.getTime()).toBeGreaterThan(Date.now());
+}), 120_000);
+
+it('retries after a processing error of the issuer, and leaves a code that it does not know to a person', () => withStore(async (provider, store, adapter) => {
+  const retried = await subscribed(store, provider, adapter);
+  provider.state.decline = { type: 'card_error', code: 'processing_error' };
+  await decline(retried, provider, 0);
+  expect(await retried.facts()).toMatchObject({ state: 'waiting', retry_attempt: 1, notices: 1, decision: { route: 'retry', failureClass: 'soft_retryable' } });
+  await retried.run(25);
+  expect(retried.mine()).toHaveLength(2);
+  await paid(retried, 25);
+
+  const unknown = await subscribed(store, provider, adapter);
+  provider.state.decline = { type: 'card_error', code: 'synthetic_code' };
+  await decline(unknown, provider, 0);
+  await unknown.run(25);
+  expect(unknown.mine()).toHaveLength(1);
+  expect(await unknown.facts()).toBeUndefined();
+  // The lease of the run ends in the time of this simulation.
+  await owner.query(`BEGIN; SET LOCAL session_replication_role=replica;
+    UPDATE public.subscription_renewal_operations SET lease_expires_at=now()-interval '1 minute' WHERE subscription_id='${unknown.id}'; COMMIT`);
+  expect(await exceptions(unknown)).toEqual(['renewal_unconfirmed']);
+}), 180_000);
 
 it('charges no second time when the expired card was collected after all and the customer confirms a later message', () => withStore(async (provider, store, adapter) => {
   const subject = await subscribed(store, provider, adapter);

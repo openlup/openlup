@@ -15,4 +15,6 @@ If a reply is lost after a retry was sent, the provider's signed event pays the 
 
 If the renewal job stops right after it recorded a decline, the next run now opens the missing recovery case, and the customer gets the one message.
 
+A renewal with an expired card now counts as declined, so the customer gets the message. Before, the starter knew only two codes of the provider and kept every other refusal as an unknown result. It now accepts each code that its own list of issuer declines names. A code outside that list still stays unknown.
+
 Not covered yet: a renewal whose card is refused for good, renewals that were declined before this upgrade, and payment adapters that cannot cancel a payment. See the limits page of the guide. If you changed `runScheduledRenewal` or the recovery handler in your store, compare your copy with the new files.
