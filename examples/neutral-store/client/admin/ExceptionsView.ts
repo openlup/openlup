@@ -20,8 +20,8 @@ const labels = {
   unattended: ['Unclaimed', 'Nie przejęto sprawy'],
   overdue: ['Overdue', 'Po terminie'],
   payment: ['Payment uncertain', 'Niepewna płatność'],
-  net_review: ['Review renewal tax and payment manually', 'Sprawdź ręcznie podatek i płatność odnowienia'],
   renewal_unconfirmed: ['Renewal payment not confirmed', 'Niepotwierdzona płatność za odnowienie'],
+  payment_return: ['Second renewal payment to be returned', 'Druga płatność za odnowienie do zwrotu'],
   activation: ['Incomplete activation', 'Niepełna aktywacja'],
   delivery: ['Delivery failed', 'Nieudana dostawa'],
   stock: ['Waiting for stock', 'Brak towaru'],
@@ -108,9 +108,10 @@ function assignmentControls(row: Page['items'][number], staff: Page['staff'], pl
 
 const followUp = {
   payment: ['Reconcile the original attempt before retrying.', 'Uzgodnij wynik pierwotnej próby przed ponowieniem.'],
-  net_review: ['Review the tax and payment evidence with finance.', 'Zweryfikuj podatek i płatność z działem finansowym.'],
-  renewal_unconfirmed: ['The payment may already have been taken. The store does not charge again while the result is unknown. Look for this payment at the payment provider before you do anything else. The case normally closes when the provider confirms that the payment succeeded. If it stays open, give the payment reference from the provider and this case reference to the person who operates the store. They record it with ./lifecycle renewal-result. If this was a retry, the command cannot record it. Then ask the provider to send the event of that payment again. If the store does not know the payment reference and the provider refused the payment, the case stays open, and the store starts no retry and sends no notice. Nobody can close the case from this panel yet.',
-    'Płatność mogła już zostać pobrana. Sklep nie pobierze jej ponownie, dopóki wynik jest nieznany. Zanim zrobisz cokolwiek innego, sprawdź tę płatność u dostawcy płatności. Sprawa zwykle zamyka się, gdy dostawca potwierdzi, że płatność się powiodła. Jeśli pozostaje otwarta, przekaż numer płatności od dostawcy i numer tej sprawy osobie, która obsługuje sklep. Zapisze je poleceniem ./lifecycle renewal-result. Jeśli to było ponowienie płatności, polecenie go nie zapisze. Wtedy poproś dostawcę o ponowne wysłanie zdarzenia tej płatności. Jeśli sklep nie zna numeru płatności, a dostawca jej odmówił, sprawa pozostaje otwarta, a sklep nie ponawia płatności i nie wysyła powiadomienia. Na razie nikt nie może zamknąć tej sprawy z tego panelu.'],
+  renewal_unconfirmed: ['The payment may already have been taken, so the store does not charge again. It asks the payment provider by itself and then closes this case: the renewal is paid, or the customer gets a message with a payment link. There is nothing to do here.',
+    'Płatność mogła już zostać pobrana, więc sklep nie pobierze jej ponownie. Sam pyta dostawcę płatności, a potem zamyka tę sprawę: odnowienie jest opłacone albo klient dostaje wiadomość z linkiem do płatności. Nic nie musisz tu robić.'],
+  payment_return: ['The provider collected two payments for one renewal. The store booked one. A card payment goes back to the customer in the next runs, and this case closes. If the case stays open, the provider connection cannot return money. Then return this payment in the panel of the provider.',
+    'Dostawca pobrał dwie płatności za jedno odnowienie. Sklep zapisał jedną. Płatność kartą wraca do klienta w kolejnych uruchomieniach i sprawa się zamyka. Jeśli sprawa pozostaje otwarta, połączenie z dostawcą nie obsługuje zwrotów. Wtedy zwróć tę płatność w panelu dostawcy.'],
   activation: ['Already paid. Check activation, renewal terms and any group refund.', 'Opłacono. Sprawdź aktywację, warunki odnowienia i ewentualny zwrot dla grupy.'],
   delivery: ['Check the latest parcel and its delivery evidence.', 'Sprawdź ostatnią przesyłkę i potwierdzenie dostawy.'],
   stock: ['Verify stock and the next cycle before promising dispatch.', 'Sprawdź stan i kolejny cykl przed obietnicą wysyłki.'],
@@ -191,6 +192,7 @@ export function ExceptionsView({ locale, onUnauthorized, canViewReturns }: {
           reference && !row.assignment && !page.staff && h('p', null, pl
             ? 'Aby przekazywać sprawy w tym panelu, poproś administratora bazy o wskazanie dyżurnego i drugiej osoby do eskalacji. Zaplanuj zadanie ./lifecycle care dla tego sklepu.'
             : 'To hand off cases here, ask the database owner to configure a duty lead and a different supervisor. Schedule ./lifecycle care for this store.'),
+          row.payment && h('p', null, pl ? 'Płatność u dostawcy ' : 'Payment at the provider ', h('code', null, row.payment)),
           h('p', null, followUp[row.kind][lang]),
           h('p', null, pl ? 'Dane źródłowe z ' : 'Source evidence from ',
             h('time', { dateTime: row.evidenceAt }, new Date(row.evidenceAt).toLocaleString(locale)), ' · ',

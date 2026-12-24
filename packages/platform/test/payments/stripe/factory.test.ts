@@ -592,6 +592,31 @@ describe("opt-in payment factory", () => {
     expect(canceled).toMatchObject({ outcome: "failed" });
     expect(canceled).not.toHaveProperty("refusal");
   });
+  it("names the payments of one order from the list of its customer, and passes on whether the list is complete", async () => {
+    const { config, adapter } = subject();
+    expect(adapter.readbackPort.findPayments).toBeUndefined();
+    const listCustomerPaymentIntents = vi.fn(async (customer: string) => ({ complete: customer === "cus_fixture",
+      payments: [{ id: "pi_other", localIntentId: "intent-b" }, { id: "pi_first", localIntentId: "intent-a" }, { id: "pi_unnamed", localIntentId: null }, { id: "pi_second", localIntentId: "intent-a" }] }));
+    const listed = createStripePaymentAdapter({ ...config, client: { ...config.client, listCustomerPaymentIntents } }).readbackPort.findPayments!;
+    expect(await listed({ intentRef: "intent-a", customerRef: "cus_fixture" })).toEqual({ complete: true, providerPaymentRefs: ["pi_first", "pi_second"] });
+    expect(await listed({ intentRef: "intent-c", customerRef: "cus_long" })).toEqual({ complete: false, providerPaymentRefs: [] });
+    expect(listCustomerPaymentIntents.mock.calls).toEqual([["cus_fixture"], ["cus_long"]]);
+  });
+  it("gives a refused payment the same class by readback as by its signed event", async () => {
+    const { config, adapter } = subject();
+    for (const last_payment_error of [{ code: "card_declined", decline_code: "insufficient_funds" }, { code: "card_declined", decline_code: "stolen_card" },
+      { code: "card_declined", decline_code: "expired_card" }, { code: "authentication_required", decline_code: "authentication_required" }, { code: "synthetic_code" }]) {
+      const signedEvent = await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.payment_failed", { last_payment_error })));
+      // Also after somebody cancelled the declined payment.
+      for (const status of ["requires_payment_method", "canceled"]) {
+        const read = await createStripePaymentAdapter({ ...config, client: { ...config.client, retrievePaymentIntentForRecovery: async () => ({ localIntentId: "intent-a", chargedAt: null,
+          intent: { id: "pi_fixture", status, amount: 2599, amount_received: 0, currency: "eur", last_payment_error } }) } })
+          .readbackPort.readPayment({ identity: { provider: "stripe", providerPaymentRef: "pi_fixture", intentRef: "intent-a", attemptRef: "attempt-a" }, expectedMoney: request.money, purpose: "recovery" });
+        expect(read).toMatchObject({ kind: "failed", intentRef: "intent-a", refusal: (signedEvent as { refusal: object }).refusal });
+        expect(read).not.toHaveProperty("unfinished");
+      }
+    }
+  });
   it("preserves pure structural mapper results without constructing an SDK", () => {
     expect(mapStripeIntent({ id: "pi_fixture", status: "succeeded", amount: 2599, currency: "eur", customer: { id: "cus_fixture" },
       payment_method: { id: "pm_fixture" }, latest_charge: { id: "ch_fixture" } })).toMatchObject({ customer: "cus_fixture", payment_method: "pm_fixture", latest_charge: "ch_fixture", amount: 2599 });

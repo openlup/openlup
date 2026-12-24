@@ -11030,6 +11030,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/postgresRenewalSettle.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/postgresRenewalSettlement.ts",
       "class": "public-output"
     },
@@ -34059,6 +34063,10 @@
     },
     {
       "path": "tests/postgres/renewalOrderDestinationV2.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/renewalPaymentSettlesUpgrade.test.ts",
       "class": "public-output"
     },
     {

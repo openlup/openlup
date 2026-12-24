@@ -1190,18 +1190,17 @@ for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the
     const cancelLinkPattern = `${routes.account[primaryLocale]}?sub=${subRow.id}#subscriptions`;
     assert.ok(receiptBody.includes(cancelLinkPattern), 'renewal receipt must contain 1-click cancel link');
 
-    // Verify ZERO dunning cases were ever created for this net_fixed subscription!
-    const assertZeroDunningCases = async (stage: string) => {
-      const { rows: [dunningCount] } = await ownerPool!.query<{ count: number }>(
-        'SELECT count(*)::int AS count FROM public.subscription_dunning_cases',
-      );
-      assert.equal(dunningCount?.count ?? 0, 0, `${stage}: net_fixed must never open a dunning case`);
-    };
-    await assertZeroDunningCases('after Cycle 2 paid');
+    // A declined renewal with tax on top has its case, its retry date and the fixed total of its order, like any other one.
+    const declinedCases = async () => (await ownerPool!.query<{ status: string; attempts: number; scheduled: boolean; total: number }>(
+      `SELECT c.status, c.retry_attempt AS attempts, o.next_retry_at IS NOT NULL AS scheduled, orders.total_amount_minor::int AS total
+        FROM public.subscription_dunning_cases c JOIN public.subscription_retry_obligations o ON o.case_id=c.id
+        JOIN public.commerce_orders orders ON orders.id=o.order_id ORDER BY c.opened_at, c.id`)).rows;
+    const openCase = { status: 'open', attempts: 1, scheduled: true, total: expectedCaRenewalTotal };
+    const renewalCharges = () => createdIntents.filter(intent => intent.purpose === 'renewal-unattended').length;
+    assert.deepEqual(await declinedCases(), [], 'a paid renewal has no case');
 
-    // --- 4b. Findings 1 & 2 regression: declined off-session net_fixed renewal (sync decline + payment.failed webhook) ---
-    // Cycle 3: synchronous provider decline -> clean { status: 'refused' } (NO 22023 already_terminal error),
-    // 0 dunning cases, and nativeRetryDriver at +48h performs 0 retries!
+    // --- 4b. Declined off-session net_fixed renewal (sync decline + payment.failed webhook) ---
+    // Cycle 3: synchronous provider decline -> clean { status: 'refused' } (NO 22023 already_terminal error) and one case.
     const dueCycle3At = new Date(Date.now() - 40_000).toISOString();
     await ownerPool.query(
       'UPDATE public.subscriptions SET next_cycle_at = $2::timestamptz, updated_at = now() WHERE id = $1::uuid',
@@ -1219,14 +1218,10 @@ for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the
     const subCycle3 = cycle3Rows.find(row => row.subscriptionId === subRow.id);
     assert.ok(subCycle3, `expected Cycle 3 refusal row for ${subRow.id}, got ${JSON.stringify(cycle3Run)}`);
     assert.equal(subCycle3.status, 'refused', `expected clean refusal (not error/22023), got ${JSON.stringify(subCycle3)}`);
-    await assertZeroDunningCases('after Cycle 3 sync decline');
+    assert.deepEqual(await declinedCases(), [openCase], 'after Cycle 3 sync decline');
 
-    const { rows: [retryObligationRow] } = await ownerPool.query<{ count: number }>(
-      'SELECT count(*)::int AS count FROM public.subscription_retry_obligations WHERE subscription_id = $1::uuid',
-      [subRow.id],
-    );
-    assert.ok((retryObligationRow?.count ?? 0) >= 1, 'Cycle 3 failure must record a retry obligation row for the retry-skip check');
-
+    // This provider cannot close the declined payment, so the due retry waits and nothing is charged beside it.
+    const chargesBeforeRetry = renewalCharges(), waits = { status: 'deferred', reason: 'provider_close_unsupported' };
     const futureAfter48h = new Date(Date.now() + 48 * 3_600_000).toISOString();
     const retryRunAfterSyncDecline = await runScheduledRenewal(runtimeUrl, usConfig, {
       paymentAdapter,
@@ -1235,13 +1230,15 @@ for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the
       capture: mailboxCapture,
       publicOrigin: usBaseUrl,
       now: () => futureAfter48h,
+      // The list of the retries that a run held back.
+      diagnostics: true,
     });
-    const syncDeclineRetries = (retryRunAfterSyncDecline as { retries?: unknown[] }).retries ?? [];
-    assert.equal(syncDeclineRetries.length, 0, `nativeRetryDriver must skip net_fixed obligations, got ${JSON.stringify(syncDeclineRetries)}`);
-    await assertZeroDunningCases('after +48h retry sweep following Cycle 3 sync decline');
+    const syncDeclineRetries = (retryRunAfterSyncDecline as { retries?: Array<{ status: string; reason: string }> }).retries ?? [];
+    assert.deepEqual(syncDeclineRetries.map(({ status, reason }) => ({ status, reason })), [waits]);
+    assert.equal(renewalCharges(), chargesBeforeRetry);
 
     // Cycle 4: off-session attempt succeeds dispatch (awaiting_provider), then signed payment.failed webhook
-    // arrives through live composeWebhook -> HTTP 200, 0 dunning cases, 0 tax commits, 0 retries at +48h!
+    // arrives through live composeWebhook -> HTTP 200, one more case, 0 tax commits and no charge at +48h.
     const dueCycle4At = new Date(Date.now() - 20_000).toISOString();
     await ownerPool.query(
       'UPDATE public.subscriptions SET next_cycle_at = $2::timestamptz, updated_at = now() WHERE id = $1::uuid',
@@ -1277,7 +1274,7 @@ for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the
       data: failedWebhookPayload,
     });
     assert.equal(failedWh.status(), 200, await failedWh.text());
-    await assertZeroDunningCases('after Cycle 4 payment.failed webhook through composeWebhook');
+    assert.deepEqual(await declinedCases(), [openCase, openCase], 'after Cycle 4 payment.failed webhook through composeWebhook');
     assert.equal(taxLifecycle.stats().commits, 1, 'failed renewals must never commit tax');
 
     const retryRunAfterWebhookFail = await runScheduledRenewal(runtimeUrl, usConfig, {
@@ -1287,10 +1284,11 @@ for (const width of [0, 390, 1440]) test(width ? `US mixed order renews only the
       capture: mailboxCapture,
       publicOrigin: usBaseUrl,
       now: () => futureAfter48h,
+      diagnostics: true,
     });
-    const webhookFailRetries = (retryRunAfterWebhookFail as { retries?: unknown[] }).retries ?? [];
-    assert.equal(webhookFailRetries.length, 0, `nativeRetryDriver must skip net_fixed obligations after webhook failure, got ${JSON.stringify(webhookFailRetries)}`);
-    await assertZeroDunningCases('after +48h retry sweep following Cycle 4 payment.failed webhook');
+    const webhookFailRetries = (retryRunAfterWebhookFail as { retries?: Array<{ status: string; reason: string }> }).retries ?? [];
+    assert.deepEqual(webhookFailRetries.map(({ status, reason }) => ({ status, reason })), [waits, waits]);
+    assert.equal(renewalCharges(), chargesBeforeRetry + 1);
 
     // --- 5. Buyer clicks 1-click online cancel (CX-1) from the renewal receipt link -> cancelled + email ---
     await page.goto(`${usBaseUrl}${cancelLinkPattern}`);

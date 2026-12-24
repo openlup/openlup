@@ -10,13 +10,13 @@ interface Due {
   consent: boolean; chargeable: boolean; overdue: boolean; route: string | null; confirmed: boolean; methodUnavailable: boolean;
 }
 
-/** Why a due retry was not sent, and what a person does next. Nothing here ends the retry: the next run checks it again. */
+/** Why a due retry was not sent, and what helps. Nothing here ends the retry: the next run checks it again. */
 const nextSteps = {
   retry_overdue: 'send_a_new_payment_link',
   renewal_consent_withdrawn: 'ask_customer_to_allow_renewal_charges',
   payment_method_unavailable: 'review_saved_payment_method',
   customer_confirmation_ended: 'send_a_new_payment_link',
-  earlier_payment_unresolved: 'cancel_the_earlier_payment_at_the_provider',
+  earlier_payment_unresolved: 'none_the_store_asks_the_provider_again',
   earlier_payment_account_unknown: 'agree_another_way_to_pay_with_the_customer',
   provider_close_unsupported: 'agree_another_way_to_pay_with_the_customer',
 } as const;
@@ -42,7 +42,7 @@ export function createProviderRetry(input: {
   now(): string;
 }) {
   const { executor: db, rail: { adapter, provider } } = input;
-  const cleared = new Map<string, Due & { methodRef: string; attempts: string[] }>();
+  const cleared = new Map<string, Due & { methodRef: string; closed: string[] }>();
   const blocked = new Map<string, Reason>();
   const fresh = new Set<string>();
 
@@ -60,7 +60,6 @@ export function createProviderRetry(input: {
         coalesce(decision ? 'methodUnavailable',false) AS "methodUnavailable"
       FROM public.subscription_retry_obligations o
       JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id AND op.cycle_snapshot->>'settlementChannelKey'=$2
-        AND op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed'
       JOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'
       JOIN public.subscription_cycles cycle ON cycle.id=o.cycle_id AND cycle.status='payment_pending'
       JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.status<>'settled'
@@ -80,7 +79,6 @@ export function createProviderRetry(input: {
         i.amount_minor::text AS "amountMinor", i.currency_code AS currency
       FROM public.subscription_retry_obligations o
       JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id AND op.cycle_snapshot->>'settlementChannelKey'=$2
-        AND op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed'
       JOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'
       JOIN public.subscription_cycles cycle ON cycle.id=o.cycle_id AND cycle.status='payment_pending'
       JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.status<>'settled'
@@ -106,18 +104,37 @@ export function createProviderRetry(input: {
       [due.orderId, due.intentId])).rows[0]?.history as { historyComplete?: boolean; observedSuccess?: boolean; attempts?: { id: string }[] } | undefined;
     return history?.historyComplete === true && history.observedSuccess === false ? (history.attempts ?? []).map(attempt => attempt.id) : [];
   }
+  /** The references of every earlier payment. The provider's complete list stands in for a reference that the store lost. */
+  async function paymentsOf(due: Due): Promise<{ references: string[] } | { reason: Reason }> {
+    const attempts = await attemptsOf(due), references = new Set<string>(), customers = new Set<string>();
+    if (attempts.length <= due.attemptSequence) return { reason: 'earlier_payment_unresolved' };
+    // The customer confirmed this retry after the store said that nobody could find the earlier payment.
+    const unconfirmed = new Set((await db.query(`SELECT input->>'paymentAttemptId' AS id FROM public.subscription_retry_receipts
+      WHERE kind='failure' AND input->>'paymentIntentId'=$1 AND input->>'reason'='provider_payment_unconfirmed'`, [due.intentId])).rows.map(row => row.id));
+    for (const id of attempts) {
+      if (!adapter.readbackPort.findPayments && unconfirmed.has(id)) continue;
+      const saved = await input.rail.readAttempt(due.intentId, id);
+      const scope = adapter.accountScope, account = saved?.requestPayload.providerAccount as Partial<NonNullable<typeof scope>> | undefined;
+      // Ask nothing and cancel nothing in an account that did not take the payment.
+      if (!scope || account?.accountRef !== scope.accountRef || account.mode !== scope.mode) return { reason: 'earlier_payment_account_unknown' };
+      if (saved?.paymentAttempt.provider !== provider) return { reason: 'earlier_payment_unresolved' };
+      // A decline in the provider's reply is kept without the attempt's own reference, so that its later event stays without effect.
+      const reference = saved.paymentAttempt.providerAttemptId
+        ?? (saved.responsePayload.providerDeclined === true ? saved.responsePayload.providerAttemptId : null);
+      if (typeof reference === 'string' && reference) references.add(reference);
+      else if (typeof saved.requestPayload.customerRef === 'string') customers.add(saved.requestPayload.customerRef);
+      else return { reason: 'earlier_payment_unresolved' };
+    }
+    for (const customerRef of customers) {
+      const found = await adapter.readbackPort.findPayments?.({ intentRef: due.intentId, customerRef }).catch(() => null);
+      if (!found?.complete) return { reason: 'earlier_payment_unresolved' };
+      for (const reference of found.providerPaymentRefs) references.add(reference);
+    }
+    return { references: [...references] };
+  }
   /** Cancel one earlier payment. Only the provider's own answer that it is cancelled with nothing collected clears it. */
-  async function close(due: Due, id: string, ask = true): Promise<Reason | null> {
-    const saved = await input.rail.readAttempt(due.intentId, id);
-    const scope = adapter.accountScope, account = saved?.requestPayload.providerAccount as Partial<NonNullable<typeof scope>> | undefined;
-    // Ask nothing and cancel nothing in an account that did not take the payment.
-    if (!scope || account?.accountRef !== scope.accountRef || account.mode !== scope.mode) return 'earlier_payment_account_unknown';
-    // A decline in the provider's reply is kept without the attempt's own reference, so that its later event stays without effect.
-    const reference = saved?.paymentAttempt.providerAttemptId
-      ?? (saved?.responsePayload.providerDeclined === true ? saved.responsePayload.providerAttemptId : null);
-    if (saved?.paymentAttempt.provider !== provider || typeof reference !== 'string' || !reference) return 'earlier_payment_unresolved';
-    if (!ask) return null;
-    const answer = await adapter.readbackPort.close!({ identity: { provider, intentRef: due.intentId, attemptRef: id, providerPaymentRef: reference },
+  async function close(due: Due, reference: string): Promise<Reason | null> {
+    const answer = await adapter.readbackPort.close!({ identity: { provider, intentRef: due.intentId, attemptRef: due.intentId, providerPaymentRef: reference },
       expectedMoney: { amountMinor: Number(due.amountMinor), currency: due.currency }, purpose: 'recovery' }).catch(() => null);
     return answer?.kind === 'failed' && answer.identity.providerPaymentRef === reference
       && answer.observedMoney.amountMinor === Number(due.amountMinor) && answer.observedMoney.currency === due.currency ? null : 'earlier_payment_unresolved';
@@ -126,16 +143,16 @@ export function createProviderRetry(input: {
     if (!due.consent) return 'renewal_consent_withdrawn';
     const { methodRef } = due;
     if (!due.chargeable || !methodRef) return 'payment_method_unavailable';
-    if (adapter.capabilities.close !== 'supported' || !adapter.readbackPort.close) return 'provider_close_unsupported';
-    const attempts = await attemptsOf(due);
-    if (attempts.length !== due.attemptSequence + 1) return 'earlier_payment_unresolved';
     // The customer's confirmation renews an overdue retry. So first name what no confirmation can repair.
-    for (const id of attempts) {
-      const reason = await close(due, id, !due.overdue);
+    const payments = await paymentsOf(due), nothingToClose = 'references' in payments && !payments.references.length;
+    if (!nothingToClose && (adapter.capabilities.close !== 'supported' || !adapter.readbackPort.close)) return 'provider_close_unsupported';
+    if ('reason' in payments) return payments.reason;
+    if (due.overdue) return 'retry_overdue';
+    for (const reference of payments.references) {
+      const reason = await close(due, reference);
       if (reason) return reason;
     }
-    if (due.overdue) return 'retry_overdue';
-    cleared.set(due.intentId, { ...due, methodRef, attempts });
+    cleared.set(due.intentId, { ...due, methodRef, closed: payments.references });
     return null;
   }
   /** The permission and the method can change after the check. The age is judged only once, by the check. */
@@ -194,9 +211,9 @@ export function createProviderRetry(input: {
             // The preparation is committed. Ask the provider only about a payment that the check did not close:
             // a cancelled one is final, and a short outage must not strand this retry.
             if (!due || await changed(due)) throw starterDiagnostic('starter_renewal_retry_permission_changed');
-            const attempts = await attemptsOf(due);
-            if (!due.attempts.every(id => attempts.includes(id))) throw starterDiagnostic('starter_renewal_retry_history_changed');
-            for (const id of attempts) if (!due.attempts.includes(id) && await close(due, id)) throw starterDiagnostic('starter_renewal_retry_history_changed');
+            const payments = await paymentsOf(due);
+            if ('reason' in payments || !due.closed.every(reference => payments.references.includes(reference))) throw starterDiagnostic('starter_renewal_retry_history_changed');
+            for (const reference of payments.references) if (!due.closed.includes(reference) && await close(due, reference)) throw starterDiagnostic('starter_renewal_retry_history_changed');
             return await input.payments.execute(request);
           } catch (error) {
             // The retry owner reports only that the row failed. No text of the provider goes into the log.

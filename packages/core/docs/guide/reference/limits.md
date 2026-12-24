@@ -426,12 +426,18 @@ nor blocks the paid receipt.
 
 ## Renewal payments without a final result
 
-| Action | What happens | Refusal code |
-| --- | --- | --- |
-| Close, from the operator panel, a renewal whose payment has no final result and no provider event | The panel lists it under Exceptions, and the background worker counts it. The provider's signed success normally closes it. Without that event, `./lifecycle renewal-result` reads the payment at the provider and records a success. It cannot record a retry: ask the provider to send the event of that payment again. The panel has no button for it. An event that an earlier release accepted has no effect. The store does not charge it again. | —; no control for it |
-| Retry a refused renewal, or notify its customer, when the store lost the payment's reference | The refusal has no effect. If the renewal still has no final result five minutes after the start of the run that asked for the payment, the operator panel lists it under Exceptions. The store starts no retry and sends no notice by itself. `./lifecycle renewal-result` does not record a refusal yet, also for a renewal with tax on top. | `refusal_not_supported_yet` |
-| Close a renewal without a final result when the store lost the payment's reference and the payment adapter, when it reads a payment, does not report which order it belongs to | Only a signed notification that carries its time closes it. `./lifecycle renewal-result` refuses. | `provider_payment_unproven` |
-| Settle a paid renewal after the store recorded a refusal, when the provider has another payment for it or gives no time for the refused one | `./lifecycle renewal-result` changes nothing. An automatic retry can still charge the customer, and a message can still carry a payment link. First pause the subscription in the operator panel, which ends both. Then settle or refund the payment at the provider. | `payment_not_recordable` |
+The renewal job asks the payment provider about each of these payments and
+records the answer. It asks after one minute at first and at most six hours
+apart. Until then the store charges nothing again, and the operator panel lists
+the renewal under **Exceptions**. An operator has nothing to do.
+
+| Situation | What happens |
+| --- | --- |
+| No event came, the run stopped, or the store lost the payment's reference | The store finds the payment in the provider's list of the customer's payments by its own payment ID, and records it as paid or refused. A refusal has the effects of a refusal by event: one message, and the retry date. If the complete list has no such payment, nothing was taken, and the next retry charges. |
+| The provider reports a payment as paid up to 30 days after the store recorded a refusal | The renewal is paid. The waiting retry and the open payment links end. |
+| The provider collected two payments for one renewal, or one for a renewal that ended unpaid | One payment is booked. The other goes back to the customer once. If that refund fails, the store sends it again, once a day for 30 days. The panel shows it as **Second renewal payment to be returned** until the money is back. |
+| The provider's record has another amount, currency or account than the renewal, or no time | The store books nothing, charges nothing and asks again. |
+| The payment adapter cannot list payments, such as the bank adapter, the reference was lost and no event came for 72 hours | The customer gets a message with a payment link. It says that an earlier payment could not be confirmed, and not to pay again if the bank shows it. If both payments arrive later, the store books one. The panel shows the other one as to be returned, but the store does not return it itself with this adapter. |
 
 ## Subscription care
 
@@ -439,7 +445,6 @@ nor blocks the paid receipt.
 | --- | --- | --- |
 | Collect retention consent in the portal | No retention-consent capture is provided. Newsletter preferences do not grant retention consent; scheduled winback uses the native retention gate. | —; no consent capture control |
 | Use signed unsubscribe or a legacy participant unsubscribe source | Signed unsubscribe is unbound. The legacy action has no participant source and refuses locally. | `host_binding_required` for signed unsubscribe; `native_legacy_tester_source_unavailable` for the legacy action |
-| Retry a declined renewal with tax added on top | A store with a payment provider sends the customer one notice and does not try the payment again. The notice and the account name what helps: after a temporary refusal a pause, otherwise cancelling and a new order with another card. The operator panel lists the renewal under **Exceptions** and **Dunning & Failed Renewals**, but cannot charge, pause or cancel it. If earlier payment evidence is incomplete, no notice goes out. If the saved card expired before the renewal, the store does not ask the provider and sends no such notice, and the account sends the customer to the store. If staff cancel the unpaid order after a temporary refusal that the provider reported only later, by an event, the account names a new order with another card instead of the pause. Both still work. | `subscription_lifecycle_payment_blocked` |
 
 The starter requests a current price with `requireUpcomingCharge` on
 `createPostgresLifecycleMessages`. Other hosts retain the original payload
@@ -517,14 +522,9 @@ shows the reason and the next step with `--diagnostics`.
 | The recorded expiry date of the saved card has passed | The customer cannot replace this card in the account. |
 | The renewal was declined before the upgrade to this version | Its payment has no saved account, so no retry is sent and nothing is cancelled. |
 | The payment adapter has no `close`, or it names no account in `accountScope` | No automatic retry is sent. |
-| A retry is more than 72 hours late | It is not sent. The payment link in the customer's message has ended too, or it cannot start the retry any more. An operator sends a new payment link. The customer's confirmation starts the retry again, unless the next row applies. Change the limit with the setting `renewal.retryMaxAgeHours`. |
-| A card event of the provider started a retry early. That retry was declined for a temporary reason again, or it was not sent. Then the customer confirms a payment link | The page shows the confirmation and then refuses it. A new link from an operator does not help. After a temporary decline the automatic retries go on at their dates, and after the last one a confirmation works again. If the waiting retry is more than 72 hours late, the store sends it only after you raise `renewal.retryMaxAgeHours`. All other late retries then go out too, so lower the value again afterwards. The customer can also cancel the subscription and place a new order. The events are `payment_method.attached` and `payment_method.automatically_updated`. Do not switch them off at the provider for this reason: without them a store can keep the old expiry date of a card that the bank renewed, and then it stops charging that card. |
-| The store prepared a retry and lost the provider's reply | The retry is never sent again. If the provider took the money, its signed event pays the renewal once. The store accepts this event only if every earlier payment of the renewal has a saved reference. |
-| No event comes for a prepared retry, for example because the process stopped or the customer withdrew the permission before the payment was sent | After five minutes the operator panel lists the renewal under Exceptions, and the background worker counts it. The customer cannot pause or cancel the subscription. Nothing in the store ends this yet. An operator looks for the payment at the provider. If it succeeded, the operator asks the provider to send its event again. A provider does this only for a limited time. The card provider of the starter's adapter allows 15 days in its dashboard and 30 days with its command-line tool. After that the payment stays at the provider, the renewal stays on the list, and nobody refunds or collects on suspicion. The operator then agrees with the customer how to continue. If the provider refused it or never received it, the operator also agrees with the customer how to continue. |
-| The signed event of a retry names one payment, and the late reply names another | The store books the payment of the event once. It records the other payment as the event `subscription.renewal_payment_review` of the subscription and does not book it. The panel does not show this event, and the log says only that the retry failed. A person who finds it returns that payment at the provider. |
+| A retry is more than 72 hours late | It is not sent. The payment link in the customer's message has ended too, or it cannot start the retry any more. An operator sends a new payment link. The customer's confirmation starts the retry again. Change the limit with the setting `renewal.retryMaxAgeHours`. |
 | A newer payment link is sent | It ends the older link and a confirmation through it that was not used yet. The older page says so. |
-| The provider refuses the payment of a renewal with a code that the starter does not know | The result stays unknown. The store sends no retry and no message. After five minutes the operator panel lists the renewal under Exceptions. |
-| A renewal with separate sales tax is declined | It has no automatic retry. |
+| The provider refuses the payment of a renewal with a code that the starter does not know | The store sends no automatic retry. The customer gets the message with the payment link. |
 
 ## Account and operator bindings
 

@@ -57,7 +57,7 @@ export function DunningView({
     setItems(res.value.items.map(item => {
       // Only a stale offer to retry the same attempt needs masking. Keep fresh evidence visible.
       if (queuedAttempts.current.get(item.operationId) === item.attemptCount
-        && item.retryEligible && item.state === 'retry_scheduled' && !item.netFixed)
+        && item.retryEligible && item.state === 'retry_scheduled')
         return { ...item, state: 'retry_queued', issue: 'unresolved' as const, retryEligible: false, nextRetryAt: null };
       queuedAttempts.current.delete(item.operationId);
       return item;
@@ -118,8 +118,7 @@ export function DunningView({
     review_required: pl ? 'Wymaga weryfikacji' : 'Review required',
   };
   function guidance(item: DunningItem) {
-    if (item.issue === 'unresolved') return pl ? 'Uzgodnij wynik próby z dostawcą płatności. Nie ponawiaj.' : 'Reconcile the payment attempt with the provider. Do not retry.';
-    if (item.netFixed) return pl ? 'Ręcznie sprawdź zamówienie, podatek i płatność. Bez automatycznej próby.' : 'Manually review the order, tax and payment. Automatic retry excluded.';
+    if (item.issue === 'unresolved') return pl ? 'Sklep sam pyta dostawcę płatności o wynik i kończy odnowienie. Nie ponawiaj.' : 'The store asks the payment provider for the result and finishes the renewal. Do not retry.';
     if (item.nextRetryAt) return (pl ? 'Najbliższa możliwa próba' : 'Next eligible attempt') + ' ' + new Date(item.nextRetryAt).toLocaleString(locale, { timeZoneName: 'short' });
     return {
       confirmation: pl ? 'Klient musi potwierdzić płatność.' : 'Ask the customer to confirm payment.',
@@ -158,10 +157,10 @@ export function DunningView({
           formatMinorMoney(item.originalPayment.amountMinor, item.originalPayment.currency, locale), ' · ',
           h('a', { href: '?order=' + item.originalPayment.orderId },
             pl ? 'Sprawdź płatność w zamówieniu' : 'Inspect payment on the order')) : null,
-        item.automaticRetryLimit && !item.netFixed && item.attemptCount
+        item.automaticRetryLimit && item.attemptCount
           ? h('p', null, pl ? `Limit automatycznych ponowień: ${item.automaticRetryLimit}.` : `Automatic retry limit: ${item.automaticRetryLimit}.`) : null,
         h('p', null, guidance(item)),
-        !supportFor && item.originalPayment && item.attemptCount && !item.netFixed
+        !supportFor && item.originalPayment && item.attemptCount
           ? h('a', { href: '?renewal=' + item.operationId }, pl ? 'Otwórz sprawę płatności' : 'Open payment case') : null,
         supportFor && item.support && h('div', null,
           h('p', null, pl ? 'Sprawa ' : 'Case ', item.support.caseRef, ' · ',
@@ -175,7 +174,7 @@ export function DunningView({
               ? (pl ? 'Link już istnieje. Sprawdź doręczenie.' : 'A link already exists. Verify delivery.')
               : item.support.link === 'confirmed' ? (pl ? 'Klient już potwierdził płatność. Spróbuje ją pobrać najbliższe uruchomienie odnowień.' : 'The customer has already confirmed. The next run tries to charge.')
               : (pl ? 'Nie można wystawić linku. Sprawdź sprawę i płatność.' : 'Link unavailable. Review the case and payment.'))),
-        !supportFor && canRetry && item.retryEligible && !item.netFixed && item.issue !== 'unresolved' ? h('button', {
+        !supportFor && canRetry && item.retryEligible && item.issue !== 'unresolved' ? h('button', {
           type: 'button',
           disabled: busy,
           'data-testid': `dunning-retry-${item.operationId}`,

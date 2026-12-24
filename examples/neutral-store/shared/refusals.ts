@@ -96,6 +96,9 @@ export function jobsHeldGuidance(hold: { heldAt: string; reason: string } | 'unr
 export const jobsReleaseGuidance = {
   time: (heldAt: string) => ({ code: 'starter_jobs_release_time', observed: `The jobs are held since ${heldAt}, not since the given time. Nothing was released.`,
     fix: 'Read `./lifecycle jobs` again. Then use the command that it shows.' }),
+  payments: (count: number) => ({ code: 'starter_jobs_release_payments_open',
+    observed: `${count} renewal ${count === 1 ? 'payment has' : 'payments have'} no final result yet. Nothing was released.`,
+    fix: 'Leave the store running. It asks the payment provider by itself every few minutes. Then repeat the command.' }),
   differences: (count: number) => ({ code: 'starter_jobs_release_differences',
     observed: `${count} ${count === 1 ? 'case' : 'cases'} in a previous database can charge a customer wrongly here, or miss an erasure. Nothing was released.`,
     fix: `For each case, follow ${holdGuide}. Where nothing else removes the case of a subscription, pause the subscription here without an end, or cancel it. Then repeat the command.` }),

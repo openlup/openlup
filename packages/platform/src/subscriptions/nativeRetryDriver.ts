@@ -195,7 +195,6 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       LEFT JOIN public.subscription_retry_receipts prep ON prep.obligation_id=o.id
         AND prep.kind='prepare' AND prep.attempt_sequence=o.attempt_sequence
       WHERE (o.renewal_quarantined_until IS NULL OR o.renewal_quarantined_until<=$1::timestamptz)
-        AND COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'pricingMode','gross_fixed')<>'net_fixed'
         AND o.id<>ALL($5::uuid[])
         AND ((NOT $4::boolean AND o.state='prepared')
           OR (o.state='waiting' AND ((o.next_retry_at<=$1::timestamptz
@@ -265,7 +264,6 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         const selectedPrepared = queued && raw.state === "prepared";
         if (selectedPrepared && !await claimReadback(options.executor, String(raw.id), Number(raw.attempt_sequence), now)) continue;
         const preDecoded = options.decode(raw.cycle_snapshot as Record<string, unknown>);
-        if (preDecoded.pricingSnapshot.pricingMode === "net_fixed") continue;
         if (raw.failure_propagation_pending !== false && raw.failure_key && raw.failure_input) {
           await propagateFailure(operationId, String(raw.failure_key), raw.failure_input as NativeRetryFailure);
         }

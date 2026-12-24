@@ -884,9 +884,11 @@ describe("reviewed native execution boundaries", () => {
   }
 
   it.each([
-    ["direct", "unmapped_decline", "indeterminate", "unclassified", true],
-    ["webhook", "unmapped_decline", "indeterminate", "unclassified", true],
-    ["webhook", null, "indeterminate", "unclassified", true],
+    ["direct", "insufficient_funds", "soft_retryable", "transient", true],
+    // Nobody knows why these were refused, so only the customer's confirmation charges again.
+    ["direct", "unmapped_decline", "indeterminate", "confirmation", false],
+    ["webhook", "unmapped_decline", "indeterminate", "confirmation", false],
+    ["webhook", null, "indeterminate", "confirmation", false],
     ["direct", "authentication_required", "sca_required", "confirmation", false],
     ["webhook", "authentication_required", "sca_required", "confirmation", false],
     ["webhook", "incorrect_cvc", "fix_and_retry_customer_action", "method", false],
@@ -918,7 +920,6 @@ describe("reviewed native execution boundaries", () => {
       expect(requests).toHaveLength(before + 1);
       return;
     }
-    // The refusal is definite even though its class is indeterminate.
     const receipts = await Promise.all([prepare(after), prepare(after)]);
     expect(receipts).toEqual(expect.arrayContaining([
       expect.objectContaining({ execute: true, replayed: false, settlementIntentId: prepared.settlementIntentId }),
@@ -1361,13 +1362,16 @@ describe("reviewed native execution boundaries", () => {
       event = signed("payment_intent.succeeded", { id: kind === "superseded" ? `pi_${f.operation}` : `pi_unknown_${f.operation}`,
         amount: 200, amount_received: 200, currency: "xxx", metadata: { paymentIntentId: prepared.settlementIntentId } });
     });
-    it("reaches exact-attempt refusal and ACK on every delivery with no business mutation", async () => {
-      const before = await state(), calls = requests.length;
-      expect(await local.ingress.receive(event)).toMatchObject({ status: 200, data: { skipped: "result_attempt_mismatch" } });
-      expect(await local.ingress.receive(event)).toMatchObject({ status: 200, data: { skipped: "result_attempt_mismatch" } });
-      expect(namedRefusals).toEqual([`payment_control_result_attempt_${kind === "superseded" ? "mismatch" : "unresolved"}`,
-        `payment_control_result_attempt_${kind === "superseded" ? "mismatch" : "unresolved"}`]);
-      expect(await state()).toEqual(before); expect(requests).toHaveLength(calls);
+    it("makes the renewal paid once by the payment that the provider names, on every delivery", async () => {
+      const calls = requests.length, paidRef = kind === "superseded" ? `pi_${f.operation}` : `pi_unknown_${f.operation}`;
+      expect(await local.ingress.receive(event)).toMatchObject({ status: 200, data: { replayed: false } });
+      const paid = await state();
+      expect(paid[0]).toMatchObject({ status: "settled" });
+      expect(paid[2].filter((attempt: { status: string }) => attempt.status === "succeeded")).toEqual([expect.objectContaining({ provider_attempt_id: paidRef })]);
+      expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
+      expect((await env.owner.query("SELECT count(*)::int n FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND outcome='captured'", [prepared.settlementIntentId])).rows[0].n).toBe(1);
+      expect(await state()).toEqual(paid);
+      expect(namedRefusals).toEqual([]); expect(requests).toHaveLength(calls);
     });
   });
   describe("unresolved evidence redelivery after finalization", () => {
@@ -1530,15 +1534,17 @@ describe("reviewed native execution boundaries", () => {
       expect(await local.ingress.receive(success(longest))).toMatchObject({ status: 200 });
       expect((await state())[0]).toMatchObject({ status: "settled" }); expect(await references()).toEqual({ operation: longest, attempts: [longest] });
     });
-    it("does not choose between several attempts", async () => {
+    it("books the payment that the provider names, and gives its name to no other attempt", async () => {
       await leaseEnds();
       await local.control.recordAttempt({ idempotencyKey: `blocked:${f.operation}`, paymentIntentId: prepared.settlementIntentId, provider: rail.provider,
         providerAttemptId: null, providerSessionId: null, attemptStatus: "blocked_preflight", nextActionKind: null, requestPayload: {}, responsePayload: { providerCall: false } });
       await local.control.prepareProviderAttempt({ idempotencyKey: `second:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
         provider: rail.provider, providerIdempotencyKey: `second-provider:${f.operation}`, providerRequestFingerprint: f.fingerprint,
         providerFlow: "off_session_payment", paymentMethodRef: primary, requestPayload: {} });
-      await local.ingress.receive(event);
-      expect({ references: await references(), settled: (await state())[0].status }).toEqual({ references: { operation: null, attempts: expect.not.arrayContaining([`pi_early_${f.operation}`]) }, settled: "created" });
+      for (let repeat = 0; repeat < 2; repeat += 1) expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
+      const { operation, attempts } = await references();
+      expect({ operation, named: attempts.filter((reference: string | null) => reference !== null), saved: attempts.length, settled: (await state())[0].status })
+        .toEqual({ operation: `pi_early_${f.operation}`, named: [`pi_early_${f.operation}`], saved: 3, settled: "settled" });
     });
   });
 });

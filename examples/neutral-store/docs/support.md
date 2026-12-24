@@ -34,8 +34,7 @@ separately. After a lost reply, reopen the case. If a link already exists,
 check delivery before taking further action. If the panel says that the
 customer has already confirmed, send nothing: the next renewal run tries to
 charge. If the payment does not come, run the renewal command with
-`--diagnostics`. Manual net renewals and unresolved payments require separate
-review.
+`--diagnostics`. The store finishes unresolved payments by itself.
 
 ## Review a request
 

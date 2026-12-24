@@ -2697,6 +2697,21 @@ function also accepts a client with the stage `lead`, but only for the client's
 own open dunning case, active subscription and unpaid renewal order. A foreign
 case and every other stage are still refused.
 
+`20261219231840_renewal_payment_settles.sql` lets a renewal payment without a
+final result end by itself. `subscription_renewal_payments_due` lists the
+payments that the renewal job asks the provider about, and
+`subscription_renewal_payment_attach` makes the payment that the provider names
+the active attempt of its renewal. Only the service role can execute them. Four
+functions are replaced with the same rights, search path and ACL:
+
+- `subscription_retry_decision` and `subscription_retry_job_candidates` treat a
+  renewal with tax on top like any other. A refusal of unknown cause, and a
+  refusal that a held store learned, need the customer's confirmation.
+- `subscription_try_schedule_recovery_retry` accepts that confirmation after a
+  card event already used the key of the case.
+- `payment_provider_attempt_prepare` allows the prepared retry of a purchase
+  whose payment scope is fixed. Any other second payment is still refused.
+
 ## Native offer-policy inputs
 
 The native `20261122170000_offer_policy_readiness_inputs` unit supplies unbound

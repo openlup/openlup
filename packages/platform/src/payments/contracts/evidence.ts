@@ -124,6 +124,8 @@ export type PaymentReadbackEnvelope = {
       /** The local payment intent that the provider's own record names. Never copy it from the request: without it, a payment
        * that a person looked up is not proved to belong to this order. */
       intentRef?: string;
+      /** The name of this payment in the provider's events, when it differs from the reference that reads it. */
+      eventPaymentRef?: string;
       /** The provider did not end this payment. It can still succeed, also when `kind` is `failed`. */
       unfinished?: true;
       refusal?: PaymentRefusalEnvelope; handoff?: PaymentMethodHandoff }
@@ -147,6 +149,12 @@ export interface PaymentReadbackPort {
     expectedMoney: PaymentMoney;
     purpose: ProviderReadPurpose;
   }): Promise<PaymentReadbackEnvelope>;
+  /**
+   * The payments that the provider holds for one local payment intent and one provider customer. Read them from a list that
+   * shows a new payment at once, not from a search index that can lag. `complete` is true only when the answer covers every
+   * payment of this customer: only then does a missing payment prove that the provider never took it.
+   */
+  findPayments?(input: { intentRef: string; customerRef: string }): Promise<{ complete: boolean; providerPaymentRefs: readonly string[] }>;
 }
 
 /** Present only when capabilities declare exact absence supported. */

@@ -11,14 +11,8 @@ restore access there. Reading a case never claims it.
 
 Inspect the linked order or customer and use the
 source workflow with its own permission checks. Refresh after resolution.
-Stock waits and manual net renewal reviews can precede an order. Use the
-subscription ID on the customer record for these. Review tax and payment
-manually for net renewals. The queue never retries or moves money.
-For a declined net renewal, point the customer to the account: only they can
-pause or cancel the subscription. The store also sends them one notice that
-says so. You cannot charge, pause or cancel it for them, and cancelling the
-unpaid order does not restart it. Leave that order as it is: the pause or the
-cancellation by the customer also closes it.
+Stock waits can precede an order. Use the subscription ID on the customer
+record for these. The queue never retries or moves money.
 
 ## Hand off a case without an external ticket system
 
@@ -67,7 +61,7 @@ any extension, or the source target when the case has no assignment.
 The fixture host has no financial case history.
 
 The starter assigns a one-hour P1 target to open indeterminate payments,
-unconfirmed renewal payments, manual net renewal reviews, paid activation gaps and refund balances marked
+unconfirmed renewal payments, second renewal payments, paid activation gaps and refund balances marked
 for payment review. Shipment exceptions without a successor, active holds,
 waiting stock cases and failed document issuance, submission or delivery
 have a four-hour P2 target. These are illustrative elapsed-time targets in
@@ -135,40 +129,29 @@ the store's volume before adopting the query.
 ### A renewal payment is not confirmed
 
 **Renewal payment not confirmed** means that a run asked for this payment more than
-five minutes ago, and the store has no final result. The payment may already have been taken.
-Often the run ended before the store saved the provider's reference. The payment can be
-the first charge of the renewal or a later retry. A payment that
-the provider still processes appears here too, after five minutes and until its event
-arrives. The store does not charge this renewal
-again by itself, and the case stays until the renewal has a final result.
+five minutes ago, and the store has no final result. The payment may already have been
+taken, so the store does not charge this renewal again. It asks the payment provider by
+itself, after one minute at first and at most six hours apart, and then the case closes:
+the renewal is paid, or the customer gets a message with a payment link. You have nothing
+to do. Do not create a new order for the same delivery.
 
-If the payment succeeded, the case normally closes without you. The provider's signed
-event names the payment, so the store saves the reference from that event, pays the
-order and moves the next delivery date once. If the event does not arrive, use the
-command below. Nobody can close the case from the panel yet.
-An event that an earlier release accepted without effect stays without effect, also
-when the provider sends it again.
+The case stays open while the provider still works on the payment, does not answer, or
+reports another amount, currency or account than the renewal has.
 
-If the provider refused the payment and the store has no reference, its event closes
-nothing. The case stays open. The store starts no retry and sends the customer no
-notice by itself. Nobody was charged.
+### A second renewal payment is to be returned
 
-1. Open the linked order. Note its amount, its currency and the subscription ID.
-2. Look for that payment at the payment provider before you do anything else.
-3. If the payment succeeded, do not collect again. Give the provider's payment
-   reference and the case reference to the person who operates the store. They
-   record it with the command below. The command cannot record a retry and answers
-   `payment_ambiguous`. Then ask the provider to send the event of that payment again.
-4. In every other case, give them the provider's answer. Do not create a new order
-   for the same delivery.
-   While the case of a retry is open, the customer cannot pause or cancel the subscription.
+The provider collected two payments for one renewal, or one for a renewal that ended
+unpaid. The store booked at most one of them. The case names the other payment. With the
+card adapter it goes back to the customer once, in the next runs, and the case closes when
+the provider confirms the refund.
 
-For a retry, ask for the event as soon as you see the case. A provider sends an event again
-only for a limited time. The card provider of the starter's adapter allows it for 15 days after the
-event in its dashboard, and for 30 days with its command-line tool. After that time the
-payment stays at the provider and the renewal stays on this list. Do not refund or collect
-on suspicion. If the provider shows that the payment succeeded, agree with the customer how
-to continue.
+The bank adapter cannot return money. This case then stays open until the provider
+reports that the payment went back.
+
+### Record a renewal payment before the store does
+
+You do not need this command. The store records the same result by itself, also for a
+refusal and for a retry, which the command does not record.
 
 ```sh
 ./lifecycle renewal-result --configuration <id> --operation <renewal ID> \
@@ -177,72 +160,18 @@ to continue.
 
 The renewal ID is the part of the case reference after the colon. The command also
 accepts the whole case reference. In a deployed store, select the runtime database as
-for `./lifecycle renewal`. The command also works while renewals are switched off. It
-never charges.
-
-Check at the provider that nobody refunded the payment. The command does not see a refund
-and marks the order as paid.
-
-The command reads the payment at the provider once, so nobody can declare a renewal as
-paid. The provider must name the store's payment ID. The amount, the currency and the
-account must match. The command prints one of these results:
+for `./lifecycle renewal`. The command reads the payment at the provider once and never
+charges. The provider must name the store's payment ID, and the amount, the currency and
+the account must match. It prints one of these results:
 
 - `succeeded`: the order is paid and the next delivery date moved once. A repeated
   command changes nothing.
-- `pending`: the reference is saved and the case stays open. The provider's event or a
-  later renewal run gives the result. If the payment waits for the customer, cancel it
-  at the provider when the customer does not confirm it.
-- `failed`: the store has a recorded refusal of this renewal, and the provider refused this
-  payment too. The command changes nothing. If this payment can still be confirmed at the
-  provider, cancel it there.
-- `refused`: the output has a `code` and a `fix`, and the exit code is 1. Nothing changed.
+- `pending`: the reference is saved. The next renewal run asks again.
+- `failed`: the store already has the refusal of this renewal. Nothing changed.
+- `refused`: nothing changed. The output has a `code` and a `fix`, and the exit code is 1.
 
 The store keeps the operator, the time, the reason, the reference and the provider's
 answer in `payment_provider_reconciliation_runs`.
-
-| Code | Meaning |
-| --- | --- |
-| `operation_unknown` | No renewal has this ID. |
-| `already_settled` | The renewal is paid with another payment. |
-| `another_reference_saved` | The store has another payment reference for this renewal. |
-| `reference_in_use` | The payment belongs to another order. |
-| `payment_ambiguous` | The renewal has more than one payment attempt, for example a retry without a result. Look at every payment of the order at the provider and collect nothing else. If one took the money, ask the provider to send its event again. Refund only if two payments took money. |
-| `payment_not_recordable` | The provider has the money, but the store cannot settle it. The command changed nothing. See [the next section](#a-paid-renewal-that-the-store-cannot-settle). |
-| `refusal_not_supported_yet` | The provider refused the payment. This version cannot record a refusal, so there is no retry and no notice. |
-| `provider_payment_absent` | The provider has no such payment. |
-| `provider_payment_mismatch` | The provider names another order for this payment. |
-| `provider_payment_unproven` | The payment adapter does not say which order the payment belongs to. |
-| `provider_payment_unfinished` | The store recorded a refusal, but the payment can still succeed. Cancel it at the provider. |
-| `provider_account_mismatch` | The payment is on another account of the provider. |
-| `provider_money_mismatch`, `provider_capture_review` | The provider has another amount or currency, or did not take the whole amount. |
-| `other_store_renewal` | Another demo in this database sold the subscription. Select the configuration of that demo. |
-| `provider_mismatch`, `payment_scope_mismatch`, `payment_rail_unavailable` | The selected configuration has another payment provider, account or mode. |
-| `readback_unsupported` | The payment adapter cannot read a payment. |
-| `provider_result_unknown` | There is no usable answer, for example because the reference is wrong. Check it and repeat the command. |
-| `renewal_changed` | The renewal changed while the provider was asked. Repeat the command. |
-| `payment_not_prepared`, `input_invalid` | No payment of this renewal waits for a result, or an option is not valid. |
-
-A search at the provider is not part of the starter. The renewal binding accepts
-one. A reference that it finds does not finish the renewal by itself, so the case
-stays on this list. The provider's next event finishes it, or for a first charge the command.
-
-### A paid renewal that the store cannot settle
-
-The store recorded a refusal, and then the command proved that the provider has the
-money of the same renewal. The command answers `payment_not_recordable` and changes
-nothing. The automatic retry can still charge the customer, and a message with a payment
-link can still reach them. Act before the retry is due:
-
-1. Do not collect again.
-2. Pause the subscription under Customers in the operator panel. The pause ends the
-   retry and the payment links, cancels the messages that wait to be sent and skips this
-   delivery.
-3. Settle or refund the payment at the provider.
-4. Resume the subscription when the customer wants the next delivery.
-
-If the panel refuses the pause, the store's care settings do not allow it while a payment
-is open. Then cancel the subscription, or ask the person who operates the store to allow
-the pause.
 
 ### A paid order has no tracking
 

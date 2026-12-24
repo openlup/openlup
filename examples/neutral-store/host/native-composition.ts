@@ -72,6 +72,7 @@ import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type Applicat
 import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeOrderRefunds, settleRefundWebhook } from './order-refund.ts';
 import { composeReturnRefunds } from './return-refund.ts';
+import { renewalAdapter } from './portable-rail-composition.ts';
 import { composeWebhookWithTaxLifecycle, createTaxPosting, readOrderRefundDetail } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
@@ -584,9 +585,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           event: NormalizedProviderPaymentWebhook,
           control: PaymentWebhookControlPort,
         ): PaymentWebhookControlPort => {
-          const renewalInner = (ev: NormalizedProviderPaymentWebhook, ctrl: PaymentWebhookControlPort): PaymentWebhookControlPort =>
-            settleRefundWebhook(pool, adapter, ev, renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl,
-              db => createPostgresPaymentWebhookControlPort(db, config.purchase.sandbox));
+          // The renewal decides first: a refund of its second payment ends there and leaves the order and its mail alone.
+          const renewalInner = (ev: NormalizedProviderPaymentWebhook, ctrl: PaymentWebhookControlPort): PaymentWebhookControlPort => {
+            const refund = settleRefundWebhook(pool, adapter, ev, ctrl, db => createPostgresPaymentWebhookControlPort(db, config.purchase.sandbox));
+            return renewalRef.current ? renewalRef.current.composeWebhook(ev, refund) : refund;
+          };
           return taxPosting
             ? composeWebhookWithTaxLifecycle(pool, taxPosting, renewalInner)(event, control)
             : renewalInner(event, control);
@@ -741,30 +744,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           now: () => new Date().toISOString(),
           paymentRail: {
             ...rail,
-            adapter: {
-              ...(adapter.accountScope ? { accountScope: adapter.accountScope } : {}),
-              readbackPort: {
-                async readPayment(request) {
-                  const observed = await rail.adapter.readbackPort.readPayment(request);
-                  if (!('observedMoney' in observed)) return observed;
-                  const readback: Omit<typeof observed, 'capturedAmountBasis'> & {
-                    capturedAmountBasis?: NonNullable<typeof observed.capturedAmountBasis>;
-                  } = {
-                    kind: observed.kind,
-                    identity: observed.identity,
-                    expectedMoney: observed.expectedMoney,
-                    purpose: observed.purpose,
-                    observedMoney: observed.observedMoney,
-                    providerOccurredAt: observed.providerOccurredAt,
-                  };
-                  if ('refusal' in observed) readback.refusal = observed.refusal;
-                  if ('handoff' in observed) readback.handoff = observed.handoff;
-                  const capturedAmountBasis = observed.capturedAmountBasis;
-                  if (capturedAmountBasis !== undefined) readback.capturedAmountBasis = capturedAmountBasis;
-                  return readback;
-                },
-              },
-            },
+            adapter: renewalAdapter(adapter, rail),
           },
           search: async () => [],
         });

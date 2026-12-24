@@ -2,7 +2,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1765,7 +1765,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   };
   type Intent = { amount: number; currency: string; customer?: string; payment_method?: string;
     off_session?: boolean; metadata: Record<string, string> };
-  const attempts: Array<Intent & { id: string; key: string }> = [];
+  const attempts: Array<Intent & { id: string; key: string; status?: 'declined' | 'canceled' }> = [];
   const reads: string[] = [];
   const cardFailure = { code: 'card_declined', decline_code: 'insufficient_funds' };
   let decline = false, checkoutDeclined = false;
@@ -1780,7 +1780,10 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           const id = 'pi_' + randomUUID();
           attempts.push({ ...request, id, key: options.idempotencyKey });
           if (createResponse === 'lost') throw new ProviderUnavailable();
-          if (decline) throw new CardRejection('card_declined', cardFailure);
+          if (decline) {
+            attempts.at(-1)!.status = 'declined';
+            throw new CardRejection('card_declined', { ...cardFailure, payment_intent: { id } });
+          }
           return { id, status: request.off_session ? 'processing' : 'requires_payment_method', amount: request.amount,
             currency: request.currency, customer: request.customer, payment_method: request.payment_method,
             client_secret: request.off_session ? null : 'synthetic_handoff', ...createResponse };
@@ -1788,9 +1791,16 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         async retrieve(id: string) {
           reads.push(id);
           const request = attempts.find(row => row.id === id)!;
-          return { id, status: request.off_session ? 'processing' : 'requires_payment_method', amount: request.amount,
-            currency: request.currency, client_secret: request.off_session ? null : 'synthetic_handoff',
-            ...(checkoutDeclined ? { amount_received: 0, latest_charge: { id: 'ch_test' }, last_payment_error: cardFailure } : {}) };
+          return { id, status: request.status === 'canceled' ? 'canceled' : request.off_session && !request.status ? 'processing' : 'requires_payment_method', amount: request.amount,
+            currency: request.currency, client_secret: request.off_session ? null : 'synthetic_handoff', metadata: request.metadata,
+            ...(checkoutDeclined || request.status ? { amount_received: 0, latest_charge: { id: 'ch_test' }, last_payment_error: cardFailure } : {}) };
+        },
+        async cancel(id: string) {
+          attempts.find(row => row.id === id)!.status = 'canceled';
+          return this.retrieve(id);
+        },
+        async intents({ customer }: { customer: string }) {
+          return { data: attempts.filter(row => row.customer === customer).map(({ id, metadata }) => ({ id, metadata })), has_more: false };
         },
       },
     }),
@@ -1845,207 +1855,77 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       providerKey: referenceCardProvider, accountRef: ownAccountRef, mode: 'test', currency: 'USD' };
     const storedScope = async (id: string) => (await installer!.query(
       "SELECT request_payload->'paymentScope' AS scope FROM public.payment_provider_attempts WHERE settlement_intent_id=$1", [id])).rows;
-    const run = (at: number, selected = paymentAdapter) => runScheduledRenewal(connection.href, config, {
-      paymentAdapter: selected, paymentRailMode: 'test', now: () => new Date(at).toISOString(),
-      capture: createPrivateCapture(join(scratch, 'card-mail')),
-      taxLifecycle: createUsTaxLifecycleBridge({ config, now: () => new Date(at) }), diagnostics: true,
-    });
-    async function verifyManualReview(subscription: string) {
-      const read = async () => (await installer!.query(`
-        SELECT o.id, o.next_retry_at, o.cycle_snapshot->>'totalAmountMinor' AS amount,
-               o.cycle_snapshot->>'currency' AS currency, m.provider_method_ref AS method,
-               res.status AS reservation, o.renewal_operation_id, o.cycle_id, o.order_id, o.settlement_intent_id,
-               o.attempt_sequence, o.retry_attempt, o.case_id, o.state, op.state AS original,
-               c.status AS cycle_status, i.status AS settlement, tx.status AS tax_status,
+    let taxQuotes = 0;
+    const run = (at: number, selected = paymentAdapter) => {
+      const bridge = createUsTaxLifecycleBridge({ config, now: () => new Date(at) });
+      return runScheduledRenewal(connection.href, config, {
+        paymentAdapter: selected, paymentRailMode: 'test', now: () => new Date(at).toISOString(),
+        capture: createPrivateCapture(join(scratch, 'card-mail')), diagnostics: true,
+        taxLifecycle: { ...bridge, taxAdapter: { ...bridge.taxAdapter, quote: (request: never) => { taxQuotes += 1; return bridge.taxAdapter.quote(request); } } },
+      });
+    };
+    // A declined delivery with sales tax on top keeps its own order, amount and tax. It waits for the next retry like any other.
+    async function verifyDeclined(subscription: string) {
+      const { rows } = await installer!.query(`
+        SELECT o.id, o.order_id, o.state, o.attempt_sequence, o.retry_attempt, o.next_retry_at, op.state AS original, res.status AS reservation,
+               c.status AS cycle, i.status AS settlement, tx.status AS tax, tx.tax_calculation_id::text AS calculation,
                tx.tax_calculation_id::text = o.cycle_snapshot->>'taxCalculationId' AS same_tax,
                o.cycle_snapshot = op.cycle_snapshot AND o.operation_fingerprint = op.operation_fingerprint AS frozen,
-               o.failed_at + interval '1 hour' >= (o.cycle_snapshot#>>'{pricingSnapshot,taxCalculationExpiresAt}')::timestamptz AS stale_at_minimum,
                o.next_retry_at >= (o.cycle_snapshot#>>'{pricingSnapshot,taxCalculationExpiresAt}')::timestamptz AS stale_when_due,
                public.subscription_retry_decision(o.id,o.next_retry_at)->>'route' AS route,
                EXISTS (SELECT FROM public.subscription_retry_job_candidates(o.next_retry_at,500,'native') j WHERE j.id=o.id) AS queued,
-               EXISTS (SELECT FROM jsonb_array_elements(public.subscription_retry_candidates(500,o.next_retry_at)) q
-                       WHERE q->>'id'=o.id::text) AS legacy,
+               (SELECT count(*)::int FROM public.subscription_dunning_cases d WHERE d.id=o.case_id AND d.status='open') AS cases,
+               (SELECT count(*)::int FROM public.subscription_dunning_notifications n WHERE n.case_id=o.case_id AND n.notification_kind='payment_failed'
+                 AND n.recipient_kind='customer') AS notices,
                (SELECT count(*)::int FROM public.subscription_retry_receipts r WHERE r.obligation_id=o.id AND r.kind='failure') AS failures,
-               (SELECT count(*)::int FROM public.subscription_retry_receipts r WHERE r.obligation_id=o.id AND r.kind IN ('prepare','recovery')) AS effects,
-               (SELECT count(*)::int FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=i.id) AS attempts,
-               (SELECT count(*)::int FROM public.fulfillment_paid_handoffs h WHERE h.order_id=o.order_id) AS handoffs,
-               (SELECT count(*)::int FROM public.fulfillment_shipments f WHERE f.order_id=o.order_id) AS shipments
+               (SELECT count(*)::int FROM public.fulfillment_paid_handoffs h WHERE h.order_id=o.order_id) AS handoffs
         FROM public.subscription_retry_obligations o
         JOIN public.subscription_renewal_operations op ON op.id=o.renewal_operation_id
         JOIN public.subscription_cycles c ON c.id=o.cycle_id
         JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id
-        JOIN public.payment_method_refs m ON m.id=public.subscription_active_method_id(o.subscription_id)
         JOIN public.fulfillment_inventory_reservations res ON res.renewal_operation_id=op.id
         JOIN public.tax_transactions tx ON tx.order_id=o.order_id
-        WHERE o.subscription_id=$1 AND o.state='waiting'`, [subscription])).rows;
-      const before = await read();
-      expect(before).toMatchObject([{
-        attempt_sequence: 0, retry_attempt: 1, case_id: null, original: 'refused',
-        cycle_status: 'payment_pending', settlement: 'failed', tax_status: 'pending',
-        same_tax: true, frozen: true, stale_at_minimum: true, stale_when_due: true, route: 'manual', queued: false, legacy: false,
-        failures: 1, effects: 0, attempts: 1, handoffs: 0, shipments: 0,
-      }]);
-      const row = before[0];
-      const input = {
-        idempotencyKey: randomUUID(), providerIdempotencyKey: randomUUID(), providerRequestFingerprint: 'a'.repeat(64),
-        paymentIntentId: row.settlement_intent_id, orderRef: row.order_id, amountMinor: Number(row.amount),
-        currency: row.currency, paymentMethodRef: row.method,
-      };
-      await expect(runtime!.query('SELECT public.subscription_retry_prepare($1,$2,$3,$4)',
-        [row.renewal_operation_id, randomUUID(), input, row.next_retry_at]))
-        .rejects.toThrow('subscription_retry_recovery_not_authorized');
-      expect(await read()).toEqual(before);
-      return before;
+        WHERE o.subscription_id=$1 AND o.state='waiting'`, [subscription]);
+      expect(rows).toMatchObject([{ original: 'refused', cycle: 'payment_pending', settlement: 'failed', tax: 'pending', same_tax: true,
+        frozen: true, stale_when_due: true, route: 'retry', queued: true, cases: 1, handoffs: 0 }]);
+      return rows[0];
     }
-    // No retry and no operator action can settle such a delivery, so one mail has to name a way out that works.
-    async function verifyDeclineNotices(sub: string) {
+    // Refusal, retry, refusal, the customer's link, success: one amount, one tax calculation and one tax posting.
+    async function verifyTaxedRetries(sub: string, at: number) {
       const { runScheduledCare } = await installed('host/scheduled-renewal.ts');
-      const { careAvailability } = await installed('shared/renewal-config.ts');
-      const { renewalFacts } = await installed('shared/account-client.ts');
-      const { createGuardedEmailTransport } = require('@openlup/platform/communications');
-      const inbox: { to: string; subject: string; text: string }[] = [], stored = new Map<string, object>();
-      let approved = input.email, onRead = async (_key: string) => {};
-      const capture = {
-        async writeOnce(key: string, record: object) { if (!stored.has(key)) stored.set(key, structuredClone(record)); },
-        async replace(key: string, previous: object, record: object) { expect(stored.get(key)).toEqual(previous); stored.set(key, structuredClone(record)); },
-        async read(key: string) { await onRead(key); return stored.get(key) ?? null; },
-      };
-      const care = async () => (await runScheduledCare(connection.href, config, { publicOrigin: baseURL, capture, email: {
-        env: { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test', OPENLUP_EMAIL_TEST_RECIPIENT: approved, OPENLUP_EMAIL_API_KEY: 'synthetic' },
-        createTransport: (policy: never) => createGuardedEmailTransport({ policy, providerKind: 'synthetic', async send(message: typeof inbox[number], decision: { mode: string; reason: string }) {
-          return { outcome: { ok: true, resendId: 'id-' + inbox.push(message), httpStatus: 200, providerError: null,
-            aborted: false, egressMode: decision.mode, egressReason: decision.reason }, providerResponse: null };
-        } }) } })).messages;
-      const mails = () => inbox.filter(message => message.subject === 'Your renewal payment did not go through').map(message => message.text);
+      const first = await verifyDeclined(sub), start = attempts.length, quotes = taxQuotes, before = taxLifecycle.stats(), hour = 3600000;
+      expect(first).toMatchObject({ retry_attempt: 1, failures: 1, notices: 1 });
+      await run(at + hour);
+      expect(attempts).toHaveLength(start);
+      await run(at + 25 * hour);
+      expect(attempts.slice(start - 1)).toMatchObject([{ status: 'canceled', amount: 5899 }, { status: 'declined', amount: 5899 }]);
+      expect(await verifyDeclined(sub)).toMatchObject({ id: first.id, order_id: first.order_id, calculation: first.calculation, retry_attempt: 2, failures: 2, notices: 2 });
+      const inbox = join(scratch, 'card-care');
+      await runScheduledCare(connection.href, config, { publicOrigin: baseURL, capture: createPrivateCapture(inbox), now: () => new Date(at + 25 * hour).toISOString() });
+      const mails = readdirSync(inbox, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.json'))
+        .map(file => JSON.parse(readFileSync(join(inbox, file), 'utf8')).record).filter(record => record?.subscriptionId === sub && record.token);
+      expect(mails).toHaveLength(1);
+      expect(mails[0].body).toContain('5899 USD');
       const buyer = (await installer!.query('SELECT c.id,c.principal_id FROM public.clients c JOIN public.subscriptions s ON s.client_id=c.id WHERE s.id=$1', [sub])).rows[0];
       const own = () => ({ config, actor: { ...actor, principalRef: buyer.principal_id, customerRef: buyer.id }, commandKey: randomUUID() });
-      const account = async () => {
-        const row = (await bindings.actions['account.read']({}, own())).value.renewal.subscriptions.find((item: { subscriptionId: string }) => item.subscriptionId === sub);
-        return { offered: ['pause', 'resume', 'cancel', 'reactivate'].filter(action => careAvailability(row, action, config.renewal.subscriptionCare) === null),
-          advice: renewalFacts(row, 'en', true).join(' ') };
-      };
-      const command = async (action: string, more: object = {}) => expect(await bindings.actions['subscription.command'](
-        { subscriptionRef: sub, locale: 'en', action, ...more }, own())).toMatchObject({ ok: true });
-      const reference = async () => (await installer!.query(`SELECT renewal_operation_id AS id FROM public.subscription_retry_obligations
-        WHERE subscription_id=$1 AND state='waiting' ORDER BY created_at DESC LIMIT 1`, [sub])).rows[0].id;
-      const again = async (code: string, byEvent?: 'failed' | 'canceled') => {
-        await command('pause', { pausePreset: '2_weeks' });
-        expect((await account()).offered).toEqual(['resume', 'cancel']);
-        await command('resume');
-        cardFailure.decline_code = code;
-        const count = attempts.length, sent = mails().length;
-        decline = !byEvent;
-        await makeDue(1);
-        expect((await run(Date.now())).renewals).toContainEqual(expect.objectContaining({ subscriptionId: sub, status: byEvent ? 'awaiting_provider' : 'refused' }));
-        expect(attempts.slice(count)).toMatchObject([{ payment_method: 'pm_test_mixed' }]);
-        if (!byEvent) return;
-        await care();
-        expect(mails()).toHaveLength(sent);
-        expect((await account()).advice).toContain('Payment outcome unknown. Wait for verification before paying again.');
-        expect(await paymentEvent(attempts.at(-1)!, false, { [byEvent]: true })()).toMatchObject({ status: 200 });
-      };
-
-      // Nothing is sent, and nothing is settled, while the decline is old or no longer stands.
-      for (const [change, undo] of [
-        ["public.subscription_retry_obligations SET created_at=created_at-interval '73 hours'", "public.subscription_retry_obligations SET created_at=created_at+interval '53 hours'"],
-        ["public.subscriptions SET status='paused'", "public.subscriptions SET status='active'"],
-        ["public.subscription_cycles SET status='skipped'", "public.subscription_cycles SET status='payment_pending'"],
-      ] as const) {
-        const where = change.includes('subscriptions ') ? 'id=$1' : change.includes('cycles ')
-          ? 'id=(SELECT cycle_id FROM public.subscription_retry_obligations WHERE subscription_id=$1)' : 'subscription_id=$1';
-        await installer!.query(`UPDATE ${change} WHERE ${where}`, [sub]);
-        await care();
-        expect(mails(), change).toEqual([]);
-        await installer!.query(`UPDATE ${undo} WHERE ${where}`, [sub]);
-      }
-      // The buyer is not approved yet. The stored text may still change, because it never left the store.
-      approved = 'other@example.test'; config.supportEmail = 'old@example.test';
-      await care();
-      approved = input.email; config.supportEmail = 'help@example.test';
-      await care(); await care();
-      expect(mails()).toHaveLength(1);
-      const first = await reference();
-      expect(mails()[0]).toContain('This delivery is not sent, and you were not charged for it. No automatic retry follows,');
-      expect(mails()[0]).toContain('Pause the subscription in your account. The next delivery after the pause is charged to the same card.');
-      for (const text of ['Unpaid delivery: $58.99', `Renewal reference: ${first}`, `sub=${sub}`, 'Questions: help@example.test']) expect(mails()[0]).toContain(text);
-      expect(mails()[0]).not.toMatch(/another card|old@example/);
-      expect(await account()).toEqual({ offered: ['pause', 'cancel'], advice: expect.stringContaining('is charged to the same card') });
-
-      // The date after the pause uses the same card. An expired one is declined again, and only a new order helps.
-      // The provider first leaves this payment open. Its later event is the only word of the decline.
-      await again('expired_card', 'failed');
-      await care(); await care();
-      expect(mails()).toHaveLength(2);
-      expect(mails()[1]).toContain('Cancel the subscription in your account and place a new order with another card. The new order has the price of that day.');
-      expect(mails()[1]).toContain(`Renewal reference: ${await reference()}`);
-      expect(mails()[1]).not.toMatch(/pause/i);
-      expect((await account()).advice).toContain('place a new order with another card');
-
-      // A payment that is canceled at the provider gives no reason. The mail and the account still say the same.
-      await again('generic_decline', 'canceled');
-      await care(); await care();
-      expect(mails()).toHaveLength(3);
-      for (const text of [mails()[2], (await account()).advice]) {
-        expect(text).toContain('Cancel the subscription in your account and place a new order with another card.');
-        expect(text).toContain(`Renewal reference${text === mails()[2] ? ':' : ''} ${await reference()}`);
-      }
-      // Staff may cancel the unpaid order. The way out stays the same for the customer.
-      const before = (await account()).advice;
-      const { createPostgresCommerceOmsPort } = require('@openlup/platform/commerce/server/postgres');
-      await createPostgresCommerceOmsPort(runtime).cancelOrder({ idempotencyKey: randomUUID(), reason: 'Unpaid', actorUserId: null,
-        orderId: (await installer!.query('SELECT order_id AS id FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1', [await reference()])).rows[0].id });
-      expect(await account()).toEqual({ offered: ['pause', 'cancel'], advice: before });
-      // A success that the provider signs later makes the outcome unknown again.
-      const { renewalReview, reviewFor } = await installed('host/renewal-review.ts');
-      const operation = await reference(), late = await installer!.connect();
-      try {
-        const issue = async () => reviewFor((await late.query(`${renewalReview()} SELECT * FROM cases WHERE id=$1`, [operation])).rows[0]).issue;
-        await late.query('BEGIN');
-        expect(await issue()).toBe('final');
-        expect((await late.query(`INSERT INTO public.payment_provider_attempt_evidence SELECT (jsonb_populate_record(e,
-          jsonb_build_object('id',gen_random_uuid(),'event_type','payment.succeeded','provider_event_id','evt_late','event_fingerprint',repeat('b',64)))).*
-          FROM public.payment_provider_attempt_evidence e JOIN public.subscription_retry_obligations o ON o.settlement_intent_id=e.settlement_intent_id
-          WHERE o.renewal_operation_id=$1 AND e.event_type='payment.failed'`, [operation])).rowCount).toBe(1);
-        expect(await issue()).toBe('unresolved');
-      } finally { await late.query('ROLLBACK'); late.release(); }
-
-      // The customer acts while the mail is being written.
-      await again('generic_decline');
-      onRead = async key => { if (key.startsWith('subscription-notice:event:')) await installer!.query("UPDATE public.subscriptions SET status='paused' WHERE id=$1", [sub]); };
-      await care();
-      onRead = async () => {};
-      await installer!.query("UPDATE public.subscriptions SET status='active' WHERE id=$1", [sub]);
-      await care();
-      expect(mails()).toHaveLength(3);
-      expect((await account()).advice).toContain('place a new order with another card');
-      // Staff find what became of each notice in the mail history of the subscription.
-      const { mailHistory } = await installed('host/mail-history.ts');
-      const declined = (await installer!.query('SELECT id FROM public.subscription_retry_obligations WHERE subscription_id=$1', [sub])).rows.map(row => row.id);
-      const { items } = await mailHistory(runtime, { capture, delivery: { mode: 'test' } }, config, { scope: 'agreement', reference: sub, locale: 'en' });
-      expect(items.filter((item: { messageId: string }) => declined.includes(item.messageId))
-        .map((item: { suppression: string | null; evidence: { state: string } }) => item.suppression ?? item.evidence.state)).toEqual(['change_superseded', 'accepted', 'accepted', 'accepted']);
-
-      // Cancelling ends the last unpaid delivery as the pauses ended the others. The same buyer can order again and pay.
-      await command('cancel');
-      expect((await installer!.query(`SELECT o.status,c.status AS cycle,i.status AS settlement FROM public.subscription_retry_obligations d
-        JOIN public.commerce_orders o ON o.id=d.order_id JOIN public.subscription_cycles c ON c.id=d.cycle_id
-        JOIN public.commerce_settlement_intents i ON i.id=d.settlement_intent_id WHERE d.subscription_id=$1 ORDER BY d.created_at`, [sub])).rows)
-        .toEqual(['skipped', 'skipped', 'skipped', 'cancelled'].map(cycle => ({ status: 'cancelled', cycle, settlement: 'cancelled' })));
-      // The restart is offered where the command accepts it.
-      expect((await account()).offered).toEqual(['reactivate']);
-      await command('reactivate', { confirmedChargeTiming: true });
-      expect((await account()).offered).toEqual(['pause', 'cancel']);
-      await command('cancel');
-      decline = false; config.offer.purchaseSelectionVersion = 2; commandKey = randomUUID();
-      const { value: { expectedTotal, quoteAcceptance, renewalNotice: { disclosureVersion, renderedDisclosure } } } = await call('offer.validate', input);
-      const order = await call('checkout.create', { ...input, expectedTotal, quoteAcceptance, disclosureVersion, renderedDisclosure });
-      expect(order).toMatchObject({ ok: true, value: { paymentHandoff: { kind: 'client-confirmed' } } });
-      expect(await paymentEvent(attempts.at(-1)!, true)()).toMatchObject({ status: 200 });
-      expect((await installer!.query('SELECT status,count(*)::int FROM public.subscriptions WHERE client_id=$1 GROUP BY status ORDER BY status', [buyer.id])).rows)
-        .toEqual([{ status: 'active', count: 1 }, { status: 'cancelled', count: 1 }]);
-      await care();
-      expect(mails()).toHaveLength(3);
-      cardFailure.decline_code = 'insufficient_funds'; delete config.supportEmail;
+      expect(await bindings.actions['payment.recover']({ token: mails[0].token, action: 'authorize', includeDetails: true, locale: 'en' }, own()))
+        .toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
+      decline = false;
+      await run(Date.now() + 1000);
+      expect(attempts.slice(start - 1)).toMatchObject([{ status: 'canceled' }, { status: 'canceled' }, { amount: 5899, currency: 'usd', payment_method: 'pm_test_mixed' }]);
+      expect(new Set(attempts.slice(start - 1).map(row => row.metadata.paymentIntentId)).size).toBe(1);
+      expect(taxLifecycle.stats()).toEqual(before);
+      const settle = paymentEvent(attempts.at(-1)!);
+      for (let times = 0; times < 2; times++) expect(await settle()).toMatchObject({ status: 200 });
+      for (const later of [Date.now() + 2000, at + 26 * hour, at + 24 * 8 * hour]) await run(later);
+      expect(attempts).toHaveLength(start + 2);
+      expect((await installer!.query(`SELECT o.state, o.attempt_sequence, d.status AS case, c.status AS cycle, ord.status AS order, ord.total_amount_minor::int AS total, tx.status AS tax, tx.tax_calculation_id::text AS calculation,
+          (SELECT count(*)::int FROM public.commerce_orders x WHERE x.renewal_operation_id=o.renewal_operation_id) AS orders
+        FROM public.subscription_retry_obligations o JOIN public.subscription_dunning_cases d ON d.id=o.case_id JOIN public.subscription_cycles c ON c.id=o.cycle_id
+        JOIN public.commerce_orders ord ON ord.id=o.order_id JOIN public.tax_transactions tx ON tx.order_id=ord.id WHERE o.id=$1`, [first.id])).rows)
+        .toEqual([{ state: 'recovered', attempt_sequence: 2, case: 'recovered', cycle: 'paid', order: 'paid', total: 5899, tax: 'committed', calculation: first.calculation, orders: 1 }]);
+      expect(taxLifecycle.stats()).toEqual({ ...before, commits: before.commits + 1 });
+      expect(taxQuotes).toBe(quotes);
     }
     if (scenario === 'boxes') {
       await purchaseBox();
@@ -2165,7 +2045,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         await run(op.lease_expires_at.getTime() + 1, wrong);
         expect(reads).toHaveLength(before);
         await run(op.lease_expires_at.getTime() + 301000);
-        expect(reads.slice(before)).toEqual([request.id]);
+        expect(new Set(reads.slice(before))).toEqual(new Set([request.id]));
         expect(attempts).toHaveLength(2);
       }
       const settle = paymentEvent(request);
@@ -2219,20 +2099,11 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
     await makeDue(1);
     const at = Date.now();
     expect((await run(at)).renewals).toContainEqual(expect.objectContaining({ subscriptionId: sub, status: 'refused' }));
-    const manualReview = await verifyManualReview(sub);
-    await run(at + 8 * 86400000);
-    expect(await verifyManualReview(sub)).toEqual(manualReview);
-    expect(new Set(attempts.map(row => row.key)).size).toBe(4);
     expect(attempts).toHaveLength(4);
-    expect((await orderEvidence(runtime, config, orderRef)).netFixedExceptions).toMatchObject([
-      { state: 'refused', nextAction: 'merchant_review' },
-    ]);
-    // The failure is recorded, but a net_fixed obligation is never eligible for automatic retry.
-    expect((await installer!.query(`SELECT candidate.id IS NOT NULL AS queued
-      FROM public.subscription_retry_obligations obligation
-      LEFT JOIN public.subscription_retry_job_candidates(now()+interval '8 days',100,'native') candidate USING (id)
-      WHERE obligation.subscription_id=$1`, [sub])).rows).toEqual([{ queued: false }]);
-    await verifyDeclineNotices(sub);
+    expect((await orderEvidence(runtime, config, orderRef)).netFixedExceptions).toMatchObject([{ state: 'refused', nextAction: 'open_payment_case' }]);
+    await verifyTaxedRetries(sub, at);
+    expect(new Set(attempts.map(row => row.key)).size).toBe(6);
+    expect((await orderEvidence(runtime, config, orderRef)).netFixedExceptions).toEqual([]);
 
     // Missing or contradictory dispatch evidence leaves one prepared attempt for reconciliation.
     config.offer.purchaseSelectionVersion = 2;
@@ -2801,7 +2672,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         decline = true;
         await due([long.id], 2);
         expect((await run(Date.now())).renewals).toContainEqual(expect.objectContaining({ subscriptionId: long.id, status: 'refused' }));
-        await verifyManualReview(long.id);
+        await verifyDeclined(long.id);
         expect(await readSibling()).toEqual(sibling);
         decline = false;
         expect((await runtime!.query("SELECT public.subscription_command_apply($1,$2,$3,$4,'cancel','{}',now()) AS result",
@@ -3318,7 +3189,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     const byReadback = await charge();
     const lease = (await installer!.query(`SELECT op.lease_expires_at FROM public.subscription_renewal_operations op
       JOIN public.commerce_orders o ON o.renewal_operation_id=op.id WHERE o.id=$1`, [byReadback])).rows[0].lease_expires_at.getTime() + 1;
-    paidReadback(true);
+    paidReadback('paid:' + (await capture(byReadback)).intent);
     // The run that settles the renewal also reports its sale.
     const settled = await direct({ now: () => new Date(lease).toISOString() });
     expect(settled.taxPosting).toMatchObject({ posted: 0, unposted: [refusal(byReadback)] });
@@ -3417,9 +3288,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     };
   };
   const lost = { order: 'pending_payment', intent: 'created', renewal: 'attempt_prepared', reference: null, attempt: 'created', remote: null,
-    moved: false, orders: 1, cases: ['net_review', 'renewal_unconfirmed'], charges: 1 };
-  // The review of a renewal with tax on top is open for every prepared payment. It says nothing about a lost reference.
-  const review = ['net_review'];
+    moved: false, orders: 1, cases: ['renewal_unconfirmed'], charges: 1 };
   const closed = (remote: string) => ({ order: 'paid', intent: 'settled', renewal: 'succeeded', reference: remote, attempt: 'succeeded', remote,
     moved: true, orders: 1, cases: [], charges: 1 });
   const unlinked = (remote: string) => [{ attempt: null, status: 'received', remote }];
@@ -3438,7 +3307,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       const suffix = found ? '_found' : '';
       // a. The event arrives while the lease of the dead run is live.
       const live = await lostRenewal();
-      expect(await live.read()).toEqual({ ...lost, runs: 1, cases: review });
+      expect(await live.read()).toEqual({ ...lost, runs: 1, cases: [] });
       expect(await send(live, 'evt_live' + suffix)).toBe(200);
       expect(await live.read()).toEqual({ ...closed(live.charge.remote), runs: 1 });
       expect(await live.event('evt_live' + suffix)).toMatchObject([{ attempt: live.attempt, remote: live.charge.remote }]);
@@ -3464,7 +3333,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await send(retaken, 'evt_second' + suffix)).toBe(200);
       expect(await retaken.read()).toEqual({ ...closed(retaken.charge.remote), runs: 2 });
 
-      // The provider refused the payment. The event has no effect, as before, and the renewal is an open case.
+      // The provider refused the payment. The event alone ends nothing, and the renewal is an open case until the next run asks.
       const refused = await lostRenewal();
       const failure = { type: 'payment.failed', createdAt: at };
       await refused.leaseEnds();
@@ -3475,8 +3344,10 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       // No later run changes a result or charges again. The event alone was enough, without a status check.
       worker();
       for (const renewal of [live, ended, retaken]) expect(await renewal.read()).toMatchObject(closed(renewal.charge.remote));
-      expect(await refused.read()).toEqual({ ...lost, runs: 2 });
-      for (const renewal of [live, ended, retaken, refused]) expect(readbacks(renewal.intent)).toBe(0);
+      // The provider's answer of today decides, not the older event: the payment is still under way, or it was paid after all.
+      expect(await refused.read()).toEqual(found ? { ...closed(refused.charge.remote), runs: 1 } : { ...lost, runs: 2 });
+      for (const renewal of [live, ended, retaken]) expect(readbacks(renewal.intent)).toBe(0);
+      expect(readbacks(refused.intent)).toBe(1);
     } finally { paidReadback(false); }
   }, 240_000);
 
@@ -3586,14 +3457,17 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     } finally {
       await installer!.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
     }
-    // An event that an earlier release accepted and could not match stays without effect, and the case stays.
-    await installer!.query("UPDATE public.subscription_renewal_operations SET external_attempt_ref='pi_other', external_attempt_acknowledged_at=now() WHERE id=$1", [other.operation]);
+    // An event that an earlier release accepted and could not match stays without effect. It still names the payment to ask about.
+    await installer!.query("UPDATE public.payment_provider_attempts SET provider='other_gateway' WHERE id=$1", [other.attempt]);
     expect(await send(other, 'evt_before', { createdAt: at })).toBe(200);
-    await installer!.query('UPDATE public.subscription_renewal_operations SET external_attempt_ref=NULL, external_attempt_acknowledged_at=NULL WHERE id=$1', [other.operation]);
+    await installer!.query('UPDATE public.payment_provider_attempts SET provider=$2 WHERE id=$1', [other.attempt, providerKind]);
     expect(await other.event('evt_before')).toEqual(unlinked(other.charge.remote));
     expect(await send(other, 'evt_before', { createdAt: at })).toBe(200);
     expect(await other.read()).toEqual({ ...lost, runs: 1 });
     expect(await other.event('evt_before')).toEqual(unlinked(other.charge.remote));
+    paidReadback('paid:' + other.intent);
+    try { worker(); } finally { paidReadback(false); }
+    expect(await other.read()).toEqual({ ...closed(other.charge.remote), runs: 1 });
   }, 240_000);
 
   it('a later run closes a renewal whose payment was still processing when the operator recorded it', async () => {
@@ -3614,11 +3488,11 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(run('renewal-result', ...args)).toMatchObject({ kind: 'refused', code: 'provider_payment_unproven' });
       paidReadback('pending:' + waiting.intent);
       expect(run('renewal-result', ...args)).toMatchObject({ result: 'pending', code: 'provider_processing' });
-      expect((await waiting.read()).cases).toEqual(['net_review', 'renewal_unconfirmed']);
+      expect((await waiting.read()).cases).toEqual(['renewal_unconfirmed']);
       // Neither an event nor a second command: the ordinary run reads the payment again.
       paidReadback('paid:' + waiting.intent);
       const from = new Date();
-      expect(run('renewal')).toMatchObject({ renewals: [{ operationId: waiting.operation, status: 'succeeded' }], retries: [] });
+      expect(run('renewal')).toMatchObject({ renewals: [], retries: [] });
       const read = await waiting.read();
       expect(read).toEqual({ ...closed(waiting.charge.remote), runs: read.runs });
       expect(await countUnconfirmedRenewals(runtime!)).toBe(count - 1);
@@ -3658,7 +3532,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       paidReadback('pending:' + refused.intent);
       expect(command(refused)).toEqual({ status: 0, kind: 'recorded', result: 'pending', replayed: false, code: 'provider_processing', fix: expect.any(String) });
       expect(await send(refused, 'evt_after_pending', { type: 'payment.failed' })).toBe(200);
-      expect(await refused.read()).toMatchObject({ intent: 'failed', renewal: 'refused', cases: ['net_review'] });
+      expect(await refused.read()).toMatchObject({ intent: 'failed', renewal: 'refused', cases: [] });
       paidReadback('paid:' + refused.intent);
       const before = await refused.read();
       expect(command(refused, 'cg_second_payment')).toEqual(refusal('payment_not_recordable'));
@@ -3672,7 +3546,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
       expect(await send(late, 'evt_late_refusal', { type: 'payment.failed' })).toBe(200);
       paidReadback('untimed:' + late.intent);
       expect(command(late)).toEqual(refusal('payment_not_recordable'));
-      expect((await late.read()).cases).toEqual(['net_review']);
+      expect((await late.read()).cases).toEqual([]);
       expect(await send(late, 'evt_late_success')).toBe(200);
       expect(await late.read()).toMatchObject({ order: 'paid', intent: 'settled', cases: [], charges: 1 });
 

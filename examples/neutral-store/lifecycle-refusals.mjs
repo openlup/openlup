@@ -200,6 +200,11 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Read `./lifecycle jobs` again, then use the command that it shows.',
     recheck: 'Run `./lifecycle jobs` and check that nothing is held.',
   },
+  starter_jobs_release_payments_open: {
+    cause: 'A renewal payment was sent, and its result is not known here. It can have been declined or paid after the backup.',
+    fix: 'Leave the store running with its payment connection. It asks the provider by itself every few minutes. Then repeat the command.',
+    recheck: 'Run `./lifecycle jobs` and check that no payment under `paymentsWithoutResult` stops the release.',
+  },
   starter_jobs_release_differences: {
     cause: 'A database that a restore put aside has a later date, a cancellation, a pause, a payment or an erasure that this one lacks.',
     fix: 'Correct each case that the command lists, then release again. Where nothing else removes the case of a subscription, pause the subscription without an end, or cancel it.',

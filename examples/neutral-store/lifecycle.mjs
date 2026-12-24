@@ -878,7 +878,7 @@ if (command === 'refusals') {
       });
       try {
         await assertStoreDatabase(db, config);
-        const result = release ? await releaseStoreJobs(db, args[1]) : await readHeldJobs(db, config);
+        const result = release ? await releaseStoreJobs(db, config, args[1]) : await readHeldJobs(db, config);
         await new Promise((done, fail) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', error => error ? fail(error) : done()));
         if (result.kind === 'refused') process.exitCode = 1;
       } finally { await db.end(); }

@@ -211,9 +211,21 @@ export interface StripeRecoveryClient {
         chargedAt: number | null;
     }>;
 }
+/** Optional list of a customer's payments. With it, a renewal whose payment reference was lost ends without a person. */
+export interface StripePaymentListClient {
+    /** Every PaymentIntent of one customer, from the list by `customer`, never from search. `localIntentId` is `metadata.paymentIntentId`
+     * of each payment. `complete` is false when the provider has more payments than this answer. */
+    listCustomerPaymentIntents(customer: string): Promise<{
+        payments: readonly {
+            id: string;
+            localIntentId: string | null;
+        }[];
+        complete: boolean;
+    }>;
+}
 /** Host-owned client, credentials, SDK construction and mode policy. clock returns UTC seconds. */
 export interface StripePaymentAdapterConfig {
-    client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader & Partial<StripeRefundClient> & Partial<StripeRecoveryClient>;
+    client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader & Partial<StripeRefundClient> & Partial<StripeRecoveryClient> & Partial<StripePaymentListClient>;
     webhookSigningSecrets: readonly string[];
     mode: "live" | "test";
     supportedCurrencies: readonly string[];

@@ -10,6 +10,9 @@ export const refusedCard = (subscription: string, intent: string, decision: stri
   AND ${decision}->>'failureClass' IN ('hard_do_not_retry','mandate_dead') AND public.subscription_method_health_read(${subscription})->>'provider_method_ref'
     =public.payment_provider_attempt_read(${intent},NULL)#>>'{requestPayload,paymentMethodRef}')`;
 
+/** SQL: the last payment of this case ended without an answer from the provider. */
+export const unconfirmedPayment = (cases: string) => `coalesce(${cases}.failure_reason='provider_payment_unconfirmed',false)`;
+
 // A refused original can outlive a recovered retry. Only the current unpaid
 // obligation can establish a schedule. The retry owner still rechecks at dispatch.
 export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
@@ -20,12 +23,9 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
   // The customer confirmed this attempt, and the saved card is usable. The route says whether the confirmation still works, as in the run.
   const confirmed = `coalesce((public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'retry_attempt')::integer=r.retry_attempt
     AND public.subscription_method_chargeable_unattended(s.id,now()),false)`;
-  // A stale operation must never turn a frozen net-price obligation into an automatic retry.
-  const manual = `coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)
-           OR coalesce(r.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed',false)`;
   // Staff cancelled the unpaid order after the decline. The retry decision then knows no outcome, but the provider's
   // refusal stands. With any sign of a collected payment the outcome stays unknown.
-  const dropped = `coalesce((${manual}) AND r.state='waiting' AND i.status='cancelled'
+  const dropped = `coalesce(r.state='waiting' AND i.status='cancelled'
     AND EXISTS (SELECT FROM public.commerce_orders o WHERE o.id=r.order_id AND o.status='cancelled')
     AND EXISTS (SELECT FROM public.payment_provider_attempt_read(i.id,NULL) attempt WHERE attempt#>>'{paymentAttempt,status}'='failed'
       AND attempt->>'observedSuccess'='false' AND attempt->>'captureReviewRequired'='false'),false)`;
@@ -44,9 +44,7 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
          NOT (${unavailable}) AND ${confirmed} AS confirmed,
          public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'token_id' AS confirmed_token,
          CASE WHEN public.subscription_method_uses_recorded_refs(s.id) THEN ${refusedCard('s.id', 'i.id', 'decision')} END AS card_refused,
-         (${manual}) AS net_fixed,
-         -- The same condition as the notice of a declined renewal with tax on top.
-         ${dropped} OR coalesce((${manual}) AND r.state='waiting' AND i.status='failed' AND decision->>'route'='manual',false) AS net_declined,
+         ${dropped} AS dropped,
          i.order_id, i.amount_minor, i.currency_code,
          GREATEST(op.updated_at, r.updated_at) AS updated_at,
          -- Only an in-flight attempt is processing. Other reconcile causes need review.
@@ -54,7 +52,7 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
                 AND coalesce(decision->>'reconcileReason', 'prepared') = 'prepared') THEN 'retry_processing'
               WHEN op.state = 'claimed' THEN 'delivery_hold'
               WHEN r.id IS NULL THEN 'refused'
-              WHEN (${manual}) OR r.next_retry_at IS NULL OR s.status <> 'active'
+              WHEN r.next_retry_at IS NULL OR s.status <> 'active'
                 OR (i.id=r.settlement_intent_id AND i.order_id=r.order_id AND sc.id=r.cycle_id
                     AND r.subscription_id=op.subscription_id) IS NOT TRUE
                 OR d.status IS DISTINCT FROM 'open' OR d.retry_attempt <> r.retry_attempt
@@ -97,7 +95,7 @@ export async function readRecoveryCase(db: Pool | PoolClient, actor: string, ope
       CASE WHEN r.confirmed AND r.state='retry_scheduled' THEN 'confirmed'
            WHEN (d.status='open' AND s.status='active' AND c.lifecycle_stage IN ('customer','lead')
             AND d.retry_attempt=r.retry_attempt AND o.status='pending_payment' AND i.status='failed'
-            AND NOT r.net_fixed AND r.retry_route IN ('retry','customer','authorized')
+            AND r.retry_route IN ('retry','customer','authorized')
             AND (r.failure_code IS DISTINCT FROM 'payment_method_unavailable' OR r.confirmed)
             AND NOT EXISTS (SELECT FROM public.subscription_retry_recovery_authorizations a
               WHERE a.obligation_id=r.obligation_id AND a.retry_attempt=r.retry_attempt)
@@ -139,15 +137,16 @@ function renewalIssue(row: Record<string, unknown>): Review['issue'] {
     case 'payment_method_revoked': case 'missing_provider_method_ref': case 'payment_method_unavailable': return 'method';
     case 'hard_do_not_retry': return 'final';
     case 'soft_retryable': case 'soft_retry_delayed': case 'temporary': return 'transient';
-    // A decline without a usable reason. With tax on top the customer has to act on it.
-    case 'indeterminate': return row.net_fixed === true ? 'final' : 'unclassified';
-    // The provider can also report a decline without any reason, for example when the payment is canceled there.
-    default: return row.net_declined === true ? 'final' : 'unclassified';
+    // A decline without a usable reason, or a payment that nobody could find, needs the customer's confirmation.
+    case 'indeterminate': return row.dropped === true ? 'final' : 'confirmation';
+    default: return row.dropped === true ? 'final' : 'unclassified';
   }
 }
 
 export function reviewFor(row: Record<string, unknown>): Review {
-  return { operationId: String(row.id), issue: renewalIssue(row), netFixed: row.net_fixed === true,
+  return { operationId: String(row.id), issue: renewalIssue(row),
+    // Kept for the pages that a store owns. A renewal with tax on top is retried like any other.
+    netFixed: false,
     nextRetryAt: row.state === 'retry_scheduled' ? new Date(row.eligible_at as string | Date).toISOString() : null };
 }
 
@@ -211,7 +210,7 @@ export async function readRecoveryPage({ pool, scope }: RecoveryReporting, page:
              WHEN c.status='cancelled' OR sc.status='cancelled' OR i.status='cancelled' THEN 'cancelled'
              WHEN o.state<>'waiting' OR i.status<>'failed' OR sc.status<>'payment_pending'
                OR c.status IS DISTINCT FROM 'open' OR c.retry_attempt<>o.retry_attempt
-               OR public.subscription_retry_decision(o.id,now())->>'route' IN ('manual','reconcile') THEN 'unresolved'
+               OR public.subscription_retry_decision(o.id,now())->>'route'='reconcile' THEN 'unresolved'
              WHEN o.next_retry_at IS NULL THEN 'exhausted' ELSE 'outstanding' END AS state,
         prep.receipt_key=recovery.input->>'prepareKey' AND (
           prep.receipt_key='operator-dunning:'||o.id::text||':'||o.attempt_sequence

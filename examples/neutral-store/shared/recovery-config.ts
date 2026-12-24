@@ -33,6 +33,10 @@ export const demoRecoveryConfiguration: RecoveryConfiguration = {
 export const refusedCardAdvice = (locale: Locale) => (isPolish(locale)
   ? ['Zapisaną kartą nie można opłacić tego odnowienia.', newOrderAdvice(locale), 'Jeśli na Twoim koncie można wymienić kartę tej subskrypcji, zamiast tego wymień ją i otwórz ten link ponownie.']
   : ['The saved card cannot pay for this renewal.', newOrderAdvice(locale), 'If your account offers to replace the card of this subscription, you can instead replace it and open this link again.']).join(' ');
+/** The store lost its reference to a payment, and the provider could not tell its result. The customer's bank can. */
+export const unconfirmedPaymentAdvice = (locale: Locale) => isPolish(locale)
+  ? 'Nie udało się potwierdzić wcześniejszej płatności za tę dostawę. Jeśli Twój bank ją pokazuje, nie płać ponownie.'
+  : 'An earlier payment for this delivery could not be confirmed. If your bank shows it, do not pay again.';
 export function assertRecoveryConfiguration(config: RecoveryConfiguration | undefined, locales: readonly Locale[] = configuredLocales): void {
   // The default recovery copy is validated against the same inventory.
   const value = config ?? demoRecoveryConfiguration;

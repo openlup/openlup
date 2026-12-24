@@ -27,6 +27,14 @@ const statuses = [
   { label: "unknown", values: ["unrecognized"], kind: "unknown", payments: {}, occurredAt: null },
 ];
 let certificates: ReturnType<typeof createTpayJwsFixture>;
+const adapterWith = (fetchImpl: TpayPaymentAdapterConfig["http"]["fetchImpl"]) => createTpayPaymentAdapter({
+  http: { baseUrl: "https://api.example.test", clientId: "synthetic-client", clientSecret: "synthetic-secret", fetchImpl },
+  notification: { rootCertificatePem: certificates.rootCertificatePem,
+    allowedCertificateUrlPrefix: "https://secure.sandbox.tpay.com/",
+    resolveCertificate: async () => { throw new Error("readback must not resolve a certificate"); } },
+  urls: { notificationUrl: "https://example.test/notify", successUrl: "https://example.test/ok", errorUrl: "https://example.test/error" },
+  modelOActivationEnabled: true, mode: "test",
+});
 beforeAll(() => { certificates = createTpayJwsFixture(7); });
 
 // Five discovered cases exercise all 40 required combinations, plus both success aliases (48 observations).
@@ -68,14 +76,7 @@ it.each(statuses)("projects donor $label readback for both purposes and all paid
           return { ok: true, status: 200, text: async () => "", json: async () => url.endsWith("/oauth/auth")
             ? { access_token: "fixture", expires_in: 7200 } : transaction };
         });
-        const adapter = createTpayPaymentAdapter({
-          http: { baseUrl: "https://api.example.test", clientId: "synthetic-client", clientSecret: "synthetic-secret", fetchImpl },
-          notification: { rootCertificatePem: certificates.rootCertificatePem,
-            allowedCertificateUrlPrefix: "https://secure.sandbox.tpay.com/",
-            resolveCertificate: async () => { throw new Error("readback must not resolve a certificate"); } },
-          urls: { notificationUrl: "https://example.test/notify", successUrl: "https://example.test/ok", errorUrl: "https://example.test/error" },
-          modelOActivationEnabled: true, mode: "test",
-        });
+        const adapter = adapterWith(fetchImpl);
         const actual = await adapter.readbackPort.readPayment(base);
         // Soft assertions retain every failing combination during historical discrimination runs.
         expect.soft(actual, label).toEqual(expected);
@@ -108,3 +109,13 @@ function terminalAmountMismatch(
   }
   return null;
 }
+
+it("tells which order a payment belongs to and how its notifications name it, and refuses the payment of another order", async () => {
+  const transaction = { transactionId: identity.providerPaymentRef, title: "TR-1", status: "correct", amount: "25.99", paidAmount: "25.99", currency: "PLN", payments: {} };
+  const read = async (body: object) => adapterWith(async url => ({ ok: true, status: 200, text: async () => "",
+    json: async () => url.endsWith("/oauth/auth") ? { access_token: "fixture", expires_in: 7200 } : body })).readbackPort.readPayment({ identity, expectedMoney, purpose: "recovery", includeDiagnostic: true });
+  expect(await read({ ...transaction, hiddenDescription: identity.intentRef })).toMatchObject({ kind: "succeeded", intentRef: identity.intentRef, eventPaymentRef: "TR-1" });
+  expect(await read({ ...transaction, hiddenDescription: "intent-2" })).toMatchObject({ kind: "unknown", diagnostic: "identity_mismatch" });
+  // An answer without the field proves nothing, so the store does not claim it.
+  expect(await read(transaction)).not.toHaveProperty("intentRef");
+});

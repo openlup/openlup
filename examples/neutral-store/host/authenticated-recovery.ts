@@ -9,7 +9,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { createNativeRenewalCodec, createPostgresRetryStore } from '@openlup/platform/subscriptions';
 import type { ApplicationBindings, ActionContext } from './bindings.ts';
 import { isUuid, sameUuid } from './recurring-fence.ts';
-import { refusedCard } from './renewal-review.ts';
+import { refusedCard, unconfirmedPayment } from './renewal-review.ts';
 
 const refused = (code = 'starter_recovery_unavailable') => ({ ok: false as const, code });
 export const isRecoveryToken = (value: unknown): value is string => operationTypes['payment.recover'].input.shape.token.safeParse(value, { jitless: true }).success;
@@ -25,6 +25,7 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
       operation.cycle_snapshot->>'authorizationRef' AS frozen_authorization,
       EXISTS (${sandboxRetryMethod('operation')}) AS sandbox_ready,
       public.subscription_retry_decision(obligation.id,now())->>'route' AS route,
+      public.subscription_retry_decision(obligation.id,now())->>'reconcileReason' AS reconcile_reason,
       obligation.retry_attempt, cases.retry_attempt AS case_attempt,
       greatest(obligation.next_retry_at,obligation.renewal_quarantined_until) AS eligible_at,
       CASE WHEN obligation.state='prepared' AND terms.settlement_channel_key='sandbox'
@@ -37,7 +38,7 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
       CASE WHEN saved.recorded THEN CASE WHEN saved.card->>'subscription_id'=subscription.id::text
         AND public.subscription_method_chargeable_unattended(subscription.id,now()) THEN 'healthy' END ELSE method.health_state END AS health_state,
       -- SQL never charges a card again after a refusal for good. Say so before the customer confirms it.
-      ${refusedCard('subscription.id', 'intent.id', 'public.subscription_retry_decision(obligation.id,now())')} AS card_refused,
+      ${refusedCard('subscription.id', 'intent.id', 'public.subscription_retry_decision(obligation.id,now())')} AS card_refused, ${unconfirmedPayment('cases')} AS unconfirmed,
       CASE WHEN saved.recorded THEN saved.card->>'provider_method_ref' ELSE method.method_ref END AS method_ref,
       CASE WHEN saved.recorded THEN saved.card->>'id' ELSE method.evidence_ref END AS evidence_ref,
       saved.recorded AND token.revoked_at IS NOT NULL AND EXISTS (SELECT FROM public.commerce_checkout_recovery_tokens newer
@@ -123,7 +124,8 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
           ...(payload.includeDetails === true ? { renewal: { orderRef: row.order_id, subscriptionRef: row.subscription_id,
             failedAttempts: row.retry_attempt, automaticRetryLimit: limit,
             nextRetryAt: eligible() && (state === 'awaiting_confirmation' || phase === 'scheduled') ? row.eligible_at.toISOString() : null,
-            total: { amountMinor: Number(row.total_amount_minor), currency: row.currency_code }, ...(phase ? { phase } : {}) } } : {}) } });
+            total: { amountMinor: Number(row.total_amount_minor), currency: row.currency_code }, ...(phase ? { phase } : {}),
+            ...(row.unconfirmed && state !== 'recovered' ? { unconfirmed: true } : {}) } } : {}) } });
         if (row.replaced && row.state === 'waiting') return refused('starter_recovery_link_replaced');
         // A fresh link sees the same attempt. Only the original grant can reconcile an inactive link.
         if (!row.active_token && !(row.grant_token && row.scheduled)) return refused();
@@ -132,15 +134,16 @@ export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?
           if (row.state === 'recovered' && row.case_status === 'recovered'
             && ['paid', 'fulfillment_pending', 'fulfilled'].includes(row.order_status) && row.intent_status === 'settled') return success('recovered');
           if (row.subscription_status !== 'active' || row.case_status !== 'open' || row.order_status !== 'pending_payment'
-            || row.intent_status === 'settled' || row.pricing_mode === 'net_fixed') return success('authorized_retry', 'review_required');
+            || row.intent_status === 'settled') return success('authorized_retry', 'review_required');
           if (row.state === 'prepared') return success('authorized_retry', row.dispatched ? 'dispatched' : 'processing');
           return success('authorized_retry', eligible() ? 'scheduled' : 'review_required');
         }
-        // Unsettled evidence about an earlier attempt needs a person. Never authorize or start a payment.
-        if (row.route === 'reconcile' && row.state === 'waiting') return success('authorized_retry', 'review_required');
+        // Never authorize or start a payment beside an earlier one. The worker asks the provider about one that may be paid.
+        if (row.route === 'reconcile' && row.state === 'waiting')
+          return success('authorized_retry', row.reconcile_reason === 'payment_outcome_unconfirmed' ? 'processing' : 'review_required');
         if (!['retry', 'customer'].includes(row.route) || row.case_attempt !== row.retry_attempt
           || (payload.expectedAttempt !== undefined && payload.expectedAttempt !== row.retry_attempt)
-          || row.pricing_mode === 'net_fixed' || row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
+          || row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
           || row.state !== 'waiting' || row.order_status !== 'pending_payment' || row.intent_status !== 'failed') return refused();
         if (row.health_state !== 'healthy' || row.card_refused || !row.method_ref || !row.evidence_ref
           || (channelKey === 'sandbox' && !row.sandbox_ready)

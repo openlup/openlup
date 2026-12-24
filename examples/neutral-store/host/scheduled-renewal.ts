@@ -16,6 +16,7 @@ import {
   createPostgresLifecycleMessages,
   createPostgresSubscriptionWinback,
   type ProviderRenewalPaymentRecorder,
+  type ProviderRenewalSettle,
   type NativeRetryDiagnosticReason,
   type NativeRetryDriverOptions,
 } from '@openlup/platform/subscriptions';
@@ -23,6 +24,7 @@ import type { RenewalDynamicTaxPort, RenewalExecutionRequest, RenewalFrozenSnaps
 import type { RenewalFailureHandoffPort } from '@openlup/platform/subscriptions/contracts';
 import { createPostgresRenewalReservationPort } from '@openlup/platform/inventory';
 import type { StoreConfig } from '../shared/config.ts';
+import { starterDiagnosticCode } from '../shared/refusals.ts';
 import { assertRenewalConfig, assertSubscriptionCare, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
 import { createProviderRetry } from './provider-retry.ts';
@@ -39,12 +41,14 @@ import { storeMailSigns } from '../shared/store-sign.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { postPendingSales } from './tax-transactions.ts';
-import { admitStoreJobs, otherStores, otherStoreSubscriptions, refusedJob, refusedMail } from './job-admission.ts';
+import { admitStoreJobs, otherStores, otherStoreSubscriptions, readJobsHold, refusedJob, refusedMail } from './job-admission.ts';
 
 /** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
 export interface ScheduledRenewalProviderRail {
   /** Without it, `./lifecycle renewal-result` cannot record a payment of this rail. */
   readonly recordProviderPayment?: ProviderRenewalPaymentRecorder['recordProviderPayment'];
+  /** Without it, a renewal payment of this rail that has no final result waits for its event. */
+  readonly settlePayments?: ProviderRenewalSettle['settlePayments'];
   readonly subscriptionPorts: {
     readonly paymentRails: { resolve(channelKey: string): RenewalPaymentRail | null };
     readonly providerLifecycle: {
@@ -81,46 +85,46 @@ type RecordInput = Parameters<ProviderRenewalPaymentRecorder['recordProviderPaym
 type RecordResult = Awaited<ReturnType<ProviderRenewalPaymentRecorder['recordProviderPayment']>>;
 type RecordAnswer = RecordResult | { kind: 'refused'; reason: 'other_store_renewal' | 'payment_rail_unavailable' | 'payment_scope_mismatch' };
 
-const compareAtProvider = 'Compare the payment reference, the amount and the currency with the renewal order at the payment provider.';
+const checkReference = 'Check the payment reference.';
 const askMaintainer = 'Give the case to the person who maintains the store.';
 const recordFix: Record<Extract<RecordAnswer, { kind: 'refused' }>['reason'] | Extract<RecordResult, { result: 'pending' }>['reason'], string> = {
   operation_unknown: 'Copy the renewal ID from the case reference in the operator panel.',
-  already_settled: 'This renewal is paid with another payment. If the provider took this payment too, refund it there.',
-  payment_not_prepared: 'No payment of this renewal waits for a result. ' + compareAtProvider,
-  payment_ambiguous: 'Look at the provider for every payment of this order, not only the last one, and collect nothing else. This renewal has more than one payment attempt, and this command cannot record any of them. If one payment took the money, have the provider send its event again. Refund only if two payments took money.',
+  already_settled: 'This renewal is paid with another payment. If the provider collected this one too, the renewal job sends it back.',
+  payment_not_prepared: 'No payment of this renewal waits for a result. ' + checkReference,
+  payment_ambiguous: 'This renewal has more than one payment attempt, and this command cannot record any of them. The renewal job asks the provider about all of them and records the result.',
   provider_mismatch: 'Select the configuration whose payment provider took this payment.',
-  another_reference_saved: 'The store has another payment reference for this renewal. If the provider took two payments, refund one there.',
-  reference_in_use: 'This payment belongs to another order. ' + compareAtProvider,
+  another_reference_saved: 'The store has another payment reference for this renewal. If the provider collected two payments, the renewal job books one and sends the other back.',
+  reference_in_use: 'This payment belongs to another order. ' + checkReference,
   input_invalid: 'Give a payment reference, an operator name and a reason.',
   renewal_changed: 'The renewal changed while the provider was asked, so nothing was saved. Repeat the command.',
-  provider_payment_unproven: 'The provider does not say which order this payment belongs to. Have the provider send the event of this payment again. If that is not possible, the payment client must return the order that the payment names.',
+  provider_payment_unproven: 'The provider does not say which order this payment belongs to, so the store records nothing. The payment client must return the order that the payment names.',
   provider_account_mismatch: 'This payment is on another account of the provider. Use the account that the subscription started with.',
   readback_unsupported: 'The payment adapter cannot read a payment. ' + askMaintainer,
-  provider_payment_absent: 'The provider has no such payment. ' + compareAtProvider,
-  provider_payment_mismatch: 'The provider says that this payment belongs to another order. ' + compareAtProvider,
-  provider_money_mismatch: 'The provider has another amount or currency for this payment. ' + compareAtProvider,
+  provider_payment_absent: 'The provider has no such payment. ' + checkReference,
+  provider_payment_mismatch: 'The provider says that this payment belongs to another order. ' + checkReference,
+  provider_money_mismatch: 'The provider has another amount or currency for this payment. ' + checkReference,
   provider_capture_review: 'The provider did not take the whole amount. ' + askMaintainer,
   provider_result_unknown: 'The provider gave no usable result, for example because it has no such payment. Check the reference, wait and repeat the command.',
-  provider_payment_unfinished: 'The provider did not finish this payment, and the store recorded a refusal. Cancel the payment at the provider, so that nobody pays twice.',
-  refusal_not_supported_yet: 'The provider refused this payment. This version cannot record a refusal. The case stays open. Do not charge by hand.',
-  payment_not_recordable: 'The provider has this money, but the store cannot record this payment, and it changed nothing. An automatic retry can still charge the customer, and a message can still carry a payment link. First pause the subscription in the operator panel. Then settle or refund the payment at the provider. Do not charge by hand.',
+  provider_payment_unfinished: 'The provider did not finish this payment, and the store recorded a refusal. The renewal job cancels it before it sends another one.',
+  refusal_not_supported_yet: 'The provider refused this payment. The next renewal run records that and writes to the customer. Do not charge by hand.',
+  payment_not_recordable: 'The provider has this money, but this command cannot record the payment, and it changed nothing. The next renewal run books it, or sends it back when the renewal ended without it. Do not charge by hand.',
   other_store_renewal: 'Another demo in this database sold this subscription. Select the configuration of that demo.',
   payment_rail_unavailable: 'Select the configuration whose payment provider took this payment.',
   payment_scope_mismatch: 'Use the payment account and mode that the subscription started with.',
   provider_processing: 'Wait. The provider sends the result, or a later renewal run reads it.',
-  provider_unfinished: 'The payment waits for the customer. If the customer does not confirm it, cancel it at the provider.',
-  provider_time_missing: 'The provider gave no time for this payment, so the store records no result. Have the provider send the event of this payment again.',
+  provider_unfinished: 'The payment waits for the customer. The next renewal run records that and sends the customer a payment link.',
+  provider_time_missing: 'The provider gave no time for this payment, so the store records no result yet. The renewal job asks again.',
 };
 
 const retryNextStep = {
   provider_pending: 'wait_for_provider_result',
-  provider_evidence_unavailable: 'check_provider_readback',
-  provider_attempt_missing: 'review_attempt_identity',
+  provider_evidence_unavailable: 'none_the_store_asks_the_provider_again',
+  provider_attempt_missing: 'none_the_store_asks_the_provider_again',
   provider_capture_manual_review: 'review_capture',
   provider_money_mismatch: 'check_payment_identity_and_amount',
   prepared_receipt_missing: 'review_preparation_receipt',
   prepared_attempt_mismatch: 'review_attempt_identity',
-  prepared_timeout_escalated: 'reconcile_stalled_prepared_attempt',
+  prepared_timeout_escalated: 'none_the_store_asks_the_provider_again',
   recovery_requires_review: 'review_recovery',
   retry_row_failed: 'inspect_renewal_job_error',
 } satisfies Record<NativeRetryDiagnosticReason, string>;
@@ -200,9 +204,14 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
     await assertRuntimeRole(pool);
     // An operator starts the record of a payment, so a hold of the recurring jobs does not stop it.
     const admission = recordPayment ? { admitted: true as const } : await admitStoreJobs(pool, 'recurring');
-    if (!admission.admitted) return { ...refusedJob(admission), paidMail: refusedMail(admission.code), taxPosting: undefined,
-      ...(options.diagnostics ? { diagnostics: { state: 'refused' as const } } : {}) };
     const now = options.now ?? (() => new Date().toISOString());
+    const held = admission.admitted ? undefined : { ...refusedJob(admission), paidMail: refusedMail(admission.code), taxPosting: undefined,
+      ...(options.diagnostics ? { diagnostics: { state: 'refused' as const } } : {}) };
+    const hold = held && await readJobsHold(pool), heldAt = hold && hold !== 'unreadable' ? hold.heldAt : undefined;
+    // A held or switched-off store charges nobody. It still asks the provider about the payments that it already sent.
+    const paymentsToAsk = async () => (await pool.query('SELECT 1 FROM public.subscription_renewal_payments_due($1::timestamptz,NULL,1,$2::timestamptz)',
+      [now(), heldAt ?? null])).rows.length > 0;
+    if (held && !(heldAt && await paymentsToAsk())) return held;
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
     const composeTax = async () => {
       const slot = await loadSlot();
@@ -212,7 +221,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
     // Paid sales that are not posted yet need no renewal switch. Without such a sale the store's mount stays unloaded.
     const postTax = async () => options.taxPosting !== false && config.purchase.taxBasis === 'tax_exclusive'
       ? postPendingSales(pool, async () => (await (tax ??= composeTax())).effectiveTaxLifecycle, otherStores(config)) : undefined;
-    if (!recordPayment) postTaxAfterFailure = postTax;
+    if (!recordPayment && !held) postTaxAfterFailure = postTax;
     const sendPaidMail = async () => {
       const delivery = await scheduledEmail(receipts, config, options.email);
       const dispatch = await createPaidMailHost({ delivery, executor: pool, pool, config,
@@ -221,14 +230,14 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         ...(delivery.issue ? { emailIssue: delivery.issue } : {}) } : dispatch;
     };
     let paidMail!: Awaited<ReturnType<typeof sendPaidMail>>;
-    if (!recordPayment) paidMail = await sendPaidMail();
-    if (!config.renewal.enabled && !recordPayment) {
-      postTaxAfterFailure = undefined;
-      return {
-        kind: 'refused' as const, code: 'disabled', paidMail, taxPosting: await postTax(),
-        ...(options.diagnostics ? { diagnostics: { state: 'disabled' as const } } : {}),
-      };
-    }
+    if (!recordPayment && !held) paidMail = await sendPaidMail();
+    const off = !config.renewal.enabled && !recordPayment && !held;
+    if (off) postTaxAfterFailure = undefined;
+    const disabled = off ? {
+      kind: 'refused' as const, code: 'disabled', paidMail, taxPosting: await postTax(),
+      ...(options.diagnostics ? { diagnostics: { state: 'disabled' as const } } : {}),
+    } : undefined;
+    if (disabled && !await paymentsToAsk()) return disabled;
     const { slot, effectiveTaxLifecycle } = await (tax ??= composeTax());
     const other = await otherStoreSubscriptions(pool, config);
     const withSession = async <T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> => {
@@ -328,6 +337,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         leaseSeconds: config.renewal.leaseSeconds, now });
       providerRail = {
         recordProviderPayment: composed.recordProviderPayment,
+        settlePayments: composed.settlePayments,
         subscriptionPorts: {
           paymentRails: composed.subscriptionPorts.paymentRails,
           providerLifecycle: composed.subscriptionPorts.providerLifecycle,
@@ -412,6 +422,18 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
       });
       return undefined as never; // The caller took the answer in its callback.
     }
+    /** Before anything is charged, every payment that has no final result yet gets the provider's own answer. */
+    const settle = async () => {
+      const settled = await providerRail?.settlePayments?.({ ...(heldAt ? { heldAt } : {}), limit: config.renewal.batchLimit, budgetMs: config.renewal.leaseSeconds * 1000 / 3,
+        skip: async ({ subscriptionId, intentId }) => await other?.(subscriptionId) === true || Boolean((await mixedOperation(intentId))?.reason) });
+      // One unreadable payment must not hold back the others. No text of the provider goes into the log.
+      for (const { operationId, error } of settled?.failures ?? [])
+        console.error(JSON.stringify({ renewalPayment: { operationId, code: starterDiagnosticCode(error) ?? 'starter_renewal_payment_not_settled' } }));
+    };
+    if (held || disabled) {
+      await settle();
+      return (held ?? disabled)!;
+    }
     const paymentRails = {
       resolve(channelKey: string): RenewalPaymentRail | null {
         const rail = providerRail?.subscriptionPorts.paymentRails.resolve(channelKey);
@@ -450,6 +472,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
       config: config.renewal,
       withSession,
       beforeRun: async () => {
+        await settle();
         await sandbox.refresh();
         await refreshProviderMethods();
         await providerRetry?.refresh();
@@ -497,9 +520,9 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
     if (!options.diagnostics) return { ...result, paidMail, taxPosting };
     if (result === null) return { paidMail, taxPosting, diagnostics: { state: 'busy' as const } };
     if ('kind' in result) return { ...result, paidMail, taxPosting, diagnostics: { state: 'refused' as const } };
-    const held = providerRetry?.held() ?? [];
-    const retries = [...result.retries.filter(retry => !held.some(row => row.operationId === retry.operationId))
-      .map(retry => retry.reason ? { ...retry, nextStep: retryNextStep[retry.reason] } : retry), ...held];
+    const waiting = providerRetry?.held() ?? [];
+    const retries = [...result.retries.filter(retry => !waiting.some(row => row.operationId === retry.operationId))
+      .map(retry => retry.reason ? { ...retry, nextStep: retryNextStep[retry.reason] } : retry), ...waiting];
     const counts = summarizeRenewalRun({ ...result, retries });
     const state = counts.errors > 0 ? 'row_failure' : counts.checked === 0 ? 'idle' : 'completed';
     return { ...result, retries, paidMail, taxPosting, diagnostics: { state, ...counts } };
@@ -595,7 +618,7 @@ export async function runScheduledCare(connectionString: string, config: StoreCo
           return record && typeof record === 'object' && !Array.isArray(record) && record.kind === 'operator_escalation'
             ? extra.delivery.readReceipt(key) : local.delivery.readReceipt(key);
         },
-      }, withSession, reconcileChanges: true, reconcileDeliverySchedule: true, reportDeclinedRenewals: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
+      }, withSession, reconcileChanges: true, reconcileDeliverySchedule: true, dispatch: config.renewal.subscriptionCare.dispatch, recovered: config.renewal.subscriptionCare.recovered, notices: config.renewal.subscriptionCare.notices });
     const winback = createPostgresSubscriptionWinback({ ...skip, withSession, bind: extra.bindWinback, delivery: extra.delivery });
     const outcome = await withSession(async db => {
       const name = `subscription-care:${config.id}`;

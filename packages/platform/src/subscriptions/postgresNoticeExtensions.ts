@@ -422,30 +422,10 @@ export const deliverySchedules = `
       FROM public.fulfillment_shipments f WHERE f.order_id=o.id
         AND NOT EXISTS (SELECT FROM public.fulfillment_shipments successor WHERE successor.replaces_shipment_id=f.id))`;
 
-/** Declined renewals with tax on top have no retry and no dunning case. An older one stays silent on a first run after an upgrade.
- * `temporary` needs a class that is known to pass with time and a card that can pay the next delivery. */
-export const declinedRenewals = `
-  SELECT o.id,o.subscription_id,s.client_id,o.created_at,o.renewal_operation_id AS "operationId",
-    to_jsonb(ord.total_amount_minor) AS "amountMinor",ord.currency_code AS currency,
-    coalesce(decision->>'failureClass' IN ('soft_retryable','soft_retry_delayed')
-      AND public.subscription_method_health_read(s.id)->>'health_state'='healthy',false) AS temporary
-  FROM public.subscription_retry_obligations o
-  JOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'
-  JOIN public.subscription_cycles c ON c.id=o.cycle_id AND c.status='payment_pending'
-  JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.status='failed'
-  JOIN public.commerce_orders ord ON ord.id=o.order_id AND ord.client_id=s.client_id AND ord.status='pending_payment'
-  CROSS JOIN LATERAL public.subscription_retry_decision(o.id,now()) decision
-  WHERE o.state='waiting' AND o.case_id IS NULL AND o.created_at>clock_timestamp()-interval '72 hours'
-    AND o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed' AND decision->>'route'='manual'`;
-
 /** Use the accepted command for the affected parcel and cycle. Never read a requested address or requested date. */
 export async function currentChange(db: SubscriptionQueryExecutor, row: Record<string, unknown>, kind: string) {
   if (row.kind === "subscription.delivery_rescheduled") {
     return (await db.query(`SELECT "changedAt","nextCycleAt","afterDelivery" FROM (${deliverySchedules}) schedule
-      WHERE id=$1 AND subscription_id=$2 AND client_id=$3`, [row.id, row.subscription_id, row.client_id])).rows[0];
-  }
-  if (row.kind === "subscription.renewal_declined") {
-    return (await db.query(`SELECT "operationId","amountMinor",currency,temporary FROM (${declinedRenewals}) declined
       WHERE id=$1 AND subscription_id=$2 AND client_id=$3`, [row.id, row.subscription_id, row.client_id])).rows[0];
   }
   if (row.stock_key) {

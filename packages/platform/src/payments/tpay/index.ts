@@ -359,7 +359,7 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
             providerPaymentId: input.identity.providerPaymentRef, purpose: input.purpose, attempt: input.expectedMoney,
           });
           const observed = reading.status;
-          if (!reading.identityMatches) return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
+          if (!reading.identityMatches || (reading.intentRef && reading.intentRef !== input.identity.intentRef)) return unknownReadback(base, input.includeDiagnostic && "identity_mismatch");
           if (!reading.configuredMoneyMatches) return unknownReadback(base, input.includeDiagnostic && "money_mismatch");
           if (reading.manualReviewRequired) return unknownReadback(base, input.includeDiagnostic && "capture_review");
           if (!Number.isSafeInteger(input.expectedMoney.amountMinor) || input.expectedMoney.amountMinor <= 0
@@ -371,6 +371,7 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
           return { ...base, kind: observed.status, observedMoney: { amountMinor: input.expectedMoney.amountMinor,
             currency: input.expectedMoney.currency.toUpperCase() },
             providerOccurredAt: observed.occurredAt,
+            ...(reading.intentRef ? { intentRef: reading.intentRef } : {}), ...(reading.eventPaymentRef ? { eventPaymentRef: reading.eventPaymentRef } : {}),
             ...(observed.capturedAmountBasis ? { capturedAmountBasis: observed.capturedAmountBasis } : {}) };
         } catch { return unknownReadback(base); }
       },

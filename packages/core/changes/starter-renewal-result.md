@@ -3,10 +3,21 @@ kind: feature
 audience: npm
 ---
 
-The starter closes a renewal whose payment was taken before a run ended. The provider's signed event of the successful payment now normally does it, without an operator. An event that an earlier release accepted has no effect. Until the renewal has a final result, the operator panel shows it under Exceptions, and the output of the background worker and of `./lifecycle up` gives the number of such renewals. The store does not charge it again.
+A renewal payment in the starter now always ends by itself, without an operator and without a second charge. When no event comes, when the run stops, or when the store lost the payment's reference, the renewal job asks the payment provider. It asks after one minute at first and at most six hours apart, and it records the answer.
 
-If the event never arrives, `./lifecycle renewal-result` records a payment that an operator found at the provider. It reads the payment once and requires the store's payment ID, the amount, the currency and the account, so nobody can declare a renewal as paid. It never charges. It cannot record a retry without a result. For a retry, ask the provider to send the event of that payment again.
+- Paid: the renewal is paid, also when the store had recorded a refusal. The waiting retry and the open payment links end.
+- Refused: the same case, message and retry date as after the provider's event. After a refusal of unknown cause the customer gets the message with the payment link, and no automatic retry follows.
+- Never received: the provider's complete list of the customer's payments does not have it. Only then the next retry charges.
+- Collected twice: one payment is booked, and the other goes back to the customer once. The operator panel shows it until the money is back.
 
-If the store recorded a refusal and cannot correct it although the provider has the money, the command changes nothing. It tells the operator to pause the subscription before the automatic retry, and then to refund the payment.
+A declined renewal with sales tax on top now gets the same retries and the same payment link as every other renewal, with the amount and the tax of its order. Before, it was never tried again. Declined renewals of this kind that are open at the upgrade get their case, their message and their retry too.
 
-The command does not record a refused payment yet. That case stays open, with no retry and no notice.
+A customer's confirmation now also works after an event of the card had started a retry early.
+
+After a restore, the store asks the provider about its open payments also while the recurring jobs are held. `./lifecycle jobs` lists them as `paymentsWithoutResult`, and the release waits for their results with `starter_jobs_release_payments_open`. A payment that was declined after the backup gets no automatic retry after the release. The guide needs no step at the provider for it any more.
+
+The bank adapter cannot list or return payments. When the store lost the reference and no event came for 72 hours, the customer gets a message with a payment link. It says not to pay again if the bank shows the earlier payment. If both arrive, the operator panel shows the second one to be returned.
+
+`./lifecycle renewal-result` stays for a person who does not want to wait. It reads one payment at the provider, requires the store's payment ID, the amount, the currency and the account, and never charges.
+
+If your store has its own copy of `host/provider-transport.ts`, add `listCustomerPaymentIntents` to its client. Without it, a payment whose reference was lost waits for its event or for the 72 hours.

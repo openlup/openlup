@@ -870,6 +870,8 @@ export { createPostgresSandboxRenewalRail, createSandboxRenewalPolicy } from "./
 export type { SandboxRenewalScenario } from "./sandboxRenewalRail.js";
 export { createNativeSubscriptionBinding } from "./nativeSubscriptionBinding.js";
 export { createPostgresProviderRenewalBinding } from "./postgresProviderRenewalBinding.js";
+export { createPostgresProviderRenewalSettle } from "./postgresRenewalSettle.js";
+export type { ProviderRenewalSettle, ProviderRenewalSettleResult } from "./postgresRenewalSettle.js";
 export { createPostgresProviderRenewalPaymentRecorder } from "./postgresProviderRenewalPayment.js";
 export type { ProviderRenewalPaymentRecorder, ProviderRenewalPaymentRecorderOptions, ProviderRenewalRecordRefusal, ProviderRenewalRecordResult } from "./postgresProviderRenewalPayment.js";
 export type { PostgresProviderRenewalBinding, ProviderRenewalPaymentPorts, ProviderRenewalResultInput } from "./postgresProviderRenewalBinding.js";
@@ -1683,10 +1685,6 @@ export interface NativeLifecycleMessagesOptions {
     skipSubscription?: SkipSubscription;
     /** With reconcileChanges, report the current later schedule after all active parcels arrive. */
     reconcileDeliverySchedule?: boolean;
-    /** With reconcileChanges, tell the customer once about a declined renewal that is never tried again, because its tax is
-     * added on top of the price. `bind` gets the kind `subscription.renewal_declined` with `operationId`, `amountMinor`,
-     * `currency` and `temporary`: true only when the same card can be expected to pay the next delivery. */
-    reportDeclinedRenewals?: boolean;
     /** Stop dispatch only for a proven stale capture or changed frozen recipient. Preserve prior attempts for reconciliation. */
     isObsoleteCapture?(error: unknown): boolean;
     /** With reconcileChanges, check separate durable transport evidence before suppression or refusal
@@ -1963,12 +1961,48 @@ export interface ProviderRenewalPaymentPorts {
                 capturedAmountBasis?: "provider_capture_v1";
                 providerAccountRef?: string;
                 intentRef?: string;
+                eventPaymentRef?: string;
                 unfinished?: true;
+                refusal?: {
+                    code: PaymentFailureClass;
+                };
             } | {
                 kind: "unknown" | "unsupported" | "absent";
                 diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review";
             }>;
+            /** The provider's own list of the payments of one renewal. It alone proves that the provider never took a payment. */
+            findPayments?(input: {
+                intentRef: string;
+                customerRef: string;
+            }): Promise<{
+                complete: boolean;
+                providerPaymentRefs: readonly string[];
+            }>;
         };
+        /** With both, a second collected payment of a renewal goes back to the customer without a person. */
+        createRefund?(request: {
+            providerPaymentRef: string;
+            providerIdempotencyKey: string;
+            money: {
+                amountMinor: number;
+                currency: string;
+            };
+            reason?: string;
+        }): Promise<{
+            kind: "accepted";
+            status: "pending" | "succeeded";
+        } | {
+            kind: "refused" | "unsupported";
+        }>;
+        findRefund?(request: {
+            providerPaymentRef: string;
+            providerIdempotencyKey: string;
+        }): Promise<{
+            kind: "found";
+            status: "pending" | "succeeded" | "failed";
+        } | {
+            kind: "absent" | "unknown";
+        }>;
     };
     reconciliation: {
         recordEvidence(input: {
@@ -1999,6 +2033,10 @@ export interface ProviderRenewalPaymentPorts {
             occurredAt: string;
             failureReason: string | null;
             checkedAt: string;
+            failureClassification?: {
+                failureClass: string;
+                decidedBy: string;
+            } | null;
             payload: Record<string, unknown>;
         }): Promise<unknown>;
     };
@@ -2086,6 +2124,53 @@ export type ProviderRenewalPaymentRecorderOptions = Parameters<typeof createPost
 };
 /** For an operator, beside the binding of the same input. It starts no charge and no schedule. */
 export declare function createPostgresProviderRenewalPaymentRecorder(input: ProviderRenewalPaymentRecorderOptions): ProviderRenewalPaymentRecorder;
+```
+## dist/subscriptions/postgresRenewalSettle.d.ts
+
+```ts
+import type { ProviderRenewalPaymentRecorderOptions } from "./postgresProviderRenewalPayment.js";
+export interface ProviderRenewalSettleResult {
+    /** Renewals that the provider was asked about in this call. */
+    asked: number;
+    /** Renewals that the provider's answer made paid, also after a recorded refusal. */
+    paid: number;
+    /** Renewals that the provider's answer made refused. Each has its case, its one message and its retry date. */
+    refused: number;
+    /** Second payments of a renewal that went back to the customer. */
+    returned: number;
+    /** Asked, and still without a final result. A later call asks again. */
+    open: number;
+    /** One renewal could not be read or written. The others are not affected, and a later call tries again. */
+    failures: {
+        operationId: string;
+        error: unknown;
+    }[];
+}
+export interface ProviderRenewalSettle {
+    /** Asks the provider about the renewal payments that are due for a question and records its answers. It starts no charge. */
+    settlePayments(input?: {
+        /** A held store: ask again every payment that was not asked since this time, record the answers and return no money. */
+        heldAt?: string;
+        /** At most this many renewals. The default is 100. */
+        limit?: number;
+        /** Begin no further renewal after this many milliseconds. The default is one minute. */
+        budgetMs?: number;
+        /** True for a renewal that this provider connection must not read, such as one of another store in the same database. */
+        skip?(renewal: {
+            operationId: string;
+            subscriptionId: string;
+            intentId: string;
+        }): Promise<boolean>;
+    }): Promise<ProviderRenewalSettleResult>;
+}
+type Options = ProviderRenewalPaymentRecorderOptions;
+/**
+ * Ends the renewal payments that have no final result, beside the binding of the same input. A host runs it under the lease
+ * of its renewal job, before the retries. The provider's own answers decide everything: paid, refused, still under way, or
+ * never received. Only a refusal lets the ordinary retry charge again.
+ */
+export declare function createPostgresProviderRenewalSettle(input: Options): ProviderRenewalSettle;
+export {};
 ```
 ## dist/subscriptions/postgresRenewalSettlement.d.ts
 

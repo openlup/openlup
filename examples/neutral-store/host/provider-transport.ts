@@ -174,6 +174,7 @@ const inputShapes = {
   confirm: fields({ payment_method: 'text', return_url: 'text', use_stripe_sdk: 'boolean',
     off_session: 'boolean', error_on_requires_action: 'boolean' }),
   retrieve: fields({}),
+  intents: fields({ customer: 'text', limit: 'integer', starting_after: 'text' }, 'customer'),
   capture: fields({ amount_to_capture: 'integer' }),
   cancel: fields({}),
   charges: fields({}),
@@ -321,6 +322,8 @@ export async function openTestProvider(
       call('card', 'confirm', parameters, (body, bound) => sdk.paymentIntents.confirm(id, body, bound), id, { options }),
     retrieve: (id: string, timeout = deadline) =>
       call('card', 'retrieve', {}, () => sdk.paymentIntents.retrieve(id, { expand: ['latest_charge'] }, { timeout }), id),
+    intents: (parameters: ProviderSdk.PaymentIntentListParams) =>
+      call('card', 'intents', parameters, body => sdk.paymentIntents.list(body)),
     capture: (id: string, options: WriteOptions, before: number) =>
       call('card', 'capture', { amount_to_capture: 1000 }, (body, bound) => sdk.paymentIntents.capture(id, body, bound), id, { options, before }),
     cancel: (id: string, options: WriteOptions) =>
@@ -368,6 +371,14 @@ export function composeProviderTaxClient(options: Options) {
   return createStripeTaxAdapter(options);
 }
 
+/** The decline facts of a payment that is read later. They give the same class as its signed event. */
+function refusalFacts(error: ProviderSdk.PaymentIntent.LastPaymentError) {
+  const decline = issuerDecline(error.decline_code);
+  const advice = error.advice_code;
+  return { code: declineCode(error.code) ?? null, ...(decline ? { decline_code: decline } : {}),
+    ...(advice && isPaymentRetryAdviceCode(advice) ? { advice_code: advice } : {}) };
+}
+
 function refundFacts({ id, status, amount, currency, metadata }: ProviderSdk.Refund) {
   return { id, status, amount, currency, metadata };
 }
@@ -389,7 +400,7 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
     payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
     latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
     next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
-    ...(intent.last_payment_error ? { last_payment_error: { code: declineCode(intent.last_payment_error.code) ?? null } } : {}),
+    ...(intent.last_payment_error ? { last_payment_error: refusalFacts(intent.last_payment_error) } : {}),
   });
   return {
     ownAccountRef: provider.scope.accountRef,
@@ -440,6 +451,18 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
       const payment = await provider.card.retrieve(paymentIntentId);
       return { intent: readFacts(payment), localIntentId: payment.metadata?.paymentIntentId ?? null,
         chargedAt: typeof payment.latest_charge === 'object' ? payment.latest_charge?.created ?? null : null };
+    },
+    /** Every payment of one customer with the order that it names. The provider shows a new payment in this list at once. */
+    async listCustomerPaymentIntents(customer: string) {
+      const payments: { id: string; localIntentId: string | null }[] = [];
+      for (let page = 0; page < 10; page++) {
+        const last = payments.at(-1)?.id;
+        const { data, has_more } = await provider.card.intents({ customer, limit: 100, ...(last ? { starting_after: last } : {}) });
+        payments.push(...data.map(payment => ({ id: payment.id, localIntentId: payment.metadata?.paymentIntentId ?? null })));
+        if (!has_more) return { payments, complete: true };
+        if (!data.length) break;
+      }
+      return { payments, complete: false };
     },
     async cancelPaymentIntent(paymentIntentId: string) {
       // Cancelling twice is harmless. A key that failed once stays refused for the life of the process.

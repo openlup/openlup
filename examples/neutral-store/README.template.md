@@ -209,7 +209,7 @@ The quote check cannot confirm an active code, price or stock. A V2 profile
 can accept a code on an eligible gross one-time cart while `operatorEdit`
 blocks scheduling. Fresh gross V2 checkout requires the sandbox channel.
 Keep provider checkout closed for that cart. Renewal and recovery describe
-scheduled work on retained agreements. A net renewal needs manual recovery.
+scheduled work on retained agreements.
 
 When the report includes `declaredOffer`, check its currency before converting
 the requested threshold to minor units. `shippingMinor` and

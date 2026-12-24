@@ -256,6 +256,10 @@ export interface PaymentProviderRecoveryProvider {
         configuredMoneyMatches: boolean;
         manualReviewRequired: boolean;
         clientAction: ProviderRecoveryAction | null;
+        /** The store's payment intent that this provider's own record of the transaction names. */
+        intentRef?: string;
+        /** The transaction title, which the provider's notifications carry instead of the transaction ID. */
+        eventPaymentRef?: string;
     }>;
     closePayment?(input: {
         providerPaymentId: string;

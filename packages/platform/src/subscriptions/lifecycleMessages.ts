@@ -13,7 +13,6 @@ const templates: Readonly<Record<string, string>> = Object.freeze({
   "subscription.address_changed": "subscription-address-changed",
   "subscription.package_changed": "subscription-package-changed",
   "subscription.renewal_upcoming": "subscription-renewal-upcoming",
-  "subscription.renewal_declined": "subscription-renewal-declined",
   "subscription_stock_wait.started": "subscription-stock-wait-started",
   "subscription_stock_wait.resumed": "subscription-stock-wait-resumed",
   payment_expired: "subscription-payment-expired",

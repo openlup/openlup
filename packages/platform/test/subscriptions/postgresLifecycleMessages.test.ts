@@ -134,23 +134,6 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     expect(query).toContain("e.created_at>now()-interval '30 days'");
   });
 
-  it.each([
-    ["the option, reconciliation and the decision function", { reconcileChanges: true, reportDeclinedRenewals: true }, true, true],
-    ["no option", { reconcileChanges: true }, true, false],
-    ["no reconciliation", { reportDeclinedRenewals: true }, true, false],
-    ["an older database without the decision function", { reconcileChanges: true, reportDeclinedRenewals: true }, false, false],
-  ])("reads declined renewals with %s", async (_name, options, installed, read) => {
-    const queries: string[] = [];
-    await createPostgresLifecycleMessages({ ...options, bind: vi.fn(), delivery: { readReceipt: vi.fn(), send: vi.fn() },
-      withSession: work => work({ async query(text) {
-        queries.push(text);
-        return { rows: /^SELECT EXISTS \(SELECT FROM pg_catalog/.test(text) ? [{ decision_installed: installed }] : [] };
-      } }) }).run();
-    expect(queries.find(text => text.includes("WITH sources AS"))?.includes("'subscription.renewal_declined'")).toBe(read);
-    // The payment result can only be judged by the installed function.
-    expect(queries.some(text => text.includes("subscription_retry_decision("))).toBe(read);
-  });
-
   it("checks communications_notification_control_enabled at most once in runAtRiskNotices regardless of batch size", async () => {
     const policy = {
       renewalMinSeconds: 3600,

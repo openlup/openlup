@@ -6,8 +6,8 @@ import type { StoreConfig } from './config.ts';
 import { localTime, readDate, type Locale } from './locales.ts';
 import { isRecord } from './offer.ts';
 import type { OperationValue } from './operation-types.ts';
-import { demoRecoveryConfiguration, refusedCardAdvice, type RecoveryState } from './recovery-config.ts';
-import { careAvailability, declinedRenewalAdvice, newOrderAdvice, type CareAction, type PortalSubscription } from './renewal-config.ts';
+import { demoRecoveryConfiguration, refusedCardAdvice, unconfirmedPaymentAdvice, type RecoveryState } from './recovery-config.ts';
+import { careAvailability, newOrderAdvice, type CareAction, type PortalSubscription } from './renewal-config.ts';
 import { resolveRoute, routes } from './routes.ts';
 import { cartSessionEvent, act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './transport.ts';
 
@@ -254,6 +254,7 @@ export function recoveryDetail(view: RecoveryView, locale: Locale): string {
       'Confirming requests one retry now. It can happen before the scheduled date.',
       'Po potwierdzeniu zlecisz jedną próbę teraz. Może nastąpić przed planowanym terminem.',
     ], locale) : '',
+    r.unconfirmed ? unconfirmedPaymentAdvice(locale) : '',
     view.state === 'method_unavailable' ? refusedCardAdvice(locale) : ''].filter(Boolean).join(' ');
 }
 const errorPairs: Record<string, readonly [string, string]> = {
@@ -385,7 +386,7 @@ export function orderFacts(order: OperationValue<'account.orderDetail'>['order']
   return rows;
 }
 
-function renewalGuidance(review: NonNullable<PortalSubscription['review']>, locale: Locale, sameCard: boolean) {
+function renewalGuidance(review: NonNullable<PortalSubscription['review']>, locale: Locale) {
   const t = (en: string, pl: string) => pick([en, pl], locale);
   const issue = review.nextRetryAt && ['confirmation', 'method', 'final'].includes(review.issue)
     ? t('Payment update recorded.', 'Zapisano zmianę płatności.')
@@ -401,17 +402,15 @@ function renewalGuidance(review: NonNullable<PortalSubscription['review']>, loca
     unclassified: t('Renewal unsuccessful.', 'Nie udało się odnowić subskrypcji.'),
   }[review.issue];
   const next = review.issue === 'unresolved'
-    ? t('Check the original payment with the store.', 'Sprawdź w sklepie pierwotną płatność.')
-    : review.netFixed && ['confirmation', 'method', 'final', 'transient'].includes(review.issue)
-      ? declinedRenewalAdvice(locale, sameCard && review.issue === 'transient').join(' ')
-    : review.netFixed ? t('Contact the store for manual review. No automatic retry.', 'Skontaktuj się ze sklepem. Płatność nie zostanie ponowiona automatycznie.')
+    ? t('The store asks the payment provider and writes to you if the payment failed.', 'Sklep sprawdza to u dostawcy płatności i napisze do Ciebie, jeśli płatność się nie powiodła.')
     : review.nextRetryAt ? t('Next eligible attempt', 'Najbliższa możliwa próba') + ' ' + localTime(review.nextRetryAt, locale)
     : review.issue === 'final' ? newOrderAdvice(locale)
+    : review.issue === 'confirmation' ? t('Use the payment link in our message.', 'Użyj linku do płatności z naszej wiadomości.')
     : t('Contact the store with this reference.', 'Podaj sklepowi ten numer sprawy.');
   return [issue, next, t('Renewal reference', 'Numer odnowienia') + ' ' + review.operationId];
 }
 
-export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutoffAt' | 'nextCharge' | 'review'> & Partial<Pick<PortalSubscription, 'payment'>>, locale: Locale, pausable = false) {
+export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutoffAt' | 'nextCharge' | 'review'>, locale: Locale) {
   const t = (en: string, pl: string) => pick([en, pl], locale);
   const charge = sub.nextCharge;
   const frozen = frozenRenewal(charge);
@@ -439,7 +438,7 @@ export function renewalFacts(sub: Pick<PortalSubscription, 'status' | 'editCutof
       : t('Regular estimate before additional tax', 'Szacunkowa regularna kwota przed dodatkowym podatkiem'),
     price({ currency: charge.currency, amountMinor: charge.regularAmountMinor }, locale),
   ].join(' — '));
-  if (sub.review) return [...rows, ...renewalGuidance(sub.review, locale, pausable && sub.payment?.healthState === 'healthy')];
+  if (sub.review) return [...rows, ...renewalGuidance(sub.review, locale)];
   if (!frozen && sub.editCutoffAt) rows.push(t('Edit deadline', 'Termin zmian') + ' ' + localTime(sub.editCutoffAt, locale));
   if (claimed) return rows;
   rows.push(frozen ? t('Check payment status before changing delivery.', 'Sprawdź płatność przed zmianą dostawy.')

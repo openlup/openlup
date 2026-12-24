@@ -124,8 +124,5 @@ export function offerCapabilities(config: StoreConfig, value?: unknown) {
       return decision('blocked', 'payment_channel_required', 'Check unattended payments on the retained channel.', verify, 'paymentChannel');
     return decision('eligible', 'verify_retained_terms', 'Inspect the agreement and the original payment channel.', verify);
   }
-  const recovery = !once && config.purchase.taxBasis === 'tax_exclusive'
-    ? decision('manual', 'net_fixed_excluded', 'Use merchant review in Dunning & Failed Renewals. Reconcile tax and payment separately.', checkRecovery)
-    : job(checkRecovery);
-  return { ...cartDecisions(config, input, cart), operatorEdit, renewal: job(checkRenewal), recovery };
+  return { ...cartDecisions(config, input, cart), operatorEdit, renewal: job(checkRenewal), recovery: job(checkRecovery) };
 }

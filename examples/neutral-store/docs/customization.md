@@ -263,7 +263,7 @@ renewal waits for its next retry. That retry and all later renewals of the
 subscription then use the new card. A card event of the provider can start the
 retry before its planned date. If the old card was refused for good, the customer
 also confirms the payment link. The card cannot be replaced while a payment of
-the renewal is on its way, or when sales tax is added on top.
+the renewal is on its way.
 
 ### Link profile settings and order actions
 
@@ -851,7 +851,6 @@ A scheduled retry waits for the worker. A prepared retry needs readback.
 The starter shows dispatch only for a matching simulator attempt. Refresh
 the status after a lost response and reconcile any uncertain outcome before
 trying again. Only `recovered` confirms settlement on the original order.
-Keep declined net-fixed renewals in manual review.
 
 Set `offer.independentRenewals` to `false` to stop new grouped purchases.
 Keep the workers and migrations. If activation stops after capture, retry

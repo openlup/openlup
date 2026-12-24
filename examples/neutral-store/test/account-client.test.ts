@@ -27,13 +27,13 @@ test('renewal review gives separate remedies and keeps provider detail out of ac
     assert.deepEqual(reviewFor({ ...row, state: 'retry_processing' }), { ...base, issue: 'unresolved' });
     assert.deepEqual(reviewFor({ ...row, state: 'delivery_hold' }), { ...base, issue: 'delivery' });
   }
-  // A decline without a usable reason needs the customer only when tax on top rules out a retry.
-  for (const [net_fixed, issue] of [[true, 'final'], [false, 'unclassified']] as const) {
-    assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code: 'indeterminate', state: 'review_required', net_fixed }),
-      { operationId: 'renewal-1', netFixed: net_fixed, nextRetryAt: null, issue });
+  // The customer confirms a decline without a usable reason. When staff cancelled its order, nothing is left to confirm.
+  for (const [dropped, issue] of [[true, 'final'], [false, 'confirmation']] as const) {
+    assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code: 'indeterminate', state: 'review_required', dropped }),
+      { operationId: 'renewal-1', netFixed: false, nextRetryAt: null, issue });
   }
-  for (const [net_declined, issue] of [[true, 'final'], [false, 'unclassified']] as const) {
-    assert.equal(reviewFor({ id: 'renewal-1', failure_code: 'provider_webhook_failed', state: 'review_required', net_fixed: true, net_declined }).issue, issue);
+  for (const [dropped, issue] of [[true, 'final'], [false, 'unclassified']] as const) {
+    assert.equal(reviewFor({ id: 'renewal-1', failure_code: 'provider_webhook_failed', state: 'review_required', dropped }).issue, issue);
   }
   for (const failure_code of ['payment_outcome_unconfirmed', 'failure_evidence_inconsistent', 'attempt_history_gap', 'legacy_carrier', 'refused_method_unknown']) {
     assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code, state: 'review_required' }),
@@ -49,19 +49,14 @@ test('renewal facts give the customer a matching reference, with timing only whe
     const facts = (item: NonNullable<PortalSubscription['review']>) => renewalFacts({ ...sub, review: item }, locale).join(' ');
     const scheduled = facts(review);
     assert.match(scheduled, pl ? /Najbliższa możliwa próba/ : /Next eligible attempt/);
-    const manual = facts({ ...review, netFixed: true, nextRetryAt: null });
-    assert.match(manual, pl ? /nie zostanie ponowiona automatycznie/ : /No automatic retry/);
-    const usable = (healthState: string, issue: 'transient' | 'final', pausable = true) => renewalFacts({ ...sub, payment: { healthState },
-      review: { ...review, netFixed: true, nextRetryAt: null, issue } }, locale, pausable).join(' ');
-    const pause = pl ? /Wstrzymaj subskrypcję/ : /Pause the subscription/, reorder = pl ? /złóż nowe zamówienie z inną kartą/ : /place a new order with another card/;
-    assert.match(usable('healthy', 'transient'), pause);
-    // The pause helps only with a card that can pay later, and only where the store offers it.
-    for (const text of [usable('method_expiring', 'transient'), usable('healthy', 'final'), usable('healthy', 'transient', false)]) {
-      assert.match(text, reorder); assert.doesNotMatch(text, pause);
-    }
-    const pending = facts({ ...review, netFixed: true, issue: 'unresolved', nextRetryAt: null });
+    const manual = facts({ ...review, issue: 'final', nextRetryAt: null });
+    assert.match(manual, pl ? /złóż nowe zamówienie z inną kartą/ : /place a new order with another card/);
+    const confirm = facts({ ...review, issue: 'confirmation', nextRetryAt: null });
+    assert.match(confirm, pl ? /linku do płatności/ : /payment link/);
+    const pending = facts({ ...review, issue: 'unresolved', nextRetryAt: null });
     assert.match(pending, pl ? /Poczekaj na weryfikację/ : /Wait for verification/);
-    for (const text of [manual, pending]) {
+    assert.match(pending, pl ? /Sklep sprawdza to u dostawcy płatności/ : /The store asks the payment provider/);
+    for (const text of [manual, confirm, pending]) {
       assert.match(text, /renewal-1/);
       assert.doesNotMatch(text, /2027|Next eligible attempt|Najbliższa możliwa próba/);
     }

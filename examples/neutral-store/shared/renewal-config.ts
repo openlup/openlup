@@ -129,20 +129,6 @@ function carePolicyRefusal(config: SubscriptionCareConfig, status: string, payme
   if (paymentBlocker === 'payment_expired' && !config.actions.whilePaymentExpired.some(allowed => allowed === action)) return 'payment_expired';
   return null;
 }
-export const pauseOffered = (config: SubscriptionCareConfig) => config.actions.active.includes('pause') && config.actions.paused.includes('resume');
-/** What the customer can do about a declined delivery with tax on top. The mail and the account say the same.
- * Only a refusal that passes with time leaves the card usable. Nobody but the customer can settle or end it. */
-export function declinedRenewalAdvice(locale: Locale, sameCard: boolean): string[] {
-  return isPolish(locale) ? [
-    'Ta dostawa nie zostanie wysłana i nie pobrano za nią pieniędzy. Płatność nie zostanie ponowiona automatycznie, a kolejne dostawy czekają na Twoją decyzję.',
-    sameCard ? 'Wstrzymaj subskrypcję na swoim koncie. Za pierwszą dostawę po przerwie zapłacisz tą samą kartą. Możesz też anulować subskrypcję.'
-      : 'Ta karta może zostać ponownie odrzucona. ' + newOrderAdvice(locale),
-  ] : [
-    'This delivery is not sent, and you were not charged for it. No automatic retry follows, and later deliveries wait for your decision.',
-    sameCard ? 'Pause the subscription in your account. The next delivery after the pause is charged to the same card. You can also cancel the subscription.'
-      : 'This card may be declined again. ' + newOrderAdvice(locale),
-  ];
-}
 /** Shared owned-data admission. The port calls this only after completed replay. */
 export function admitCareCommand(config: SubscriptionCareConfig, facts: Parameters<SubscriptionCommandAdmission>[0]): void {
   const action = facts.action === 'set_pause_resume_date' ? 'resume' : facts.action;

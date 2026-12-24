@@ -355,8 +355,8 @@ async function checkPages(orderRef) {
       assert.deepEqual(report.returnLines, 'unknown');
       assert.deepEqual(report.returnRequests, [{ requestRef: request, decision: 'approved', refundMode: 'partial', decisionAmountMinor: '50' }]);
       assert.deepEqual(report.netFixedExceptions, [
-        { operationRef: failed, state: 'refused', nextAction: 'merchant_review' },
-        { operationRef: pending, state: 'attempt_prepared', nextAction: 'reconcile_original_attempt' },
+        { operationRef: failed, state: 'refused', nextAction: 'open_payment_case' },
+        { operationRef: pending, state: 'attempt_prepared', nextAction: 'none_store_asks_the_provider' },
       ]);
       assert.equal(report.payment, 'unknown');
       assert.equal(report.inventory, 'unknown');

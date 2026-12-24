@@ -9,7 +9,7 @@ it.each([
   ["subscription.resumed", "subscription-resumed"], ["subscription.pause_reminder_due", "subscription-pause-reminder"],
   ["subscription.delivery_rescheduled", "subscription-delivery-rescheduled"], ["subscription.cycle_skipped", "subscription-cycle-skipped"],
   ["subscription.address_changed", "subscription-address-changed"], ["subscription.package_changed", "subscription-package-changed"],
-  ["subscription.renewal_upcoming", "subscription-renewal-upcoming"], ["subscription.renewal_declined", "subscription-renewal-declined"],
+  ["subscription.renewal_upcoming", "subscription-renewal-upcoming"],
   ["subscription_stock_wait.started", "subscription-stock-wait-started"], ["subscription_stock_wait.resumed", "subscription-stock-wait-resumed"],
   ["stock_wait_started", "subscription-stock-wait-started"], ["stock_wait_resumed", "subscription-stock-wait-resumed"],
   ["payment_expired", "subscription-payment-expired"],

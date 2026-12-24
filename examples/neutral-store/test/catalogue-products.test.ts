@@ -423,11 +423,11 @@ test('capability preview distinguishes selection restrictions and never asserts 
   current.offer.purchaseSelectionVersion = 2;
   current.purchase.taxBasis = 'tax_exclusive';
   assert.equal(report().selection.mixed, 'exclusive_tax');
-  assert.equal(report().renewal.nativeRetry, 'net_fixed_excluded');
-  assert.deepEqual(report().renewal.netRecovery, { action: 'merchant_review', automatic: false, reference: 'renewal',
-    next: 'Match the renewal reference and customer email in Dunning & Failed Renewals. Separately reconcile the original payment, any pending attempt and the tax calculation with the providers before acting.' });
+  const { renewal } = report();
+  assert.equal(renewal.nativeRetry, 'verify_retained_terms');
   current.purchase.taxBasis = 'tax_inclusive';
-  assert.equal(report().renewal.netRecovery, undefined);
+  // Tax on top changes nothing about the retries of a declined renewal.
+  assert.deepEqual(report().renewal, renewal);
   current.quote.acquisition.enabled = true;
   current.offer.independentRenewals = true;
   assert.deepEqual(report().bundles.cards, [{ code: 'PAIR', modes: ['one_time'], pricing: 'sum' }]);
