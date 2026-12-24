@@ -1931,7 +1931,8 @@ for (const locale of store.market.locales) test(`${locale}: a review without the
 });
 
 test('the built-in product page asks for the live price of the smallest quantity that the store sells', async t => {
-  const config = structuredClone(store), product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'))!, asked: number[] = [];
+  const config = structuredClone(store), product = config.offer.products[0]!, asked: number[] = [];
+  product.permittedPurchaseModes = ['one_time'];
   Object.assign(config.offer, { minUnits: 1, maxUnits: 12 });
   install(t, { 'offer.validate': async (input: { cart: { lines: { quantity: number }[] } }) => {
     asked.push(input.cart.lines[0]!.quantity);
