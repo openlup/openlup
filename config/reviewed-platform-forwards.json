@@ -12474,7 +12474,10 @@
         ],
         "createdFunctions": [],
         "grantOnlyFunctions": [],
-        "dataStatements": []
+        "dataStatements": [
+          "UPDATE public.subscription_retry_obligations o\nSET next_retry_at=greatest(repair.due_at,o.renewal_quarantined_until)\nFROM (\n  SELECT w.id,greatest((r.result->>'next_retry_at')::timestamptz,\n    CASE WHEN w.failure_class='soft_retry_delayed' THEN w.failed_at+(ARRAY[24,72,168])[w.retry_attempt]*interval '1 hour' END) AS due_at\n  FROM public.subscription_retry_obligations w\n  JOIN public.subscription_retry_receipts r ON r.obligation_id=w.id AND r.kind='failure' AND r.attempt_sequence=w.attempt_sequence\n  JOIN public.subscriptions s ON s.id=w.subscription_id AND s.status='active'\n  JOIN public.subscription_cycles c ON c.id=w.cycle_id AND c.status='payment_pending'\n  JOIN public.commerce_settlement_intents i ON i.id=w.settlement_intent_id AND i.status='failed'\n  WHERE w.state='waiting' AND w.failure_class IN ('soft_retryable','soft_retry_delayed') AND w.retry_attempt BETWEEN 1 AND 3\n    AND w.retry_attempt=w.attempt_sequence+1 AND r.result->>'next_retry_at' IS NOT NULL\n) repair\nWHERE o.id=repair.id AND o.next_retry_at<repair.due_at\n  AND public.subscription_retry_decision(o.id,repair.due_at)->>'route'='retry';",
+          "UPDATE public.subscription_dunning_cases d\nSET next_retry_at=o.next_retry_at\nFROM public.subscription_retry_obligations o\nJOIN public.subscription_retry_receipts r ON r.obligation_id=o.id AND r.kind='failure' AND r.attempt_sequence=o.attempt_sequence\nJOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'\nJOIN public.subscription_cycles c ON c.id=o.cycle_id AND c.status='payment_pending'\nJOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.status='failed'\nWHERE d.id=o.case_id AND d.cycle_id=o.cycle_id AND d.subscription_id=o.subscription_id AND d.status='open'\n  AND o.state='waiting' AND d.retry_attempt=o.retry_attempt AND d.next_retry_at<o.next_retry_at\n  AND o.retry_attempt=o.attempt_sequence+1 AND r.result->>'next_retry_at' IS NOT NULL\n  AND d.next_retry_at<greatest((r.result->>'next_retry_at')::timestamptz,\n    CASE WHEN o.failure_class='soft_retry_delayed' THEN o.failed_at+(ARRAY[24,72,168])[o.retry_attempt]*interval '1 hour' END)\n  AND public.subscription_retry_decision(o.id,o.next_retry_at)->>'route'='retry';"
+        ]
       }
     ]
   },
@@ -19197,7 +19200,7 @@
     },
     {
       "path": "db/platform/migrations/20261219231833_retry_authority.sql",
-      "sha256": "8fb7372715718a2480379eee9eb5150ba83b0c6facadea54d12022646d4cbd7d",
+      "sha256": "6601db0bf6a4711de2aa3fc7c386af3c1782b0e55b88da418dedaca34a33e1bd",
       "functions": [
         {
           "signature": "public.subscription_retry_apply_failure(uuid,text,jsonb,jsonb)",
@@ -19207,7 +19210,7 @@
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": "010e1f8c7b426e4cb34d7984ce733ac88d18532f11bdbb4f5f0bcafb2a397af5",
-          "afterSha256": "3880175eab0a0e9247ab9fb920638c2e54e6a32eb0092d9548a7e523d4f17cf8"
+          "afterSha256": "968ba377ec5e69620412fa6f998bc24f9dc487e7e17e578fb64e82e7a9fac64a"
         },
         {
           "signature": "public.subscription_try_schedule_recovery_retry(uuid,text,timestamptz,text)",

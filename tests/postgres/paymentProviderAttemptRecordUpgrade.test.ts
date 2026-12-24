@@ -20,7 +20,7 @@ import { readPlatformMigrationManifest, type PlatformMigrationManifest } from ".
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { createInventoryRunner, installAccountMutationsBeforeForward, type AccountMutationsStore } from "./customerAccountMutations.fixture.js";
 import { AT, codec, later, lifecycleDeclined, truth } from "./subscriptionLifecycleClosureFixture.js";
-import { call, type Db } from "./subscriptionNativeFixture.js";
+import { call, failure, prepareOriginal, request, sandboxRenewal, type Db } from "./subscriptionNativeFixture.js";
 
 const signature = "public.payment_provider_attempt_record(text,uuid,text,text,text,text,text,jsonb,jsonb)";
 const channel = "card_rail";
@@ -849,7 +849,8 @@ const intentsFor = async (store: AccountMutationsStore, f: Declined) => (await s
   FROM public.commerce_settlement_intents i JOIN public.commerce_orders o ON o.id=i.order_id
   JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id WHERE c.subscription_id=$1 ORDER BY c.scheduled_at,i.id`, [f.subscription])).rows;
 
-async function portableRetrySubject(store: AccountMutationsStore, failureClass: "soft_retryable" | "soft_retry_delayed" | "indeterminate" | null = "soft_retryable") {
+async function portableRetrySubject(store: AccountMutationsStore, failureClass: "soft_retryable" | "soft_retry_delayed" | "indeterminate" | null = "soft_retryable",
+  timing?: { at: string; hours: number }) {
   const f = await declined(store);
   await customer(store.runtime, f, "pause");
   await portableSubscription(store, f);
@@ -864,12 +865,14 @@ async function portableRetrySubject(store: AccountMutationsStore, failureClass: 
   const { intent, id: paymentAttemptId } = prepared[0]!;
   const next = (await intentsFor(store, f)).find(row => row.id === intent)!;
   const { operation } = (await store.owner.query("SELECT renewal_operation_id AS operation FROM public.commerce_settlement_intents WHERE id=$1", [intent])).rows[0];
-  const at = new Date(Date.parse(now) + 60_000).toISOString();
+  const at = timing?.at ?? new Date(Date.parse(now) + 60_000).toISOString();
   const { paymentEventId } = await createPostgresPaymentWebhookControlPort(store.runtime, truth).ingestPaymentEvent({
     provider: channel, providerEventId: `verified-decline:${intent}`, providerPaymentId: handle, eventType: "payment.failed",
     paymentIntentId: intent, amountMinor: null, currency: "XXX", occurredAt: at, rawPayload: { synthetic: true },
   });
-  expect(await control(store.runtime).applyPaymentResult({ idempotencyKey: `verified-decline:${intent}`, paymentIntentId: intent,
+  const port = timing ? createPostgresProviderPaymentControlPort(store.runtime,
+    { ...truth, retryCadence: { backoffHours: [timing.hours, 72, 168] } }) : control(store.runtime);
+  expect(await port.applyPaymentResult({ idempotencyKey: `verified-decline:${intent}`, paymentIntentId: intent,
     paymentEventId, resultStatus: "failed", failureReason: "declined", failureClass, occurredAt: at,
   })).toMatchObject({ paymentAttemptId, status: "failed" });
   await call(store.owner, "subscription_retry_open_case", [operation, truth.dunningTemplateSlug, truth.recoveryUrlPath]);
@@ -940,8 +943,107 @@ async function portableRenewalOrRetry(store: AccountMutationsStore, f: Declined,
     original: original && normalizedCensus(original, values, persistedClocks) };
 }
 
+const authority = "db/platform/migrations/20261219231833_retry_authority.sql";
+
+it("restores waiting promises shortened by a predecessor method callback before reserving stock", async () => {
+  const seed = await installAccountMutationsBeforeForward(manifest, authority, "bootstrap", "waiting-retry");
+  const store = createPostgresRetryStore(seed.runtime);
+  try {
+    // Use the predecessor callback's database clock. Its old timer would fail
+    // the starter's 72-hour age check by the time the promise is due.
+    const at = (await seed.owner.query("SELECT now()-interval '1 hour' AS at")).rows[0].at.toISOString();
+    const f = await portableRetrySubject(seed, "soft_retryable", { at, hours: 168 });
+    const row = (await store.read(f.operation))!;
+    const due = new Date(Date.parse(at) + 168 * 3600000).toISOString();
+    const early = new Date(Date.parse(due) - 1).toISOString();
+    expect(new Date(row.nextRetryAt!).toISOString()).toBe(due);
+    await seed.owner.query("UPDATE public.payment_method_refs SET updated_at=now() WHERE subscription_id=$1", [f.subscription]);
+    const observe = () => call(seed.runtime, "subscription_try_schedule_recovery_retry", [row.caseId, paymentMethod(f), at, "method_ref_webhook"]);
+    expect(await observe()).toMatchObject({ scheduled: true });
+    const shortened = (await store.read(f.operation))!.nextRetryAt!;
+    expect(Date.parse(shortened)).toBeLessThan(Date.parse(due) - 72 * 3600000);
+    expect((await seed.runner.apply()).applied[0]).toBe(authority);
+    expect(await observe()).toMatchObject({ scheduled: false });
+    const state = async () => (await seed.owner.query(`SELECT o.next_retry_at AS live,c.next_retry_at AS notice,
+      o.state,o.attempt_sequence,r.status AS stock FROM public.subscription_retry_obligations o
+      JOIN public.subscription_dunning_cases c ON c.id=o.case_id
+      JOIN public.fulfillment_inventory_reservations r USING(renewal_operation_id) WHERE o.renewal_operation_id=$1`, [f.operation])).rows[0];
+    expect.soft(await state()).toMatchObject({ live: new Date(due), notice: new Date(due), stock: "released" });
+    // Even an out-of-date timer must not authorize selection or a stale prepare.
+    const restored = (await store.read(f.operation))!.nextRetryAt!;
+    const timer = (value: string) => seed.owner.query("UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE renewal_operation_id=$1", [f.operation, value]);
+    await timer(shortened);
+    const jobs = async (now: string) => (await seed.runtime.query("SELECT renewal_operation_id FROM public.subscription_retry_job_candidates($1,1,'native')", [now])).rows;
+    expect.soft(await jobs(early)).toEqual([]);
+    expect.soft(await store.candidates(1, early)).toEqual([]);
+    const run = portableWorker(seed, f, due, true);
+    const request = run.execution(codec.decode((await call(seed.runtime, "subscription_retry_read", [f.operation])).cycle_snapshot),
+      row.identityKey, row.requestFingerprint, row.orderId, row.settlementIntentId, row.retryAttempt);
+    const prepare = (now: string) => store.prepare(f.operation, request.executionIdempotencyKey, {
+      paymentIntentId: f.intent, orderRef: f.order, amountMinor: f.amount, currency: request.currency,
+      idempotencyKey: request.executionIdempotencyKey, providerIdempotencyKey: request.externalIdempotencyKey,
+      providerRequestFingerprint: request.requestFingerprint, paymentMethodRef: paymentMethod(f),
+    }, now);
+    await expect(prepare(early)).rejects.toThrow("subscription_retry_recovery_not_authorized");
+    expect(await state()).toMatchObject({ state: "waiting", attempt_sequence: 0, stock: "released" });
+    await timer(restored);
+    expect(await jobs(due)).toEqual([{ renewal_operation_id: f.operation }]);
+    expect(await store.candidates(1, due)).toMatchObject([{ operationId: f.operation }]);
+    expect(await run.worker.services.run()).toMatchObject({ retries: [{ status: "awaiting_provider" }] });
+    expect(await prepare(due)).toMatchObject({ execute: false, replayed: true });
+    expect(await state()).toMatchObject({ state: "prepared", attempt_sequence: 1, stock: "committed" });
+    expect(run.fake.calls.filter(entry => entry.call === "create")).toHaveLength(1);
+    run.fake.assertDrained();
+  } finally { await seed.close(); }
+}, timeout);
+
+// Reuse the prepared-winner installation. These independent sandbox obligations
+// exercise the early-return path without a recorded method or recovery grant.
+async function waitingControls(db: Pool) {
+  async function subject(code = "soft_retryable", hours?: number[]) {
+    const f = await sandboxRenewal(db);
+    const original = await prepareOriginal(db, f);
+    const args = [f.operation, randomUUID(), failure(0, AT, code), ...(hours ? [{ backoffHours: hours }] : [])];
+    const row = await call(db, "subscription_retry_apply_failure", args);
+    await call(db, "subscription_retry_open_case", [f.operation, "failed", "/recover"]);
+    const prepare = (at: string) => call(db, "subscription_retry_prepare", [f.operation, randomUUID(), request({ ...f, original }), at]);
+    const timer = (at: string | null) => db.query("UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE id=$1", [row.id, at]);
+    return { id: String(row.id), prepare, timer };
+  }
+  const first = await subject(), second = await subject("soft_retryable", [24, 72, 168]), postponed = await subject();
+  await postponed.timer(later(26));
+  const held = await subject(), unset = await subject("soft_retryable", []);
+  await held.timer(null);
+  const controls = [first, second, postponed, held, unset].map(f => f.id);
+  const snapshot = async () => (await db.query(`SELECT
+    (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id)::text FROM public.subscription_retry_obligations o WHERE o.id=ANY($1)) AS retained,
+    (SELECT jsonb_agg(x ORDER BY position)::text FROM jsonb_array_elements(public.subscription_retry_candidates(50,$2))
+      WITH ORDINALITY AS rows(x,position) WHERE (x->>'id')::uuid=ANY($1)) AS candidates,
+    (SELECT jsonb_agg(to_jsonb(q)-'ordinality' ORDER BY q.ordinality)::text FROM public.subscription_retry_job_candidates($2,50,'native')
+      WITH ORDINALITY q WHERE q.id=ANY($1)) AS jobs`, [controls, later(26)])).rows[0];
+  const before = await snapshot();
+  const order = [...[first.id, second.id].sort(), postponed.id];
+  for (const rows of [before.jobs, before.candidates]) expect(JSON.parse(rows).map((r: Row) => r.id)).toEqual(order);
+  const delayed = await subject("soft_retry_delayed", [1]);
+  const shortened = await subject();
+  await shortened.timer(later(1));
+  return async () => {
+    expect(await snapshot()).toEqual(before);
+    await expect(postponed.prepare(later(25))).rejects.toThrow("subscription_retry_not_due");
+    await unset.timer(later(1));
+    await expect(unset.prepare(later(25))).rejects.toThrow("subscription_retry_recovery_not_authorized");
+    for (const f of [shortened, delayed]) {
+      expect((await db.query("SELECT next_retry_at FROM public.subscription_retry_obligations WHERE id=$1", [f.id])).rows)
+        .toEqual([{ next_retry_at: new Date(later(24)) }]);
+      await f.timer(later(1));
+      await expect(f.prepare(later(23))).rejects.toThrow("subscription_retry_recovery_not_authorized");
+      expect(await f.prepare(later(24))).toMatchObject({ execute: true });
+      expect(await call(db, "subscription_retry_decision", [f.id, later(24), "method-1"])).toEqual({ route: "reconcile", reconcileReason: "prepared" });
+    }
+  };
+}
+
 it("revalidates committed preparation winners across the retry authority upgrade", async () => {
-  const authority = "db/platform/migrations/20261219231833_retry_authority.sql";
   const seed = await installAccountMutationsBeforeForward(manifest, authority, "bootstrap", "prepared-retry");
   const store = createPostgresRetryStore(seed.runtime);
   try {
@@ -989,7 +1091,9 @@ it("revalidates committed preparation winners across the retry authority upgrade
       expect(await prepare()).toMatchObject({ execute: true, replayed: false });
       winners.push({ f, failureClass, grant, worker, request, prepare });
     }
+    const checkWaiting = await waitingControls(seed.owner);
     expect((await seed.runner.apply()).applied[0]).toBe(authority);
+    await checkWaiting();
     for (const { f, failureClass, grant, worker, request, prepare } of winners) {
       expect(await prepare()).toMatchObject({ execute: false, replayed: true });
       if (grant === "revoked") await seed.owner.query(`UPDATE public.commerce_checkout_recovery_tokens SET revoked_at=now()

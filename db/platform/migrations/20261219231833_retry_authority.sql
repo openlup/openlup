@@ -107,6 +107,7 @@ DECLARE
   prepared public.subscription_retry_receipts;
   promised_at timestamptz;
   due_at timestamptz;
+  floor_at timestamptz;
   bound boolean;
   valid boolean;
   recorded public.payment_method_refs;
@@ -252,13 +253,16 @@ BEGIN
   -- Prepare clears the live timer. Its as-of time must have satisfied the
   -- original promise, even if an older method observation moved the timer.
   -- Reuse the waiting checks below, with the frozen grant on this sequence.
+  floor_at:=greatest(promised_at,
+    CASE WHEN code='soft_retry_delayed' AND o.retry_attempt BETWEEN 1 AND 3
+      THEN o.failed_at+(ARRAY[24,72,168])[o.retry_attempt]*interval '1 hour' END);
   due_at:=o.next_retry_at;
   IF o.state='prepared' THEN
     SELECT * INTO prepared FROM public.subscription_retry_receipts
       WHERE obligation_id=o.id AND kind='prepare' AND attempt_sequence=o.attempt_sequence;
     IF NOT FOUND OR prepared.input->>'paymentMethodRef' IS DISTINCT FROM p_method
       OR p_now IS NULL OR o.renewal_quarantined_until>p_now
-      OR o.updated_at<promised_at OR o.retry_attempt<>sequence_no
+      OR o.updated_at<floor_at OR o.retry_attempt<>sequence_no
       OR o.failure_reason IS DISTINCT FROM failure->>'reason'
       OR EXISTS (SELECT FROM public.subscription_retry_prepared_escalations
         WHERE obligation_id=o.id AND attempt_sequence=o.attempt_sequence) THEN
@@ -291,11 +295,13 @@ BEGIN
     ('payment_method_revoked','payment_method_requires_action','off_session_sca_required','payment_method_invalid','missing_provider_method_ref') THEN
     RETURN jsonb_build_object('route','customer','failureClass',code);
   END IF;
-  IF code='soft_retry_delayed' AND o.retry_attempt BETWEEN 1 AND 3
-    AND coalesce(due_at,dispatch_at)<o.failed_at+(ARRAY[24,72,168])[o.retry_attempt]*interval '1 hour' THEN
+  -- A shortened timer cannot admit selection or locked preparation before
+  -- the receipt and delayed floor. Preserve ordinary future classifications.
+  IF o.state='waiting' AND ((p_method IS NOT NULL AND p_now IS NULL)
+    OR (coalesce(due_at,dispatch_at)<floor_at AND (p_now IS NULL OR p_now<floor_at))) THEN
     RETURN jsonb_build_object('route','manual','failureClass',code);
   END IF;
-  needs_grant:=o.retry_attempt NOT BETWEEN 1 AND 3 OR due_at IS NULL
+  needs_grant:=o.retry_attempt NOT BETWEEN 1 AND 3 OR due_at IS NULL OR promised_at IS NULL
     OR (code IN ('soft_retryable','soft_retry_delayed')) IS NOT TRUE;
   -- An earlier rung's pointer is inert. Any grant on this rung must survive
   -- the same checks as freeze, even when the last failure was temporary.
@@ -1038,3 +1044,35 @@ BEGIN
   RETURN v_response;
 END;
 $$;
+
+-- An older method callback could shorten both timers. Restore the verified
+-- minimum before workers measure overdue age. Never populate a null timer.
+UPDATE public.subscription_retry_obligations o
+SET next_retry_at=greatest(repair.due_at,o.renewal_quarantined_until)
+FROM (
+  SELECT w.id,greatest((r.result->>'next_retry_at')::timestamptz,
+    CASE WHEN w.failure_class='soft_retry_delayed' THEN w.failed_at+(ARRAY[24,72,168])[w.retry_attempt]*interval '1 hour' END) AS due_at
+  FROM public.subscription_retry_obligations w
+  JOIN public.subscription_retry_receipts r ON r.obligation_id=w.id AND r.kind='failure' AND r.attempt_sequence=w.attempt_sequence
+  JOIN public.subscriptions s ON s.id=w.subscription_id AND s.status='active'
+  JOIN public.subscription_cycles c ON c.id=w.cycle_id AND c.status='payment_pending'
+  JOIN public.commerce_settlement_intents i ON i.id=w.settlement_intent_id AND i.status='failed'
+  WHERE w.state='waiting' AND w.failure_class IN ('soft_retryable','soft_retry_delayed') AND w.retry_attempt BETWEEN 1 AND 3
+    AND w.retry_attempt=w.attempt_sequence+1 AND r.result->>'next_retry_at' IS NOT NULL
+) repair
+WHERE o.id=repair.id AND o.next_retry_at<repair.due_at
+  AND public.subscription_retry_decision(o.id,repair.due_at)->>'route'='retry';
+
+UPDATE public.subscription_dunning_cases d
+SET next_retry_at=o.next_retry_at
+FROM public.subscription_retry_obligations o
+JOIN public.subscription_retry_receipts r ON r.obligation_id=o.id AND r.kind='failure' AND r.attempt_sequence=o.attempt_sequence
+JOIN public.subscriptions s ON s.id=o.subscription_id AND s.status='active'
+JOIN public.subscription_cycles c ON c.id=o.cycle_id AND c.status='payment_pending'
+JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id AND i.status='failed'
+WHERE d.id=o.case_id AND d.cycle_id=o.cycle_id AND d.subscription_id=o.subscription_id AND d.status='open'
+  AND o.state='waiting' AND d.retry_attempt=o.retry_attempt AND d.next_retry_at<o.next_retry_at
+  AND o.retry_attempt=o.attempt_sequence+1 AND r.result->>'next_retry_at' IS NOT NULL
+  AND d.next_retry_at<greatest((r.result->>'next_retry_at')::timestamptz,
+    CASE WHEN o.failure_class='soft_retry_delayed' THEN o.failed_at+(ARRAY[24,72,168])[o.retry_attempt]*interval '1 hour' END)
+  AND public.subscription_retry_decision(o.id,o.next_retry_at)->>'route'='retry';

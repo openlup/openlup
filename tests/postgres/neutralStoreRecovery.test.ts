@@ -294,7 +294,7 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
   }, postgresTeardownTimeoutMs);
 
   it('lets one operator win a buyer and worker race, then reconciles the original attempt only', async () => {
-    const f = await declined(true), sibling = await declined(false, { email: f.email });
+    const f = await declined(true, { overdue: true }), sibling = await declined(false, { email: f.email });
     const token = await issue(f);
     const email = operatorEmail, actor = await administrator();
     await signIn(email, true);
@@ -323,11 +323,16 @@ describe.each(Object.values(configurations))('$id recurring recovery HTTP bounda
     const before = await siblingState();
     expect(before).toHaveLength(1);
     expect((await call('payment.recover', { ...details, operationRef: sibling.operationId }, f.email)).ok).toBe(false);
-    expect((await retry()).ok).toBe(false);
+    // Only the first renewal has passed its promised retry date.
+    expect(await call('operator.dunningList', {}, email)).toMatchObject({ value: { items: expect.arrayContaining([
+      expect.objectContaining({ operationId: f.operationId, state: 'retry_scheduled', attemptCount: 1, retryEligible: true }),
+      expect.objectContaining({ operationId: sibling.operationId, state: 'retry_scheduled', attemptCount: 1, retryEligible: false,
+        nextRetryAt: new Date(sibling.row.nextRetryAt!).toISOString() }),
+    ]) } });
+    expect(await retry({ ...command, operationId: sibling.operationId })).toEqual({ ok: false, code: 'starter_dunning_retry_not_due' });
     const writer = subscriptions.createPostgresPurchaseRenewalWriter(runtime);
     await writer.transitionMethod({ subscriptionId: f.subscriptionId, eventKey: randomUUID(), expectedState: 'healthy',
       healthState: 'mandate_not_chargeable_unattended', methodRef: String(f.method.methodRef), evidenceRef: 'revoked' });
-    await owner.query('UPDATE public.subscription_retry_obligations SET next_retry_at=now() WHERE renewal_operation_id=$1', [f.operationId]);
     const sandbox = composeRenewalSandbox({ executor: runtime, withTransaction: transaction, codec: f.codec,
       config: { ...config.renewal, sandbox: { initial: 'declined', retry: 'ambiguous' } }, now: () => new Date().toISOString(),
       failureTemplate: 'failed', recoveredTemplate: 'recovered', recoveryPath: '/recover' });
