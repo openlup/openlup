@@ -532,6 +532,11 @@ export type PaymentReadbackEnvelope = {
     providerOccurredAt: string | null;
     capturedAmountBasis?: VerifiedPaymentEvidence["capturedAmountBasis"];
     providerAccountRef?: string;
+    /** The local payment intent that the provider's own record names. Never copy it from the request: without it, a payment
+     * that a person looked up is not proved to belong to this order. */
+    intentRef?: string;
+    /** The provider did not end this payment. It can still succeed, also when `kind` is `failed`. */
+    unfinished?: true;
     refusal?: PaymentRefusalEnvelope;
     handoff?: PaymentMethodHandoff;
 } | {

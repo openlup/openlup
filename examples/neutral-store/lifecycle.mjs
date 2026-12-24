@@ -712,10 +712,11 @@ if (command === 'refusals') {
   await markDisposable(args);
 } else if (command === 'settings' && args.slice(0, [...args, '--'].indexOf('--')).includes('--help')) {
   delegate(resolve(root, 'node_modules/.bin/openlup'), ['settings', ...args]);
-} else if (['mail-status', 'mail-reconcile', 'checkout-recovery', 'order-evidence', 'activation-gaps', 'repair-activation', 'care', 'renewal', 'settings'].includes(command)) {
+} else if (['mail-status', 'mail-reconcile', 'checkout-recovery', 'order-evidence', 'activation-gaps', 'repair-activation', 'care', 'renewal', 'renewal-result', 'settings'].includes(command)) {
   const evidence = command === 'order-evidence';
   const repair = command === 'repair-activation';
   const gaps = command === 'activation-gaps';
+  const record = command === 'renewal-result';
   try {
     if (command === 'settings') {
       if (!runtimeMounted() || !['show', 'preview'].includes(args[0])) throw starterDiagnostic('starter_argument_unknown');
@@ -745,6 +746,21 @@ if (command === 'refusals') {
         throw starterDiagnostic('starter_order_evidence_unavailable');
       if (repair && !(await import('./host/recurring-fence.ts')).isUuid(orderRef))
         throw starterDiagnostic('starter_activation_repair_refused');
+      let payment;
+      if (record) {
+        const take = name => {
+          const index = args.indexOf(name), value = args[index + 1]?.trim();
+          if (index < 0 || !value || value.startsWith('--') || index !== args.lastIndexOf(name))
+            throw starterDiagnostic('starter_renewal_result_arguments_invalid');
+          args.splice(index, 2);
+          return value;
+        };
+        // The operator panel shows the case reference, so the command also accepts that form.
+        payment = { operationId: take('--operation').replace(/^renewal_unconfirmed:/u, ''),
+          providerPaymentRef: take('--reference'), operator: take('--operator'), reason: take('--reason') };
+        if (!(await import('./host/recurring-fence.ts')).isUuid(payment.operationId))
+          throw starterDiagnostic('starter_renewal_result_arguments_invalid');
+      }
       const diagnostics = command === 'renewal' && args.includes('--diagnostics');
       if (diagnostics && args.indexOf('--diagnostics') !== args.lastIndexOf('--diagnostics'))
         throw starterDiagnostic('starter_argument_duplicate');
@@ -752,6 +768,7 @@ if (command === 'refusals') {
       const options = parseHostArguments(hostArgs, false);
       if (evidence && !options.configuration) throw starterDiagnostic('starter_order_evidence_unavailable');
       if ((repair || gaps) && !options.configuration) throw starterDiagnostic('starter_activation_repair_refused');
+      if (record && !options.configuration) throw starterDiagnostic('starter_renewal_result_arguments_invalid');
       const config = selectConfiguration(options.configuration);
       assertConfig(config);
       const connectionString = runtimeConnectionString(options.databaseUrl);
@@ -800,6 +817,11 @@ if (command === 'refusals') {
             process.stdout.write(JSON.stringify(await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery })) + '\n');
           }
         } finally { await pool.end(); }
+      } else if (record) {
+        const { recordRenewalPayment } = await import('./host/scheduled-renewal.ts');
+        const result = await recordRenewalPayment(connectionString, config, payment);
+        process.stdout.write(JSON.stringify(result) + '\n');
+        if (result.kind === 'refused') process.exitCode = 1;
       } else {
         const { runScheduledCare, runScheduledRenewal } = await import('./host/scheduled-renewal.ts');
         let result;
@@ -813,11 +835,12 @@ if (command === 'refusals') {
     }
   } catch (error) {
     const refused = installationFinding(error);
-    if (!refused && !runtimeMounted() && !repair && !gaps && !evidence) throw error;
-    const fallback = evidence ? 'starter_order_evidence_unavailable' : repair || gaps ? 'starter_activation_repair_failed' : 'starter_installation_failed';
+    if (!refused && !runtimeMounted() && !repair && !gaps && !evidence && !record) throw error;
+    const fallback = evidence ? 'starter_order_evidence_unavailable' : repair || gaps ? 'starter_activation_repair_failed'
+      : record ? 'starter_renewal_result_failed' : 'starter_installation_failed';
     const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code
       ?? (repair && starterGuidance(error?.message) ? error.message : fallback);
-    const finding = refused ?? commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : '/installation');
+    const finding = refused ?? commandRefusal(starterDiagnostic(code), evidence ? '/order' : repair || gaps ? '/activation' : record ? '/renewal' : '/installation');
     if (json) await emit({ command, ...installReport('', [], finding) });
     else {
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
@@ -934,7 +957,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 
