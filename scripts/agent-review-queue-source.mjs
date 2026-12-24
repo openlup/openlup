@@ -33,7 +33,7 @@ export async function readSquashSource({ group, prNumber, sourceHead, sourceRef,
   const response = await graphql(`query{repository(owner:"openlup",name:"openlup"){
     databaseId nameWithOwner isPrivate
     pullRequest(number:${prNumber}){number state isDraft baseRefName headRefOid headRefName headRepository{databaseId}
-      mergeQueueEntry{id enqueuedAt baseCommit{oid} headCommit{oid tree{oid} messageHeadline
+      mergeQueueEntry{id enqueuedAt baseCommit{oid} headCommit{oid tree{oid} message
         parents(first:1){totalCount nodes{oid}} signature{isValid wasSignedByGitHub}}}}}}`);
   const data = response?.data?.repository;
   const pr = data?.pullRequest;
@@ -47,7 +47,7 @@ export async function readSquashSource({ group, prNumber, sourceHead, sourceRef,
   check(present(entry?.id) && present(entry.enqueuedAt) && Number.isFinite(Date.parse(entry.enqueuedAt))
     && entry.baseCommit?.oid === group.base_sha && commit?.oid === group.head_sha && signed(commit)
     && commit.parents?.totalCount === 1 && commit.parents.nodes?.length === 1 && commit.parents.nodes[0]?.oid === group.base_sha
-    && commit.messageHeadline?.endsWith(` (#${prNumber})`) && sha(commit.tree?.oid)
+    && commit.message?.split(/\r?\n/, 1)[0].endsWith(` (#${prNumber})`) && sha(commit.tree?.oid)
     && (checkoutTree === undefined || checkoutTree === commit.tree.oid), 'signed queue entry or parent');
   return { number: prNumber, head: pr.headRefOid, ref: pr.headRefName, entry: entry.id, enqueuedAt: entry.enqueuedAt,
     base: group.base_sha, group: group.head_sha, tree: commit.tree.oid };

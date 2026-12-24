@@ -832,7 +832,8 @@ describe('six real Git witnesses', () => {
     await expect(f.cli('prepare', '--new', request)).rejects.toThrow('accountable human');
     await expect(f.cli('regroup', '--summary', 'waive decision')).rejects.toThrow('accountable human');
     expect(await readFile(f.statePath, 'utf8')).toBe(saved);
-    await expect(f.cli('regroup', '--summary', 'Approved approach', '--decision', 'PR-12-ruling-1')).resolves.toBe(0);
+    await expect(f.cli('regroup', '--summary', 'Missing', '--decision', '--conditional')).rejects.toThrow('use regroup');
+    await expect(f.cli('regroup', '--summary', 'Approved approach', '--decision', 'PR-12-ruling-1', '--conditional')).resolves.toBe(0);
     await f.cli('prepare', '--new', request);
     await writeReport({ reviewer: 'full-review', tree: f.git('rev-parse', 'HEAD^{tree}'), closes: scenario === 'invalid closure first' ? [] : ['F1'] });
     await f.cli('record', reportPath);

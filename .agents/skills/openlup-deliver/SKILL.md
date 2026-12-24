@@ -102,8 +102,9 @@ description: Use when writing, checking, or handing off a repository contributio
 7. Record the whole assigned batch on one stable head before editing.
    Follow `status --explain` and the [repair rules](../../../CONTRIBUTING.md#deliver-a-change).
    Count distinct failed heads. Pause edits at the second and on material
-   failure after regroup. The lead checks [bounded continuation](../../../docs/platform/contributing/delivery.md#bounded-continuation)
-   only when offered. A suggestion grants no authority.
+   failure after regroup. Resolve missing evidence autonomously.
+   Before assigning panels or escalating, check [bounded continuation](../../../docs/platform/contributing/delivery.md#bounded-continuation)
+   for full review and duplicate findings. Use progress only when offered and authorized.
    Keep the same worktree and review history across [writer handoffs](../../../docs/platform/contributing/delivery.md#agent-coordination-harness).
 8. Follow the [landing merge rule](../../../docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).
    Use the verified receipt and queue steps within merge authority.

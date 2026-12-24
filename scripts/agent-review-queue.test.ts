@@ -2241,7 +2241,7 @@ function squashProof(number = receipt.pr, head = receipt.head, base = receipt.ba
   const group = { base_sha: base, base_ref: 'refs/heads/main', head_ref: 'refs/heads/' + branch, head_sha: groupHead };
   const signature = { isValid: true, wasSignedByGitHub: true };
   const entry = { id: 'entry', enqueuedAt: '2026-12-24T11:23:00Z', baseCommit: { oid: base },
-    headCommit: { oid: groupHead, tree: { oid: receipt.tree }, messageHeadline: `Change (#${number})`,
+    headCommit: { oid: groupHead, tree: { oid: receipt.tree }, message: `${"Long title ".repeat(24)} (#${number})\n\nBody`,
       signature, parents: { totalCount: 1, nodes: [{ oid: base }] } } };
   const removal = { __typename: 'RemovedFromMergeQueueEvent', id: 'removal', reason: 'failed_checks', beforeCommit: { oid: groupHead, signature } };
   const pullRequest = { number, state: 'OPEN', isDraft: false, baseRefName: 'main', headRefOid: head, headRefName: 'work',
@@ -2385,6 +2385,8 @@ describe('squash review and retry proof', () => {
     ['wrong tree', f => { f.reconstruct.mockResolvedValue('e'.repeat(40)); }],
     ['different base', f => { f.entry.baseCommit.oid = 'e'.repeat(40); }],
     ['different ref', f => { f.pullRequest.headRefName = 'replacement'; }],
+    ['wrong PR suffix', f => { f.entry.headCommit.message = 'Change (#9999999)'; }],
+    ['suffix only in body', f => { f.entry.headCommit.message = 'Change\n\n' + f.entry.headCommit.message; }],
     ['unsigned', f => { f.entry.headCommit.signature.wasSignedByGitHub = false; }],
     ['fork', f => { f.pullRequest.headRepository.databaseId = 99; }],
     ['expired', f => { f.faults.expired = true; }],

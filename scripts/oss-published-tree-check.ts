@@ -19,6 +19,8 @@ import { AGENT_GUIDE_PATH, renderAgentGuide, renderDocumentationSourceMap, SOURC
 import { HTTP_ENDPOINTS_PATH, renderHttpEndpointCatalogue } from "./documentation-endpoint-catalogue.ts";
 import { assertMaterializedOutputInventory } from "./oss-published-tree-output.ts";
 import { isChangelogFragment, isChangelogFragmentArea } from "./packages/changelog-fragments.ts";
+// eslint-disable-next-line no-restricted-imports -- reuse the package documentation contract for the root guide
+import { assertAgentsFileSize } from "../packages/core/scripts/documentation-hygiene.ts";
 import { PACKAGES_CONFIG_PATH } from "./packages/package-manifest-policy.ts";
 import { isMigrationSlotAfter, isUtcMigrationSlot, MIGRATION_RAILS, migrationIdentity, migrationSlotFloor } from "./migration-slots.mjs";
 import { assertMigrationBlocks } from "./packages/packages-check.ts";
@@ -657,6 +659,9 @@ export function assertComparisonBase(root: string, base: DocumentationBase, log:
 
 export function documentationPolicyCommand(root: string, argv: string[], log: (line: string) => void): number {
   const options = parseDocumentationOptions(argv, new Set(["--policy", "--docs-update"]));
+  const violations: string[] = [];
+  assertAgentsFileSize(root, "AGENTS.md", violations);
+  if (violations.length) throw new Error(violations.join("\n"));
   assertDocumentationAndMigrations(root, options, log, () => policyVerdict(root, log));
   log("the tree satisfies its public policy catalogue and documentation navigation checks.");
   return 0;
