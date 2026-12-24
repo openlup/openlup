@@ -108,6 +108,9 @@ it('F16 settles the original declined cycle, advances atomically, preserves keys
  const paid=await call(h.pool,'subscription_retry_record_recovery',[f.operation,paidKey,observation]);
  expect(paid).toMatchObject({state:'recovered',next_retry_at:null});
  expect(await call(h.pool,'subscription_retry_record_recovery',[f.operation,paidKey,observation])).toEqual(paid);
+ const covered=await h.pool.query('SELECT pending_consumption::int AS units,sale_ceiling=for_sale_quantity-2 AS reduced FROM public.fulfillment_stock_current WHERE source_key=$1',[f.source]);
+ expect(covered.rows.length).toBeGreaterThan(0);
+ for(const row of covered.rows) expect(row).toEqual({units:2,reduced:true});
  expect(await call(h.pool,'subscription_retry_apply_failure',[f.operation,f.key,f.input])).toEqual(f.row);
  expect((await h.pool.query('SELECT status FROM public.subscription_cycles WHERE id=$1',[f.original.cycleId])).rows[0].status).toBe('paid');
  expect((await h.pool.query('SELECT next_cycle_number FROM public.subscription_renewal_terms WHERE subscription_id=$1',[f.subscription])).rows[0].next_cycle_number).toBe(3);
@@ -211,6 +214,13 @@ it('refuses retry prepare admission without stock and permits a later complete p
  expect((await h.pool.query('SELECT * FROM public.subscription_retry_receipts WHERE receipt_key=$1',[key])).rows).toEqual([]);
  await h.pool.query('UPDATE public.fulfillment_stock_current SET for_sale_quantity=10 WHERE source_key=$1',[f.source]);
  expect(await call(h.pool,'subscription_retry_prepare',[f.operation,key,input,later(24)])).toMatchObject({execute:true});
+});
+it('fences retry preparation on the remaining sale budget even with a positive observed count',async()=>{
+ const f=await declined(),key=randomUUID();
+ await h.pool.query('UPDATE public.fulfillment_stock_current SET sale_ceiling=0 WHERE source_key=$1',[f.source]);
+ await expect(call(h.pool,'subscription_retry_prepare',[f.operation,key,request(f),later(24)])).rejects.toThrow('inventory_unavailable');
+ expect((await call(h.pool,'subscription_retry_read',[f.operation])).state).toBe('waiting');
+ expect((await h.pool.query('SELECT 1 FROM public.subscription_retry_receipts WHERE receipt_key=$1',[key])).rows).toEqual([]);
 });
 // Compare all durable graph and retry state, including empty sets before first prepare.
 async function prepareState(operation:string) {

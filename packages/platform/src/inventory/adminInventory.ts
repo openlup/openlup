@@ -17,6 +17,7 @@ interface PgQueryExecutor {
 
 const STOCK_SQL = `SELECT sku.id AS sku_id, sku.sku, stock.source_key,
     stock.for_sale_quantity AS on_hand,
+    stock.for_sale_quantity - LEAST(stock.for_sale_quantity, stock.sale_ceiling) AS unavailable,
     COALESCE((SELECT sum(line.quantity)::integer
       FROM public.fulfillment_inventory_reservation_lines line
       JOIN public.fulfillment_inventory_reservations reservation ON reservation.id = line.reservation_id
@@ -51,6 +52,7 @@ const RESERVATIONS_SQL = `SELECT reservation.id, order_row.id AS order_id, cycle
 
 const ATP_SQL = `SELECT sku.id AS sku_id, sku.sku, stock.source_key,
     stock.for_sale_quantity AS on_hand,
+    stock.for_sale_quantity - LEAST(stock.for_sale_quantity, stock.sale_ceiling) AS unavailable,
     COALESCE((SELECT sum(line.quantity)::integer
       FROM public.fulfillment_inventory_reservation_lines line
       JOIN public.fulfillment_inventory_reservations reservation ON reservation.id = line.reservation_id
@@ -76,6 +78,7 @@ const FORECAST_SQL = `WITH forecast_skus AS (
   ), sellable_stock AS (
     SELECT stock.sku,
            sum(stock.for_sale_quantity)::integer AS for_sale_quantity,
+           sum(LEAST(stock.for_sale_quantity, stock.sale_ceiling))::integer AS sellable_quantity,
            max(stock.last_synced_at) AS last_synced_at,
            min(stock.stale_after) AS stale_after
       FROM public.fulfillment_stock_current stock
@@ -83,7 +86,7 @@ const FORECAST_SQL = `WITH forecast_skus AS (
      GROUP BY stock.sku
   )
   SELECT sku.id AS sku_id, sku.sku,
-    stock.for_sale_quantity, stock.last_synced_at, stock.stale_after,
+    stock.for_sale_quantity, stock.sellable_quantity, stock.last_synced_at, stock.stale_after,
     COALESCE(reserved.quantity, 0)::integer AS reserved,
     COALESCE(demand.days_30, 0)::integer AS days_30,
     COALESCE(demand.days_45, 0)::integer AS days_45,
@@ -202,7 +205,7 @@ function mapStock(row: Record<string, unknown>): InventoryStockLine {
     locationId: stableUuid(source), locationCode: source,
     locationKind: "third_party_logistics", locationStatus: "active", fulfillable: true,
     lotId: null, lotCode: null, lotStatus: null, expiresAt: null,
-    onHand: integer(row.on_hand), reserved: integer(row.reserved), unavailable: 0,
+    onHand: integer(row.on_hand), reserved: integer(row.reserved), unavailable: integer(row.unavailable),
     incoming: 0, safetyStock: 0,
   };
 }
@@ -212,7 +215,7 @@ function mapForecast(
   generatedAt: string,
   request: { horizonDays: number; protectionDays: number },
 ): InventorySubscriptionForecastSku {
-  const sellable = Math.max(0, integer(row.for_sale_quantity) - integer(row.reserved));
+  const sellable = Math.max(0, integer(row.sellable_quantity ?? row.for_sale_quantity) - integer(row.reserved));
   const horizonDemand = request.horizonDays <= 30 ? integer(row.days_30)
     : request.horizonDays <= 45 ? integer(row.days_45) : integer(row.days_60);
   const protectionDemand = request.protectionDays <= 30 ? integer(row.days_30)

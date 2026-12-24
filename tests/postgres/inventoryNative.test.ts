@@ -125,6 +125,20 @@ it("projects fresh/stale/missing stock, held/committed/expired rows and aggregat
   expect(await forecast()).toMatchObject({ stockStatus: "missing", providerCurrentForSale: null });
   await expect(read().adjustStock({} as never)).rejects.toThrow("Direct stock is externally observed");
 });
+it("distinguishes consumed units from live reservations and unchanged provider stock in operator reads", async () => {
+  const f = await fixture(2, 2);
+  const held = await reserve().reserve(f.input);
+  await pool.query("UPDATE public.fulfillment_inventory_reservations SET status='consumed',expires_at=NULL WHERE id=$1", [held.reservationId]);
+  const stock = await read().listStock({ skuId: f.skuId, includeZero: true, page: 1, pageSize: 10 });
+  expect(stock.stock).toMatchObject([{ onHand: 2, reserved: 0, unavailable: 2, availableNow: 0 }]);
+  const forecast = await read().forecastSubscriptions({ horizonDays: 60, protectionDays: 45 });
+  expect(forecast.skus.find(row => row.skuId === f.skuId)).toMatchObject({
+    providerCurrentForSale: 2, openHardReservations: 0, sellableNow: 0,
+  });
+  const result = await read().checkAtp({ contractVersion: "inventory.v0", requestedAt: AT, orderMode: "one_time",
+    noSplitShipment: true, minShelfLifeDays: 0, lines: [{ skuId: f.skuId, sku: f.sku, quantity: 1 }] });
+  expect(result.status).toBe("insufficient");
+});
 it("reserves and releases once, preserving frozen snapshots, active subscription and due identity", async () => {
   const f = await fixture(), before = await durable(f.subscription);
   const first = await reserve().reserve(f.input);
