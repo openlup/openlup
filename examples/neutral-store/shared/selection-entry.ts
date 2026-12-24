@@ -3,7 +3,7 @@ import {
   createQuoteSession, quoteViewSchema, storefrontAnchor, toReportingNumber,
   type QuoteSession, type QuoteSessionSnapshot, type QuoteView,
 } from '@openlup/platform/storefront';
-import { buyerExplanation, isOfferQuoteView, matchesPurchaseSelection, sameSelection } from './checkout-review.ts';
+import { buyerExplanation, isOfferQuoteView, matchesPurchaseSelection, sameSelection, taxPendingAddress } from './checkout-review.ts';
 import type { Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { supportedLocales } from './locales.ts';
 import { emptyCart, isRecord, isPurchaseSelection, parseCheckoutCart, validateCheckoutCart, type Cart, type CartLine, type CheckoutSelection, type OfferIssue, type PurchaseSelection, type StockShortage } from './offer.ts';
@@ -235,7 +235,12 @@ export interface StarterQuoteSessionOptions {
   /** What the buyer can correct: products that are short, or the sentence of a refusal. */
   readonly onAnswer?: ((req: CheckoutSelection, answer: CartAnswer) => void) | undefined;
 }
-export interface CartAnswer { readonly stock: readonly StockShortage[]; readonly explanation?: string | undefined }
+export interface CartAnswer {
+  readonly stock: readonly StockShortage[];
+  readonly explanation?: string | undefined;
+  /** The total has no tax yet. The quote names this reason too, but not while it says that the price changed. */
+  readonly taxPendingAddress?: boolean | undefined;
+}
 
 /** Verifies server quote response parity (currency, mode, cadenceDays, SKUs and quantities) against the requested cart. */
 export function checkQuoteResponseParity(
@@ -295,14 +300,17 @@ export function createStarterQuoteSession(
         ...(selectionMode(req) === 'subscription' ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
       });
       const stock = result.ok && isOfferQuoteView(result.value) && !checkoutPending(() => sessionStorage, req.configuration) ? result.value.stock : undefined;
-      options.onAnswer?.(req, { stock: stock ?? [], explanation: buyerExplanation(result) });
+      options.onAnswer?.(req, { stock: stock ?? [], explanation: buyerExplanation(result),
+        taxPendingAddress: result.ok && isOfferQuoteView(result.value) && taxPendingAddress(result.value) });
       if (!result.ok) return { ok: false, code: result.code };
       const parity = checkQuoteResponseParity(result.value, req, expectedCurrency);
       if (!parity.ok) return parity;
       callback?.(result.value, req);
       const current = parity.quoteView;
-      const priceChanged = current.mode === 'subscription' && current.notAcceptableReason === null
-        && prior?.mode === 'subscription' && prior.notAcceptableReason === null
+      // Totals compare only when both are final, or both still wait for the address that decides the tax.
+      const priceChanged = current.mode === 'subscription' && prior?.mode === 'subscription'
+        && (current.notAcceptableReason === null || current.notAcceptableReason === 'tax_calculated_at_address')
+        && prior.notAcceptableReason === current.notAcceptableReason
         && toReportingNumber(prior.total) !== toReportingNumber(current.total);
       return { ok: true, quote: priceChanged ? { ...current, notAcceptableReason: 'quote_price_changed' } : current };
     },

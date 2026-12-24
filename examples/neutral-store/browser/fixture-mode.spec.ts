@@ -1730,6 +1730,39 @@ test.describe(() => {
     });
   });
 
+  test('an owned cart says that tax comes later also while its price changed, and one refresh opens the checkout again', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      let extraMinor = 0;
+      await page.route('**/api/actions/offer.validate', async route => {
+        const response = await route.fetch();
+        const { value } = await response.json();
+        for (const name of ['taxMinor', 'expectedTotal', 'quoteAcceptance', 'renewalNotice']) delete value[name];
+        Object.assign(value, { taxIncluded: false, shippingMinor: value.shippingMinor + extraMinor, totalMinor: value.totalMinor + extraMinor });
+        value.quoteView = projectStarterQuoteView({ ...value, notAcceptableReason: 'tax_calculated_at_address' });
+        await route.fulfill({ response, json: { ok: true, value } });
+      });
+      const state = (name: string) => page.locator(`[data-openlup-state="${name}"]`);
+      const action = (name: string) => page.locator(`[data-openlup-action="${name}"]`);
+      const total = page.locator('.payable-total');
+      await page.goto(`${base}/cart?mode=subscription&line=${config.offer.products[0]!.sku}%3A1`);
+      await expect(state('consent_required')).toBeVisible();
+      await expect(total).toContainText('excl. tax');
+      const before = await total.innerText();
+      extraMinor = 137;
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('openlup:quote-sync')));
+      await expect(state('quote_price_changed')).toBeVisible();
+      expect(await total.innerText()).not.toBe(before);
+      await expect(total).toContainText('excl. tax');
+      await expect(page.locator('[data-tax-pending-address]')).toBeVisible();
+      await expect(action('proceed_to_checkout')).toHaveCount(0);
+      await action('refresh_quote').click();
+      await expect(state('consent_required')).toBeVisible();
+      await page.locator('[data-openlup-field="terms_accepted"]').check();
+      await action('proceed_to_checkout').click();
+      await expect(page).toHaveURL(`${base}/checkout`);
+    });
+  });
+
   test('checkout recipe compares a quiz, cart and direct box before a three-step purchase', async ({ page }) => {
     await withOwnedPreview(async base => {
       const first = config.offer.products[0]!.sku;

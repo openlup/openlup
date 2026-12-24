@@ -313,7 +313,7 @@ test('R-08: createStarterQuoteSession enforces expectedCurrency parity against h
   }
 });
 
-test('a different server total for the same subscription requires review before fresh consent', async () => {
+for (const pending of [null, 'tax_calculated_at_address'] as const) test(`a different server total for the same subscription requires review before fresh consent (${pending ?? 'final total'})`, async () => {
   const originalFetch = globalThis.fetch;
   const cart: Cart = { schemaVersion: 1, configuration: 'supplements', mode: 'subscription', cadenceDays: 30,
     lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
@@ -321,20 +321,26 @@ test('a different server total for the same subscription requires review before 
   globalThis.fetch = async () => {
     const value = { mode: 'subscription' as const, currency: 'USD', cadenceDays: 30, totalMinor: price + 1500,
       secondTotalMinor: price + 1500, subtotalMinor: price, discountMinor: 0, modeDiscountMinor: 0, shippingMinor: 1500,
-      lines: [{ ...cart.lines[0]!, baseUnitMinor: price, unitMinor: price, lineMinor: price }] };
-    return Response.json({ ok: true, value: { ...value, quoteView: sampleQuoteView(value) } });
+      taxIncluded: pending === null, lines: [{ ...cart.lines[0]!, baseUnitMinor: price, unitMinor: price, lineMinor: price }] };
+    return Response.json({ ok: true, value: { ...value, quoteView: { ...sampleQuoteView(value), notAcceptableReason: pending } } });
   };
-  const session = createStarterQuoteSession({ clock: { now: () => Date.parse('2030-01-15T10:00:00.000Z') } });
+  const taxPending: unknown[] = [];
+  const session = createStarterQuoteSession({ clock: { now: () => Date.parse('2030-01-15T10:00:00.000Z') },
+    onAnswer: (_cart, answer) => { taxPending.push(answer.taxPendingAddress); } });
   try {
     await session.refresh(cart);
-    assert.equal(session.setConsent(true).canSubmit, true);
+    // Before the address the buyer can go on to checkout, but cannot order yet.
+    assert.equal(session.setConsent(true).canSubmit, pending === null);
     price += 137;
     const changed = await session.refresh(cart, { force: true });
-    assert.equal(deriveQuotePresentation(cart, true, changed).anchor, 'quote_price_changed');
+    assert.partialDeepStrictEqual(deriveQuotePresentation(cart, true, changed), { anchor: 'quote_price_changed', offers: ['refresh_quote'] });
     assert.equal(session.setConsent(true).canSubmit, false);
+    // One refresh is enough: the same total opens the way to checkout again.
     const reviewed = await session.refresh(cart, { force: true });
-    assert.equal(deriveQuotePresentation(cart, true, reviewed).anchor, 'consent_required');
-    assert.equal(session.setConsent(true).canSubmit, true);
+    assert.partialDeepStrictEqual(deriveQuotePresentation(cart, true, reviewed), { anchor: 'consent_required', offers: ['proceed_to_checkout'] });
+    assert.equal(session.setConsent(true).canSubmit, pending === null);
+    // The page can say that tax comes later in each of the three states.
+    assert.deepEqual(taxPending, Array(3).fill(pending !== null));
   } finally {
     session.dispose();
     globalThis.fetch = originalFetch;

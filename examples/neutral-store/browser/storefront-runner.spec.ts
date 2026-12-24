@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { env } from 'node:process';
+import { env, stderr } from 'node:process';
 import pg from 'pg';
 import { test, expect, type Frame, type APIRequestContext, type Page, type Request, type Response } from '@playwright/test';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
@@ -367,7 +367,8 @@ async function lateAnswerRefusesAnotherOrder(subject: string, credential: () => 
 
 type PurchaseEvidence = NonNullable<import('@openlup/platform/lifecycle').StorefrontVerdict['purchaseEvidence']>;
 type ObservedQuote = import('../shared/offer.ts').OfferQuote & {
-  renewalNotice: { disclosureVersion: string; renderedDisclosure: string };
+  renewalNotice?: { disclosureVersion: string; renderedDisclosure: string };
+  quoteView?: { notAcceptableReason?: string | null };
 };
 const checkoutProof = env.OPENLUP_STOREFRONT_PURCHASE_EVIDENCE === '1' && !externalTarget && !fixtureProject;
 
@@ -399,7 +400,10 @@ function purchaseProbe(page: Page, scenario: string, runId: string) {
   page.on('request', sent);
   async function quote() {
     const value = await latest;
-    if (!value?.renewalNotice || value.mode !== 'subscription' || !value.cadenceDays) throw new Error('proof_subscription_quote_required');
+    if (!value || value.mode !== 'subscription' || !value.cadenceDays) throw new Error('proof_subscription_quote_required');
+    // A store that adds tax to its prices has no final terms before the address, so its cart carries no renewal notice.
+    if (!value.renewalNotice && (scenario === 'paid_pending_activation' || value.quoteView?.notAcceptableReason !== 'tax_calculated_at_address'))
+      throw new Error('proof_renewal_notice_required');
     const currency = value.currency;
     const displayed = page.locator('[data-openlup-value="payable_total"] dd:visible, .summary dl > div:last-child dd:visible').first();
     await expect(displayed).toBeVisible();
@@ -533,6 +537,7 @@ function purchaseProbe(page: Page, scenario: string, runId: string) {
     async beforeSubmit() {
       if (scenario !== 'paid_pending_activation' || observed) return;
       const { evidence, notice, schedule: confirmedSchedule } = await quote();
+      if (!notice) throw new Error('proof_renewal_notice_required');
       const consent = page.locator('[data-openlup-field="terms_accepted"]');
       await expect(consent).toBeChecked();
       const disclosure = page.locator('[data-rosca-disclosure-text]');
@@ -575,7 +580,12 @@ function databaseSession(page: Page, handle: ReturnType<typeof createPageHandle>
   const outcomes = createStarterOutcomeDriver(handle, { timeoutMs: 10_000, counter: page,
     ...(checkoutProof ? { purchase: async (outcome: string, subject: string) => {
       if (!probe) throw new Error('proof_purchase_probe_required');
-      await probe.produce(outcome, subject);
+      try { await probe.produce(outcome, subject); } catch (error) {
+        // The verdict keeps only "Error". Name the failed check here, without values of the order.
+        const message = error instanceof Error ? error.message : '';
+        stderr.write(`storefront proof: ${outcome} stopped at ${/^proof_[a-z_]+$/u.test(message) ? message : 'a check of the page'}\n`);
+        throw error;
+      }
     } } : {}),
     async lateAnswer(subject) {
     if (!lateAnswerChecked) { lateAnswerChecked = true; await lateAnswerRefusesAnotherOrder(subject, credential); }
