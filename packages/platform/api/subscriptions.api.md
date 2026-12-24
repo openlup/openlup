@@ -2944,11 +2944,12 @@ export declare const longestPage = 500;
 export declare function unskippedPage<T>(limit: number, skip: SkipSubscription | undefined, read: (limit: number) => Promise<T[]>, id: (row: T) => unknown): Promise<T[]>;
 /** Run a claim that passes over locked rows while a second session holds the skipped ones, so they keep their state and
  * their attempts. `due` lists `id` and `subscription_id`; `lock` takes the skipped ids. One such claim runs at a time,
- * because two that hold each other's rows would both find nothing. */
+ * because two that hold each other's rows would both find nothing. Behind a full page may be more skipped rows, so the claim
+ * then gets no more places than the page has others. Without any it does not run, and the answer is undefined. */
 export declare function holdSkipped<T>(options: {
     withSession<R>(work: (db: SubscriptionQueryExecutor) => Promise<R>): Promise<R>;
     skipSubscription?: SkipSubscription;
-}, due: string, lock: string, claim: () => Promise<T>): Promise<T>;
+}, due: string, lock: string, limit: number, claim: (limit: number) => Promise<T>): Promise<T | undefined>;
 ```
 ## dist/subscriptions/subscriptionSizing.d.ts
 

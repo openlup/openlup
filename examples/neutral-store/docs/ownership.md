@@ -543,13 +543,13 @@ stops with `starter_mail_pool_too_small` otherwise. The starter's pools have mor
 Some work is still shared in such a database:
 
 - The checkout recovery, the host's timer or the panel of either store can close an
-  unpaid order. The recovery plans the reminder with the running store's schedule.
+  unpaid order. The recovery, and the reminders before a renewal and before the end of
+  a pause, are planned with the running store's schedule. Their own store sends them.
 - Whichever store runs first makes the win-back plan, with the consent known then.
 - Support cases and messages to your staff can come from either store.
 - A job looks only at the first 500 rows that are due, its own included. When rows of
-  the other store fill them, its own can wait. An automatic resume can then also resume
-  a subscription of the other store whose pause is over, as it can when that pause
-  changes during the pass. Only the warning about a renewal at risk looks further.
+  the other store fill them, its own can wait. An automatic resume can also resume a
+  subscription of the other store when its pause ends or changes during the pass. Only the warning about a renewal at risk looks further.
 - The renewal job of either store releases expired stock reservations and closes stock
   waits that no longer apply. The other store takes such a renewal up again by itself.
 
@@ -559,7 +559,7 @@ shows what waits. Read “Release held recurring jobs” in
 `node_modules/@openlup/core/docs/guide/how-to/operate/background-jobs.md` before
 you release them. An authenticated `/api/cron/<instanceKey>` call answers `503`
 with the same code. A checkout recovery that
-is switched off says that instead. The upkeep jobs `promotion-claim-sweep` and
+the configuration switches off says that instead. The upkeep jobs `promotion-claim-sweep` and
 `platform-watchdog` go on.
 
 Each job repeats by itself, so a slow job delays no other job. The time counts

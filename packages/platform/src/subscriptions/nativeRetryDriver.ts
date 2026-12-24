@@ -144,16 +144,14 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
   async function probe() {
     // A native driver can also operate against a supported predecessor. Retain
     // a positive probe for this binding and recheck after a forward migration.
-    if (!decisionInstalled) {
-      const schema = (await options.executor.query(`SELECT
-      to_regprocedure('public.subscription_retry_job_candidates(timestamp with time zone,integer,text)') IS NOT NULL
-      AND to_regprocedure('public.subscription_retry_job_claim_readback(uuid,integer,timestamp with time zone)') IS NOT NULL
-      AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed,
-      to_regprocedure('public.subscription_retry_decision(uuid,timestamp with time zone,text)') IS NOT NULL AS decision_installed`,
-      )).rows[0];
-      queueInstalled = schema?.installed === true;
-      decisionInstalled = schema?.decision_installed === true;
-    }
+    const schema = (await options.executor.query(`SELECT
+    to_regprocedure('public.subscription_retry_job_candidates(timestamp with time zone,integer,text)') IS NOT NULL
+    AND to_regprocedure('public.subscription_retry_job_claim_readback(uuid,integer,timestamp with time zone)') IS NOT NULL
+    AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed,
+    to_regprocedure('public.subscription_retry_decision(uuid,timestamp with time zone,text)') IS NOT NULL AS decision_installed`,
+    )).rows[0];
+    queueInstalled = schema?.installed === true;
+    decisionInstalled = schema?.decision_installed === true;
   }
   async function select(now: string, limit: number, fresh: ReadonlySet<string> | undefined): Promise<Record<string, unknown>[]> {
     // Classify before limiting. Prepared reconciliation must never consume the
@@ -209,7 +207,8 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
     return rows;
   }
   async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
-    await probe();
+    // No wait once it is known, so the copy below shows the operations at the moment of the call.
+    if (!decisionInstalled) await probe();
     // One copy for the whole run, so an operation that is added meanwhile waits for the next one.
     const fresh = options.freshOperationIds && new Set(options.freshOperationIds);
     const rows = await unskippedPage(limit, options.skipSubscription, page => select(now, page, fresh),

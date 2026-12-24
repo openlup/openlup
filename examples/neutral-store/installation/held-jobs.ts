@@ -75,15 +75,15 @@ export async function putBackStoreJobs(db: Db, state: JobsHoldState): Promise<vo
   });
 }
 
-/** Whole seconds, because a date that a person moves again loses the fraction. Only the renewal reader needs it. */
-const iso = (time: string, seconds = 'SS') => `to_char(${time} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:${seconds}"Z"')`;
-interface Subscription { id: string; customer: string; status: string; next: string | null; resumes: string | null }
+const iso = (time: string) => `to_char(${time} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+interface Subscription { id: string; customer: string; status: string; next: string | null; resumes: string | null; after: string | null }
 interface Renewal { id: string; renewal: string; date: string; paid: boolean; pending: boolean; attempts: number; retried: boolean }
 
 /** The facts of one database that decide who is charged next. */
 async function readStore(db: Db) {
-  const subscriptions = (await db.query(`SELECT s.id,c.email AS customer,s.status,${iso('s.next_cycle_at')} AS next,${iso('w.ends_at')} AS resumes
-    FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id LEFT JOIN LATERAL (SELECT p.ends_at FROM public.subscription_pause_windows p
+  const subscriptions = (await db.query(`SELECT s.id,c.email AS customer,s.status,${iso('s.next_cycle_at')} AS next,${iso('w.ends_at')} AS resumes,
+      ${iso('greatest(s.next_cycle_at+(w.ends_at-w.starts_at),w.ends_at)')} AS after
+    FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id LEFT JOIN LATERAL (SELECT p.starts_at,p.ends_at FROM public.subscription_pause_windows p
       WHERE p.subscription_id=s.id AND s.status='paused' AND public.subscription_pause_window_is_current(p) ORDER BY p.starts_at DESC LIMIT 1) w ON true
     ORDER BY c.email,s.id`)).rows as Subscription[];
   // `received` is a payment that the provider confirmed or that
@@ -107,7 +107,7 @@ type Store = Awaited<ReturnType<typeof readStore>>;
 
 /** What a previous database knows and this one does not. `stopsRelease` says why the next run would charge wrongly. */
 function compareStores(here: Store, there: Store) {
-  const side = ({ status, next, resumes }: Subscription) => ({ status, nextDate: next, ...(resumes ? { resumesAt: resumes } : {}) });
+  const side = ({ status, next, resumes, after }: Subscription) => ({ status, nextDate: next, ...(resumes ? { resumesAt: resumes, nextDateAfterPause: after } : {}) });
   const unknown = new Map<string, Renewal[]>();
   for (const renewal of there.renewals.values()) {
     const known = here.renewals.get(renewal.renewal);
@@ -118,20 +118,22 @@ function compareStores(here: Store, there: Store) {
     const ours = here.subscriptions.get(theirs.id), stopsRelease: string[] = [];
     // A pause with an end is over by itself, so the jobs charge that customer again too.
     const charges = ours && (ours.status === 'active' || ours.resumes !== null);
-    if (charges && theirs.status === 'paused' && (ours.status === 'active' || (theirs.resumes ?? '~') > ours.resumes!))
-      stopsRelease.push(`paused there${theirs.resumes ? ` until ${theirs.resumes}` : ''}`);
-    else if (charges && !['active', 'paused'].includes(theirs.status)) stopsRelease.push(`${theirs.status} there`);
-    if (charges && theirs.status === 'active' && (theirs.next ?? '') > (ours.next ?? '')) stopsRelease.push(`the next date there is ${theirs.next}`);
+    // Right are only the same facts in both, or two active ones with a next date here that is not before the one there. A pause
+    // moves the date when it ends, so two pauses that differ at all are not compared any further.
+    const active = ours?.status === 'active' && theirs.status === 'active', same = ours && JSON.stringify(side(ours)) === JSON.stringify(side(theirs));
+    const right = same || active && (ours.next ?? '') >= (theirs.next ?? '');
+    if (charges && !right) stopsRelease.push(active ? `the next date there is ${theirs.next}`
+      : `${theirs.status} there${theirs.resumes ? ` until ${theirs.resumes}` : ''}${ours.resumes ? `, paused here until ${ours.resumes}` : ''}`);
     const payments = unknown.get(theirs.id) ?? [];
     for (const { renewal, date, paid, pending, attempts } of payments) {
       const known = here.renewals.get(renewal);
-      // A renewal that this store does not know: a settled payment has moved the date there, so an active subscription with that
-      // date is right. One without a result has moved nothing, so only a person can tell. A renewal that it knows: an attempt
-      // that waits for its result here can still be declined and tried again, after a later attempt was paid there.
-      if (charges && (known ? known.retried || !known.attempts || known.pending && attempts > known.attempts : pending || ours.status !== 'active' || (ours.next ?? '') < (theirs.next ?? '')))
+      // A renewal that this store does not know: a settled payment has moved the date there, so the dates tell. One without a
+      // result has moved nothing, so it always stops. A renewal that it knows: an attempt that waits for its result here can
+      // still be declined and tried again, after a later attempt was paid there.
+      if (charges && (known ? known.retried || !known.attempts || known.pending && attempts > known.attempts : pending || !right))
         stopsRelease.push(`the renewal of ${date} ${paid ? 'is paid' : 'was sent to the provider'} there${pending && !paid ? ', without a result' : ''}`);
     }
-    if (ours && !payments.length && !stopsRelease.length && JSON.stringify(side(ours)) === JSON.stringify(side(theirs))) return [];
+    if (same && !payments.length) return [];
     return [{ subscription: theirs.id, customer: theirs.customer, here: ours ? side(ours) : null, there: side(theirs),
       ...(payments.length ? { renewalsWithPaymentThere: payments.map(({ date, paid }) => ({ date, state: paid ? 'paid' : 'sent to the provider' })) } : {}), stopsRelease }];
   });
@@ -151,7 +153,7 @@ async function compareWithPrevious(db: Db, hold: JobsHold, connect: typeof conne
     try {
       other = await connect(name);
       compared.push({ database: name, ...compareStores(here, await readStore(other)) });
-    } catch { compared.push({ database: name, unreadable: 'This database could not be read. Run `./lifecycle up` once and repeat the command. If it still cannot be read, compare it yourself.' }); }
+    } catch { compared.push({ database: name, unreadable: 'This database could not be read. Run `./lifecycle up` once and repeat the command. If it still cannot be read, follow the guide for the release of held jobs.' }); }
     finally { await other?.end().catch(() => {}); }
   }
   return compared;
@@ -174,7 +176,7 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
   const list = async (text: string, values: unknown[] = []): Promise<Row[]> => (await db.query(text, values)).rows;
   // The same choice as the renewal job, and the declined renewals whose next attempt is due. One that waits for the result
   // of its payment is only read back. One that waits for stock is charged if the stock is back.
-  const due = await list(`SELECT s.id AS subscription,c.email AS customer,${iso('coalesce(r.scheduled_at,s.next_cycle_at)', 'SS.US')} AS date,
+  const due = await list(`SELECT s.id AS subscription,c.email AS customer,${iso('coalesce(r.scheduled_at,s.next_cycle_at)')} AS date,
       r.id IS NOT NULL AS "retryOfDeclined",r.id IS NULL AND EXISTS (SELECT 1 FROM public.subscription_renewal_operations o
         WHERE o.subscription_id=s.id AND o.scheduled_at=s.next_cycle_at AND o.state='refused') AS "waitsForStock",EXISTS (SELECT 1 FROM public.subscription_reminder_ledger n JOIN public.transactional_delivery_receipts d
         ON d.idempotency_key='subscription-notice:reminder:'||n.id AND d.state='accepted'
@@ -212,7 +214,7 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
 }
 
 /** `./lifecycle jobs release <heldAt>`. It releases in one transaction, so a failed step leaves the store held. */
-export async function releaseStoreJobs(db: Db, heldAt: string, { acceptDifferences = false } = {}, connect = connectInstaller) {
+export async function releaseStoreJobs(db: Db, heldAt: string, connect = connectInstaller) {
   return change(db, async () => {
     const hold = await readJobsHold(db);
     if (!hold) return { released: false as const, observed: 'Nothing is held.' };
@@ -223,7 +225,7 @@ export async function releaseStoreJobs(db: Db, heldAt: string, { acceptDifferenc
     const previous = await compareWithPrevious(db, hold, connect);
     const cases = previous.flatMap((other): { database: string; subscription?: string; stopsRelease?: string[]; unreadable?: string }[] => 'unreadable' in other ? [other]
       : other.subscriptions.filter(row => row.stopsRelease.length).map(row => ({ database: other.database, ...row })));
-    if (cases.length && !acceptDifferences)
+    if (cases.length)
       return { released: false as const, kind: 'refused' as const, ...jobsReleaseGuidance.differences(cases.length), cases };
     // An order that is open here can be paid already, so no reminder that is due now goes out. An order never gets the same
     // reminder twice, so a discarded one does not come back. One call reads the 1,000 oldest open orders of a day, and the
@@ -238,7 +240,7 @@ export async function releaseStoreJobs(db: Db, heldAt: string, { acceptDifferenc
     await db.query('UPDATE public.platform_job_controls SET paused_until=($1::jsonb->>job_name)::timestamptz WHERE paused_until=$2',
       [JSON.stringify(hold.paused), forever]);
     await db.query('DELETE FROM public.commerce_settings WHERE key=$1', [jobsHoldKey]);
-    return { released: true as const, discardedReminders: discarded.rowCount, acceptedDifferences: cases.length,
+    return { released: true as const, discardedReminders: discarded.rowCount,
       observed: `The recurring jobs run again. ${previous.length ? `Compared with ${previous.map(other => other.database).join(', ')}.` : 'No source for changes after the backup, so nothing was compared.'}` };
   });
 }

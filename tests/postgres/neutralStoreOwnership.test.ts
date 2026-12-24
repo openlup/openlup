@@ -423,12 +423,18 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     const attempts = async (id: string) => (await owner.query(`SELECT max(attempt_count) AS most FROM public.subscription_dunning_notifications
       WHERE recipient_kind='customer' AND subscription_id=$1`, [id])).rows[0].most;
     await owner.query("UPDATE public.subscription_dunning_notifications SET scheduled_at=now()-CASE WHEN subscription_id=$1 THEN interval '2 minutes' ELSE interval '1 minute' END WHERE status='queued'", [first.subscriptionId]);
-    const before = await facts();
     expect([await attempts(first.subscriptionId), await attempts(second.subscriptionId)]).toEqual([0, 0]);
+    // Another worker is still sending 500 older ones. Those cannot be claimed, so they do not hide the foreign one that can.
+    await owner.query(`INSERT INTO public.subscription_dunning_notifications SELECT (jsonb_populate_record(n,jsonb_build_object('id',gen_random_uuid(),
+        'status','sending','claim_token',gen_random_uuid(),'lease_expires_at',now()+interval '45 seconds','scheduled_at',now()-interval '1 hour','retry_attempt',1000+k,'error','fixture'))).*
+      FROM public.subscription_dunning_notifications n,generate_series(1,500) k WHERE n.id=(SELECT id FROM public.subscription_dunning_notifications
+        WHERE recipient_kind='customer' AND subscription_id=$1 LIMIT 1)`, [first.subscriptionId]);
+    const before = await facts();
     refusedByNobody(await care(own[other]));
     expect(await facts()).toEqual(before);
     await foreign([first.subscriptionId], () => care(configured(seller, config => { config.subscriptionCare.batchLimit = 1; })));
     expect([await attempts(first.subscriptionId), await attempts(second.subscriptionId)]).toEqual([0, 1]);
+    await owner.query("DELETE FROM public.subscription_dunning_notifications WHERE error='fixture'");
     // Both workers at the same moment: neither finds its rows held by the other one.
     await Promise.all([care(own[other]), care(own[seller])]);
     expect(await attempts(first.subscriptionId)).toBe(1);

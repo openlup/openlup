@@ -28,21 +28,24 @@ export async function unskippedPage<T>(limit: number, skip: SkipSubscription | u
 
 /** Run a claim that passes over locked rows while a second session holds the skipped ones, so they keep their state and
  * their attempts. `due` lists `id` and `subscription_id`; `lock` takes the skipped ids. One such claim runs at a time,
- * because two that hold each other's rows would both find nothing. */
+ * because two that hold each other's rows would both find nothing. Behind a full page may be more skipped rows, so the claim
+ * then gets no more places than the page has others. Without any it does not run, and the answer is undefined. */
 export async function holdSkipped<T>(options: { withSession<R>(work: (db: SubscriptionQueryExecutor) => Promise<R>): Promise<R>;
-  skipSubscription?: SkipSubscription }, due: string, lock: string, claim: () => Promise<T>): Promise<T> {
+  skipSubscription?: SkipSubscription }, due: string, lock: string, limit: number, claim: (limit: number) => Promise<T>): Promise<T | undefined> {
   const skip = options.skipSubscription;
-  if (!skip) return claim();
+  if (!skip) return claim(limit);
   return options.withSession(async db => {
-    const skipped: string[] = [];
-    for (const row of (await db.query(`${due} LIMIT ${longestPage}`)).rows) {
+    const skipped: string[] = [], { rows } = await db.query(`${due} LIMIT ${longestPage}`);
+    for (const row of rows) {
       if (await skip(String(row.subscription_id))) skipped.push(String(row.id));
     }
+    const places = rows.length < longestPage ? limit : Math.min(limit, rows.length - skipped.length);
+    if (!places) return undefined;
     await db.query("BEGIN");
     try {
       await db.query("SELECT pg_advisory_xact_lock(hashtextextended('openlup:skipped-subscriptions',0))");
       if (skipped.length) await db.query(lock, [skipped]);
-      return await claim();
+      return await claim(places);
     } finally { await db.query("ROLLBACK"); }
   });
 }

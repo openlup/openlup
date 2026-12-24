@@ -32,11 +32,18 @@ it("holds the skipped rows until the claim ends, also when it fails", async () =
     return { rows: text.startsWith("due") ? [{ id: "1", subscription_id: "x" }, { id: "2", subscription_id: "a" }] : [] };
   } };
   const options = { withSession: <T>(work: (session: typeof db) => Promise<T>) => work(db), skipSubscription: foreign };
-  await expect(holdSkipped(options, "due", "lock", async () => { said.push("claim"); throw new Error("fixture"); })).rejects.toThrow("fixture");
+  await expect(holdSkipped(options, "due", "lock", 7, async () => { said.push("claim"); throw new Error("fixture"); })).rejects.toThrow("fixture");
   const turn = "SELECT pg_advisory_xact_lock(hashtextextended('openlup:skipped-subscriptions',0))";
   expect(said).toEqual(["due LIMIT 500", "BEGIN", turn, 'lock [["1"]]', "claim", "ROLLBACK"]);
   // Another claim can hold these rows as its skipped ones, so this one waits for its turn too.
   said.length = 0;
-  await holdSkipped({ ...options, skipSubscription: async () => false }, "due", "lock", async () => said.push("claim"));
+  await holdSkipped({ ...options, skipSubscription: async () => false }, "due", "lock", 7, async () => said.push("claim"));
   expect(said).toEqual(["due LIMIT 500", "BEGIN", turn, "claim", "ROLLBACK"]);
+});
+it("gives a claim behind a full page no more places than the page has others", async () => {
+  const places = async (rows: number, own: number) => {
+    const db = { query: async (text: string) => ({ rows: text.startsWith("due") ? Array.from({ length: rows }, (_, n) => ({ id: n, subscription_id: n < own ? "a" : "x" })) : [] }) };
+    return holdSkipped({ withSession: work => work(db), skipSubscription: foreign }, "due", "lock", 2, async limit => limit);
+  };
+  expect([await places(499, 0), await places(500, 1), await places(500, 9), await places(500, 0)]).toEqual([2, 1, 2, undefined]);
 });

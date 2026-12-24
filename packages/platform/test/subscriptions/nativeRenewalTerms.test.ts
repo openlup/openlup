@@ -363,7 +363,7 @@ describe("retained renewal pricing characterization", () => {
     const codec = createNativeRenewalCodec(), schedule = { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) };
     const snapshot = codec.freeze(row(), schedule);
     const wire = codec.encode(snapshot);
-    const makeDriver = (pending: boolean, restricted = false, addedMeanwhile = false, removedDuringProbe = false) => {
+    const makeDriver = (pending: boolean, restricted = false, addedMeanwhile = false, removedDuringProbe = false, current = false) => {
       const withTransaction = vi.fn(), freshOperationIds = new Set<string>(removedDuringProbe ? ["op-1"] : []);
       const transaction = {
         query: async (sql: string) => {
@@ -377,7 +377,7 @@ describe("retained renewal pricing characterization", () => {
         ...(restricted ? { freshOperationIds } : {}),
         executor: {
           query: vi.fn(async (sql: string) => {
-            if (sql.includes("to_regprocedure")) { if (removedDuringProbe) freshOperationIds.delete("op-1"); return { rows: [{ installed: true }] }; }
+            if (sql.includes("to_regprocedure")) { if (removedDuringProbe) freshOperationIds.delete("op-1"); return { rows: [{ installed: true, decision_installed: current }] }; }
             if (sql.includes("SELECT * FROM public.subscription_retry_job_candidates(")) {
               if (addedMeanwhile) freshOperationIds.add("op-1");
               return { rows: [{
@@ -404,7 +404,7 @@ describe("retained renewal pricing characterization", () => {
         recoveryPath: null,
         classifyFailure: () => "temporary",
       });
-      return { driver, withTransaction };
+      return { driver, withTransaction, freshOperationIds };
     };
     const skipped = makeDriver(false);
     expect(await skipped.driver.run(at, 10)).toEqual([]);
@@ -422,6 +422,13 @@ describe("retained renewal pricing characterization", () => {
     const added = makeDriver(true, true, true);
     expect(await added.driver.run(at, 10)).toEqual([]);
     expect(added.withTransaction).toHaveBeenCalledOnce();
+    // Neither is one that is added right after the call, once the driver knows the schema.
+    const right = makeDriver(true, true, false, false, true);
+    await right.driver.run(at, 10);
+    const late = right.driver.run(at, 10);
+    right.freshOperationIds.add("op-1");
+    expect(await late).toEqual([]);
+    expect(right.withTransaction).toHaveBeenCalledTimes(2);
     const removed = makeDriver(true, true, false, true);
     expect(await removed.driver.run(at, 10)).toEqual([]);
   });

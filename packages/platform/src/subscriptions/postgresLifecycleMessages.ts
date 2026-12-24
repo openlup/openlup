@@ -214,9 +214,9 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
         await runOperatorNotices(options, db, limit, policy, result);
         const dunning = (await holdSkipped(options, `SELECT id,subscription_id FROM public.subscription_dunning_notifications
           WHERE recipient_kind='customer' AND attempt_count<${Number(dispatch.maxAttempts)} AND (status='queued' OR status='sending' AND lease_expires_at<=now()+interval '1 minute') AND scheduled_at<=now()+interval '1 minute'
-          ORDER BY scheduled_at,created_at`, "SELECT id FROM public.subscription_dunning_notifications WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE",
-        () => db.query(`SELECT *,${decisionProbe} FROM public.subscription_dunning_claim_batch($1::integer,$2::integer,$3::integer)`,
-          [limit, dispatch.leaseSeconds, dispatch.maxAttempts]))).rows;
+          ORDER BY status='sending' AND lease_expires_at>now() OR scheduled_at>now(),scheduled_at,created_at`, "SELECT id FROM public.subscription_dunning_notifications WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", limit,
+        places => db.query(`SELECT *,${decisionProbe} FROM public.subscription_dunning_claim_batch($1::integer,$2::integer,$3::integer)`,
+          [places, dispatch.leaseSeconds, dispatch.maxAttempts])))?.rows ?? [];
         const sources = await unskippedPage(limit, options.skipSubscription, async page => (await db.query(`WITH sources AS (
           SELECT e.id,'event' AS source,e.subscription_id,s.client_id,e.event_type AS kind,e.payload,false AS outbox
           FROM public.subscription_events e JOIN public.subscriptions s ON s.id=e.subscription_id

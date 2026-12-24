@@ -11,11 +11,12 @@ export function createPostgresSubscriptionAutoResume(executor: SubscriptionQuery
   return {
     async run(limit = 100, now?: string): Promise<{ ok: boolean; scanned: number; resumed: number; skippedRows: number; failed: number }> {
       if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("subscription_auto_resume_limit_invalid");
-      const resume = () => executor.query(`SELECT public.subscription_auto_resume_due($1::integer,COALESCE($2::timestamptz,now())) AS response`, [limit, now ?? null]);
+      const resume = (places: number) => executor.query(`SELECT public.subscription_auto_resume_due($1::integer,COALESCE($2::timestamptz,now())) AS response`, [places, now ?? null]);
       const result = options ? await holdSkipped(options, `SELECT s.id,s.id AS subscription_id FROM public.subscriptions s
         JOIN public.subscription_pause_windows w ON w.subscription_id=s.id WHERE s.status='paused' AND w.resumed_at IS NULL
           AND w.ends_at IS NOT NULL AND public.subscription_pause_window_is_current(w) ORDER BY w.ends_at,w.id`,
-      "SELECT id FROM public.subscriptions WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", resume) : await resume();
+      "SELECT id FROM public.subscriptions WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", limit, resume) : await resume(limit);
+      if (!result) return { ok: true, scanned: 0, resumed: 0, skippedRows: 0, failed: 0 };
       const row = subscriptionRecord(result.rows[0]?.response);
       if (typeof row.ok !== "boolean" || [row.scanned, row.resumed, row.skippedRows, row.failed].some(value => !Number.isInteger(value) || Number(value) < 0)) {
         throw new Error("subscription_auto_resume_response_invalid");

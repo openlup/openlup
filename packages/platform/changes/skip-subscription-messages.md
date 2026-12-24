@@ -9,7 +9,8 @@ The native subscription binding, the native retry driver,
 share one database. A skipped subscription is not charged, read back, resumed or
 messaged, uses no attempt and takes no place in the batch. A job looks only at the
 first 500 due rows, except in the scan for renewals at risk. Expired reservations and
-superseded stock waits are closed for skipped subscriptions too. The automatic resume and the
+superseded stock waits are closed for skipped subscriptions too, and a pause that ends or
+changes during the pass can still be resumed. The automatic resume and the
 messages need a second session from `withSession` for this. The win-back planner
 still records its plan, and messages for operators are not skipped. Without the
 option nothing changes.

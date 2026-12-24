@@ -98,7 +98,7 @@ export const jobsReleaseGuidance = {
     fix: 'Read `./lifecycle jobs` again. Then use the command that it shows.' }),
   differences: (count: number) => ({ code: 'starter_jobs_release_differences',
     observed: `${count} ${count === 1 ? 'case' : 'cases'} in a previous database can charge a customer wrongly here. Nothing was released.`,
-    fix: `For each case, follow ${holdGuide}. If you have checked every case, repeat the command with \`--accept-differences\`.` }),
+    fix: `For each case, follow ${holdGuide}. Where nothing else removes a case, pause the subscription here without an end, or cancel it. Then repeat the command.` }),
 };
 
 export type StoreRefusalCode = keyof typeof storeGuidance;

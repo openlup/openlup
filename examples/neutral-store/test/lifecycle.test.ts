@@ -1595,7 +1595,7 @@ test('jobs reads and releases in the installation container and passes its exit 
     const run = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'jobs', ...args], { cwd: app, encoding: 'utf8',
       env: { PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), HOME: home } });
     for (const [code, ...args] of [['starter_argument_value_required', 'release'], ['starter_argument_value_required', 'release', '--accept-differences'],
-      ['starter_argument_unknown', '--accept-differences'], ['starter_argument_unknown', 'release', 'time', '--accept-differences', '--accept-differences']] as [string, ...string[]][]) {
+      ['starter_argument_unknown', '--accept-differences'], ['starter_argument_unknown', 'release', 'time', '--accept-differences']] as [string, ...string[]][]) {
       const refused = run(...args);
       assert.equal(refused.status, 2); assert.equal(refused.stderr.split('\n')[0], code); assert.match(refused.stderr, /Fix: Use `\.\/lifecycle jobs` to read/u);
     }
@@ -1604,7 +1604,7 @@ test('jobs reads and releases in the installation container and passes its exit 
     assert.doesNotMatch(io(), / run /u);
     mkdirSync(join(app, '.context'), { recursive: true });
     writeFileSync(join(app, '.context/compose-project'), 'jobs-command\n');
-    for (const args of [[], ['release', '2026-01-02T03:04:05.000Z', '--accept-differences']]) {
+    for (const args of [[], ['release', '2026-01-02T03:04:05.000Z']]) {
       const passed = run(...args);
       assert.deepEqual([passed.status, passed.stdout], [1, 'answer\n'], passed.stderr);
       assert.ok(io().endsWith(['compose --project-name jobs-command run --rm --no-deps -T installation node lifecycle.mjs jobs', ...args].join(' ') + '\n'));

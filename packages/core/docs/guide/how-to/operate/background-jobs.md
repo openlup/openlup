@@ -123,17 +123,20 @@ A restored database does not know what happened after its backup. A renewal that
    ./lifecycle jobs
    ```
 
-   It shows when the jobs were held and which renewals the release charges at once. It also shows the orders that were open at the backup, with the payment references of the provider. If a restore put earlier databases aside, it compares with each one that is newer than the backup. The lists hold only what the databases know, so also compare the payments at the provider since the backup. In an older database with two demos, the hold and the release cover both. The due renewals and the tax postings listed are those of the store of the command. `dueRenewalsOfOtherStore` counts the due renewals of the other demo, which its own worker charges after the release. A renewal with `waitsForStock` is charged only if its stock is back.
+   It shows when the jobs were held and which renewals the release charges at once. It also shows the orders that were open at the backup, with the payment references of the provider. If a restore put earlier databases aside, it compares with each one that is newer than the backup. The lists hold only what the databases know, so also compare the payments at the provider since the backup. In an older database with two demos, the hold and the release cover both. The due renewals and the tax postings listed are those of the store of the command. `dueRenewalsOfOtherStore` counts the due renewals of the other demo, which its own worker charges after the release. A renewal with `waitsForStock` is charged only if its stock is back. One that a worker had started just before follows when that worker's time is over.
 3. For each successful payment since the backup, find its order in the panel. If the order is there and unpaid, send the payment event again, then look at the order. Do this before you pause a subscription, because a pause cancels a declined order.
-4. Correct each case in the lists:
+4. Correct each case in the lists. If a subscription is paused here with an end, resume it before you pause it without an end:
 
    | In the previous database | In this store |
    | --- | --- |
-   | Cancelled or paused | Repeat it. |
+   | Cancelled | Repeat it. |
+   | Paused, with or without an end | Pause without an end. After the release, resume the subscription when the pause there ends (`resumesAt`), then move its next date to `nextDateAfterPause`. If the panel refuses the move because the old date is near, resume after the old date. |
+   | Cancelled or paused, but that is the older state, because this backup is newer | Pause without an end. After the release, resume the subscription before its next date, which then stays. After that date, a resume moves it to the next interval. |
+   | Active, but paused here with an end | Resume it here, then follow the next row. |
    | A later next date | Move the date to the same day or, if the case stays, to the next one. If the panel refuses because the old date is near, pause without an end and resume after the old date. |
    | A renewal with a payment, and its order is here | Send the payment event again. If the order stays unpaid, follow the next row. |
    | A paid renewal, and its order is not here | Pause and resume the subscription, so that it is active with the same next date as there. Send the paid parcel from the old order, or refund it. |
-   | A renewal sent to the provider without a result, and its order is not here | Look the payment up at the provider. Set the next date to match, then release with `--accept-differences` when no other case is left. Or pause the subscription without an end, or cancel it. |
+   | A renewal sent to the provider without a result, and its order is not here | Pause the subscription without an end, or cancel it. After the release, look the payment up at the provider before you resume it. |
    | An erased customer | Repeat the erasure. |
 
 5. Read `./lifecycle jobs` again, then use the command that it shows:
@@ -142,7 +145,14 @@ A restored database does not know what happened after its backup. A renewal that
    ./lifecycle jobs release <held-since>
    ```
 
-The release refuses with `starter_jobs_release_differences` while a previous database shows that a customer would be charged wrongly. With several previous databases, the latest date counts. `--accept-differences` accepts all cases that are left, so correct every other one first. Without a previous database there is nothing to compare, and the release says so.
+The release refuses with `starter_jobs_release_differences` while a previous database shows that a customer would be charged wrongly. With several previous databases, the latest date counts. There is no option to release in spite of a case. Where nothing else removes it, pause the subscription without an end, or cancel it. Without a previous database there is nothing to compare, and the release says so.
+
+A previous database that cannot be read stops the release too. Run `./lifecycle up` once and try again. If it still cannot be read, compare the payments at the provider yourself. Then rename the database, so that the release no longer compares with it. This keeps its data:
+
+```sh
+docker compose exec database psql -U starter_install -d neutral_store \
+  -c 'ALTER DATABASE <name> RENAME TO <name>_unread'
+```
 
 The release charges due renewals at the next pass and sends the waiting order mail and renewal notices. Automatic checkout reminders that are already due are discarded, because their orders can be paid. This covers the 1,000 oldest open orders of the last day. If a step fails, the store stays held.
 
