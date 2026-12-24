@@ -8,7 +8,8 @@ import { projectStarterQuoteView } from '../host/quote-view.ts';
 import { createNativeQuoteService } from '../host/quote-composition.ts';
 import { checkoutQuoteReview } from '../shared/operation-types.ts';
 import { checkQuoteResponseParity, createStarterQuoteSession, deriveQuotePresentation } from '../shared/selection-entry.ts';
-import type { Cart } from '../shared/offer.ts';
+import { selectionCadence, selectionMode } from '../shared/cart-draft.ts';
+import { checkoutSubscriptionOfferVersion, type Cart, type CheckoutSelection } from '../shared/offer.ts';
 import { createCardPaymentElementBinding, cardOnlyPaymentElementOptions } from '../shared/payment-element.ts';
 
 function sampleQuoteView(overrides: Partial<Parameters<typeof projectStarterQuoteView>[0]> = {}) {
@@ -481,7 +482,7 @@ test('R-23: checkoutQuoteReview enforces bounded 15m TTL when validUntil omitted
 });
 
 /** The host reads its clock when the request reaches it, `delayMs` after the browser sent it. The buyer's clock is off by `offsetMs`. */
-function hostQuote(t: TestContext, options: { offsetMs: number; delayMs?: number; answerMs?: number; lifetimeMs: number; exclusive?: boolean; cart: Cart }) {
+function hostQuote(t: TestContext, options: { offsetMs: number; delayMs?: number; answerMs?: number; lifetimeMs: number; exclusive?: boolean; cart: CheckoutSelection }) {
   const hostTime = Date.parse('2030-01-01T12:00:00.000Z'), { cart, delayMs = 0, answerMs = 0 } = options;
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: hostTime + options.offsetMs });
   const original = globalThis.fetch;
@@ -490,38 +491,57 @@ function hostQuote(t: TestContext, options: { offsetMs: number; delayMs?: number
     t.mock.timers.tick(delayMs);
     const at = Date.now() - options.offsetMs, validUntil = new Date(at + options.lifetimeMs).toISOString();
     t.mock.timers.tick(answerMs);
-    const recurring = cart.mode === 'subscription';
-    const value = { mode: cart.mode, currency: 'USD', cadenceDays: cart.cadenceDays, totalMinor: 13500, subtotalMinor: 12000, discountMinor: 0,
-      modeDiscountMinor: 0, shippingMinor: 1500, taxIncluded: !options.exclusive, ...(recurring ? { secondTotalMinor: 13500 } : {}),
-      lines: [{ ...cart.lines[0]!, baseUnitMinor: 12000, unitMinor: 12000, lineMinor: 12000 }] };
-    return Response.json({ ok: true, value: { ...value, expectedTotal: { amountMinor: 13500, currency: 'USD' }, quoteAcceptance: null,
-      observedAt: new Date(at).toISOString(), validUntil, quoteView: sampleQuoteView({ ...value, validUntil }) } });
+    const mode = selectionMode(cart), subtotalMinor = 12000 * cart.lines.length, totalMinor = subtotalMinor + 1500;
+    const value = { mode, currency: 'USD', cadenceDays: selectionCadence(cart), totalMinor, subtotalMinor, discountMinor: 0,
+      modeDiscountMinor: 0, shippingMinor: 1500, taxIncluded: !options.exclusive, ...(mode === 'subscription' ? { secondTotalMinor: 13500 } : {}),
+      ...(cart.schemaVersion === 2 ? { purchaseSelection: cart } : {}),
+      lines: cart.lines.map(line => ({ ...line, baseUnitMinor: 12000, unitMinor: 12000, lineMinor: 12000 })) };
+    return Response.json({ ok: true, value: { ...value, expectedTotal: { amountMinor: totalMinor, currency: 'USD' }, quoteAcceptance: null,
+      observedAt: new Date(at).toISOString(), validUntil, quoteView: sampleQuoteView({ ...value, validUntil,
+        lines: value.lines.map(({ sku, quantity, lineMinor }) => ({ sku: sku!, quantity, lineMinor })),
+        // The cart has no address, so a store with separate tax cannot name the tax yet.
+        ...(options.exclusive ? { notAcceptableReason: 'tax_calculated_at_address' as const } : {}) }) } });
   };
 }
 const minute = 60_000;
 
-for (const mode of ['one_time', 'subscription'] as const) for (const offsetMs of [-60 * minute, -2 * minute, 0, 2 * minute, 60 * minute]) {
-  test(`a fresh ${mode} offer keeps its own lifetime in the cart and the review with the buyer's clock ${offsetMs / minute} minutes off`, async t => {
-    const cart: Cart = { schemaVersion: 1, configuration: 'supplements', mode, cadenceDays: mode === 'subscription' ? 30 : null,
-      lines: [{ sku: 'ASTER-DAWN-60', quantity: 1 }] };
-    hostQuote(t, { offsetMs, delayMs: 3000, answerMs: 2000, lifetimeMs: minute, cart });
+const unit = { sku: 'ASTER-DAWN-60', quantity: 1 };
+const clockCarts: Record<string, CheckoutSelection> = {
+  one_time: { schemaVersion: 1, configuration: 'supplements', mode: 'one_time', cadenceDays: null, lines: [unit] },
+  subscription: { schemaVersion: 1, configuration: 'supplements', mode: 'subscription', cadenceDays: 30, lines: [unit] },
+  mixed: { schemaVersion: 2, configuration: 'supplements', lines: [{ ...unit, lineKey: 'a', mode: 'one_time' }, { ...unit, lineKey: 'b', mode: 'subscription' }],
+    subscription: { offerVersion: checkoutSubscriptionOfferVersion, cadenceDays: 30 } },
+};
+
+// Without time on the way only the buyer's clock can move the end of an offer, so those cases tell the two causes apart.
+for (const [delayMs, answerMs] of [[0, 0], [3000, 2000]] as const) for (const exclusive of [false, true]) for (const [kind, cart] of Object.entries(clockCarts))
+for (const offsetMs of [-60 * minute, -2 * minute, 0, 2 * minute, 60 * minute]) {
+  const travelMs = delayMs + answerMs;
+  test(`a fresh ${kind} offer ${exclusive ? 'with separate tax ' : ''}keeps its own lifetime in the cart and the review with the buyer's clock ${offsetMs / minute} minutes off and ${travelMs / 1000} seconds on the way`, async t => {
+    const mode = selectionMode(cart);
+    hostQuote(t, { offsetMs, delayMs, answerMs, lifetimeMs: minute, exclusive, cart });
     const session = createStarterQuoteSession();
     t.after(() => session.dispose());
     const sentAt = Date.now();
     assert.equal((await session.refresh(cart)).status, 'current');
-    if (mode === 'subscription') assert.equal(session.setConsent(true).canSubmit, true);
-    // The 5 seconds on the way are gone: the offer ends 60 seconds after the browser sent the request, and its assent with it.
-    t.mock.timers.tick(minute - 5001);
+    if (mode === 'subscription') assert.equal(session.setConsent(true).consentAccepted, true);
+    // Separate tax needs the address first, so such a cart leads to checkout but is not submitted itself.
+    assert.equal(session.getSnapshot().canSubmit, !exclusive);
+    const proceeds = () => deriveQuotePresentation(cart, true, session.checkExpiry()).offers.includes('proceed_to_checkout');
+    // The time on the way is gone: the offer ends 60 seconds after the browser sent the request, and its assent with it.
+    t.mock.timers.tick(minute - travelMs - 1);
     assert.equal(session.checkExpiry().status, 'current');
+    assert.equal(proceeds(), true);
     t.mock.timers.tick(1);
+    assert.equal(proceeds(), false);
     assert.deepEqual([session.checkExpiry().status, session.getSnapshot().consentAccepted, session.getSnapshot().canSubmit], ['expired', false, false]);
     assert.equal(Date.now(), sentAt + minute);
     // A refresh reads a new offer with a new lifetime.
     assert.equal((await session.refresh(cart)).status, 'current');
-    if (mode === 'subscription') return;
+    if (mode === 'subscription' || cart.schemaVersion === 2) return;
     const review = await requestLiveQuote(cart, 'USD');
     assert.ok(review.ok);
-    assert.equal(checkoutQuoteReview(review.quote)?.validUntil, Date.now() - 5000 + minute);
+    assert.equal(checkoutQuoteReview(review.quote)?.validUntil, Date.now() - travelMs + minute);
   });
 }
 
