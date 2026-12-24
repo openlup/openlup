@@ -1179,6 +1179,18 @@ describe("reviewed native execution boundaries", () => {
       expect(await record({ operator: "Second" })).toEqual({ kind: "recorded", result: "succeeded", replayed: false });
       expect(await audits()).toEqual([{ operator: "Example", stored: "pending" }, { operator: "Second", stored: "succeeded" }]);
     });
+    it.each<[string, Partial<Found["intent"]>, boolean]>([["is not finished", { status: "processing", amount_received: 0 }, false], ["has an earlier time", {}, true]])(
+      "stores what the first read says when a second one would say something else (the payment %s)", async (_name, first, paid) => {
+      await lose();
+      const chargedAt = Math.floor(Date.parse(time) / 1000) - 60;
+      answer = found(first, { chargedAt });
+      duringRead = async () => { if (reads > 1) answer = found(); };
+      expect(await record()).toMatchObject({ kind: "recorded", result: paid ? "succeeded" : "pending" });
+      expect(await settled()).toMatchObject(paid ? { intent: "settled", operation: "succeeded" } : { intent: "created", operation: "attempt_prepared" });
+      expect((await env.owner.query("SELECT occurred_at AS at FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND outcome='captured'",
+        [prepared.settlementIntentId])).rows).toEqual(paid ? [{ at: new Date(chargedAt * 1000) }] : []);
+      expect(await audits()).toEqual([{ operator: "Example", stored: paid ? "succeeded" : "pending" }]);
+    });
     it("changes nothing when the provider's event settles the renewal during the read", async () => {
       await lose();
       duringRead = () => local.ingress.receive(signed("payment_intent.succeeded", { id: `pi_${f.operation}`, amount: 200, amount_received: 200,

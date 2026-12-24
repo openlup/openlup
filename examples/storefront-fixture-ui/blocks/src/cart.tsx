@@ -66,10 +66,11 @@ export function SelectionIssues({ issues, locale }: { issues: readonly OfferIssu
   })}</ul>;
 }
 
-export function QuoteBreakdown({ quote, cart, products, locale }: { quote: QuoteView; cart: CheckoutSelection; products: readonly StarterCatalogueItem[]; locale: Locale }) {
+export function QuoteBreakdown({ quote, cart, products, locale, taxPendingAddress = quote.notAcceptableReason === 'tax_calculated_at_address' }: {
+  quote: QuoteView; cart: CheckoutSelection; products: readonly StarterCatalogueItem[]; locale: Locale; taxPendingAddress?: boolean | undefined;
+}) {
   const pl = isPolish(locale);
   const tax = quote.derivedAmounts?.tax;
-  const taxPendingAddress = quote.notAcceptableReason === 'tax_calculated_at_address';
   const plan = cart.schemaVersion === 2 ? cart.subscription : undefined;
   const nextChargeDate = !plan?.groups && quote.recurringTotal && quote.cadenceDays
     ? (pl ? `${quote.cadenceDays} dni od płatności` : `${quote.cadenceDays} days after payment`)
@@ -471,7 +472,7 @@ export function CartView({
             </section>
           )}
 
-          {quote && <QuoteBreakdown quote={quote} cart={cart} products={products} locale={locale} />}
+          {quote && <QuoteBreakdown quote={quote} cart={cart} products={products} locale={locale} taxPendingAddress={answer?.taxPendingAddress} />}
 
           {quote && (quote.mode === 'subscription' || quote.recurringTotal !== null || quote.disclosures.length > 0) && (
             presentation.anchor === quoteStateAnchors.consent_required

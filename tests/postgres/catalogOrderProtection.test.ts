@@ -26,7 +26,7 @@ import type { CatalogFactsProvenance } from "@openlup/platform/pricing/contracts
 import type { NativeCheckoutDraftRequest } from "@openlup/platform/commerce/server/native-checkout";
 import { createAcquisitionFinancialPolicy } from "../../examples/neutral-store/owned/acquisition-policy.ts";
 import { canonicalCatalogDraftJson } from "@openlup/platform/catalog";
-import { harness, providerPayment } from "./checkoutOrderRefunds.js";
+import { harness, providerPayment, restartedHost } from "./checkoutOrderRefunds.js";
 import { acquisitionFixture, configured } from "./acquisitionAdmissionFixture.js";
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
@@ -623,7 +623,7 @@ async function cardPurchase(work: (shop: {
   held: HeldRefund[];
   sends: string[];
   provider: { reply: "ok" | "lost" | "never" | "refused"; complete: boolean; early: boolean };
-  refunds: ReturnType<typeof composeOrderRefunds>;
+  refunds: ReturnType<typeof composeOrderRefunds>; adapter: PaymentAdapter;
   /** The signed refund event. Its running total covers every refund unless one is given. */
   deliver: (total?: number) => Promise<{ status: number }>;
   /** The refund ledger without the panel in front of it. */
@@ -684,7 +684,7 @@ async function cardPurchase(work: (shop: {
   if (paid) expect(await pay(amountMinor)).toMatchObject({ status: 200 });
   await f.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)", [provider,account]);
   try {
-    await work({ orderId, clientId, total: amountMinor, held, sends, provider: state, deliver, pay,
+    await work({ orderId, clientId, total: amountMinor, held, sends, provider: state, deliver, pay, adapter,
       ledger: createPostgresOrderRefunds({ db: f.runtime, adapter }), refunds: composeOrderRefunds(f.runtime, { provider, mode: "test", adapter }) });
   } finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
 }
@@ -845,6 +845,38 @@ it.each(bothRefunds)("pays once when an order refund and a return refund meet (%
   if (rail === "card") return cardPurchase(work);
   const { id: orderId, clientId } = await startPurchase(f, { threshold: 1001, shipping: 50 });
   await work({ orderId, clientId, refunds: composeOrderRefunds(f.runtime), sends: [] });
+});
+
+const settledBy = (["simulator", "card"] as const).flatMap(rail => (["its own refund", "an order refund"] as const).map(by => [rail, by] as const));
+it.each(settledBy)("pays nothing again when a settled return and a refund are repeated after a restart (%s, settled by %s)", async (rail, by) => {
+  type Shop = Parameters<Parameters<typeof cardPurchase>[0]>[0];
+  const work = async ({ orderId, clientId, refunds, sends, adapter, deliver }: Pick<Shop, "orderId" | "clientId" | "refunds"> & Partial<Shop>) => {
+    const returnRef = await receivedReturn(orderId, clientId, ref => refunds.preview({ orderId, returnRef: ref })), own = by === "its own refund";
+    const goods = { orderId, ...(own && { returnRef }), target: refundLine, confirmed: { amountMinor: 1000, refundedMinor: 0 }, commandKey: randomUUID() };
+    const rest = { orderId, target: refundRest, confirmed: { amountMinor: 50, refundedMinor: 1000 }, commandKey: randomUUID() };
+    const paid = () => val(f.owner, "SELECT jsonb_agg(r->'amountMinor' ORDER BY r->'amountMinor') AS value FROM jsonb_array_elements(public.payment_order_refunds($1)) r WHERE r->>'status'='settled'", [orderId]);
+    const again = (amountMinor: number) => ({ ok: true, replayed: true, value: { status: "settled", amountMinor } });
+    const first = await refunds.refund(goods);
+    expect(first).toMatchObject({ ok: true, replayed: false });
+    if (deliver) expect(await deliver()).toMatchObject({ status: 200 });
+    if (!own) expect(await refunds.linkReturn({ returnRef, refundRef: first.ok ? first.receiptId : "" })).toMatchObject({ ok: true });
+    expect(await refunds.preview({ orderId, returnRef })).toMatchObject({ value: { blocked: "refunded", refundedMinor: 1000 } });
+    // The return is paid. It has no claim to the 50 that are left on the order.
+    const spend = { ...rest, returnRef, commandKey: randomUUID() }, repeat = { ...goods, returnRef, commandKey: randomUUID() };
+    const answers = [again(1000), own ? again(1000) : { ok: false }, { ok: false }];
+    expect(await restartedHost(f.runtime, [goods, repeat, spend], adapter)).toMatchObject({ answers });
+    expect(await paid()).toEqual([1000]);
+    // The operator refunds the rest of the order. Another restart and a repeat of everything move no money.
+    expect(await refunds.refund(rest)).toMatchObject({ ok: true, replayed: false, value: { amountMinor: 50 } });
+    if (deliver) expect(await deliver()).toMatchObject({ status: 200 });
+    expect(await restartedHost(f.runtime, [rest, goods, repeat, spend], adapter)).toMatchObject({ answers: [again(50), ...answers] });
+    expect(await paid()).toEqual([50, 1000]);
+    // The card provider ran through both restarts and saw one request for each refund.
+    if (sends) expect(sends).toHaveLength(2);
+  };
+  if (rail === "card") return cardPurchase(work);
+  const { id: orderId, clientId } = await startPurchase(f, { threshold: 1001, shipping: 50 });
+  await work({ orderId, clientId, refunds: composeOrderRefunds(f.runtime) });
 });
 
 /** Approve a return of these units and receive it. Without `received` the approval still waits for the goods. */
