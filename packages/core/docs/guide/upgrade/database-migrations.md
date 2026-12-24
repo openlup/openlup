@@ -751,7 +751,8 @@ Run both commands in the store's directory. They work only on the store that
 `./lifecycle up` started there, and name it before they do anything.
 
 A store from an earlier version gets the commands with the starter files upgrade.
-Run its usual `./lifecycle up` once before you use them.
+Run its usual `./lifecycle up` once before you restore. If the store was created
+with 1.3.0 or earlier, do that before the backup too.
 
 ```sh
 ./lifecycle backup
@@ -796,7 +797,15 @@ dated name, such as `neutral_store_before_20270110_091500`. They take disk space
 and that database contains customer data. The starter has no command that removes it.
 
 To go back, restore the backup from step 1. Then follow
-[After a restore](#after-a-restore) for the time since that backup.
+[After a restore](#after-a-restore), with one difference. The newest previous
+database is now the store that you just left. It still has the pauses,
+cancellations and dates from the time of the older file, and `./lifecycle jobs`
+lists them as differences. **Repeat only what happened in that store after its
+restore.** Leave the other subscriptions as they are, or you pause or cancel
+customers who came back. When you have checked every difference, release with
+`--accept-differences`. If you had not released the jobs before you went back,
+`./lifecycle jobs` still shows the time of the older file, and its list of open
+orders ends there.
 
 **Do not put a previous database in use by hand.** The restored store can have
 charged the same renewals, and the catalogue builds must move with the database.

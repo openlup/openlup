@@ -125,7 +125,7 @@ A restored database does not know what happened after its backup. A renewal that
 
    It shows when the jobs were held and which renewals the release charges at once. It also shows the orders that were open at the backup, with the payment references of the provider. If a restore put earlier databases aside, it compares with each one that is newer than the backup. The lists hold only what the databases know, so also compare the payments at the provider since the backup. In an older database with two demos, the hold and the release cover both. The due renewals and the tax postings listed are those of the store of the command. `dueRenewalsOfOtherStore` counts the due renewals of the other demo, which its own worker charges after the release.
 3. For each successful payment since the backup, find its order in the panel. If the order is there and unpaid, send the payment event again, then look at the order. Do this before you pause a subscription, because a pause cancels a declined order.
-4. Correct each case in the lists:
+4. Correct each case in the lists. If you went back to a newer backup after a restore, first read [which differences to leave](../../upgrade/database-migrations.md#back-up-and-restore-the-starter):
 
    | In the previous database | In this store |
    | --- | --- |

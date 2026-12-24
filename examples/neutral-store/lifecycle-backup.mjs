@@ -452,7 +452,7 @@ async function loadBackup(argv, tools) {
       // Oldest first, so that every kept database gets its own builds after an unfinished restore too.
       await composeStep(tools, store, container('sh', '-ec', `${take}\ncd ${builds}\nfor left in .incoming-*; do take "\${left#.incoming-}"; done`),
         refusal('starter_restore_incomplete', '/restore', 'The database was exchanged, but the catalogue builds may not have been.',
-          `The restored database is in use.${previousOne} The shop is stopped.`, 'Repeat the restore with the same file.', again), { finish: true });
+          `The restored database is in use.${previousOne} The shop is stopped.`, 'Repeat the restore with the same file before you start the shop.', again), { finish: true });
       if (!existing) await run(administer, '', { finish: true, input: `DROP DATABASE ${kept}` }).catch(() => say(`The empty database ${kept} could not be removed. It holds no orders.`));
     } finally {
       if (!swapped) await composeStep(tools, store, administer, undefined, { finish: true, input: `DROP DATABASE IF EXISTS ${incoming} WITH (FORCE)` }).catch(() => {});
