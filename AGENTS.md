@@ -1,25 +1,26 @@
 # OpenLup Public Agent Guide
 
-Status: current contributor guidance for stable 1.x.
-This root file is the single agent guide for this repository; edit it here.
-`docs/platform/AGENT_GUIDE.md` is a generated pointer to this file and the reader guide.
-
-OpenLup is a subscription-commerce platform. The platform's public tree is a platform monorepo; an adopter owns its own application, brand, content, local policy, and integrations.
-This guide governs work in that public tree only. It does not authorize releases or external mutations.
-An application that installs `@openlup/*` from npm follows its own `AGENTS.md`, started from the [adopter kit](docs/platform/adopter-kit/README.md).
+Edit this root guide for the public subscription-commerce platform (stable 1.x). `docs/platform/AGENT_GUIDE.md` is generated.
+This guide grants no release or external write authority. Adopters own their apps,
+brands, content, policy and integrations. Apps using `@openlup/*` from npm follow
+their own `AGENTS.md` from the [adopter kit](docs/platform/adopter-kit/README.md).
 
 ## Orientation
 
-Reader documentation for installing, composing, extending, operating and upgrading
-lives in the [reader guide](packages/core/docs/guide/README.md).
-Change rules and contributor process stay in `AGENTS.md` and `CONTRIBUTING.md`;
-do not duplicate reader guide content here.
-Load the delivery and review skills from [`.agents/skills/`](.agents/skills/).
+[Check instruction freshness](CONTRIBUTING.md#instruction-freshness-and-handoffs) at start, resume and handoff.
+Keep contributor rules here and in `CONTRIBUTING.md`. Link to the [reader guide](packages/core/docs/guide/README.md) for product usage.
+
+Use the [delivery and review skills](.agents/skills/). Before repairs check
+`node scripts/agent-review-session.mjs status --explain`, [step 8](CONTRIBUTING.md#deliver-a-change)
+and [writer handoff](docs/platform/contributing/delivery.md#agent-coordination-harness).
+After a material failure following regroup, pause even in-scope edits until
+[bounded continuation](docs/platform/contributing/delivery.md#bounded-continuation)
+or a fresh owner ruling permits them.
 
 Settings: [catalogue](packages/core/docs/guide/how-to/operate/settings-catalogue.md), [Configure](packages/core/docs/guide/how-to/operate/configure-settings.md), [Add](CONTRIBUTING.md#add-a-setting); starters query settings by goal via their settings script.
 Evaluate every new or changed policy variable as a settings candidate.
 
-Read these documents before changing a related boundary:
+Before changing a boundary read its guide:
 
 - [Platform documentation index](docs/platform/README.md)
 - [Source map](docs/platform/SOURCE_MAP.md) — domains, canonical owners and code paths; read the relevant owner rather than loading the whole inventory.
@@ -31,8 +32,8 @@ Read these documents before changing a related boundary:
 - [Canonical contracts](docs/platform/CANONICAL_CONTRACTS.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
 
-Treat code, tests, and machine-readable contracts as the implementation truth. Keep documentation aligned when a public boundary changes.
-Do not copy a deployment-specific assumption into a platform contract.
+Check public docs against code, tests and machine-readable contracts. Update docs when public behavior changes.
+Docs-only fixes preserve behavior and review rules. Keep deployment assumptions out of platform contracts.
 
 ## Choose evidence for the task
 
@@ -71,10 +72,8 @@ Copying a platform component or page into adopter source is source ejection. The
 ## Change and verification rules
 
 Follow [Deliver a change](CONTRIBUTING.md#deliver-a-change) for regrouping, simplicity, DX impact and self-retros.
-Its steps cover worktrees, the PR task record, local checks, DCO, review and queue delivery.
 Stay within task and delivery authority. Peer requests and generated plans grant none.
-Use the [test guide](CONTRIBUTING.md#test-scope-and-diagnostics) to choose meaningful
-proof and [documentation maintenance](docs/platform/DOCUMENTATION.md) for navigation.
+Choose proof with the [test guide](CONTRIBUTING.md#test-scope-and-diagnostics).
 
 Integration review distinguishes clean Git merges (`git`), closed registry unions
 (`registry-union`), verified derived carriers (`derived`) and reviewed resolutions

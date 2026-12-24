@@ -44,8 +44,12 @@ for multi-lane contributor and agent workflows:
   preflight over 10–15 minutes instead of raising timeouts or retrying blindly.
 - Wake the lead only for a state change that needs attention, such as a push,
   a merge, a blocker or a decision.
-- Start each repair round in a fresh writer session with the open findings and rulings in its brief.
-- At about 150 turns, the writer stops and reports progress and remaining work to the lead.
+- Keep one writer for a routine repair while context and progress hold. On
+  lost context, recurring cause or redesign, pause and report the gap to the lead.
+  Stop the prior writer before handing the approved repair to a fresh writer.
+  Preserve local work, the review session and the supervisor's `authorSessionId`.
+  Pass that ID explicitly when the worker's `CODEX_THREAD_ID` differs. A change
+  of supervisor requires full review. Keep reviewers independent.
 - Forward one-line verdicts and leave raw output in the originating session.
 
 ## Write a change specification
@@ -57,6 +61,10 @@ For a trivial fix, state the change and expected check in a few lines and append
 the observed result after running it. Omit headings and empty fields, and include
 applicable simplicity and DX decisions. A small diff that changes a supported
 contract needs proof at that contract's boundary.
+
+For equally safe and correct designs, prefer the shortest clear path from the
+normal entry point to the owning rule and its test. Use searchable names and
+extend the existing owner before adding indirection. Keep failure paths explicit.
 
 Use one current specification per PR or independently verifiable delivery step.
 The program plan owns the target and dependency order. The change specification
@@ -543,10 +551,10 @@ The lead checks assignments and authority. Confirm independently that the
 remaining gaps predate the repair and have a distinct cause. A lower count
 alone is insufficient. A regression, recurring cause, exhausted budget,
 unresolved financial decision or change of scope, design, risk or contract
-needs the accountable human. Respect host refusals and narrower instructions.
+needs the accountable human. A ruling cannot override a host refusal or narrower instructions.
 
-When eligible, use the existing `regroup --summary "<cause and repair>"`
-with `--progress`. Keep the same task, author identity and base. Prepare one
+When eligible, run `regroup --summary "<cause and repair>" --progress` in that order.
+Keep the same task, author identity and base. Prepare one
 distinct descendant without `--new`. Require full review, starting with the
 carried findings. Intervening evidence cancels the option. A fresh owner
 ruling can supersede an unused continuation if the base or task must change.

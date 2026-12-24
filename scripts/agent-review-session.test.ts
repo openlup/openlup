@@ -761,6 +761,15 @@ describe('native review decisions', () => {
     });
     expect(verdict(eligible, third, time).ok).toBe(false);
     expect(explainSession(eligible, second, time).campaignAdvisory.progressEligible).toBeUndefined();
+    const pending = recordRegroup(eligible, 'Distinct pre-existing gap', time, undefined, true);
+    for (const base of [third.base, '6'.repeat(40)]) {
+      const moved = { ...third, head: '7'.repeat(40), tree: '8'.repeat(40), base };
+      const { status, nextAction } = explainSession(pending, moved, time);
+      expect(status).toBe('stale');
+      expect(nextAction).not.toContain('--new');
+      expect(nextAction).toContain('same base');
+      expect(nextAction).toContain('--decision');
+    }
     const carried = recordReport(start, fail('D', third.tree, ['A', 'B']), time);
     const pass = report({ reviewer: 'other', tree: third.tree });
     for (const refused of [

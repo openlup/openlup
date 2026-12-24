@@ -708,6 +708,15 @@ describe('six real Git witnesses', () => {
     await writeFile(join(f.cwd, 'source.txt'), 'successor');
     await progress();
     await expect(f.cli('verify')).rejects.toThrow();
+    if (scenario === 'continue') {
+      const successor = f.git('rev-parse', 'HEAD');
+      f.git('checkout', '-q', '--detach', 'HEAD^');
+      await advance('diverged');
+      const diverged = f.cli('prepare', request);
+      await expect(diverged).rejects.toThrow(/same base.*regroup --summary.*--decision/);
+      await expect(diverged).rejects.not.toThrow('--new');
+      f.git('checkout', '-q', '--detach', successor);
+    }
     if (scenario === 'owner') {
       await f.cli('regroup', '--summary', 'Change of base approved', '--decision', 'PR-12-ruling');
       await advance('owner repair');

@@ -64,6 +64,13 @@ the approved base or stack dependency; an active branch needs no rebase, reset o
 main merge solely to read current instructions. If a required tool is absent on
 that code base, report the incompatibility rather than simulate its check.
 
+After refreshing main, compare only the applicable paths, for example
+`git diff --name-status <policy-sha> origin/main -- AGENTS.md CONTRIBUTING.md .agents/skills docs/platform/contributing`.
+On first use compare HEAD. Read changed guidance with
+`git show origin/main:<path>` and keep the full revision from `git rev-parse origin/main`.
+Check local instructions, untracked plans and the host's loaded context separately.
+An unchanged policy needs no repeat read.
+
 For planned work, compare the approved step with its current owner and the
 landed predecessor at start, resume and handoff. Check the actual file even
 when untracked (for example, compare it with `git show origin/main:<path>`).
@@ -427,7 +434,9 @@ is outside those grants, continue independent checks and raise only the gap.
      security, and admission or review machinery. Declare `behavior` risk at
      `prepare` for money, payments, authorization, permissions or security; the
      tool enforces two for its protected paths and for file-mode changes;
-   - zero (CI only) for Markdown changes outside the rule files;
+   - zero (CI only) for ordinary Markdown. Pages shipped from
+     `packages/core/docs/guide/` keep one review, even in a mixed docs change.
+     See [candidateFloor](scripts/agent-review-decide.mjs) for path classification;
    - one for rule files: `CONTRIBUTING.md`, `AGENTS.md`, the agent guide,
      `.github` policies and agent instruction files. Admission or review machinery
      retains its higher floor.
@@ -458,18 +467,18 @@ is outside those grants, continue independent checks and raise only the gap.
    receipt as a PR comment, then request auto-merge once within merge authority.
    Pending checks may finish afterwards; required source and group checks must
    pass before the queue merges. Confirm the merge on `main`.
-8. **Record FAIL and repair within two rounds.** Aim for one initial commit
+8. **Repair by cause and pause at the second failed head.** Aim for one initial commit
    and one combined repair. Give the required reviewers the same stable head.
    Record the whole assigned batch before editing. Missing approvals while a
    blocker remains do not call for more votes. Group findings by cause, check
-   related paths and give a fresh writer all open IDs, rulings and known CI
-   failures in one brief. Commit the fix once, then
+   related paths and combine open IDs, rulings and known CI failures in one
+   [repair assignment](docs/platform/contributing/delivery.md#agent-coordination-harness). Commit the fix once, then
    review only the cumulative delta since the last candidate, with the open finding cards, the full review
    floor and one fresh reviewer (a prior reviewer may also return). Take a full
    review if no such candidate exists, the base, intent or author changed, or the
    repair history is no longer linear and merge-free. A new protected path or
-   mode change keeps the two-reviewer floor. Ordinary Markdown alone needs no
-   delta reviewer. Close each blocker explicitly and return to PASS when review
+   mode change keeps the two-reviewer floor. For Markdown use the path
+   classifications in step 6. Close each blocker explicitly and return to PASS when review
    succeeds.
 
    Count distinct failed heads, even if the remaining findings change or
