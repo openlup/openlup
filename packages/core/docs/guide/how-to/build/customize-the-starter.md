@@ -2248,7 +2248,8 @@ charged again. If the payment succeeded, the provider's signed event normally
 finishes it. If the provider refused the payment, its event has no effect: the store
 starts no retry and sends no notice by itself. If there is no final result five
 minutes after the start of that run, the operator panel shows the renewal under
-Exceptions. Nobody can close it from the panel yet.
+Exceptions. If the provider has the payment, record it with
+`./lifecycle renewal-result`. Nobody can close the case from the panel yet.
 A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back

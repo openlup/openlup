@@ -637,6 +637,10 @@ test('card retrieval preserves the presence of a decline but only exposes an all
     assert.equal(Object.hasOwn(result, 'last_payment_error'), false);
     assert.equal(JSON.stringify(result), JSON.stringify(expected));
   }
+  // The recovery read gives the same facts, the order that the payment names and the time of its charge.
+  assert.deepEqual(await client.retrievePaymentIntentForRecovery(intent.id), { intent: expected, localIntentId: null, chargedAt: null });
+  error = { metadata: { paymentIntentId: 'local-intent' }, latest_charge: { id: 'ch_test', created: 1767323045 } };
+  assert.deepEqual(await client.retrievePaymentIntentForRecovery(intent.id), { intent: expected, localIntentId: 'local-intent', chargedAt: 1767323045 });
   for (const code of ['card_declined', sentinel]) {
     error = { last_payment_error: { code, message: sentinel, payment_method: { id: sentinel },
       decline_code: 'insufficient_funds', advice_code: 'try_again_later' } };
