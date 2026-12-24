@@ -3619,6 +3619,9 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
   }, 240_000);
 
   it('sends order mail and starts a renewal while the tax provider never answers for one sale, and still posts the next sale', async () => {
+    // Renewals that an earlier case settled without a tax job are posted first, so only the two sales below are open.
+    tax('');
+    expect(worker().taxPosting).toMatchObject({ unposted: [] });
     tax('refuse');
     const silent = await start(), behind = await start();
     for (const { orderId, charge } of [silent, behind]) expect(await deliver(charge, 'evt_waits_' + orderId)).toBe(200);
@@ -3682,6 +3685,7 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     finally { await installer!.query("DELETE FROM public.commerce_settings WHERE key='starter_jobs_hold'"); }
     expect(commits()).toBe(before);
     const runs = await Promise.all([job(), job(), direct({ renewal: false }).then(run => run.taxPosting)]);
+    expect(sent(before).map(request => request!.transactionRef)).toEqual([`sale:${shared.orderId}`]);
     expect(runs.reduce((sum, run) => sum + run.posted, 0)).toBe(1);
     expect(commits()).toBe(before + 1);
     expect(await state(shared.orderId)).toMatchObject({ ...started, tax: 'committed' });
