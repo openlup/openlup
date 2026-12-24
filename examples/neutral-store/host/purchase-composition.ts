@@ -53,8 +53,8 @@ function postalRefusal(payload: Record<string, unknown>, context: ActionContext)
 /** A quote failure, with the product that the store does not sell as wanted. */
 function quoteRefusal(error: unknown, payload: Record<string, unknown>, context: ActionContext) {
   if (error instanceof CommerceQuoteError && error.code === 'UNKNOWN_SKU')
-    return unsoldRefusal(error.details.mode ? 'purchase_mode_unavailable' : 'unknown_sku', error.details.sku, payload, context);
-  return unsoldRefusal(quoteFailure(error), error instanceof Error && isRecord(error.cause) ? error.cause.sku : undefined, payload, context);
+    return unsoldRefusal(error.details.mode ? 'purchase_mode_unavailable' : 'unknown_sku', error.details, payload, context);
+  return unsoldRefusal(quoteFailure(error), error instanceof Error && isRecord(error.cause) ? error.cause : {}, payload, context);
 }
 function shortageRefusal(short: readonly StockShortage[], cartLines: readonly object[], payload: Record<string, unknown>, context: ActionContext) {
   const products: readonly StarterCatalogueItem[] = context.quoteProducts ?? context.config.offer.products, locale = messageLocale(payload, context);

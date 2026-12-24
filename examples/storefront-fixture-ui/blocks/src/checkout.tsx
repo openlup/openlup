@@ -465,16 +465,18 @@ function listen(
     const next = input();
     const key = JSON.stringify(next);
     const current = ['ready', 'loading'].includes(flow.getSnapshot().review.kind) && key === reviewed;
-    const refresh = form.checkValidity() && !current;
+    const complete = form.checkValidity();
+    const refresh = complete && !current;
     if (refresh) reviewed = key;
-    void flow.updateReview(next, refresh ? undefined : { refresh: false });
+    void flow.updateReview(next, { refresh, complete });
   };
   const typed = (event: Event) => {
     if (terms(event)) return;
     pendingConsentKey.current = null;
-    void flow.updateReview(input(), { refresh: false });
+    const complete = form.checkValidity();
+    void flow.updateReview(input(), { refresh: false, complete });
     clearTimeout(timer);
-    timer = form.checkValidity() ? setTimeout(review, 250) : undefined;
+    timer = complete ? setTimeout(review, 250) : undefined;
   };
   const changed = (event: Event) => {
     if (terms(event)) {

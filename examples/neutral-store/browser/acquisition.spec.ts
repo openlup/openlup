@@ -915,7 +915,7 @@ test('publishes and recovers an installed catalogue issue under human authority'
       revisions: 1, prices: [[priceListId, price.unitPriceMinor]], price_receipts: 1, events: [head.publicationId] });
     expect(await call(recoveredPage, 'offer.validate', { cart: { schemaVersion: 1, configuration: material.id,
       mode: 'one_time', cadenceDays: null, lines: [{ sku: sku.code, quantity: 1 }] } }))
-      .toEqual({ ok: false, code: 'unknown_sku' });
+      .toMatchObject({ ok: false, code: 'unknown_sku', issues: [{ code: 'product_not_sold', subject: sku.code }] });
 
     await owner.query("UPDATE public.catalog_products SET name='Unpublished drift' WHERE id=$1", [productId]);
     expect(await call(recoveredPage, operation, { action: 'current', productId }))
@@ -1015,7 +1015,8 @@ test('publishes and reads two governed sizes under human authority', async ({ pa
   }
   expect(ordered[0]!.taxClassOverride === null ? second.facts : first.facts).not.toHaveProperty('taxClassOverride');
   for (const sku of payload.skus) expect(await call(page, 'offer.validate', { cart: { schemaVersion: 1, configuration: material.id,
-    mode: 'one_time', cadenceDays: null, lines: [{ sku: sku.code, quantity: 1 }] } })).toEqual({ ok: false, code: 'unknown_sku' });
+    mode: 'one_time', cadenceDays: null, lines: [{ sku: sku.code, quantity: 1 }] } })).toMatchObject({ ok: false, code: 'unknown_sku',
+    issues: [{ code: 'product_not_sold', subject: sku.code }] });
 
   const abandon = { action: 'abandon', draftId, expectedRevision: 1 }, abandonKey = randomUUID();
   expect(await call(page, drafts, abandon, abandonKey)).toMatchObject({ ok: true, value: { record: { revision: 2, status: 'abandoned' } } });

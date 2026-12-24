@@ -262,6 +262,8 @@ export type OfferIssue = {
     | 'quantity_invalid' | 'duplicate_sku' | 'purchase_mode_unavailable'
     | 'cadence_unavailable' | 'minimum_units' | 'maximum_units' | 'amount_overflow';
   sku?: string;
+  /** The purchase mode in which the store does not sell the product. */
+  mode?: PurchaseMode;
   limit?: number;
   path?: string;
 };
@@ -341,7 +343,7 @@ export function validateCart(config: StoreConfig, input: unknown, phase: 'checko
   for (const line of cart.lines) {
     const product = products.find(item => item.sku === line.sku);
     if (!product) { issues.push({ code: 'unknown_sku',sku: line.sku }); continue; }
-    if (!product.permittedPurchaseModes.includes(cart.mode)) issues.push({ code: 'purchase_mode_unavailable',sku: line.sku });
+    if (!product.permittedPurchaseModes.includes(cart.mode)) issues.push({ code: 'purchase_mode_unavailable',sku: line.sku,mode: cart.mode });
     if (line.quantity < (product.minQuantity ?? 1) || line.quantity > config.offer.maxUnits
       || cart.mode === 'subscription' && !admitsLine(plan,line.sku,cart.cadenceDays!,line.quantity)) {
       issues.push({ code: 'quantity_invalid',sku: line.sku });

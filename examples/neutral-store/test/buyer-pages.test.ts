@@ -1942,6 +1942,7 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
     purchase: { ...store.purchase, taxBasis: 'tax_exclusive', taxExclusive } } as unknown as typeof store;
   const address = { subdivisionCode: 'NY', line1: '1 Example Lane', city: 'Example City', postalCode: '10001' };
   const reviews: Array<Record<string, unknown>> = [], orders: Array<Record<string, unknown>> = [];
+  let held: Promise<void> | undefined;
   const price = { price_entry_id: addressId, price_list_id: profileId, unit_price_minor: 1000 };
   /** The answer of the real host. There is no tax adapter to ask, so the test adds the tax of the complete address. */
   const answer = async (payload: Record<string, unknown>, taxMinor?: number) => {
@@ -1962,6 +1963,7 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
   install(t, {
     'offer.validate': async (input: Record<string, unknown>) => {
       reviews.push(input);
+      await held;
       const { subdivisionCode: _state, ...rest } = input;
       if (input.postalCode === '1000') return Response.json({ ok: false, code: 'starter_input_invalid',
         issues: [{ path: 'postalCode', code: 'postal_code_invalid', message: 'The sentence of the host' }] });
@@ -1995,23 +1997,46 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
   assert.equal(reviews.length, 2, 'the complete address asks once');
   assert.partialDeepStrictEqual(reviews.at(-1), address);
   assert.deepEqual([shown('data-tax-pending-address'), shown('data-quote-tax')], [0, 1], 'the complete address has its tax');
-  await type('city', '');
-  assert.deepEqual([reviews.length, shown('data-tax-pending-address'), shown('data-quote-tax')], [3, 1, 0], 'an incomplete address loses the earlier tax');
-  await type('subdivisionCode', 'CA');
-  assert.equal(reviews.length, 3, 'a form that is still incomplete does not ask again');
-  await type('subdivisionCode', address.subdivisionCode);
-  await type('city', address.city);
+  const shownState = () => [reviews.length, shown('data-tax-pending-address'), shown('data-quote-tax')];
+  await type('email', '');
+  assert.deepEqual(shownState(), [2, 0, 1], 'the tax belongs to the address, so it stays without an email');
+  // Each part of the address decides the tax. None of these edits asks for a price, because the form is not complete.
+  let calls = 2;
+  for (const [name, other] of [['subdivisionCode', 'CA'], ['postalCode', '1000'], ['postalCode', ''], ['city', 'Other City'], ['line1', '2 Example Lane'], ['line2', 'Unit 2']] as const) {
+    await type(name, other);
+    assert.deepEqual(shownState(), [calls, 1, 0], `${name} withdraws the earlier tax`);
+    await type(name, name === 'line2' ? '' : address[name]);
+    await type('email', 'buyer@example.test');
+    assert.deepEqual(shownState(), [++calls, 0, 1], `${name}: the complete form asks once`);
+    await type('email', '');
+  }
+  await type('email', 'buyer@example.test');
+  assert.deepEqual(shownState(), [calls, 0, 1], 'the same details are not priced again');
   await type('postalCode', '1000');
   assert.equal(page.all().find(node => node.name === 'postalCode')!.hasAttribute('pattern'), false, 'the browser does not hide the reason');
   assert.match(page.textContent, /The sentence of the host/u);
   assert.equal(shown('data-quote-tax'), 0);
   await type('postalCode', address.postalCode);
-  assert.deepEqual([reviews.length, shown('data-quote-tax')], [6, 1]);
+  // The answer for the first state arrives after the buyer changed the state in a form without an email.
+  let release = () => {};
+  held = new Promise(resolve => { release = resolve; });
+  await type('firstName', 'Other');
+  await type('email', '');
+  await type('subdivisionCode', 'CA');
+  release();
+  held = undefined;
+  await settle();
+  assert.deepEqual(shownState().slice(1), [1, 0], 'a late answer brings no tax of another address');
+  await type('subdivisionCode', address.subdivisionCode);
+  await type('email', 'buyer@example.test');
+  assert.deepEqual(shownState().slice(1), [0, 1]);
+  const asked = reviews.length;
   const consent = page.all().find(node => node.name === 'termsAccepted')!;
   consent.checked = true;
   consent.fire('change');
   formOf(page, copy[locale].placeOrder).fire('submit');
   await settle();
+  assert.equal(reviews.length, asked, 'a one-time order asks for no other price');
   assert.equal(orders.length, 1);
   assert.partialDeepStrictEqual(orders[0], address);
 });

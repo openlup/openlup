@@ -332,13 +332,13 @@ export function unsupportedSelection(input: ActionInput): Refusal | undefined {
 export const messageLocale = (payload: Record<string, unknown>, { config }: Pick<ActionContext, 'config'>): Locale =>
   isConfiguredLocale(payload.locale, config.market) ? payload.locale : config.market.defaultLocale;
 /** Names the product that the store does not sell, or not in the wanted mode. Every other refusal keeps its code alone. */
-export function unsoldRefusal(code: string, sku: unknown, payload: Record<string, unknown>, context: ActionContext): Refusal {
+export function unsoldRefusal(code: string, { sku, mode }: Record<string, unknown>, payload: Record<string, unknown>, context: ActionContext): Refusal {
   const gone = code === 'unknown_sku', { cart } = payload;
-  if (typeof sku !== 'string' || !(gone || code === 'purchase_mode_unavailable') || !isRecord(cart) || !Array.isArray(cart.lines)) return { ok: false, code };
+  if (typeof sku !== 'string' || !(gone || (code === 'purchase_mode_unavailable' && mode)) || !isRecord(cart) || !Array.isArray(cart.lines)) return { ok: false, code };
   const product = (context.quoteProducts ?? context.config.offer.products).find(item => item.sku === sku);
-  const index = cart.lines.findIndex(line => isRecord(line) && line.sku === sku);
-  const locale = messageLocale(payload, context), pl = isPolish(locale), line: unknown = cart.lines[index];
-  const recurring = ((isRecord(line) ? line.mode : undefined) ?? cart.mode) === 'subscription';
+  // One product can be on a line of each mode. A part of a box has no line of its own.
+  const index = cart.lines.findIndex(line => isRecord(line) && line.sku === sku && (gone || (line.mode ?? cart.mode) === mode));
+  const locale = messageLocale(payload, context), pl = isPolish(locale), recurring = mode === 'subscription';
   const reason = gone ? pl ? 'już nie do kupienia. Usuń produkt.' : 'no longer sold. Remove the product.'
     : pl ? `sprzedaż ${recurring ? 'w subskrypcji' : 'jednorazowa'} jest teraz wyłączona. Wybierz inny sposób zakupu lub usuń produkt.`
       : `not sold as a ${recurring ? 'subscription' : 'one-time purchase'} now. Choose another purchase option or remove the product.`;
@@ -415,7 +415,7 @@ export async function dispatchAction(
     }
     const selected = operation === 'checkout.create' && bindings.actions[operation]
       ? preCheck : validateCheckoutCart(context.config, input.cart, context.quoteProducts);
-    if (!selected.ok) return unsoldRefusal(selected.issues[0]!.code, selected.issues[0]!.sku, input, context);
+    if (!selected.ok) return unsoldRefusal(selected.issues[0]!.code, selected.issues[0]!, input, context);
     if (selected.cart.mode === 'subscription' && (operation === 'offer.validate' || !bindings.actions[operation])
       && input.acquisitionCapability !== 'subscription-acquisition.v1') return { ok: false,code: 'acquisition_terms_capability_required' };
     if (selected.cart.mode === 'subscription' && operation === 'offer.validate' && !bindings.actions[operation]) return { ok: false,code: 'host_binding_required' };

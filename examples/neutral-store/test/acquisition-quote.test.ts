@@ -327,6 +327,28 @@ test('a product that the operator stopped selling in a mode is named in the pric
   }
 });
 
+test('a refusal names the line and the mode that is not sold, also for one product on two lines and in a box', async () => {
+  const store = structuredClone(config), { sku, name } = store.offer.products[0]!, locale = store.market.defaultLocale;
+  Object.assign(store.offer, { purchaseSelectionVersion: 2, minUnits: 1, maxUnits: 12 });
+  store.quote.acquisition.enabled = false;
+  store.offer.bundleOffers = [{ code: 'PAIR', title: { en: 'Pair', pl: 'Para' }, permittedPurchaseModes: ['one_time', 'subscription'], contents: [{ sku, quantity: 2 }], fixtureTargetMinor: 5000 }];
+  const actions = { 'offer.validate': async () => assert.fail('a refused cart reached the quote') };
+  const once = { lineKey: 'today', mode: 'one_time', sku, quantity: 1 }, monthly = { ...once, lineKey: 'monthly', mode: 'subscription' };
+  const pl = isPolish(locale), text = { one_time: pl ? 'sprzedaż jednorazowa' : 'one-time purchase', subscription: pl ? 'w subskrypcji' : 'subscription' };
+  for (const [unsold, lines, path] of [
+    ['subscription', [once, monthly], 'cart.lines.1'], ['one_time', [monthly, once], 'cart.lines.1'], ['one_time', [once, monthly], 'cart.lines.0'],
+    ['subscription', [once, { lineKey: 'box', mode: 'subscription', quantity: 1, bundle: { code: 'PAIR' } }], 'cart.lines'],
+  ] as const) {
+    for (const product of store.offer.products) product.permittedPurchaseModes = [unsold === 'one_time' ? 'subscription' : 'one_time'];
+    const selection = { schemaVersion: 2, configuration: store.id, lines, subscription: { offerVersion: 'classic', cadenceDays: store.offer.defaultCadenceDays } };
+    const answer = await dispatchAction({ ...pendingBindings(), actions, sandboxPayments: true }, 'offer.validate', { cart: selection, locale, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY }, { ...context, config: store });
+    assert.ok(!answer.ok);
+    const [issue] = answer.issues ?? [];
+    assert.deepEqual([answer.code, issue?.path, issue?.subject], ['purchase_mode_unavailable', path, sku], `${unsold} ${path}`);
+    assert.ok(issue!.message!.startsWith(name[locale]) && issue!.message!.includes(text[unsold]), issue!.message);
+  }
+});
+
 test('a catalogue product that is no longer sold in a mode, or at all, is named in the price refusal and at checkout', async () => {
   const { db, actor } = freshQuoteFixture(), sku = 'PUBLISHED-ONCE', listed = { ...config.offer.products[0]!, sku, permittedPurchaseModes: ['one_time' as const] };
   const actions = composePurchaseCapabilities(db, {} as never, async () => ({ allowed: false }), {} as never, { predecessors: unavailable });
