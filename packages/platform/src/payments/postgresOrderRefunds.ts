@@ -73,11 +73,17 @@ type RefundAdapter = Pick<PaymentAdapter, "createRefund" | "findRefund"> & {
 
 /** @experimental */
 export interface PostgresOrderRefunds {
-  /** With `confirmed`, a different amount or earlier total refuses before the provider is called. */
-  request(input: OrderRefundCommand & { confirmed?: OrderRefundConfirmation }): Promise<OrderRefundReceipt | { status: "unsupported" }>;
+  /**
+   * With `confirmed`, a different amount or earlier total refuses before the provider is called.
+   * Set `taxFollows` only when the host reverses separately added tax after the refund settles.
+   * Without it, an order with such tax is refused before the provider is called.
+   * `returnRequestId` names the received return that this refund pays. The database then refuses other items,
+   * another amount than the approved one and a second payout. The key `return:<id>` names the return as well.
+   */
+  request(input: OrderRefundCommand & { confirmed?: OrderRefundConfirmation; taxFollows?: boolean; returnRequestId?: string }): Promise<OrderRefundReceipt | { status: "unsupported" }>;
   /** Match the open request with an applied signed event. Returns null without an open request. */
   settle(input: { orderId: string }): Promise<OrderRefundReceipt | null>;
-  /** Resolve a lost reply by lookup, then settle. Never sends a refund. */
+  /** Resolve a lost reply, or an accepted refund that failed later, by lookup, then settle. Never sends a refund. */
   recheck(input: { orderId: string }): Promise<OrderRefundReceipt | null>;
   /** Unknown dispatches require the provider-confirmed key as verified providerAuditPayload.refundIdempotencyKey. */
   reconcile(input: Key & { providerEventId: string; providerRefundRef: string }): Promise<OrderRefundReceipt>;
@@ -107,6 +113,10 @@ const response = summary.extend({
 
 const preview = z.object({ refundedMinor: minor, amountMinor: minor, currency: z.string().length(3), positions: z.array(position) });
 
+/** The reservation reads the return from its target argument and stores the target without it. */
+const targetArgument = ({ target, returnRequestId }: { target: OrderRefundTarget; returnRequestId?: string }) =>
+  JSON.stringify(returnRequestId === undefined ? target : { ...target, returnRequestId });
+
 /**
  * @experimental
  * Read the exact amount for the operator's confirmation. Authorize in the host.
@@ -122,11 +132,12 @@ export async function previewOrderRefund(db: PaymentProviderExecutor,
  * @experimental
  * Refund a purchase that the built-in simulator captured. No money moves, so
  * the receipt is settled at once in one transaction. A repeated key returns it.
+ * `returnRequestId` works as for `PostgresOrderRefunds.request`.
  */
 export async function refundSimulatedOrder(db: PaymentProviderExecutor,
-  input: OrderRefundCommand & { confirmed: OrderRefundConfirmation }): Promise<OrderRefundSummary & { id: string; replayed: boolean }> {
+  input: OrderRefundCommand & { confirmed: OrderRefundConfirmation; returnRequestId?: string }): Promise<OrderRefundSummary & { id: string; replayed: boolean }> {
   const result = await db.query("SELECT public.payment_simulator_refund_request($1::uuid,$2,$3::jsonb,$4,$5) AS receipt",
-    [input.orderId, input.idempotencyKey, JSON.stringify(input.target), input.confirmed.refundedMinor, input.confirmed.amountMinor]);
+    [input.orderId, input.idempotencyKey, targetArgument(input), input.confirmed.refundedMinor, input.confirmed.amountMinor]);
   return summary.extend({ id: z.guid(), replayed: z.boolean() }).parse(result.rows[0]?.receipt);
 }
 
@@ -155,11 +166,11 @@ export function createPostgresOrderRefunds({ db, adapter }: {
   adapter: RefundAdapter;
 }): PostgresOrderRefunds {
   const { capabilities } = adapter;
-  const apply = async (input: Key, action: "reserve" | "accept" | "refuse" | "absent" | "reconcile" | "external",
-    target?: OrderRefundTarget, event?: string, ref?: string) => {
+  const apply = async (input: Key, action: "reserve" | "reserve-taxed" | "accept" | "refuse" | "fail" | "absent" | "reconcile" | "external",
+    target?: string, event?: string, ref?: string) => {
     const result = await db.query(
       "SELECT public.payment_order_refund($1::uuid,$2,$3,$4,$5::jsonb,$6,$7,$8::text[]) AS result",
-      [input.orderId, input.idempotencyKey, capabilities.providerKind, action, target ? JSON.stringify(target) : null,
+      [input.orderId, input.idempotencyKey, capabilities.providerKind, action, target ?? null,
         event ?? null, ref ?? null, capabilities.supportedCurrencies],
     );
     return response.parse(result.rows[0]?.result);
@@ -181,7 +192,7 @@ export function createPostgresOrderRefunds({ db, adapter }: {
       if (capabilities.refundCreate !== "supported" || capabilities.refundObservation !== "supported"
         || !adapter.createRefund) return { status: "unsupported" };
       const key = { orderId: input.orderId, idempotencyKey: input.idempotencyKey };
-      const held = await apply(key, "reserve", input.target);
+      const held = await apply(key, input.taxFollows ? "reserve-taxed" : "reserve", targetArgument(input));
       if (!held.dispatch) return receipt(held);
       if (input.confirmed && (input.confirmed.amountMinor !== held.amountMinor || input.confirmed.refundedMinor !== held.fromMinor)) {
         await apply(key, "refuse");
@@ -217,9 +228,17 @@ export function createPostgresOrderRefunds({ db, adapter }: {
     },
     async recheck(input) {
       const open = await settle(input.orderId);
-      if (open?.status !== "unknown" || !adapter.findRefund) return open && receipt(open);
+      if (!open || (open.status !== "unknown" && open.status !== "pending") || !adapter.findRefund) return open && receipt(open);
       const key = { orderId: input.orderId, idempotencyKey: open.idempotencyKey };
-      const found = await adapter.findRefund({ providerPaymentRef: open.providerPaymentRef, providerIdempotencyKey: open.id });
+      const lookup = { providerPaymentRef: open.providerPaymentRef, providerIdempotencyKey: open.id };
+      if (open.status === "pending") {
+        // The provider took this refund. Only its own report that exactly this refund failed frees the balance.
+        const held = await adapter.findRefund(lookup).catch(() => null);
+        return receipt(held?.kind === "found" && held.status === "failed" && held.providerRefundRef.trim()
+          && held.money.amountMinor === open.amountMinor && held.money.currency === open.currency
+          ? await apply(key, "fail", undefined, undefined, held.providerRefundRef) : open);
+      }
+      const found = await adapter.findRefund(lookup);
       if (found.kind === "absent") return receipt(await apply(key, "absent"));
       if (found.kind !== "found" || !found.providerRefundRef.trim() || found.money.amountMinor !== open.amountMinor
         || found.money.currency !== open.currency) return receipt(open);
@@ -232,7 +251,7 @@ export function createPostgresOrderRefunds({ db, adapter }: {
     },
     async recordExternal(input) {
       if (capabilities.refundObservation !== "supported") throw new Error("payment_refund_observation_unsupported");
-      return receipt(await apply(input, "external", input.target, input.providerEventId));
+      return receipt(await apply(input, "external", JSON.stringify(input.target), input.providerEventId));
     },
     forAccount(input) { return read(input.orderId, input); },
     forOperator(input) { return read(input.orderId); },

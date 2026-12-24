@@ -2889,13 +2889,14 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
   const tax = (fault: '' | 'refuse' | 'unsent' | 'slow' | 'lost') => writeFileSync(adapterLogPath + '.tax-fault', fault);
   const paidReadback = (on: boolean) => writeFileSync(adapterLogPath + '.paid-readback', on ? 'on' : 'off');
   const config = buildUsConfiguration();
-  const buy = async () => {
-    // Each purchase has its own buyer, so the attempt limit per email never applies.
-    const request = { locale: 'en', email: `tax-${randomUUID()}@example.test`, configuration: config.id, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
+  // Each purchase has its own buyer, so the attempt limit per email never applies.
+  const buyer = (address: Record<string, string> = {}) => ({ locale: 'en', email: `tax-${randomUUID()}@example.test`, configuration: config.id, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
       country: 'US', subdivisionCode: 'NY', termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer',
-      phone: '2125550101', line1: '100 Broadway', city: 'New York', postalCode: '10005',
+      phone: '2125550101', line1: '100 Broadway', city: 'New York', postalCode: '10005', ...address,
       cart: { schemaVersion: 1, configuration: config.id, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays,
-        lines: [{ sku: config.offer.products[0]!.sku, quantity: 2 }] } };
+        lines: [{ sku: config.offer.products[0]!.sku, quantity: 2 }] } });
+  const buy = async (address?: Record<string, string>) => {
+    const request = buyer(address);
     const offer = (await callAction('offer.validate', request)).body.value!;
     const disclosure = buildRoscaDisclosure({ locale: 'en', legalRevision: config.legal.revision, money: minor => `$${(minor / 100).toFixed(2)}`,
       cancelPath: '/account#subscriptions', quote: { ...(offer as unknown as OfferQuote), mode: 'subscription',
@@ -2946,6 +2947,23 @@ describe.sequential('keeps paid subscriptions independent of tax', () => {
     for (let i = 0; commits() === from && i < 100; i += 1) await new Promise(resolve => setTimeout(resolve, 100));
     expect(commits()).toBe(from + 1);
   };
+
+  it('quotes, charges and refunds other spellings of an address with the same tax, and refuses a state name', async () => {
+    tax('');
+    // Earlier tests in this file can change the price, so the usual spelling gives the amount.
+    const { amount } = await capture(await buy()) as Charge;
+    for (const address of [{ postalCode: '10005-0001' }, { subdivisionCode: 'ny' }, { subdivisionCode: 'US-NY' }] as Record<string, string>[]) {
+      const orderId = await buy(address), charge = await capture(orderId) as Charge, reversed = log('reverse').length;
+      expect(charge.amount).toBe(amount);
+      expect(await deliver(charge, 'evt_address_' + orderId)).toBe(200);
+      for (const event of ['first', 'second']) expect(await deliver(charge, `evt_address_${event}_${orderId}`, undefined, 'payment.refunded')).toBe(200);
+      expect(await state(orderId)).toMatchObject({ order: 'refunded', tax: 'reversed' });
+      expect(log('reverse')).toHaveLength(reversed + 1);
+    }
+    for (const subdivisionCode of ['New York', 'California']) {
+      expect((await callAction('offer.validate', buyer({ subdivisionCode }))).body).toMatchObject({ ok: false });
+    }
+  }, 60_000);
 
   it('starts a first purchase, answers the provider and posts its sale later', async () => {
     tax('refuse');

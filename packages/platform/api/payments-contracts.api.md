@@ -168,7 +168,10 @@ export type PaymentRefundCreateResult = {
 } | {
     kind: "unsupported";
 };
-/** What the provider holds for one earlier `createRefund` call. `absent` only when it lists every refund of the payment. */
+/**
+ * What the provider holds for one earlier `createRefund` call. `absent` only when it lists every refund of the payment.
+ * `failed` is final: the provider sent no money, or took it back, and will not try this refund again.
+ */
 export type PaymentRefundLookupResult = {
     kind: "found";
     providerRefundRef: string;
