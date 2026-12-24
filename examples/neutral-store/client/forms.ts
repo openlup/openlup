@@ -8,7 +8,8 @@ import { buyerAnswer, buyerCopy, isBuyerPage, showsDiagnostics, type BuyerText }
 import { bundleCards } from '../shared/cart-draft.ts';
 import { limitFor, nativeLimits, operationLimits, otherLimits } from '../shared/limits.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
-import { isPolish } from '../shared/locales.ts';
+import { isPolish, type Locale } from '../shared/locales.ts';
+import type { OperationValue } from '../shared/operation-types.ts';
 
 export function confirmCarrierCancellation(polish: boolean) {
   return polish
@@ -311,18 +312,38 @@ export function readPanel(context: PageContext, title: CopyKey, operation: Opera
   return section;
 }
 
-/** Both stock forms show this text, because neither a parcel nor a renewal lowers the count. */
+/** Both stock forms show this text, because a count is valid only for the units that left before it. */
 export const stockCountAdvice = (pl: boolean) => pl
-  ? 'Policz sztuki na półce, także zarezerwowane w nowych zamówieniach. Odejmij te, które czekają na wysyłkę z opłaconych odnowień. Zapis zastępuje poprzedni stan tego SKU. Wysyłka go nie zmniejsza, więc po każdym przekazaniu paczek i po każdym odnowieniu zapisz nowy.'
-  : 'Count the units on the shelf, including those reserved for new orders. Leave out units that paid renewals still wait for. The entry replaces the last count of this SKU. Shipping does not lower it, so record a new count after each parcel handover and each renewal.';
+  ? 'Policz sztuki na półce, także zarezerwowane w nowych zamówieniach. Odejmij te, które czekają na wysyłkę z opłaconych odnowień. Zapis zastępuje poprzedni stan tego SKU. Każde przekazanie paczki i każde opłacone odnowienie zmniejsza potem liczbę sztuk do sprzedaży. Zapisz nowy stan po dostawie towaru albo gdy półka się nie zgadza.'
+  : 'Count the units on the shelf, including those reserved for new orders. Leave out units that paid renewals still wait for. The entry replaces the last count of this SKU. After that, each parcel handover and each paid renewal lowers what you can sell. Record a new count when goods arrive or the shelf differs.';
+
+/** The refusal of a count that another count or a movement overtook. */
+export const stockCountOutdatedCode = 'operator_stock_count_outdated';
+export const stockCountOutdated = (pl: boolean) => pl
+  ? 'Nie zapisano. Od otwarcia formularza sztuki opuściły magazyn albo ktoś zapisał inny stan. Policz ponownie i wpisz nową liczbę.'
+  : 'Not recorded. Since this form was opened, units left the stock or someone recorded another count. Count again and enter the new number.';
+
+type StockRow = OperationValue<'operator.catalogStockList'>['items'][number];
+
+/** The count that a new one replaces, what is left of it to sell, and the last time units left. */
+export function stockCountFacts(row: StockRow | undefined, locale: Locale): string {
+  const pl = isPolish(locale), observed = row?.allocation?.observed ?? null, sellable = row?.allocation?.sellable ?? observed;
+  if (!row || observed === null) return pl ? 'Brak zapisanego stanu tego SKU.' : 'No count of this SKU is recorded yet.';
+  return [(pl ? 'Ostatni stan: ' : 'Last count: ') + observed + (row.updatedAt ? ` (${row.updatedAt})` : ''),
+    sellable !== observed && (pl ? 'Z tego do sprzedaży: ' : 'Of these, sellable: ') + sellable,
+    row.movedAt && (pl ? 'Ostatnie wydanie sztuk: ' : 'Units last left: ') + row.movedAt].filter(Boolean).join(' · ');
+}
 
 /** An operator's own count is the stock source of a store that no warehouse reports to. */
-export function stockCountForm(context: PageContext, sku: string, onSuccess: () => unknown): HTMLElement {
+export function stockCountForm(context: PageContext, sku: string, onSuccess: () => unknown,
+  { row, onOutdated }: { row?: StockRow | undefined; onOutdated?: () => unknown } = {}): HTMLElement {
   const pl = isPolish(context.locale);
-  return el('div', {}, el('p', {}, stockCountAdvice(pl)),
-    actionForm(context, { operation: 'operator.stockCount', submit: { label: pl ? 'Zapisz stan' : 'Record stock' }, input: () => ({ sku }),
+  return el('div', {}, el('p', {}, stockCountAdvice(pl)), el('p', {}, stockCountFacts(row, context.locale)),
+    actionForm(context, { operation: 'operator.stockCount', submit: { label: pl ? 'Zapisz stan' : 'Record stock' },
+      input: () => ({ sku, ...(row?.basis && { basis: row.basis }) }),
       fields: [{ name: 'quantity', type: 'number', min: 0, max: 1_000_000, label: { label: pl ? 'Sztuki' : 'Units' } }],
-      onSuccess: () => { void onSuccess(); } }));
+      onSuccess: () => { void onSuccess(); },
+      onFailure: code => { if (code === stockCountOutdatedCode) void onOutdated?.(); } }));
 }
 
 export function refusal(context: PageContext, code: string, explanation?: string): HTMLElement {

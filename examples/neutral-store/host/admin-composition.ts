@@ -970,13 +970,17 @@ export function composeAdminPortalActions(input: {
           ...(parsed.data.includeSku ? [parsed.data.includeSku] : [])])];
         const policy = await readRenewalStockProtectionPolicy(db);
         const stock = await createPostgresStockAvailability(db, { sourceKey, now: () => now.toISOString() }).readInstalled(skus);
-        const sync = await db.query<{ sku: string; last_synced_at: Date }>(
-          'SELECT sku, last_synced_at FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
+        const sync = await db.query<{ sku: string; last_synced_at: Date; count_key: string; movement_id: string | null; moved_at: Date | null; sellable: number }>(
+          `SELECT stock.sku, stock.last_synced_at, stock.idempotency_key AS count_key, stock.last_consumed_reservation_id AS movement_id,
+                  moved.updated_at AS moved_at, LEAST(stock.for_sale_quantity, stock.sale_ceiling)::int AS sellable
+             FROM public.fulfillment_stock_current stock
+             LEFT JOIN public.fulfillment_inventory_reservations moved ON moved.id=stock.last_consumed_reservation_id
+            WHERE stock.source_key=$1 AND stock.sku=ANY($2::text[])`,
           [sourceKey, skus]);
         const active = await db.query<{ sku: string; id: string }>(
           "SELECT sku, id FROM public.catalog_skus WHERE status='active' AND sku=ANY($1::text[])", [skus]);
         const variants = new Map(active.rows.map(row => [row.sku, row.id]));
-        const times = new Map(sync.rows.map(row => [row.sku, row.last_synced_at]));
+        const counts = new Map(sync.rows.map(row => [row.sku, row]));
         return success({ waiting: {
           protectionDays: policy.renewalProtectionDays, page: waiting.page, pageSize: waiting.pageSize, totalCount: waiting.totalCount,
           cases: waiting.cases.map(row => ({
@@ -987,11 +991,12 @@ export function composeAdminPortalActions(input: {
         }, items: skus.map(sku => {
           const row = stock.get(sku);
           if (!row) throw new Error('operator_stock_unavailable');
-          const allocation = { observed: row.providerForSale, held: row.activeHolds, renewalDemand: row.renewalDemand };
-          const variantId = variants.get(sku), known = { sku, ...(variantId && { variantId }), allocation };
+          const count = counts.get(sku), synced = count?.last_synced_at;
+          const allocation = { observed: row.providerForSale, held: row.activeHolds, renewalDemand: row.renewalDemand, sellable: count?.sellable ?? null };
+          const variantId = variants.get(sku), known = { sku, ...(variantId && { variantId }), allocation,
+            basis: { countKey: count?.count_key ?? null, movementId: count?.movement_id ?? null }, movedAt: count?.moved_at?.toISOString() ?? null };
           if (row.source === 'missing') return { ...known, source: null, availableQuantity: null,
             updatedAt: null, ageSeconds: null, stale: false };
-          const synced = times.get(sku);
           return { ...known, source: sourceKey, availableQuantity: row.availableForNewPurchases, stale: row.stale,
             updatedAt: synced?.toISOString() ?? null,
             ageSeconds: synced ? Math.max(0, Math.floor((now.getTime() - synced.getTime()) / 1000)) : null };
@@ -1004,25 +1009,42 @@ export function composeAdminPortalActions(input: {
       if (!actorId) return refused('operator_required');
       const parsed = operatorSchemas.stockCountInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      const { sku, quantity } = parsed.data, value = { sku, quantity };
+      const { sku, quantity, basis } = parsed.data, value = { sku, quantity };
       const requestKey = `operator-stock:${actorId}:${context.commandKey}`, sourceKey = `starter-demo:${context.config.id}`;
-      const { providerRef, staleAfter } = context.config.purchase.stock, countedAt = new Date().toISOString();
-      if (Date.parse(staleAfter) <= Date.parse(countedAt)) return refused('operator_stock_policy_expired');
+      const { providerRef, staleAfter } = context.config.purchase.stock;
       try {
-        const port = createPostgresFulfillmentStockSyncPort(pool, { sourceKey, readLocalInventoryStock: async () => [] });
-        const inventoryClass = (await port.readSkuInventoryClasses([sku])).get(sku) ?? null;
-        if (!inventoryClass) return refused('operator_stock_sku_unknown');
-        // This records an observation. It moves no goods and changes no reservation.
-        await port.recordProviderStockCurrent({ requestKey, snapshot: { providerRef, collectedAt: countedAt, sourceRevision: null,
-          revisionSource: 'collection', quantityKind: 'snapshot', skuRef: sku, totalQuantity: quantity, forSaleQuantity: quantity,
-          reservedOrUnavailableQuantity: 0, syncRunId: `operator:${actorId}` }, inventoryClass, lastSyncedAt: countedAt, staleAfter });
-        return success(value);
+        // One transaction holds the stock row from the check of the count's basis until the count is valid for sales.
+        return await withTx(async db => {
+          type Row = { count_key: string; movement_id: string | null; quantity: number };
+          const read = async (): Promise<Row | undefined> => (await db.query<Row>(`SELECT idempotency_key AS count_key, last_consumed_reservation_id AS movement_id,
+            for_sale_quantity::int AS quantity FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2 FOR UPDATE`, [sourceKey, sku])).rows[0];
+          let row = await read();
+          if (!row) {
+            // No row to lock yet. The installer and a first checkout take this lock before they write one.
+            await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`starter-stock:${sku}`]);
+            row = await read();
+          }
+          // A repeat is the same count while that count still stands. It confirms nothing that moved later.
+          if (row?.count_key === requestKey) return row.quantity === quantity ? success(value, true) : refused('operator_stock_count_superseded');
+          const countedAt = new Date().toISOString();
+          if (Date.parse(staleAfter) <= Date.parse(countedAt)) return refused('operator_stock_policy_expired');
+          const port = createPostgresFulfillmentStockSyncPort(db, { sourceKey, readLocalInventoryStock: async () => [] });
+          const inventoryClass = (await port.readSkuInventoryClasses([sku])).get(sku) ?? null;
+          if (!inventoryClass) return refused('operator_stock_sku_unknown');
+          const movementId = row?.movement_id ?? null;
+          const { rows: [earlier] } = await db.query('SELECT 1 FROM public.fulfillment_stock_operations WHERE idempotency_key=$1', [requestKey]);
+          if (earlier) return refused('operator_stock_count_superseded');
+          // Without a basis nobody can tell whether the count includes the units that left.
+          if (basis ? basis.countKey !== (row?.count_key ?? null) || basis.movementId !== movementId : movementId) return refused('operator_stock_count_outdated');
+          await port.recordProviderStockCurrent({ requestKey, snapshot: { providerRef, collectedAt: countedAt, sourceRevision: null,
+            revisionSource: 'collection', quantityKind: 'snapshot', skuRef: sku, totalQuantity: quantity, forSaleQuantity: quantity,
+            reservedOrUnavailableQuantity: 0, syncRunId: `operator:${actorId}` }, inventoryClass, lastSyncedAt: countedAt, staleAfter });
+          if (movementId) await db.query('SELECT public.inventory_confirm_stock_count($1,$2,$3,$4)', [sourceKey, sku, requestKey, movementId]);
+          return success(value);
+        });
       } catch (error) {
-        if (!(error instanceof FulfillmentStockReplayConflictError)) throw error;
-        // A repeat has a later time, so the database sees another request. It is the same count while that count still stands.
-        const { rows } = await pool.query(`SELECT 1 FROM public.fulfillment_stock_current
-          WHERE source_key=$1 AND sku=$2 AND idempotency_key=$3 AND for_sale_quantity=$4`, [sourceKey, sku, requestKey, quantity]);
-        return rows.length ? success(value, true) : refused('operator_stock_count_superseded');
+        if (error instanceof FulfillmentStockReplayConflictError) return refused('operator_stock_count_superseded');
+        throw error;
       }
     },
 

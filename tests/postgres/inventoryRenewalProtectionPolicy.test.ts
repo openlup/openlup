@@ -14,6 +14,7 @@ import { createPostgresStockAvailability, installRenewalStockProtectionPolicy, p
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions } from "../../server/adapters/postgres/qualifiedInstall.js";
 import { assertNativeStoreForward, readReviewedForwardRegistry, sqlStatements } from "../../scripts/reviewed-platform-forward.js";
+import { postgresBackendPid } from "./postgresLockWitness.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { configurations, selectConfiguration } from "../../examples/neutral-store/owned/store.config.ts";
 import { catalogStockListResult } from "../../examples/neutral-store/shared/operator-operation-schemas.ts";
@@ -298,12 +299,12 @@ it("operator availability follows installed checkout priority, sync time and act
     if (!result.ok) throw new Error(result.code);
     const { items, waiting } = catalogStockListResult.parse(result.value);
     expect(waiting).toMatchObject({ protectionDays: 14, totalCount: 0, cases: [] });
-    expect(items[0]!.allocation).toEqual({ observed: 100, held: 5, renewalDemand: 34 });
+    expect(items[0]!.allocation).toEqual({ observed: 100, held: 5, renewalDemand: 34, sellable: 100 });
     expect(items[3]!.allocation?.observed).toBe(88);
     await installRenewalStockProtectionPolicy(db, { revision: "operator", renewalProtectionDays: 7 });
     expect(await read("operator.catalogStockList")).toMatchObject({ value: {
       waiting: { protectionDays: 7 }, items: expect.arrayContaining([expect.objectContaining({
-        sku, availableQuantity: 88, allocation: { observed: 100, held: 5, renewalDemand: 7 },
+        sku, availableQuantity: 88, allocation: { observed: 100, held: 5, renewalDemand: 7, sellable: 100 },
       })]),
     } });
     expect(items).toMatchObject([
@@ -334,6 +335,14 @@ it("operator availability follows installed checkout priority, sync time and act
   } finally { await bindings.close(); }
 });
 
+async function waitForLock(holder: number) {
+  const observer = await db.connect();
+  try {
+    await expect.poll(async () => (await observer.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))", [holder])).rows[0].n,
+      { timeout: 10_000 }).toBeGreaterThan(0);
+  } finally { observer.release(); }
+}
+
 it("an operator records a stock count once, repeats it safely and cannot overwrite a newer count", async () => {
   const config = structuredClone(selectConfiguration()), principalId = randomUUID(), counted = "OP-COUNT";
   const url = new URL(resource!.connectionString); url.username = "starter_runtime"; url.password = "synthetic-runtime";
@@ -363,6 +372,82 @@ it("an operator records a stock count once, repeats it safely and cannot overwri
     expect(await record(12, randomUUID())).toMatchObject({ ok: true, value: { quantity: 12 } });
     expect(await record(40, first)).toEqual({ ok: false, code: "operator_stock_count_superseded" });
     expect(await stored()).toMatchObject([{ quantity: 12 }]);
+    const source = `starter-demo:${config.id}`, actor = { operatorRef: principalId, customerRef: null, sessionToken: session.accessToken };
+    const form = async () => {
+      const read = await bindings.actions["operator.catalogStockList"]!({ includeSku: counted }, { config, commandKey: randomUUID(), actor });
+      if (!read.ok) throw new Error(read.code);
+      return catalogStockListResult.parse(read.value).items.find(item => item.sku === counted)!;
+    };
+    const count = (quantity: number, basis: unknown, commandKey: string = randomUUID()) =>
+      bindings.actions["operator.stockCount"]!({ sku: counted, quantity, basis }, { config, commandKey, actor });
+    const reserved = async (quantity: number) => {
+      const id = randomUUID();
+      await db.query(`WITH orders AS (INSERT INTO public.commerce_orders(client_id,currency_code,total_amount_minor)
+          SELECT id,'XXX',0 FROM public.clients WHERE email='policy@example.invalid' RETURNING id)
+        INSERT INTO public.fulfillment_inventory_reservations(id,purchase_order_id,operation_fingerprint,source_key,status)
+        SELECT $1,id,repeat('a',64),$2,'committed' FROM orders`, [id, source]);
+      await db.query(`INSERT INTO public.fulfillment_inventory_reservation_lines(reservation_id,operation_fingerprint,sku,quantity) VALUES($1,repeat('a',64),$2,$3)`, [id, counted, quantity]);
+      return id;
+    };
+    const leave = (id: string) => db.query("UPDATE public.fulfillment_inventory_reservations SET status='consumed',updated_at=now() WHERE id=$1", [id]);
+    const outdated = { ok: false, code: "operator_stock_count_outdated" };
+
+    // The last units leave. Only a count that knows of them raises what the store sells.
+    const opened = await form();
+    expect(opened).toMatchObject({ availableQuantity: 12, allocation: { observed: 12, sellable: 12 }, basis: { movementId: null }, movedAt: null });
+    const last = await reserved(12);
+    await leave(last);
+    const soldOut = await form();
+    expect(soldOut).toMatchObject({ availableQuantity: 0, allocation: { observed: 12, sellable: 0 }, basis: { countKey: opened.basis!.countKey, movementId: last } });
+    expect(soldOut.movedAt).not.toBeNull();
+    expect(await count(100, opened.basis)).toEqual(outdated);
+    expect(await record(100, randomUUID())).toEqual(outdated);
+    expect(await form()).toEqual({ ...soldOut, ageSeconds: expect.any(Number) });
+    const refill = randomUUID();
+    expect(await count(100, soldOut.basis, refill)).toEqual({ ok: true, value: { sku: counted, quantity: 100 } });
+    expect(await form()).toMatchObject({ availableQuantity: 100, allocation: { observed: 100, sellable: 100 }, basis: { movementId: last } });
+
+    // Units that leave later stay withheld when the same request arrives again.
+    await leave(await reserved(3));
+    expect(await count(100, soldOut.basis, refill)).toMatchObject({ ok: true, replayed: true });
+    const after = await form();
+    expect(after).toMatchObject({ availableQuantity: 97, allocation: { observed: 100, sellable: 97 } });
+
+    // Of two operators who counted from the same facts, one records and the other counts again.
+    const both = await Promise.all([count(50, after.basis), count(60, after.basis)]);
+    expect(both.filter(answer => answer.ok)).toHaveLength(1);
+    expect(both).toContainEqual(outdated);
+    const twice = randomUUID(), before = await form();
+    expect((await Promise.all([count(70, before.basis, twice), count(70, before.basis, twice)])).map(answer => answer.ok && Boolean(answer.replayed)).sort()).toEqual([false, true]);
+
+    // A handover that commits while the count waits for the stock row wins.
+    const leaving = await reserved(5), facts = await form(), handover = await db.connect();
+    try {
+      await handover.query("BEGIN");
+      await handover.query("UPDATE public.fulfillment_inventory_reservations SET status='consumed',updated_at=now() WHERE id=$1", [leaving]);
+      const waiting = count(80, facts.basis);
+      await waitForLock(await postgresBackendPid(handover));
+      await handover.query("COMMIT");
+      expect(await waiting).toEqual(outdated);
+    } finally { await handover.query("ROLLBACK").catch(() => {}); handover.release(); }
+    expect(await form()).toMatchObject({ availableQuantity: 65, allocation: { observed: 70, sellable: 65 } });
+
+    // Without the confirmation nothing of the count stays.
+    const kept = await form();
+    await db.query("ALTER FUNCTION public.inventory_confirm_stock_count(text,text,text,uuid) RENAME TO inventory_confirm_stock_count_away");
+    try { await expect(count(90, kept.basis)).rejects.toMatchObject({ code: "42883" }); }
+    finally { await db.query("ALTER FUNCTION public.inventory_confirm_stock_count_away(text,text,text,uuid) RENAME TO inventory_confirm_stock_count"); }
+    expect((await form()).basis).toEqual(kept.basis);
+    expect(await count(0, kept.basis)).toMatchObject({ ok: true });
+    expect(await form()).toMatchObject({ availableQuantity: 0, allocation: { observed: 0, sellable: 0 } });
+
+    // The first count of a SKU without a record: one of two operators writes it.
+    await db.query("INSERT INTO public.catalog_skus(product_id,sku,title) SELECT product_id,'OP-FIRST','First' FROM public.catalog_skus WHERE sku=$1", [counted]);
+    const none = { countKey: null, movementId: null };
+    const firsts = await Promise.all([4, 9].map(quantity => bindings.actions["operator.stockCount"]!({ sku: "OP-FIRST", quantity, basis: none },
+      { config, commandKey: randomUUID(), actor })));
+    expect(firsts.filter(answer => answer.ok)).toHaveLength(1);
+    expect(firsts).toContainEqual(outdated);
     config.purchase.stock.staleAfter = "2020-01-01T00:00:00.000Z";
     expect(await record(5, randomUUID())).toEqual({ ok: false, code: "operator_stock_policy_expired" });
   } finally { await bindings.close(); }

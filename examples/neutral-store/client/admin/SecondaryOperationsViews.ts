@@ -4,7 +4,7 @@ import type { Locale } from '../../shared/locales.ts';
 import type { AdminWorkspaceExtensions, StoreAdminActionDescriptor } from './admin-extensions.ts';
 import { refundFacts } from '../../shared/account-client.ts';
 import { RefundForm } from './RefundForm.ts';
-import { stockCountAdvice } from '../forms.ts';
+import { stockCountAdvice, stockCountFacts, stockCountOutdated, stockCountOutdatedCode } from '../forms.ts';
 import { SupportRequests } from './SupportRequests.ts';
 import { adminTarget, callAdminOp, isAbortedResult } from './api.ts';
 
@@ -401,15 +401,17 @@ export function PrivacyDsarView({ locale, onUnauthorized, canApprove, canErase }
 }
 
 /** One count for one SKU. The key stays with the input, so a retry after a lost answer records nothing twice. */
-function StockCount({ locale, skus, onUnauthorized, onRecorded }: { readonly locale: Locale; readonly skus: readonly string[];
-  readonly onUnauthorized: () => void; readonly onRecorded: () => void }) {
+function StockCount({ locale, items, onUnauthorized, onRead }: { readonly locale: Locale; readonly items: OperationValue<'operator.catalogStockList'>['items'];
+  readonly onUnauthorized: () => void; readonly onRead: (sku: string) => void }) {
   const pl = (locale as string) === 'pl';
   const [sku, setSku] = useState(''), [quantity, setQuantity] = useState('');
   const [status, setStatus] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const attempt = useRef<{ input: string; key: string } | null>(null);
+  const row = items.find(item => item.sku === sku.trim());
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const input = { sku: sku.trim(), quantity: Number(quantity), locale }, body = JSON.stringify(input);
+    // The count belongs to the facts that the operator saw before counting.
+    const input = { sku: sku.trim(), quantity: Number(quantity), ...(row?.basis && { basis: row.basis }), locale }, body = JSON.stringify(input);
     if (attempt.current?.input !== body) {
       const key = createBrowserIdentifier();
       if (!key) { setStatus('starter_identifier_unavailable'); return; }
@@ -419,8 +421,9 @@ function StockCount({ locale, skus, onUnauthorized, onRecorded }: { readonly loc
     const result = await act('operator.stockCount', input, attempt.current.key);
     setBusy(false);
     if (!uncertainAction(result)) attempt.current = null;
-    if (result.ok) { setQuantity(''); setStatus(pl ? `Zapisano stan ${input.sku}: ${input.quantity}` : `Recorded ${input.sku}: ${input.quantity}`); onRecorded(); }
+    if (result.ok) { setQuantity(''); setStatus(pl ? `Zapisano stan ${input.sku}: ${input.quantity}` : `Recorded ${input.sku}: ${input.quantity}`); onRead(input.sku); }
     else if (result.code === 'operator_required') onUnauthorized();
+    else if (result.code === stockCountOutdatedCode) { setQuantity(''); setStatus(stockCountOutdated(pl)); onRead(input.sku); }
     else setStatus(result.code);
   }
   return h('form', { onSubmit: submit, 'data-testid': 'stock-count' },
@@ -428,7 +431,8 @@ function StockCount({ locale, skus, onUnauthorized, onRecorded }: { readonly loc
     h('p', null, stockCountAdvice(pl)),
     h('label', null, 'SKU', h('input', { name: 'sku', list: 'stock-skus', required: true, maxLength: 160, value: sku,
       onChange: (event: { target: { value: string } }) => setSku(event.target.value) })),
-    h('datalist', { id: 'stock-skus' }, skus.map(value => h('option', { key: value, value }))),
+    h('datalist', { id: 'stock-skus' }, items.map(({ sku: value }) => h('option', { key: value, value }))),
+    row ? h('p', { 'data-testid': 'stock-count-facts' }, stockCountFacts(row, locale)) : null,
     h('label', null, pl ? 'Sztuki' : 'Units', h('input', { name: 'quantity', type: 'number', min: 0, max: 1_000_000, step: 1, required: true, value: quantity,
       onChange: (event: { target: { value: string } }) => setQuantity(event.target.value) })),
     h('button', { type: 'submit', disabled: busy }, pl ? 'Zapisz stan' : 'Record stock'),
@@ -445,6 +449,8 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
   const waiting = report?.waiting;
   const [failure, setFailure] = useState<string | null>(null);
   const [revision, refresh] = useState(0);
+  // A SKU that only the count form named stays in the list, so its count has a basis too.
+  const [includeSku, setIncludeSku] = useState<string | undefined>();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -453,7 +459,7 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
     setSettings(null);
     void Promise.all([
       callAdminOp('operator.settingsRead', { locale }, { signal: controller.signal }),
-      callAdminOp('operator.catalogStockList', { locale, page }, { signal: controller.signal }),
+      callAdminOp('operator.catalogStockList', { locale, page, ...(includeSku && { includeSku }) }, { signal: controller.signal }),
     ]).then(([sRes, stRes]) => {
       if (controller.signal.aborted) return;
       if ((!sRes.ok && sRes.code === 'operator_required') || (!stRes.ok && stRes.code === 'operator_required')) return onUnauthorized();
@@ -463,7 +469,7 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
       else if (!sRes.ok) setFailure(sRes.code);
     });
     return () => controller.abort();
-  }, [locale, onUnauthorized, revision, page]);
+  }, [locale, onUnauthorized, revision, page, includeSku]);
 
   return h('section', { className: 'panel', 'data-testid': 'admin-settings-view' },
     h('h2', null, pl ? 'Ustawienia i stany magazynowe' : 'Settings & Catalog Stock'),
@@ -471,11 +477,13 @@ export function SettingsAndStockView({ locale, onUnauthorized }: { readonly loca
     failure ? h('p', { role: 'alert' }, failure, pl ? ' · Sprawdź dostęp do katalogu i magazynu.' : ' · Check catalogue and inventory access.') : null,
     waiting ? h('p', null, pl ? 'Ochrona odnowień (dni) · ' : 'Renewal protection (days) · ', waiting.protectionDays)
       : report && h('p', null, pl ? 'Brak danych o oczekujących odnowieniach.' : 'Waiting renewal data unavailable.'),
-    h(StockCount, { locale, skus: stock.map(s => s.sku), onUnauthorized, onRecorded: () => refresh(i => i + 1) }),
+    h(StockCount, { locale, items: stock, onUnauthorized, onRead: sku => { setIncludeSku(sku); refresh(i => i + 1); } }),
     h('ul', null, stock.map(s => h('li', { key: s.sku, id: 'stock-' + s.sku },
       h('strong', null, s.sku),
       s.allocation && h('p', null,
         pl ? 'Stan do sprzedaży według magazynu · ' : 'Reported for sale by warehouse · ', s.allocation.observed ?? unknown,
+        s.allocation.sellable != null && s.allocation.sellable !== s.allocation.observed
+          && (pl ? ' · Z tego jeszcze do sprzedaży · ' : ' · Of these, still sellable · ') + s.allocation.sellable,
         pl ? ' · Rezerwacje · ' : ' · Reserved · ', s.allocation.held,
         pl ? ' · Odnowienia bez pokrycia w rezerwacjach · ' : ' · Renewal demand after reservations · ', s.allocation.renewalDemand),
       pl ? ' · Dostępne dla nowych zakupów · ' : ' · Available for new purchases · ',

@@ -1285,13 +1285,23 @@ and installed renewal protection. `operator.catalogStockList` reports the
 source key, last sync (`updatedAt`) and age in seconds at read time. A missing
 observation is unknown. A stale observation blocks new sales even if the last
 count was positive. Check the source sync and refresh before quoting again.
-To record a count by hand, enter the SKU and the units on the shelf in
-**Record stock**. Include units reserved for new orders. Leave out units that
-paid renewals still wait for, because a paid renewal has already released its
-reservation. Shipping does not lower the count either: record a new one after
-each parcel handover and each renewal, or the store can oversell.
-`operator.stockCount` writes it to the same source as the demonstration stock,
-so a connected warehouse sync should replace this form.
+To record a count by hand, open the page first, then count. Enter the SKU and
+the units on the shelf in **Record stock**. Include units reserved for new
+orders. Leave out units that paid renewals still wait for, because a paid
+renewal has already released its reservation. Each later parcel handover and
+paid renewal lowers what the store sells. **Settings** then shows the last count
+and the sellable part of it separately. Record a new count when goods arrive or
+the shelf differs.
+
+The form shows the count that a new one replaces and when units last left. If
+either changes before you save, the store refuses with
+`operator_stock_count_outdated` and keeps the earlier count: count again.
+`operator.stockCount` writes to the same source as the demonstration stock, and
+[confirms the count](https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/concepts/checkout.md#confirm-a-warehouse-count)
+in the same transaction. A direct caller sends the `basis` that
+`operator.catalogStockList` returned for the SKU. Without it, the operation
+accepts a count only while no unit of the SKU has left the stock.
+A connected warehouse sync should replace this form.
 The quantity in `purchase.stock.quantities` is only the first value of a product
 without a stock record. Later changes to it don't change what the store sells,
 and `./lifecycle up` can refuse them with
