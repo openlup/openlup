@@ -62,7 +62,7 @@ beforeAll(async () => {
   starterPort = await reservePort();
   expect(starterPort).not.toBe(4319);
   childEnv = { ...processEnvironment, TMPDIR: temporary, TMP: temporary, TEMP: temporary,
-    OPENLUP_STARTER_PORT: String(starterPort), COMPOSE_PROJECT_NAME: project, COMPOSE_FILE: join(app, "compose.yaml") };
+    OPENLUP_STARTER_PORT: String(starterPort), OPENLUP_STARTER_TRUSTED_PROXY: "gateway", COMPOSE_PROJECT_NAME: project, COMPOSE_FILE: join(app, "compose.yaml") };
   const signals = (["SIGINT", "SIGTERM"] as const).map(signal => ({ signal, listeners: process.listenerCount(signal) }));
   stackCleanup = ownedStackCleanup(options => {
     composeAbort.abort();
@@ -328,6 +328,21 @@ function installedRecipes() {
 
 it("reference_pack_readmes_install_on_one_starter", async () => {
   await installedRecipes();
+}, recipeTimeout);
+
+it("counts sign-in requests per buyer behind a proxy at the container gateway", async () => {
+  await installedRecipes();
+  // This process reaches the published port as a reverse proxy on the same machine does. The limit is 20 requests.
+  const origin = `http://127.0.0.1:${starterPort}`;
+  const statuses: number[] = [];
+  for (const [index, forwarded] of [...Array.from({ length: 21 }, (_, n) => `198.51.100.${n}, 203.0.113.1`), "203.0.113.2"].entries()) {
+    const response = await fetch(`${origin}/api/auth/customer/otp/request`, {
+      method: "POST", body: JSON.stringify({ email: `proxy-${index}@example.invalid` }), signal: AbortSignal.timeout(30_000),
+      headers: { Origin: origin, "X-Starter-Request": "1", "Content-Type": "application/json", "X-Forwarded-For": forwarded },
+    });
+    statuses.push(response.status);
+  }
+  expect(statuses).toEqual([...Array<number>(20).fill(202), 429, 202]);
 }, recipeTimeout);
 
 function publicationDraft(catalog: Catalog, fixture: CatalogDraftPayloadV3, slug: string) {
