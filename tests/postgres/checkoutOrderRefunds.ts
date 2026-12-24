@@ -534,6 +534,39 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     }
   });
 
+  it("reads a finished order's tax decision from the order, however many orders the store has", async () => {
+    const env = getEnv();
+    const pass = () => postPendingSales(env.runtime as Parameters<typeof postPendingSales>[0], async () => undefined);
+    const definition = (await env.owner.query("SELECT pg_get_functiondef('public.tax_calculation_order_exempt(uuid)'::regprocedure) AS ddl")).rows[0].ddl as string;
+    /** How often one pass lets the database prove a stored calculation again. That takes about 10 ms for each order. */
+    const proofs = async () => {
+      await env.owner.query("ALTER SEQUENCE public.exempt_proofs RESTART");
+      await pass();
+      return Number((await env.owner.query("SELECT CASE WHEN is_called THEN last_value ELSE 0 END AS n FROM public.exempt_proofs")).rows[0].n);
+    };
+    const counted = definition.replace("SELECT EXISTS", "SELECT nextval('public.exempt_proofs')>0 AND EXISTS");
+    expect(counted).not.toBe(definition);
+    await env.owner.query(`CREATE SEQUENCE public.exempt_proofs; GRANT USAGE ON SEQUENCE public.exempt_proofs TO PUBLIC; ${counted}`);
+    try {
+      const exempt = await scopedRefundFixture(env, { plain: true, unregistered: true });
+      await taxedPurchase(env, { plain: true }, async ({ orderId: posted, record }) => {
+        await record();
+        const open = await scopedRefundFixture(env, { plain: true });
+        const listed = (await pass()).unposted.map(row => row.orderRef);
+        expect(listed).toContain(open.orderId);
+        for (const finished of [posted, exempt.orderId]) expect(listed).not.toContain(finished);
+        expect(await proofs()).toBe(0);
+        // An order from an earlier release can lack the decision. Only that order is proven, and only once.
+        for (const { orderId } of [exempt, open]) await env.owner.query(`UPDATE public.commerce_orders
+          SET metadata=metadata #- '{quoteSnapshot,quote,context,taxPostingSnapshot}' WHERE id=$1`, [orderId]);
+        expect(await proofs()).toBe(2);
+        expect((await pass()).unposted.map(row => row.orderRef)).toEqual(listed);
+      });
+    } finally {
+      await env.owner.query(`${definition}; DROP SEQUENCE public.exempt_proofs`);
+    }
+  });
+
   it("sends no refund of a taxed order that was paid in live mode", async () => {
     await taxedPurchase(getEnv(), { plain: true, live: true }, async ({ orderId, refunds, posting, sends, olderHost, record, receivedReturn }) => {
       await record();

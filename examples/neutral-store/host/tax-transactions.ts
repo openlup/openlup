@@ -651,6 +651,16 @@ function carriesNoTax(order: Pick<OrderTaxRow, 'metadata'>) {
     && sale.payableMinor === [...sale.lines, ...(sale.shipping ? [sale.shipping] : [])].reduce((sum, position) => sum + position.netMinor, 0);
 }
 
+/** Leave out sales that need no tax record. The snapshot in the order decides. An order from an earlier release can lack it.
+ * Only then the database proves the stored calculation again, which is far too slow to ask for every order on every pass. */
+async function needingRecord<T extends Pick<OrderTaxRow, 'metadata'> & { id: string }>(db: PgQueryExecutor, orders: T[]): Promise<T[]> {
+  const undecided = orders.filter(order => !readPersistedTaxPostingSnapshot(order)).map(({ id }) => id);
+  const { rows } = undecided.length
+    ? await db.query('SELECT id FROM unnest($1::uuid[]) id WHERE public.tax_calculation_order_exempt(id)', [undecided]) : { rows: [] };
+  const exempt = new Set(rows.map(row => row.id));
+  return orders.filter(order => !carriesNoTax(order) && !exempt.has(order.id));
+}
+
 type UnpostedSale = { id: string; source_event_id: string | null; occurred_at: Date | null };
 type RefundInput = Parameters<TaxTransactionWebhookProcessor['onPaymentRefunded']>[0];
 
@@ -671,12 +681,12 @@ async function unpostedSales(db: PgQueryExecutor, orderId: string | null) {
      WHERE o.tax_calculation_id IS NOT NULL AND (o.status IN ('paid','fulfillment_pending','fulfilled','refunded')
          OR (o.status='cancelled' AND truth.source_event_id IS NOT NULL))
        AND coalesce(public.tax_transaction_read(o.id)->>'status','pending')='pending'
-       AND ($1::uuid IS NULL OR o.id=$1::uuid) AND NOT public.tax_calculation_order_exempt(o.id)
+       AND ($1::uuid IS NULL OR o.id=$1::uuid)
      ORDER BY o.paid_at, o.id`,
     [orderId],
   );
-  return (rows as unknown as (UnpostedSale & Pick<OrderTaxRow, 'status' | 'metadata'>)[])
-    .filter(sale => !carriesNoTax(sale) && (sale.status !== 'refunded' || usesRefundPositions(sale)));
+  return needingRecord(db, (rows as unknown as (UnpostedSale & Pick<OrderTaxRow, 'status' | 'metadata'>)[])
+    .filter(sale => sale.status !== 'refunded' || usesRefundPositions(sale)));
 }
 
 /** Fully refunded orders whose sale is posted, or was never confirmed, and has no reversal. The refund procedure for
@@ -685,10 +695,11 @@ async function unreversedRefunds(db: PgQueryExecutor) {
   const { rows } = await db.query(
     `SELECT o.id, o.metadata, public.tax_transaction_read(o.id)->>'status' AS tax FROM public.commerce_orders o
      WHERE o.tax_calculation_id IS NOT NULL AND o.status='refunded'
-       AND public.tax_transaction_read(o.id)->>'status' IS DISTINCT FROM 'reversed' AND NOT public.tax_calculation_order_exempt(o.id)
+       AND public.tax_transaction_read(o.id)->>'status' IS DISTINCT FROM 'reversed'
      ORDER BY o.paid_at, o.id`, []);
-  return (rows as unknown as (Pick<OrderTaxRow, 'metadata'> & { id: string; tax: string | null })[]).filter(order => !usesRefundPositions(order) && !carriesNoTax(order))
-    .map(({ id, tax }) => ({ orderRef: id, reason: tax === 'committed' ? 'tax_reversal_missing' : 'tax_sale_unconfirmed' }));
+  const open = await needingRecord(db, (rows as unknown as (Pick<OrderTaxRow, 'metadata'> & { id: string; tax: string | null })[])
+    .filter(order => !usesRefundPositions(order)));
+  return open.map(({ id, tax }) => ({ orderRef: id, reason: tax === 'committed' ? 'tax_reversal_missing' : 'tax_sale_unconfirmed' }));
 }
 
 type StoreCorrection = { orderId: string; mode: 'lines' | 'full'; id: string; currency: string; fromMinor: number; amountMinor: number;
