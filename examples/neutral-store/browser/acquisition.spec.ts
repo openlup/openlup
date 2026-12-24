@@ -798,6 +798,11 @@ test('releases, prices and activates a saved SKU from the operator panel', async
     await page.locator(`header a[href="${routes.catalog[locale]}"]`).click();
     await expect(listedPrice).toHaveText(money.format(changed / 100));
     expect(await openedAt()).toBe(documentStart);
+    await page.goBack();
+    await expect(detail.locator('.price')).toHaveText(money.format(changed / 100));
+    if (owned) await expect(recurringPrice).toHaveText(money.format(6550 / 100));
+    await page.goForward();
+    await expect(listedPrice).toHaveText(money.format(changed / 100));
     await listing.click();
     await expect(detail).toContainText(large);
     await expect(detail.locator('.price')).toHaveText(money.format(changed / 100));

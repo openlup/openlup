@@ -1408,6 +1408,53 @@ test.describe(() => {
     });
   });
 
+  test('going back to a product page or a list shows the price of now, and a link inside the page keeps the page', async ({ page }) => {
+    await withOwnedPreview(async base => {
+      const store = structuredClone(config), product = store.offer.products[0]!, path = productPath(product.slug, 'en');
+      delete store.purchase.deliveryAlignment;
+      product.permittedPurchaseModes = ['one_time'];
+      // A published product, whose price in a list comes with the catalogue.
+      let now = { unitMinor: 3900, inStock: true };
+      const current = () => ({ ...product, minQuantity: 1, unitPrice: { ...product.unitPrice, amountMinor: now.unitMinor } });
+      const cart = { schemaVersion: 1 as const, configuration: store.id, mode: 'one_time' as const, cadenceDays: null, lines: [{ sku: product.sku, quantity: 1 }] };
+      await page.route('**/api/config', route => route.fulfill({ json: { config: store } }));
+      await page.route('**/api/actions/storefront.catalogue', route => route.fulfill({ json: { ok: true, value: { products: [current()] } } }));
+      // Supply the same per-document state as the owned SSR host on this static preview.
+      await page.route('**/products**', async route => {
+        const response = await route.fetch();
+        const state = JSON.stringify({ catalogueProducts: [current()], catalogueError: null, offersBySku: buildSsrOffersBySku(store, base, path, [current()],
+          new Map([[product.sku, { published: { one_time: { cart, ...now } } }]])) }).replaceAll('<', '\\u003c');
+        await route.fulfill({ response, body: (await response.text()).replace('</head>', `<script type="application/json" data-openlup-ssr>${state}</script></head>`) });
+      });
+      const detail = page.locator('.product-detail'), price = page.locator('main .price'), quantity = detail.locator('#product-quantity');
+      await page.goto(base + path);
+      await expect(price).toContainText('39.00');
+      // A link to a place on the same page also makes a history entry. It must not lose what the buyer typed.
+      await quantity.fill('2');
+      for (const hash of ['#one', '#two']) await page.evaluate(to => { location.hash = to; }, hash);
+      await page.goBack();
+      await page.waitForLoadState('networkidle');
+      await expect(quantity).toHaveValue('2');
+      for (const [index, link] of ['Cart', 'Catalog'].entries()) {
+        await page.locator('header').getByRole('link', { name: link, exact: true }).click();
+        await expect(detail).toHaveCount(0);
+        now = { unitMinor: 4500 + index * 100, inStock: index === 0 };
+        await page.goBack();
+        await expect(detail).toBeVisible();
+        await expect(price).toContainText(index ? '46.00' : '45.00');
+        await expect(detail.getByRole('button', { name: 'Out of stock' })).toHaveCount(index);
+      }
+      await page.goto(base + routes.catalog.en);
+      await expect(price).toContainText('46.00');
+      await page.getByRole('link', { name: 'View product' }).click();
+      await expect(detail).toBeVisible();
+      now = { unitMinor: 4700, inStock: true };
+      await page.goBack();
+      await expect(detail).toHaveCount(0);
+      await expect(price).toContainText('47.00');
+    });
+  });
+
   test('the large price is the price of the published offer, and without one the price of the smallest order', async ({ browser }) => {
     const { currency } = config.market, plan = config.offer.defaultCadenceDays, other = config.offer.cadenceDays.find(days => days !== plan) ?? plan;
     const text = (minor: number) => formatAmount(toDisplayAmount(minor, currency), { locale: 'en' });
