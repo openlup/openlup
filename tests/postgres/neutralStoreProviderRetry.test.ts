@@ -1026,6 +1026,7 @@ it('lets an operator send a new link when no run charged a confirmation that the
   expect(await subject.facts()).toMatchObject({ failure_class: 'sca_required', decision: { route: 'customer' } });
   expect(await (await customer(subject, subject.at(0))).open('authorize')).toMatchObject({ ok: true, value: { state: 'authorized_retry' } });
   expect((await subject.facts()).decision).toMatchObject({ route: 'authorized' });
+  expect((await operatorLink(subject)).answer).toMatchObject({ ok: false });
   // The renewal job stood still for more than three days, and the customer's link has not ended yet.
   await owner.query("UPDATE public.subscription_retry_obligations SET next_retry_at=now()-interval '73 hours' WHERE subscription_id=$1", [subject.id]);
   expect(await ofSubject(subject, await renewal(adapter, new Date()))).toEqual([expect.objectContaining({ reason: 'retry_overdue', nextStep: 'send_a_new_payment_link' })]);
@@ -1048,7 +1049,7 @@ it('still sends a stored message about a refused card when the customer replaced
   expect(await (await replaceCard(subject, adapter)).answer).toEqual({ status: 'replaced' });
   // The worker stopped after it stored the message and before it recorded the send.
   const { rows: [notice] } = await owner.query(`UPDATE public.subscription_dunning_notifications SET status='sending', attempt_count=1, sent_at=NULL,
-    claim_token=gen_random_uuid(), lease_expires_at=now()-interval '1 second' WHERE subscription_id=$1 AND notification_kind='payment_failed' RETURNING id`, [subject.id]);
+    claim_token=gen_random_uuid(), lease_expires_at=now()-interval '1 second' WHERE subscription_id=$1 AND notification_kind='payment_failed' AND recipient_kind='customer' RETURNING id`, [subject.id]);
   await owner.query('DELETE FROM public.transactional_delivery_receipts WHERE idempotency_key=$1', [`subscription-notice:dunning:${notice.id}`]);
   const status = async () => (await owner.query('SELECT status FROM public.subscription_dunning_notifications WHERE id=$1', [notice.id])).rows[0].status;
   for (let pass = 0; pass < 5 && await status() === 'sending'; pass++) await customer(subject, subject.at(0), target);
