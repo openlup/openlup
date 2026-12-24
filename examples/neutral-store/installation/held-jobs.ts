@@ -2,7 +2,7 @@ import { createPostgresCheckoutRecoveryWaves } from '@openlup/platform/commerce/
 import { createPostgresGatewayTypeOverrides } from '@openlup/platform/data';
 import { createNativeRenewalCodec, createPostgresRenewalStore } from '@openlup/platform/subscriptions';
 import pg from 'pg';
-import { jobsHoldKey, otherStores, readJobsHold, upkeepJobs, type JobsHold } from '../host/job-admission.ts';
+import { jobsHoldKey, otherStores, otherStoreSubscriptions, readJobsHold, upkeepJobs, type JobsHold } from '../host/job-admission.ts';
 import { subjects } from '../host/post-purchase-mail.ts';
 import { postPendingSales } from '../host/tax-transactions.ts';
 import { checkoutWavePolicy } from '../owned/acquisition-policy.ts';
@@ -178,7 +178,9 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
     WHERE s.status='active' AND (r.id IS NOT NULL OR s.next_cycle_at<=now() AND NOT EXISTS (SELECT 1 FROM public.subscription_renewal_operations o
       WHERE o.subscription_id=s.id AND o.scheduled_at=s.next_cycle_at AND o.state IN ('succeeded','refused'))) ORDER BY 3,1`);
   const dueRenewals: (Row & Awaited<ReturnType<typeof amountOf>>)[] = [];
-  for (const row of due) dueRenewals.push({ ...row, ...await amountOf(db, String(row.subscription), String(row.date)) });
+  const other = await otherStoreSubscriptions(db, config);
+  let ofOtherStore = 0;
+  for (const row of due) if (await other?.(String(row.subscription))) ofOtherStore++; else dueRenewals.push({ ...row, ...await amountOf(db, String(row.subscription), String(row.date)) });
   const totals: Record<string, number> = {};
   for (const { currency, amountMinor } of dueRenewals) if (currency) totals[currency] = (totals[currency] ?? 0) + amountMinor!;
   const openOrders = await list(`SELECT o.id AS "order",c.email AS customer,o.status,${iso('o.created_at')} AS "createdAt",o.total_amount_minor AS "amountMinor",
@@ -193,7 +195,7 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
   const previous = await compareWithPrevious(db, hold, connect);
   const { backupAt, heldAt, reason } = hold;
   return { held: true as const, backupAt, heldAt, reason, ...jobsHeldGuidance(hold),
-    release: { command: `./lifecycle jobs release ${heldAt}`, renewalsChargedAtOnce: dueRenewals.length, totalMinor: totals,
+    release: { command: `./lifecycle jobs release ${heldAt}`, renewalsChargedAtOnce: dueRenewals.length, ...(ofOtherStore ? { dueRenewalsOfOtherStore: ofOtherStore } : {}), totalMinor: totals,
       ...(config.renewal.enabled ? {} : { renewalsAreOff: true }), renewalsWithoutSentNotice: dueRenewals.filter(row => !row.noticeSent).length,
       waitingMails: mails[0]!.waiting, waitingTaxPostings: tax.length },
     dueRenewals, openOrdersAtBackup: openOrders,

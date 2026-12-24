@@ -103,7 +103,7 @@ const record = async () => (await owner.query("SELECT value_text FROM public.com
 const hold = (reason: 'restored' | 'replaced' = 'restored', backupAt = new Date().toISOString()) => holdStoreJobs(client, config, { reason, backupAt });
 const heldAt = async () => JSON.parse((await record())!).heldAt as string;
 const release = async (options?: { acceptDifferences?: boolean }) => releaseStoreJobs(client, await heldAt(), options, connect);
-const recurring = () => admitStoreJobs(runtime);
+const recurring = () => admitStoreJobs(runtime, 'recurring');
 const mails = async (event: string, order: string) => (await owner.query('SELECT status FROM public.outbox_events WHERE event_type=$1 AND aggregate_id=$2', [event, order])).rows.map(row => row.status);
 
 beforeAll(async () => {
@@ -189,7 +189,7 @@ describe('the hold and its release', () => {
     expect(Object.values(await controls()).filter(until => until?.includes('9999'))).toEqual([]);
     // No answer is no permission.
     const silent = { query: async (text: string, values?: unknown[]) => { if (text.includes('commerce_settings')) throw new Error('no answer'); return runtime.query(text, values); } };
-    expect(await admitStoreJobs(silent as never)).toMatchObject({ admitted: false, ...guide });
+    expect(await admitStoreJobs(silent as never, 'recurring')).toMatchObject({ admitted: false, ...guide });
   });
   it('a failed step of the release leaves the store held', async () => {
     await hold('replaced');

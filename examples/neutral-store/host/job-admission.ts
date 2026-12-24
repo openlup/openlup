@@ -8,6 +8,8 @@ import { demonstrationMarker, storeMarker } from './demonstration-marker.ts';
 
 type Reader = { query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
 
+/** `upkeep` keeps the shop ready and reaches no buyer, so a hold leaves it out. */
+export type StoreWork = 'recurring' | 'upkeep';
 export type StoreJobAdmission = { admitted: true }
   | { admitted: false; code: string; observed: string; fix: string };
 
@@ -69,7 +71,8 @@ export async function readJobsHold(db: Reader): Promise<JobsHold | 'unreadable' 
 
 /** Every recurring job asks this before it acts. After a restore none runs until the operator has released them. Pass a
  * refusal on as it is, and never decide by its code. A repair that an operator starts does not ask. */
-export async function admitStoreJobs(db: Reader): Promise<StoreJobAdmission> {
+export async function admitStoreJobs(db: Reader, work: StoreWork): Promise<StoreJobAdmission> {
+  if (work === 'upkeep') return { admitted: true };
   // An answer that does not come is no permission.
   const hold = await readJobsHold(db).catch(() => 'unreadable' as const);
   return hold ? { admitted: false, ...jobsHeldGuidance(hold) } : { admitted: true };
