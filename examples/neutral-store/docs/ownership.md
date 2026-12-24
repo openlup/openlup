@@ -578,13 +578,13 @@ with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
   the result at the provider. It finishes the renewal when the provider has a
   result, and asks again later when it has none.
 - If the reference was not saved, the worker cannot know whether the provider took
-  the payment. The renewal waits, and the store
-  does not charge it again. The worker's lines do not name such a renewal, so
-  a person must look for it and check it at the payment provider. A renewal pass by
-  hand lists it with the reason `prepared_attempt_ack_missing`, or as `lease_active`
-  while a run still holds it. For the supplied container, run
-  `docker compose --project-name "$(cat .context/compose-project)" exec -T application ./lifecycle renewal --configuration "$CONFIGURATION"`
-  from the application directory, with the ID of your configuration.
+  the payment. The renewal waits, and the store does not charge it again. The
+  provider's signed event normally finishes it if the payment succeeded. After a
+  refusal, or if no event comes, the case stays open, and nobody can close it from
+  the panel yet. An event that an earlier release accepted has no effect.
+
+Until the renewal has a final result, the operator panel shows it under Exceptions as
+**Renewal payment not confirmed**. The [exceptions guide](support-exceptions.md) gives the steps.
 
 To see that the worker runs, read the output of the host. For the supplied
 container, use `docker logs` with the container's name, or
@@ -594,6 +594,7 @@ message that a pass still runs:
 
 ```text
 background work: {"job":"renewal","state":"ended","code":"disabled"}
+background work: {"job":"renewal","state":"ended","unconfirmed":2}
 background work: {"job":"care","state":"ended"}
 background work: {"job":"checkout-recovery","state":"failed","code":"starter_worker_job_failed"}
 ```
@@ -604,6 +605,9 @@ background work: {"job":"checkout-recovery","state":"failed","code":"starter_wor
 - `failed` means that the pass stopped on an error or that the command reported a
   failure as a whole. The code is a diagnostic code of
   the starter, or `starter_worker_job_failed` for every other error.
+- `unconfirmed` is the number of renewal payments without a final result, counted after
+  the pass over the whole database. They are the cases under Exceptions. The line has no
+  such field when there is none, and `"unknown"` when the count failed.
 
 A worker that stands by prints no job line. A worker that cannot go on prints one
 line without a job, with a code, and starts again. Two messages are in plain words:
@@ -614,7 +618,8 @@ line without a job, with a code, and starts again. Two messages are in plain wor
   than two of its intervals if that is more. Nothing stops it. If it does not end,
   start the store again.
 
-`./lifecycle up` says after a start whether a worker runs for the configuration.
+`./lifecycle up` says after a start whether a worker runs for the configuration, and how
+many renewal payments have no final result if there are any.
 With `--json` it does not.
 
 None of these lines holds the text of an error, an order or a customer. Some

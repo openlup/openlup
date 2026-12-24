@@ -454,13 +454,14 @@ if (command === 'refusals') {
         const say = text => process.stdout.write(text + '\n');
         const log = `Read the output of the host: docker compose --project-name ${project} logs application`;
         try {
-          const { worker, hold } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
+          const { worker, unconfirmed, hold } = JSON.parse(composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs',
             'background-status', '--configuration', configuration]).stdout);
-          if (typeof worker !== 'boolean') throw new Error('invalid background status');
+          if (typeof worker !== 'boolean' || !Number.isInteger(unconfirmed)) throw new Error('invalid background status');
           if (hold) say(`${hold.observed} ${hold.fix}`);
           else say(worker ? `A background worker runs for the configuration ${configuration}.`
             : `No background worker is connected for the configuration ${configuration}. ${log}`);
-        } catch { say(`The background worker could not be checked. ${log}`); }
+          if (unconfirmed) say(`${unconfirmed} renewal payment${unconfirmed === 1 ? ' has' : 's have'} no final result. See Exceptions in the operator panel.`);
+        } catch { say(`The background worker and the renewal payments could not be checked. ${log}`); }
         if (!config.renewal.enabled) {
           // The skeleton keeps the renewal settings inside owned/store.config.ts.
           const file = ['owned/renewal.config.ts', 'owned/store.config.ts'].find(name => existsSync(resolve(root, name)));
@@ -504,10 +505,11 @@ if (command === 'refusals') {
   try {
     const { workerConnected } = await import('./host/background-work.ts');
     const configuration = lifecycleOptions(args);
+    const { countUnconfirmedRenewals } = await import('./host/support-exceptions.ts');
     const { readJobsHold } = await import('./host/job-admission.ts');
     const status = await freshRuntimeRead(runtimeConnectionString(), async db => {
-      const hold = await readJobsHold(db);
-      return hold ? { worker: false, hold: jobsHeldGuidance(hold) } : { worker: await workerConnected(db, configuration) };
+      const hold = await readJobsHold(db), unconfirmed = await countUnconfirmedRenewals(db);
+      return hold ? { worker: false, unconfirmed, hold: jobsHeldGuidance(hold) } : { worker: await workerConnected(db, configuration), unconfirmed };
     });
     process.stdout.write(JSON.stringify(status) + '\n');
   } catch { process.exitCode = 2; }

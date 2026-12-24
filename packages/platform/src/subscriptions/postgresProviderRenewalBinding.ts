@@ -6,6 +6,9 @@ import { subscriptionRecord, type NativeRenewalCodec, type SubscriptionQueryExec
 import type { RenewalExecutionRequest, RenewalPaymentEvidence, RenewalPaymentRail, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { RenewalFailureHandoffPort } from "./contracts/dunning.js";
 import type { NativeRetryDriverOptions } from "./nativeRetryDriver.js";
+import { acceptsRenewalReference, readRenewalPayment, referenceInUse, saveRenewalReference, type RenewalPaymentRow } from "./renewalPaymentReference.js";
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
 /** The subscription owner consumes only these injected payment facts. */
 export interface ProviderRenewalResultInput {
@@ -16,9 +19,10 @@ export interface ProviderRenewalResultInput {
 // Structural ingress boundary: delivery and complete receipt pass through unchanged.
 type ProviderRenewalWebhookIngest = (input: ProviderRenewalWebhook & {
   provider: string; occurredAt: string;
+  paymentIntentId?: string | null; paymentAttemptId?: string | null; amountMinor?: number | null; currency?: string | null;
   eventType: "payment.succeeded" | "payment.failed" | "payment.refunded" | "payment.requires_action" | "payment.disputed"
     | "setup.succeeded" | "setup.failed" | "setup.requires_action";
-}) => Promise<{ paymentEventId: string; paymentIntentId: string | null; paymentAttemptId: string | null }>;
+}) => Promise<{ paymentEventId: string; paymentIntentId: string | null; paymentAttemptId: string | null; occurredAt?: string | null }>;
 type ProviderRenewalWebhookControl = {
   ingestPaymentEvent?: ProviderRenewalWebhookIngest;
   applyPaymentResult?(input: ProviderRenewalResultInput): Promise<{ replayed: boolean; kind?: string }>;
@@ -35,7 +39,8 @@ export interface ProviderRenewalPaymentPorts {
       subscriptionCycleId: string; amountMinor: number; currency: string; metadata: Record<string, unknown>; channelKey: string; at: string }): Promise<{ id: string }>;
     applyPaymentResult(input: ProviderRenewalResultInput): Promise<{ replayed: boolean; kind?: string }>;
   };
-  controlFor(executor: SubscriptionQueryExecutor): ProviderRenewalPaymentPorts["control"];
+  /** With `ingestPaymentEvent`, a signed event can be stored on the caller's transaction. Without it, a late event keeps its unmatched result. */
+  controlFor(executor: SubscriptionQueryExecutor): ProviderRenewalPaymentPorts["control"] & { ingestPaymentEvent?: ProviderRenewalWebhookIngest };
   readAttempt(intentId: string, attemptId?: string | null): Promise<ProviderRenewalAttempt | null>;
   execute(input: { attemptRef: string; intentRef: string; fingerprint: string; providerIdempotencyKey: string;
     money: { amountMinor: number; currency: string }; mode: "live" | "test"; purpose: "renewal-unattended";
@@ -46,7 +51,10 @@ export interface ProviderRenewalPaymentPorts {
         persistence?: { declineReason?: string };
       };
     }>;
-  adapter: { readbackPort: { readPayment(input: { identity: { provider: string; intentRef: string; attemptRef: string; providerPaymentRef: string };
+  adapter: {
+    /** The store's own provider account. Without it, an event that names an account saves no lost reference. */
+    readonly accountScope?: Readonly<{ accountRef: string; mode: "test" | "live" }>;
+    readbackPort: { readPayment(input: { identity: { provider: string; intentRef: string; attemptRef: string; providerPaymentRef: string };
     expectedMoney: { amountMinor: number; currency: string }; purpose: "recovery"; includeDiagnostic?: true }): Promise<
       { kind: "succeeded" | "failed" | "pending"; observedMoney: { amountMinor: number; currency: string }; providerOccurredAt: string | null; capturedAmountBasis?: "provider_capture_v1"; providerAccountRef?: string }
       | { kind: "unknown" | "unsupported" | "absent"; diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review" }> } };
@@ -425,10 +433,78 @@ export function createPostgresProviderRenewalBinding(input: {
         { attempt: a, pinned: { id: current ? a.paymentAttempt.id : null, prepared } });
     },
   };
+  /** Applies one success and closes its renewal on the caller's transaction. */
+  async function applySuccess(tx: SubscriptionQueryExecutor, operationId: string, request: ProviderRenewalResultInput, reference: string): Promise<{ replayed: boolean; kind?: string }> {
+    // The payment owner locks the aggregate and projects retry recovery and
+    // provider state from the same durable capture in this transaction.
+    const applied = await payments.controlFor(tx).applyPaymentResult(request);
+    if (applied.kind === "ignored_success_requiring_review") return { replayed: applied.replayed, kind: applied.kind };
+    const state = (await tx.query(`SELECT op.state,op.operation_fingerprint,obligation.id AS retry_id
+      FROM public.subscription_renewal_operations op
+      LEFT JOIN public.subscription_retry_obligations obligation ON obligation.renewal_operation_id=op.id
+      WHERE op.id=$1::uuid`, [operationId])).rows[0];
+    if (state?.state === "attempt_prepared" && state.retry_id == null) {
+      const truth = (await tx.query(`SELECT ingest_idempotency_key,occurred_at::text AS occurred_at
+        FROM public.payment_truth_events WHERE settlement_intent_id=$1::uuid AND outcome='captured'
+        AND state='settled' ORDER BY created_at,id LIMIT 1`, [request.paymentIntentId])).rows[0];
+      if (truth) await input.settlement(tx).recordTerminalOutcome({
+        operationId: operationId, operationFingerprint: String(state.operation_fingerprint),
+        eventKey: String(truth.ingest_idempotency_key), outcome: "succeeded",
+        externalRef: reference, occurredAt: String(truth.occurred_at),
+      });
+    }
+    return { replayed: applied.replayed };
+  }
+  /**
+   * A run can end after the charge and before it saves the provider's reference. The signed success names the store's
+   * payment intent and the payment. One transaction saves its reference, admits it and applies it, or leaves nothing.
+   * Null: the event passes unchanged, because it can never close this renewal. A fault throws, and the provider sends
+   * the event again. A refusal always passes unchanged: only the run and the operator know enough to end the renewal.
+   */
+  async function ingestLateEvent(event: Parameters<ProviderRenewalWebhookIngest>[0]): Promise<Awaited<ReturnType<ProviderRenewalWebhookIngest>> | null> {
+    if (event.eventType !== "payment.succeeded" || !event.paymentIntentId || event.provider !== payments.provider || !event.providerPaymentId
+      || (event as { capturedAmountBasis?: unknown }).capturedAmountBasis !== "provider_capture_v1") return null;
+    const intent = event.paymentIntentId, reference = event.providerPaymentId;
+    const unusable = new Error("The database cannot use this event");
+    const late = (row: RenewalPaymentRow | null) => {
+      // A purchase that fixed an account needs an event that names it. For any other purchase, an event without an account
+      // is signed for this store's own endpoint, and a named account must be the known one.
+      const account = event.rawPayload.providerAccountRef ?? null;
+      if (account !== (row?.accountRef ?? (account === null ? null : payments.adapter.accountScope?.accountRef))) return null;
+      return row && acceptsRenewalReference(row, payments.provider, reference) && !(row.attemptRef && row.operationRef)
+        && event.amountMinor === row.amountMinor && event.currency === row.currency
+        && !(event.paymentAttemptId && UUID.test(event.paymentAttemptId) && event.paymentAttemptId.toLowerCase() !== row.attemptId) ? row : null;
+    };
+    // A rail without this member keeps its earlier behaviour, so nothing new is read for it.
+    if (!payments.controlFor(db).ingestPaymentEvent) return null;
+    if (!late(await readRenewalPayment(db, intent))) return null;
+    try {
+      return await input.withTransaction(async tx => {
+        const control = payments.controlFor(tx);
+        if (!control.ingestPaymentEvent) return null;
+        // The lock of a live run's finalize call, so that run and this event cannot both write.
+        await tx.query("SELECT public.payment_provider_lock_aggregate($1::uuid)", [intent]);
+        const row = late(await readRenewalPayment(tx, intent));
+        if (!row) return null;
+        await saveRenewalReference(tx, row, { reference, at: nativeInstant(input.now()), acknowledge: ack => input.settlement(tx).acknowledgeExternalAttempt(ack) });
+        const ingested = await control.ingestPaymentEvent(event);
+        // An earlier release stored this event without an attempt, or the provider gave no time. It can give no result.
+        if (ingested.paymentAttemptId !== row.attemptId || !ingested.occurredAt) throw unusable;
+        // The key of the ingress. Its own call after this transaction repeats this result.
+        await applySuccess(tx, row.operationId, { idempotencyKey: `provider-webhook:${event.provider}:${event.providerEventId}:apply`,
+          paymentIntentId: intent, paymentEventId: ingested.paymentEventId, resultStatus: "succeeded",
+          occurredAt: ingested.occurredAt, failureReason: null }, reference);
+        return ingested;
+      });
+    } catch (error) {
+      if (error === unusable || referenceInUse(error)) return null;
+      throw error;
+    }
+  }
   function composeWebhook<C extends ProviderRenewalWebhookControl>(event: ProviderRenewalWebhook, control: C): Omit<C, "applyPaymentResult"> & { applyPaymentResult: NonNullable<ProviderRenewalWebhookControl["applyPaymentResult"]> } {
     let ingested: Awaited<ReturnType<ProviderRenewalWebhookIngest>> | undefined;
     return { ...control, ...(control.ingestPaymentEvent ? { async ingestPaymentEvent(delivery: Parameters<ProviderRenewalWebhookIngest>[0]) {
-      ingested = await control.ingestPaymentEvent!(delivery);
+      ingested = await ingestLateEvent(delivery) ?? await control.ingestPaymentEvent!(delivery);
       return ingested;
     } } : {}), async applyPaymentResult(request) {
       const op = (await db.query(`SELECT op.*,i.order_id FROM public.commerce_settlement_intents i
@@ -444,27 +520,7 @@ export function createPostgresProviderRenewalBinding(input: {
       if (ingested.paymentAttemptId === null) return control.applyPaymentResult!(request);
       const active = await payments.readAttempt(request.paymentIntentId);
       if (ingested.paymentAttemptId !== active?.paymentAttempt.id) return control.applyPaymentResult!(request);
-      return input.withTransaction(async tx => {
-        // The payment owner locks the aggregate and projects retry recovery and
-        // provider state from the same durable capture in this transaction.
-        const applied = await payments.controlFor(tx).applyPaymentResult(request);
-        if (applied.kind === "ignored_success_requiring_review") return { replayed: applied.replayed, kind: applied.kind };
-        const state = (await tx.query(`SELECT op.state,op.operation_fingerprint,obligation.id AS retry_id
-          FROM public.subscription_renewal_operations op
-          LEFT JOIN public.subscription_retry_obligations obligation ON obligation.renewal_operation_id=op.id
-          WHERE op.id=$1::uuid`, [op.id])).rows[0];
-        if (state?.state === "attempt_prepared" && state.retry_id == null) {
-          const truth = (await tx.query(`SELECT ingest_idempotency_key,occurred_at::text AS occurred_at
-            FROM public.payment_truth_events WHERE settlement_intent_id=$1::uuid AND outcome='captured'
-            AND state='settled' ORDER BY created_at,id LIMIT 1`, [request.paymentIntentId])).rows[0];
-          if (truth) await input.settlement(tx).recordTerminalOutcome({
-            operationId: String(op.id), operationFingerprint: String(state.operation_fingerprint),
-            eventKey: String(truth.ingest_idempotency_key), outcome: "succeeded",
-            externalRef: event.providerPaymentId, occurredAt: String(truth.occurred_at),
-          });
-        }
-        return { replayed: applied.replayed };
-      });
+      return input.withTransaction(tx => applySuccess(tx, String(op.id), request, event.providerPaymentId));
     } };
   }
   return { rail, paymentRails: { resolve: (channel: string) => input.enabled === true && channel === input.channelKey ? rail : null }, lifecycle, retryPayments, composeWebhook };

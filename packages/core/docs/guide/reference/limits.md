@@ -420,6 +420,13 @@ order mail even when renewal execution is disabled. Disabling mail leaves the
 queue untouched. A pending settlement event neither creates a message record
 nor blocks the paid receipt.
 
+## Renewal payments without a final result
+
+| Action | What happens | Refusal code |
+| --- | --- | --- |
+| Close a renewal whose payment has no final result and no provider event | The operator panel lists it under Exceptions, and the background worker counts it. The provider's signed success normally closes it. Without that event nobody can close it from the panel yet. An event that an earlier release accepted has no effect. The store does not charge it again. | —; no control for it |
+| Retry a refused renewal, or notify its customer, when the store lost the payment's reference | The refusal has no effect. If the renewal still has no final result five minutes after the start of the run that asked for the payment, the operator panel lists it under Exceptions. The store starts no retry and sends no notice by itself. | —; no control for it |
+
 ## Subscription care
 
 | Action | What happens | Refusal code |
