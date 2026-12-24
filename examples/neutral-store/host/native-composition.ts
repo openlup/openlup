@@ -738,6 +738,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
           paymentRail: {
             ...rail,
             adapter: {
+              ...(adapter.accountScope ? { accountScope: adapter.accountScope } : {}),
               readbackPort: {
                 async readPayment(request) {
                   const observed = await rail.adapter.readbackPort.readPayment(request);

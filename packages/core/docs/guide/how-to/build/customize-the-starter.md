@@ -2212,8 +2212,12 @@ After that start, the background worker charges due subscriptions without a furt
 command, in the sandbox or with the connected payment provider. If you start the
 host without `--worker`, only the renewal command above does this. If the process
 ends before the store saved the payment reference, that renewal waits. It is not
-charged again. The renewal command above lists it with the reason `prepared_attempt_ack_missing`, and a
-person must check it at the provider. A purchase must
+charged again. If the payment succeeded, the provider's signed event normally
+finishes it. If the provider refused the payment, its event has no effect: the store
+starts no retry and sends no notice by itself. If there is no final result five
+minutes after the start of that run, the operator panel shows the renewal under
+Exceptions. Nobody can close it from the panel yet.
+A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
 one paid renewal and its later cycle date. Running the pass again before that

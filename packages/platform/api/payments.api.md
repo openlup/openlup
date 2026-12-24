@@ -1191,6 +1191,7 @@ import type { PostgresPaymentTruthOptions } from "./contracts/truth.js";
 import { createPostgresProviderPaymentControlPort } from "./postgresProviderControl.js";
 import type { PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
 import { createPostgresPaymentProviderReconciliationPort } from "./postgresPaymentProviderReconciliation.js";
+import { createPostgresPaymentWebhookControlPort } from "./postgresProviderWebhook.js";
 import { createVerifiedPaymentIngress, type PaymentWebhookControlPort, type NormalizedProviderPaymentWebhook } from "./verifiedIngress.js";
 export interface PostgresProviderAttemptSnapshot {
     orderId: string;
@@ -1217,7 +1218,8 @@ export interface PostgresProviderPaymentRail {
     mode: "live" | "test";
     adapter: PaymentAdapter;
     control: ReturnType<typeof createPostgresProviderPaymentControlPort>;
-    controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort>;
+    /** `ingestPaymentEvent` stores a signed event on the caller's transaction. It never calls the provider. */
+    controlFor(executor: PaymentProviderExecutor): ReturnType<typeof createPostgresProviderPaymentControlPort> & Partial<Pick<ReturnType<typeof createPostgresPaymentWebhookControlPort>, "ingestPaymentEvent">>;
     reconciliation: ReturnType<typeof createPostgresPaymentProviderReconciliationPort>;
     readAttempt(intentId: string, attemptId?: string | null): Promise<PostgresProviderAttemptSnapshot | null>;
     execute(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): Promise<{
