@@ -148,11 +148,11 @@ function validateReleaseLockfile(rawBytes, release, integrities) {
     const refs = [pkgPath, entry.name, entry.resolved, decoded, ...DEP_SECTIONS.flatMap(s => Object.entries(entry[s] ?? {}).flat())];
     if (refs.some(v => typeof v === "string" && /@openlup\/|%40openlup/iu.test(v))) failVerify(errMsg);
   }
-  verifyLockfileReachability(lock.packages, errMsg);
+  verifyLockfileReachability(lock.packages, release, errMsg);
   return lock;
 }
 
-function verifyLockfileReachability(pkgs, errMsg) {
+function verifyLockfileReachability(pkgs, release, errMsg) {
   const resolvePath = (from, name) => {
     for (let cur = from; ; cur = cur.includes("/node_modules/") ? cur.slice(0, cur.lastIndexOf("/node_modules/")) : "") {
       const c = cur ? `${cur}/node_modules/${name}` : `node_modules/${name}`;
@@ -161,17 +161,16 @@ function verifyLockfileReachability(pkgs, errMsg) {
     }
   };
   const mask = new Map(), q = [], mark = (p, b) => { const prev = mask.get(p) ?? 0; if ((prev & b) !== b) { mask.set(p, prev | b); q.push([p, b]); } };
-  const walk = (from, deps, opt, bit, pm) => {
-    for (const n of Object.keys(deps ?? {})) { const t = resolvePath(from, n); if (t) mark(t, (opt || pm?.[n]?.optional) ? ((bit === 1 || bit === 2) ? 2 : 8) : bit); }
-  };
-  const root = pkgs[""];
-  walk("", root.dependencies, false, 1); walk("", root.optionalDependencies, true, 1);
-  walk("", root.devDependencies, false, 4); walk("", root.peerDependencies, false, 1, root.peerDependenciesMeta);
+  const walk = (from, deps, opt, bit, pm) => { for (const n of Object.keys(deps ?? {})) { const t = resolvePath(from, n); if (t) mark(t, (opt || pm?.[n]?.optional) ? ((bit === 1 || bit === 2) ? 2 : 8) : bit); } };
+  const root = pkgs[""], v1 = compareReleases(release, "1.0.0") >= 0;
+  walk("", root.dependencies, false, 1); walk("", root.optionalDependencies, true, 1); walk("", root.devDependencies, false, 4); walk("", root.peerDependencies, false, 1, root.peerDependenciesMeta);
   while (q.length) { const [p, b] = q.shift(), e = pkgs[p]; walk(p, e.dependencies, false, b); walk(p, e.optionalDependencies, true, b); walk(p, e.peerDependencies, false, b, e.peerDependenciesMeta); }
   for (const [p, e] of Object.entries(pkgs)) {
     if (!p) continue;
+    if (["dev", "optional", "devOptional"].some(k => e[k] !== undefined && typeof e[k] !== "boolean")) failVerify(errMsg);
     const m = mask.get(p) ?? 0, dev = Boolean(e.dev), opt = Boolean(e.optional), devOpt = Boolean(e.devOptional);
-    if (!m || ((m & 1) ? (dev || opt || devOpt) : (m & 6) === 4 ? (!dev || opt || devOpt) : m === 2 ? (dev || !opt || devOpt) : m === 8 ? (!dev || !opt || devOpt) : (opt || devOpt === dev))) failVerify(errMsg);
+    if (!m || ((m & 1) ? (dev || opt || devOpt) : (m & 6) === 4 ? (!dev || opt || devOpt)
+      : (m & 6) === 2 ? (dev || !opt || devOpt) : m === 8 ? (!dev || !opt || devOpt) : (v1 ? (dev || opt || !devOpt) : (opt || devOpt === dev)))) failVerify(errMsg);
   }
 }
 
@@ -186,12 +185,9 @@ async function verifyLockfileGraph(lock, rawLockBytes, release, work) {
       let stderr = "";
       child.stderr.on("data", chunk => { if (stderr.length < 65536) stderr += chunk; });
       child.on("error", () => fail(new Error("npm could not be started.")));
-      child.on("close", code => {
-        if (code === 0) return done();
-        if (code !== null && NPM_ERROR_LINE.test(stderr) && !NPM_OPERATIONAL_ERROR.test(stderr)) return fail(new ReleaseVerificationError(`The release lockfile for OpenLup ${release} failed consistency verification.`));
-        if (stderr) process.stderr.write(stderr);
-        return fail(new Error(`npm ci dry-run ended with ${code}.`));
-      });
+      child.on("close", code => code === 0 ? done()
+        : code !== null && NPM_ERROR_LINE.test(stderr) && !NPM_OPERATIONAL_ERROR.test(stderr) ? fail(new ReleaseVerificationError(`The release lockfile for OpenLup ${release} failed consistency verification.`))
+          : (stderr && process.stderr.write(stderr), fail(new Error(`npm ci dry-run ended with ${code}.`))));
     });
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
@@ -205,20 +201,22 @@ function normBin(bin, pkgName) {
     if (typeof v !== "string" || !v || v.startsWith("/") || v.includes("\\") || v.split("/").includes("..")) return null;
     out[k] = v.replace(/^\.\//u, "");
   }
-  return Object.keys(out).length ? out : undefined;
+  return out;
 }
 
 function matchesRegistryMeta(entry, meta, pkgName) {
   const norm = v => (v === undefined || (isPlainObject(v) && Object.keys(v).length === 0) ? undefined : v);
+  const isStrArr = v => Array.isArray(v) && v.every(x => typeof x === "string" && x.length > 0);
   const metaOpt = isPlainObject(meta.optionalDependencies) ? meta.optionalDependencies : undefined;
   const metaDeps = isPlainObject(meta.dependencies) ? Object.fromEntries(Object.entries(meta.dependencies).filter(([k, v]) => !metaOpt || metaOpt[k] !== v)) : meta.dependencies;
   const metaInstall = Boolean(meta.hasInstallScript || (isPlainObject(meta.scripts) && (meta.scripts.preinstall || meta.scripts.install || meta.scripts.postinstall)));
   const eBin = normBin(entry.bin, pkgName), mBin = normBin(meta.bin, pkgName);
   if (eBin === null || mBin === null || canon(eBin) !== canon(mBin)) return false;
   return canon(norm(entry.dependencies)) === canon(norm(metaDeps))
-    && Boolean(entry.hasInstallScript) === metaInstall
-    && canon(norm(entry.bundleDependencies ?? entry.bundledDependencies)) === canon(norm(meta.bundleDependencies ?? meta.bundledDependencies))
-    && ["optionalDependencies", "peerDependencies", "peerDependenciesMeta", "cpu", "os", "libc", "engines"].every(k => canon(norm(entry[k])) === canon(norm(meta[k])));
+    && (entry.hasInstallScript === undefined || typeof entry.hasInstallScript === "boolean") && Boolean(entry.hasInstallScript) === metaInstall
+    && canon(entry.bundleDependencies ?? entry.bundledDependencies) === canon(meta.bundleDependencies ?? meta.bundledDependencies)
+    && ["cpu", "os", "libc"].every(k => (entry[k] === undefined || isStrArr(entry[k])) && canon(entry[k]) === canon(meta[k]))
+    && ["optionalDependencies", "peerDependencies", "peerDependenciesMeta", "engines"].every(k => canon(norm(entry[k])) === canon(norm(meta[k])));
 }
 
 async function verifyRegistryPackages(lock, release, integrities, fetchImpl) {
@@ -230,7 +228,7 @@ async function verifyRegistryPackages(lock, release, integrities, fetchImpl) {
     if (cur) cur.entries.push(entry); else items.set(key, { name, version: entry.version, integrity: entry.integrity, entries: [entry] });
   }
   const queue = [...items.values()], ac = new AbortController();
-  let firstError;
+  let verifyError, opError;
   await Promise.allSettled(Array.from({ length: Math.min(12, queue.length) }, async () => {
     while (!ac.signal.aborted && queue.length) {
       const { name, version, integrity, entries } = queue.shift();
@@ -241,10 +239,15 @@ async function verifyRegistryPackages(lock, release, integrities, fetchImpl) {
         if (!isPlainObject(meta) || meta.name !== name || meta.version !== version || !isPlainObject(meta.dist)
           || meta.dist.integrity !== integrity || meta.dist.tarball !== expectedTarballUrl(name, version)
           || !entries.every(entry => matchesRegistryMeta(entry, meta, name))) failVerify(`Registry integrity check failed for ${name}@${version}.`);
-      } catch (error) { if (!firstError) { firstError = error; ac.abort(); } return; }
+      } catch (error) {
+        if (error instanceof ReleaseVerificationError) verifyError ??= error;
+        else if (!(ac.signal.aborted && (error === ac.signal.reason || error?.name === "AbortError"))) opError ??= error;
+        ac.abort(); return;
+      }
     }
   }));
-  if (firstError) throw firstError;
+  if (opError) throw opError;
+  if (verifyError) throw verifyError;
 }
 
 async function admitReleaseInputs(release, inputs, installedPins, work, fetchImpl) {
