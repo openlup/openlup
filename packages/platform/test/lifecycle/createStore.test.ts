@@ -785,31 +785,49 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       expect(urls.some(u => u.includes("github.com/"))).toBe(false);
     }
 
-    // Fallback skips 1.18.0 when its transitive record mismatches and recommends verified 1.17.1.
-    const appPkg1171 = JSON.stringify({
+    // Fallback skips 1.18.0 when its transitive record mismatches and recommends 1.17.1; fixing ONLY the lock restores 1.18.0.
+    const commit1180 = "d".repeat(40);
+    const appPkgFor = (ver: string) => JSON.stringify({
       name: "store",
       version: "0.0.0",
-      dependencies: { "@openlup/core": "1.17.1", "@openlup/outbox": "1.17.1", "@openlup/platform": "1.17.1", pg: "8.16.3" },
+      dependencies: { "@openlup/core": ver, "@openlup/outbox": ver, "@openlup/platform": ver, pg: "8.16.3" },
     });
-    const pgArchive1171 = sourceArchive(extractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/package.json": appPkg1171 } });
+    const pgArchive1171 = sourceArchive(extractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/package.json": appPkgFor("1.17.1") } });
+    const pgArchive1180 = sourceArchive(extractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/package.json": appPkgFor("1.18.0") } });
+    const fallbackPins = {
+      "1.17.1": { snapshot: sha256Hex("{}"), rules: pgArchive1171.rulesDigest, extractor: pgArchive1171.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: pgArchive1180.rulesDigest, extractor: pgArchive1180.extractorDigest },
+    };
     const { result: transFallback } = await create(
       [join(root, "trans-fallback"), "--release", "1.19.0"],
       ["1.17.1", "1.18.0"],
       ["1.17.1", "1.18.0", "1.19.0"],
       extractor,
       {
-        starterPins: {
-          "1.17.1": { snapshot: sha256Hex("{}"), rules: pgArchive1171.rulesDigest, extractor: pgArchive1171.extractorDigest },
-          "1.18.0": { snapshot: sha256Hex("{}"), rules: pgArchive1171.rulesDigest, extractor: pgArchive1171.extractorDigest },
-        },
+        starterPins: fallbackPins,
         tamperLockfile: (rel, integrities) => buildPgLock(rel, integrities, rel === "1.18.0" ? { ...okPgTypes, version: "2.1.0" } : okPgTypes),
-        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, commit),
-        archiveByRelease: { [commit]: pgArchive1171.archive },
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: pgArchive1171.archive, [commit1180]: pgArchive1180.archive },
       },
     );
     expect(transFallback).toMatchObject({ state: "failed", exitCode: 74 });
     expect(transFallback.findings![0].fix).toContain("--release 1.17.1");
     expect(transFallback.findings![0].fix).not.toContain("--release 1.18.0");
+
+    const { result: transFallbackFixed } = await create(
+      [join(root, "trans-fallback-ok"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        starterPins: fallbackPins,
+        tamperLockfile: (rel, integrities) => buildPgLock(rel, integrities, okPgTypes),
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: pgArchive1171.archive, [commit1180]: pgArchive1180.archive },
+      },
+    );
+    expect(transFallbackFixed).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(transFallbackFixed.findings![0].fix).toContain("--release 1.18.0");
 
     // Positive controls: matching top-level and nested transitive records succeed.
     for (const [idx, nested] of [false, true].entries()) {
@@ -866,10 +884,115 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       expect(noTar).toMatchObject({ state: "failed", exitCode: 74 });
       expect(noTar.findings![0].observed).toContain("tar could not be started");
       expect(noTar.findings![0].fix).toContain("Check network access, Node 24, npm, Git and tar.");
+
+      testProcessEnv.PATH = origPath;
+      const { result: noNpm } = await create(
+        [join(root, "op-nonpm"), "--release", "1.19.0"],
+        ["1.17.1", "1.18.0"],
+        ["1.17.1", "1.18.0", "1.19.0"],
+        extractor,
+        {
+          tamperLockfile: (rel, integrities) => { testProcessEnv.PATH = emptyBin; return buildLockfile(rel, integrities); },
+        },
+      );
+      expect(noNpm).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(noNpm.findings![0].observed).toContain("npm could not be started");
+      expect(noNpm.findings![0].fix).toContain("Check network access, Node 24, npm, Git and tar.");
     } finally {
       testProcessEnv.PATH = origPath;
     }
-  });
+  }, 30_000);
+
+  it("refuses semver comparator mismatches, peer conflicts, and graph-inconsistent optionality pre-download and in fallback", async () => {
+    const commit1180 = "e".repeat(40);
+    const appPkgFor = (ver: string) => JSON.stringify({
+      name: "store",
+      version: "0.0.0",
+      dependencies: { "@openlup/core": ver, "@openlup/outbox": ver, "@openlup/platform": ver },
+      devDependencies: { "@playwright/test": "1.62.0" },
+    });
+    const built1160 = sourceArchive(extractor, { extraFiles: { "examples/neutral-store/package.json": appPkgFor("1.16.0") } });
+    const built1171 = sourceArchive(extractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/package.json": appPkgFor("1.17.1") } });
+    const built1180 = sourceArchive(extractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/package.json": appPkgFor("1.18.0") } });
+    const pins = {
+      "1.16.0": { snapshot: sha256Hex("{}"), rules: built1160.rulesDigest, extractor: built1160.extractorDigest },
+      "1.17.1": { snapshot: sha256Hex("{}"), rules: built1171.rulesDigest, extractor: built1171.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: built1180.rulesDigest, extractor: built1180.extractorDigest },
+    };
+    const buildGraphLock = (rel: string, integrities: Record<string, string>, mutate?: (parsed: Record<string, Record<string, Record<string, unknown>>>) => void) => {
+      const base = JSON.parse(buildLockfile(rel, integrities, {
+        "@playwright/test": {
+          version: "1.62.0",
+          resolved: "https://registry.npmjs.org/@playwright/test/-/test-1.62.0.tgz",
+          integrity: sha512Sri("pw-test"),
+          dependencies: { playwright: "1.62.0", rolldown: "1.0.0" },
+        },
+        playwright: {
+          version: "1.62.0",
+          resolved: "https://registry.npmjs.org/playwright/-/playwright-1.62.0.tgz",
+          integrity: sha512Sri("pw"),
+        },
+        rolldown: {
+          version: "1.0.0",
+          resolved: "https://registry.npmjs.org/rolldown/-/rolldown-1.0.0.tgz",
+          integrity: sha512Sri("rolldown"),
+          dependencies: { "@oxc-project/types": "=0.139.0", "undici-types": "~7.18.0", "pg-connection-string": "^2.14.0" },
+        },
+        "@oxc-project/types": { version: "0.139.0", resolved: "https://registry.npmjs.org/@oxc-project/types/-/types-0.139.0.tgz", integrity: sha512Sri("oxc") },
+        "undici-types": { version: "7.18.2", resolved: "https://registry.npmjs.org/undici-types/-/undici-types-7.18.2.tgz", integrity: sha512Sri("undici") },
+        "pg-connection-string": { version: "2.15.0", resolved: "https://registry.npmjs.org/pg-connection-string/-/pg-cs-2.15.0.tgz", integrity: sha512Sri("pgcs") },
+      }, { rootVersion: "0.0.0", rootDevDependencies: { "@playwright/test": "1.62.0" } }));
+      if (mutate) mutate(base);
+      return JSON.stringify(base);
+    };
+
+    const mutations: [string, (parsed: Record<string, Record<string, Record<string, unknown>>>) => void][] = [
+      ["eq-semver", l => { l.packages["node_modules/@oxc-project/types"].version = "0.138.0"; }],
+      ["tilde-semver", l => { l.packages["node_modules/undici-types"].version = "7.17.0"; }],
+      ["caret-semver", l => { l.packages["node_modules/pg-connection-string"].version = "2.13.0"; }],
+      ["outbox-peer", l => { l.packages["node_modules/@openlup/outbox"].peerDependencies = { "@openlup/core": "1.17.1" }; }],
+      ["platform-peer", l => { l.packages["node_modules/@openlup/platform"].peerDependencies = { "@openlup/core": "1.17.1" }; }],
+      ["optional-del", l => { l.packages["node_modules/@playwright/test"].optional = true; delete l.packages["node_modules/playwright"]; }],
+    ];
+    for (const [slug, mutate] of mutations) {
+      const target = join(root, `graph-bad-${slug}`);
+      const { result, urls } = await create([target, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+        starterPins: pins,
+        tamperArchive: built1160.archive,
+        tamperLockfile: (rel, integrities) => buildGraphLock(rel, integrities, mutate),
+      });
+      expect(result, slug).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(result.findings![0].fix, slug).toContain(`Leave ${target} untouched`);
+      expect(urls.some(u => u.includes("github.com/")), slug).toBe(false);
+
+      const { result: fb } = await create(
+        [join(root, `graph-fb-${slug}`), "--release", "1.19.0"],
+        ["1.17.1", "1.18.0"],
+        ["1.17.1", "1.18.0", "1.19.0"],
+        extractor,
+        {
+          starterPins: pins,
+          tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+          archiveByRelease: { [commit]: built1171.archive, [commit1180]: built1180.archive },
+          tamperLockfile: (rel, integrities) => buildGraphLock(rel, integrities, rel === "1.18.0" ? mutate : undefined),
+        },
+      );
+      expect(fb, `fb-${slug}`).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(fb.findings![0].fix, `fb-${slug}`).toContain("--release 1.17.1");
+      expect(fb.findings![0].fix, `fb-${slug}`).not.toContain("--release 1.18.0");
+    }
+
+    // Positive control: exact (=), tilde (~), caret (^), matching peers, and complete optionality pass and install cleanly.
+    const { result: graphOk } = await create([join(root, "graph-ok"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: pins,
+      tamperArchive: built1160.archive,
+      tamperLockfile: (rel, integrities) => buildGraphLock(rel, integrities, l => {
+        l.packages["node_modules/@openlup/outbox"].peerDependencies = { "@openlup/core": "1.16.0" };
+        l.packages["node_modules/@openlup/platform"].peerDependencies = { "@openlup/core": "1.16.0" };
+      }),
+    });
+    expect(graphOk).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+  }, 30_000);
 
   it("independently refuses tampered extractor, helper, starter tree, agent rules, and snapshot before executing extract.mjs", async () => {
     const pwnMarker = join(root, "executed-by-marker-extractor");
