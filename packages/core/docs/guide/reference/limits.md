@@ -17,13 +17,13 @@ refusals while running it.
 The opt-in subscription reference does not demonstrate automatic renewals,
 fulfillment, failed-renewal recovery or the complete late-delivery journey.
 A renewal date is a planned charge date, not a delivery promise. Follow its
-[local evaluation recipe](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/docs/platform/SUBSCRIPTION_REFERENCE.md)
+[local evaluation recipe](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/docs/platform/SUBSCRIPTION_REFERENCE.md)
 for setup and buyer/account verification.
 
 To evaluate a source reference, choose an immutable release tag and follow that
 revision's README and release notes, including its toolchain and test
 prerequisites. A source build does not start a complete commerce application.
-See the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/.github/INSTALL_SUPPORT_POLICY.md)
+See the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/.github/INSTALL_SUPPORT_POLICY.md)
 for the installation boundary.
 
 ## Subscription cadence representation
@@ -174,7 +174,7 @@ shadow, review or enforcement policy; a result alone authorizes no order or paym
 Starting the starter host without a runtime database connection leaves its
 native actions unbound. Its lifecycle supplies that connection for the local
 demonstration database; configuration health alone does not establish live
-operations. The [local image quickstart](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/deploy/neutral-store/README.md)
+operations. The [local image quickstart](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/deploy/neutral-store/README.md)
 does not establish rollback after a schema or package upgrade. Follow the
 [database upgrade procedure](../upgrade/database-migrations.md) for that boundary.
 
@@ -194,7 +194,7 @@ paid orders awaiting subscription activation.
 ## Starter refusal responses
 
 The app’s `/limits` and `/ograniczenia` pages and unavailable-action buttons use the
-[canonical limits table](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/examples/neutral-store/shared/limits.ts).
+[canonical limits table](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/examples/neutral-store/shared/limits.ts).
 A visible refusal button displays the code and explanation locally; it does not submit an operation.
 API refusals return an object such as `{"ok":false,"code":"host_binding_required"}`.
 Unknown operations return HTTP 404; other action refusals normally return HTTP 409 unless the handler supplies another status.
@@ -225,7 +225,7 @@ In the tables, “—” means the boundary has no dedicated refusal code.
 | Run recurring jobs in a restored store | They wait until you [release them](../how-to/operate/background-jobs.md#release-held-recurring-jobs). Your own processes and an older starter do not read the hold. | `starter_jobs_held` |
 | Move the database to another volume with `PGDATA` in a Compose override | `./lifecycle up` compares only the volume at PostgreSQL's data directory in `compose.yaml` and does not recognize this. The installer and the application can then use different databases. Name the volume in `compose.yaml` instead; see [Keep local stores separate](../how-to/build/customize-the-starter.md#keep-local-stores-separate). | No refusal |
 | Start with a `COMPOSE_FILE` in another directory | After a first `./lifecycle up` that fails, the retry can refuse and name the directory of that file. Stop the containers with the command that the refusal prints, then retry. | `starter_runtime_project_other_store` |
-| Run a live store | `mode: 'live'` is reserved. | `store_live_not_available` |
+| Run a live store | `mode: 'live'` is reserved. The supplied payment connection accepts test keys only. | `store_live_not_available` |
 | Mount a payment adapter in a store with `mode` | The host cannot see which key the adapter holds. Use the payment simulator. | `payment_test_key_required` |
 | Keep demonstration sessions across a restart | Sessions live in the current process, have a bounded lifetime and disappear on restart. Issuance stops when the session store is full. | `starter_session_capacity_exceeded` at capacity |
 | Run the application and PostgreSQL with different clocks | Keep both synchronized. PostgreSQL's clock starts the `purchase.reservationMinutes` of an unpaid order, and the application's clock ends them. An application clock that is ahead shortens this time. If it is ahead by the whole time, every purchase is refused. | `starter_purchase_unavailable` |
@@ -555,6 +555,7 @@ duty, retry and delivery evidence, including for guest orders.
 | Action | What happens | Refusal code |
 | --- | --- | --- |
 | Leave a one-time order unpaid in a starter with the default settings | The order and its stock hold expire after 30 minutes (`purchase.reservationMinutes`), before the first reminder is due after one hour (`checkoutRecoveryReminders`). A buyer without a payment in progress gets the message about the expired checkout and no reminder. | — |
+| A payment arrives after its one-time order expired | The store marks the payment for review. The order stays closed, nothing goes back by itself, and the operator panel offers no refund for it. | — |
 | Install a changed reminder schedule during an open reminder episode | The refusal counts pending-payment orders with blocking waves and no pin for that reminder kind. See the [reminder installation guide](../how-to/build/checkout-recovery.md#install-reminder-stages-and-hours) for the checkout and cart conditions and when to retry. | `checkout_recovery_schedule_change_blocked_open_episodes` |
 | Run a cart reminder job under a separate database role without the episode helper grant | The job stops before enqueueing. As the database owner, run the `GRANT EXECUTE` statement in the error hint for that role, then retry. | `checkout_recovery_cart_runtime_grant_required` |
 | Send a later checkout-recovery stage after a wave was compacted | With a schedule installed, the compacted wave consumes both stages and the later stage is skipped. Without a schedule row, historical hours identify the stage. Abandoned-cart stages keep their event types after compaction. | — |
@@ -594,6 +595,7 @@ address changes; existing order and parcel destinations remain unchanged.
 | Action | What happens | Refusal code |
 | --- | --- | --- |
 | Cancel an unpaid order without confirmation or with incompatible payment/order state | Confirmation and a valid reason are required. Payment uncertainty or a conflicting state can refuse cancellation. This does not cancel a subscription or dispatched parcel. | `starter_input_invalid` or `starter_order_transition_conflict` |
+| The provider confirms a refund and takes it back days later | The store does not notice this. The refund stays settled. | — |
 | Use manual refund marking to move money | The operator records a refund already completed outside the app. This does not send money, issue a fiscal reversal, send a refund email or change a subscription. | —; external refund record only |
 
 Read the exact order, enter a bounded nonempty trimmed reason and confirm

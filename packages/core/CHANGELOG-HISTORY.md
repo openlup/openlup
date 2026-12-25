@@ -4,6 +4,23 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.16.0]
+
+- Publishable on the npm `latest` dist-tag as `1.16.0`, from tag
+  `openlup-core-v1.16.0`.
+
+Checkout observations can retain a validated box and renewal groups.
+When reading observed lines, check for a bundle before reading its SKU.
+Existing single-schedule SKU observations require no changes.
+
+- Fix `buildLineBreakdown` (`@openlup/core/pricing`) so subscription prices resolved via shared fallback entries emit a `mode_discount` component with `reason_code: "subscription_price_fallback"` when charged below the one-time anchor.
+- Add `currentReadiness: "unverified"`, optional `client`, and optional `recheck` summary fields to the bounded `openlup-context mcp --checkout-report` tool output (`@openlup/core`).
+
+Migration: When inspecting a v2 line, replace unconditional reads of
+`line.sku` with `line.bundle ? line.bundle.code : line.sku` for display.
+Keep the full bundle choices when reporting a validated selection. Older
+SKU-only goals and observations require no changes.
+
 ## [1.15.0]
 
 - Publishable on the npm `latest` dist-tag as `1.15.0`, from tag

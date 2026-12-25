@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { env } from 'node:process';
 import { stripVTControlCharacters } from 'node:util';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { completeRefusal, jobsHeldCode, jobsHeldGuidance, parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, storeGuidance, unusedSeamCodes } from './shared/refusals.ts';
+import { jobsHeldCode, jobsHeldGuidance, parseTargetOriginUrl, readStarterDiagnostic, starterDiagnostic, storeGuidance, unusedSeamCodes } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,

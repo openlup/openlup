@@ -190,8 +190,8 @@ when a case stays open although the provider shows the payment.
 The renewal ID is the part of the case reference after the colon. The command also
 accepts the whole case reference. In a deployed store, select the runtime database as
 for `./lifecycle renewal`. The command reads the payment at the provider once and never
-charges. The provider must name the store's payment ID, and the amount, the currency and
-the account must match. The command does not see a refund and marks the order as paid, so
+charges. The provider must name the store's payment ID, unless the store saved this
+reference already. The amount, the currency and the account must match. The command does not see a refund and marks the order as paid, so
 check at the provider first that nobody refunded the payment. It prints one of these results:
 
 - `succeeded`: the order is paid and the next delivery date moved once. A repeated

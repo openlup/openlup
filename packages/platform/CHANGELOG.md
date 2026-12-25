@@ -10,6 +10,273 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.18.0]
+
+- Publishable on the npm `latest` dist-tag as `1.18.0`, from tag
+  `openlup-platform-v1.18.0`.
+
+A valid report of the experimental `checkStoreBrief` has `images`: the SHA-256
+digest, size and format of each image file, once by its path in the brief. Compare
+the digest before you use a file, because it can change after the check.
+
+The adapter in `@openlup/platform/payments/stripe` now reads a payment before it cancels it and reads it again afterwards. `close` answers `failed` only for a payment that is cancelled with nothing collected. A payment that is already cancelled is not cancelled again, a lost reply to the cancellation is resolved by the second read, and a cancelled payment with a collected amount stays `unknown`. A client that returns no `amount_received` for a cancelled payment therefore gets `unknown`.
+
+A `payment_intent.canceled` event no longer carries the refusal of an older decline of the same payment. Before, a cancellation could change the recorded reason of a declined renewal and stop its retry.
+
+`createPostgresProviderPaymentRail` saves the account and the mode of the adapter with each payment attempt, as `providerAccount` in the request payload, if the adapter has an `accountScope`. A host can compare them before it cancels an earlier payment.
+
+The first signed success of a renewal payment without a saved reference now also closes a retry, also when it names an earlier payment of the renewal. If the event arrives before the reply to the same payment, the payment stays booked once, and the run of a retry reports no failure. If the reply names another payment, the run refuses it and records `subscription.renewal_payment_review` for the subscription. `createPostgresProviderRenewalSettle` then asks the provider about that payment, and returns it when it is proven to be a second one.
+
+`npx @openlup/platform create my-store` creates a working store from the starter
+of the release you run: it downloads the released inputs, extracts them, installs
+the packages and prints how to start the store. It ends with the panel addresses
+and, when the created release has them, the commands that create the first
+operator and show a sign-in code. When the created release can start from a
+brief, the output names that start before the example store. With `--json`,
+`recommendedStart` is the command to run first, and `start` stays the start of
+the example store. Each created store has its own Docker Compose project name in
+`.env`, and the printed start commands use it, so stores on one computer share no
+containers or data. Unset a `COMPOSE_PROJECT_NAME` that the shell exports before
+you run other commands. `composeProject` in the JSON report has the name. `--release X.Y.Z` selects another release. If a release has no starter inputs yet, the command names the newest
+earlier release that has them. The package READMEs and agent guides now begin
+with this command.
+
+`createPostgresLifecycleMessages` accepts an optional `reportDeclinedRenewals`, together with `reconcileChanges`. The customer then gets one `subscription.renewal_declined` notice about a declined renewal with tax added on top, which is never tried again and had no notice before. The payload names the renewal, its total and whether the refusal is `temporary`. A decline that is older than 72 hours, or that no longer stands, sends nothing. Enable the option only when your `bind` renders this kind. Without it nothing changes.
+
+`createPostgresLifecycleMessages` accepts an optional `requireEnrollmentTerms`,
+together with `reconcileChanges`. The confirmation of a new subscription then
+waits for the renewal terms without using an attempt or a place in the batch, and
+`run()` reports `waitingForTerms`. The payload gains `enrollmentCharge`, the next
+charge from the estimate that serves the reminder, or `null`. The reminder's
+charge gains `regularCadenceDays` beside `regularAmountMinor`. Without the option
+nothing else changes. The e-mail status reader now removes the API key from a
+provider's error text.
+
+`openlup verify` reports incomplete package inventory as
+`OPENLUP_E_APP_UNKNOWN` (exit 2) alongside any observed conflicts.
+Pass a read-only host module with `--app` to verify the complete loader
+inventory and resolve any remaining conflicts.
+
+A renewal whose payment was taken, but whose run ended before the provider's reference was saved, now closes by itself. The first signed success that names the payment intent saves the reference and applies the result in one transaction. Before, the store answered 200 and lost the event. The provider, the account, the amount and the currency must match, and the open charge must have no saved reference. If the purchase fixed a provider account, the adapter must report that account for the event. Every other event keeps its earlier result. No path charges again.
+
+- An event that an earlier release accepted without effect, or a refusal of a payment without a saved reference, has no effect of its own. `createPostgresProviderRenewalSettle` asks the provider about the payment that it names.
+- If a fault stops the transaction, nothing is saved, the store answers 503, and the provider sends the event again.
+- Pass `accountScope` of your adapter in the binding's `paymentRail.adapter`. Without it, an event that names an account saves no lost reference.
+
+No migration is needed. The new members are optional. A payment rail that you wrote yourself keeps its earlier behaviour until its `controlFor(executor)` also returns `ingestPaymentEvent`.
+
+- Let an operator refund a paid test order in full or by item. Add
+  `previewOrderRefund` and `refundSimulatedOrder`, and `settle`, `recheck` and
+  the `confirmed` amount to `createPostgresOrderRefunds`. The reference
+  card adapter creates refunds when its client has `createRefund` and
+  `listRefunds`. A payment adapter can add `findRefund` to resolve a lost reply. Recent orders
+  with a refund that the store made itself no longer block price changes.
+
+Migration: Apply `20261219231826_operator_order_refunds.sql` before the host
+uses the new calls. Existing adapters and refund commands keep working. A
+refund request for a gross order without a purchase selection is now accepted
+instead of refused with `payment_refund_unsupported_order`.
+
+An operator can now send a payment link for a declined renewal to a buyer who
+never signed in. Before, `customer_support_issue_recovery` refused every client
+with the stage `lead`. It now accepts such a client only for the client's own
+open case, active subscription and unpaid renewal order.
+
+Migration: Apply `20261219231831_operator_recovery_link_lead.sql`. It replaces one
+function and changes no stored row.
+
+Price reads now compare price windows in microseconds, as PostgreSQL stores
+them. Before, a price that starts less than a millisecond after the quote's
+time could already apply, and the price it replaces could already be over.
+
+`createPostgresCommerceQuoteCatalogReadPort` takes an optional `skuCodes`: 1 to 100 unique codes. The port then reads and verifies only these active SKUs instead of the whole catalogue, and a fault in another product does not refuse the read. Without the option nothing changes.
+
+An operator can now open the first parcel of a paid renewal order with
+`createCommerceFulfillmentOrder`. Before, every renewal order was refused with
+`order_mode_unproven`, because renewal orders record no order draft and their
+charge already consumed their stock. The renewal operation now proves both. An
+order without a draft and without a matching renewal operation is still refused. Provider
+dispatch still refuses such a parcel with `dispatch_reservations_not_recorded`
+when its charge consumed the stock. Record its label, handoff and delivery by hand.
+
+The native commerce reads now show such a parcel. They take its SKU and title
+from the catalogue, so a later rename changes what they show. Their database
+role must be able to read `catalog_skus`. Before, one parcel of a renewal
+order made the whole parcel list fail with
+`native_fulfillment_line_snapshot_unavailable`.
+
+Migration: Apply `20261219231827_renewal_order_first_parcel.sql`. It replaces one
+function and changes no stored row.
+
+`createPostgresProviderRenewalSettle` ends the renewal payments that have no final result. Run its `settlePayments` in the renewal job, before the retries. It reads every known payment of such a renewal with the adapter's `readbackPort`, finds a payment without a saved reference with the new optional `findPayments`, and records what the provider says. It starts no charge. Only the provider's complete list proves that a payment was never received.
+
+- A refusal has the same effects as a refusal by event, and a payment that the provider reports as paid replaces a recorded refusal.
+- If the adapter has `createRefund` and `findRefund`, a second collected payment of a renewal goes back once. A refund that ended as failed is sent again, once a day for 30 days. The subscription events `subscription.renewal_payment_review` and `subscription.renewal_payment_returned` record it.
+- A payment is a second one only with a proof: the provider's replies to two charges named two payments, or the provider's list has both. The review event then holds its names as `proved`, and `payment_order_refund_balance` no longer counts its refund or dispute as evidence about the order. Without a proof the store returns no money, and the review event has no `proved`: show it to a person. Every refund or dispute event is ingested as before.
+- A refund or dispute event of a renewal that ended unpaid is acknowledged and changes nothing. Before, it got 503 each time.
+- With `heldAt` it records answers only and returns no money.
+
+`createPostgresProviderRenewalPaymentRecorder` records one payment that a person names. It reads the payment once, applies a success through the same path as the provider's event and never charges.
+
+A payment adapter proves which order a payment belongs to with the new optional `intentRef` of its readback. A refused refund with the new optional `alreadyRefunded` ends the return of a payment that a person returned at the provider. The packaged card adapter reports the order when its client has the new optional `retrievePaymentIntentForRecovery`, which also gives the time of the charge, and lists payments when its client has the new optional `listCustomerPaymentIntents`. The packaged bank adapter has no list and no refund.
+
+After a payment that nobody could find for 72 hours (`provider_payment_unconfirmed`), only the customer's confirmation charges again. A renewal with a `net_fixed` price has no confirmation, so it stays open instead, and `settlePayments` counts it as `open`. Every refusal that the provider states follows the retry rule of its event.
+
+Migration: apply `20261219231840_renewal_payment_settles.sql`. It adds two functions, replaces `subscription_retry_decision` and `payment_order_refund_balance`, and changes no stored row. The new members of the adapter contract are optional.
+
+### Managed SQL: a captured amount before an order is marked paid
+
+On the managed SQL chain, a successful payment result that names a provider
+event now needs a positive amount on that event, equal to the payment intent.
+Before, an event without an amount, or with the amount zero, was accepted. The
+native chain already has this rule.
+
+Without the amount, `commerce_payment_control_apply_result` refuses with
+`payment_control_result_success_evidence_required`. The order and the payment
+intent stay unpaid, and the event stays `received` for review. A different
+amount still refuses with `payment_control_result_amount_mismatch`. A result
+that was already completed still replays, and results without an event, such as
+reconciliation, are unchanged.
+
+Migration: Apply `supabase/migrations/20261219231825_require_captured_amount.sql`
+on managed PostgreSQL. If your own code calls
+`commerce_payment_control_ingest_event` for a successful payment, pass the
+captured amount as `p_amount_cents`. A stored event does not gain an amount when
+it is sent again; settle such a payment through reconciliation. There is no
+setting that keeps the earlier behavior.
+
+A store restored from a `pg_dump` backup starts and upgrades again. With 1.17.1
+and earlier, the migration runner refused every restored database with `object
+inventory SHA-256 mismatch`, on the same server or a new one, so
+`./lifecycle up` and the next upgrade both failed. The orders, data and rights in
+such a database are intact.
+
+Update the packages and start the store again. If you cannot update yet, the
+database upgrade guide has SQL that repairs a `qualified-v2` or
+`qualified-admin` database. The guide now also names the login that must restore
+a backup and what a plain dump leaves out.
+
+A changed constraint, owner or permission is still refused. The migration files,
+their checksums and the recorded inventories are unchanged. If your host pins its
+own inventory digest for tables or schemas without stored grants, measure that
+digest again.
+
+The starter now names this mismatch and the guide section, instead of only its
+general installation checklist. That text reaches an existing store with the
+starter files upgrade.
+
+The customer account now offers **Resume** for a paused subscription and the **Reactivate subscription** button for a cancelled one when a real provider's card pays for it. Before, the account read the card only for active subscriptions, so both buttons were off and an open-ended pause left only **Cancel**. They stay off when the card can no longer be charged. This concerns stores in every country and needs no change in the store.
+
+The native subscription binding, the native retry driver,
+`createPostgresSubscriptionAutoResume`, `createPostgresLifecycleMessages` and
+`createPostgresSubscriptionWinback` accept an optional `skipSubscription`. Return
+`true` to leave a subscription for another worker, for example when two stores
+share one database. A skipped subscription is not charged, read back, resumed or
+messaged, uses no attempt and takes no place in the batch. A job looks only at the
+first 500 due rows, except in the scan for renewals at risk. Expired reservations and
+superseded stock waits are closed for skipped subscriptions too, and a skipped
+pause can still be resumed when a pause ends, changes or is locked during the pass. The automatic resume and the
+messages need a second session from `withSession` for this. The win-back planner
+still records its plan, and messages for operators are not skipped. Without the
+option nothing changes.
+
+`createPostgresLifecycleMessages` accepts an optional `spreadRetries`, together
+with `reconcileChanges` and `hasPriorAttempt`. An event, reminder or stock notice
+that used up its attempts is then tried once a day until it is 30 days old or the
+transport has evidence of it. A warning about a missing payment method waits
+longer after each failure, at most 6 hours, and the other warnings get its place.
+The order of the notices is new in each run, so that one that always fails does
+not keep the first place in a small batch. Without the option the order and the
+final attempt limit stay as they were.
+
+The starter can now back up and restore its bundled database.
+`./lifecycle backup` writes one checked file while the shop runs, and never
+replaces an earlier one. `./lifecycle restore <file>` loads the backup beside the
+current database and installs it there before the shop stops. It keeps the
+previous database under a dated name. The same file and the store directory move a
+store to another server.
+
+A restored store does not know the payments and cancellations after its backup.
+It therefore starts with its recurring jobs on hold: it charges no renewal and
+sends no order mail until you release them. See “After a restore” in the database
+upgrade guide.
+
+The file contains customer data and is readable only by its owner. The commands
+work only on the store in the current directory. For an external database, they
+refuse and name the general backup steps. An existing store receives the
+commands with the starter files upgrade, followed by one `./lifecycle up`.
+
+`evaluateStorefrontPublishGate`, `verifyApp` and the checkout goal can now admit
+the storefront proof of a store that sells only subscriptions. In such a store a
+usable quote is `consent_required`, never `quote_ready`, so three controls were
+always refused. The new optional `purchaseModes` names what each configuration
+sells. The gate takes the modes of its one configuration. The storefront
+observation in `@openlup/core/readiness` takes them per configuration. Only a
+configuration that sells nothing but subscriptions is judged by the subscription
+form. Without the field, and for every other store, nothing changes.
+
+Apply the database migrations before running renewal workers. Automatic retries
+require a confirmed, eligible refusal. A method update alone leaves the
+promised date in place. Keep customer recovery separate from unattended retries.
+Reconcile conflicting evidence of collection before attempting another charge.
+Migration: apply `20261219231833_retry_authority.sql`, or
+`supabase/migrations/20261219231834_managed_retry_authority.sql` on managed
+PostgreSQL.
+
+`createManagedSurveyResponseSubmit` in `@openlup/platform/marketing/server`
+accepts an optional `resolveClientIp`. Pass the address that your host trusts,
+or `null` when it is unknown, so that the rate limit and the stored response do
+not depend on a request header. Without it, the address comes from the request
+headers as before.
+
+- Let the operator panel refund an initial U.S. order with sales tax through a
+  card adapter in test mode. A mixed subscription order can be refunded in full
+  or by item, an ordinary one-time order only as a whole. The store reverses the
+  tax after the signed refund event. A reversal that fails stays visible and is
+  repeated without a second refund. A new request for a received return no longer
+  repeats an earlier refusal.
+- Add `taxFollows` to `createPostgresOrderRefunds().request`. Set it only in a
+  host that reverses separately added sales tax after the refund settles.
+  Without it, a refund of such an order is refused before the provider is called.
+
+- Record which refund paid a received return. The operator panel and
+  `returnRequestId` in `createPostgresOrderRefunds().request` and
+  `refundSimulatedOrder` pay a return once, for its received units and up to the
+  approved amount. Another refund of the same amount no longer closes a return,
+  and a combined refund no longer leaves one open for a second payment. When an
+  order refund already covers such units, the operator decides in the return
+  whether it paid for it. In the starter, `enqueuePartialRefund` follows the
+  recorded refund once the goods have arrived, and the earlier exact match before.
+- Release the balance of an accepted refund after the provider reports that it
+  failed. **Check the outcome** does this for exactly that refund.
+- Leave sales that are not reported to a tax authority out of the list of
+  missing tax records. A sale that carries tax but cannot be posted is listed as
+  `tax_sale_not_postable`, without a call to the tax provider.
+
+- Send an unconfirmed tax reversal again under the same `reversalRef`. A custom
+  tax adapter must accept each reference only once, also when an operator
+  repeats the reviewed procedure.
+
+Migration: Apply `20261219231828_us_tax_order_refunds.sql` before updating the
+host. Without a tax adapter that supports the reversal, these orders keep the
+reviewed procedure. Refunds that an earlier version made for a return need the
+operator's confirmation once, except partial returns that it already showed as
+settled and whole orders that it refunded under the key of the return.
+
+Native checkout, replacements and renewals now withhold consumed units until
+the stock owner confirms a count that covers them. The reported warehouse
+quantity stays visible. After the first consumption for a source and SKU,
+ordinary syncs can reduce availability, but an increase above the safe limit
+requires explicit confirmation. This includes restocking after a zero count.
+
+Migration: Apply `20261219231832_inventory_consumption_coverage.sql` before
+using the updated inventory reader. Drain writers and reconcile existing
+discrepancies before resuming sales. Follow **Confirm a warehouse count**
+in the checkout guide to update the stock adapter. No managed SQL change.
+
+The failure record of a payment webhook names `starter_payment_intent_missing`
+when a host throws it. Before, the starter's lookup gave `database_contract_mismatch`.
+
 ## [1.17.1]
 
 - Publishable on the npm `latest` dist-tag as `1.17.1`, from tag
@@ -397,799 +664,3 @@ step that started and a fixed reason code, for example
 never contains error text, an event or payment identifier, or customer data.
 `createPostgresProviderPaymentRail` accepts an optional `operationalEvents`
 recorder. Responses and provider retries stay unchanged.
-
-## [1.16.0]
-
-- Publishable on the npm `latest` dist-tag as `1.16.0`, from tag
-  `openlup-platform-v1.16.0`.
-
-Add persistent platform sessions, salted HMAC-SHA256 6-digit OTP and OIDC PKCE helpers, customer order history/detail ports (`encodeCustomerOrderCursor`, `decodeCustomerOrderCursor`, `readCustomerOrderSummariesPage`), `commerce_order_notes` with DSAR redaction, and PostgreSQL OMS read/notes/CSV export support (`formatOmsOrdersCsv`, 5,000-row cap) for the Customer Account and Admin OMS portals, alongside subscription package edit review (`createSubscriptionEditSession`, `createCareWriteTracker`), deliberate admin order decisions, derived renewal states, physical return receipts (`commerce_return_receipts`), original order refund balance reads (`payment_order_refund_balance`), and guarded test-mail reconciliation.
-
-Migration: Apply native migrations `20261207140023_catalog_price_setup_v1_target_readiness.sql`, `20261207140024_platform_sessions_and_otp.sql`, `20261207140025_commerce_order_notes.sql`, `20261219231500_commerce_return_receipts.sql`, and `20261219231800_order_refund_balance.sql` in chronological order before deploying matching catalogue readiness, portal, return-receipt, or refund-balance handlers. Existing unpaginated customer order readers keep their defaults.
-
-`20261207140023_catalog_price_setup_v1_target_readiness.sql` refuses a v1
-base-price write through `catalog_price_setup_apply` with
-`catalog_price_setup_readiness_would_fail` (detail
-`["catalog_1490_legacy_1340_invalid"]`) when the write would leave a
-previously ready SKU unready. 1.15.0 committed such a write when the
-catalogue already reported that reason for another SKU. Keep the SKU's gross
-one-time and subscription prices valid, or use the v2 price setup.
-
-`20261219231500_commerce_return_receipts.sql` adds a trigger on
-`commerce_return_lines`. It refuses to insert, change or delete a line of a
-return request whose status is no longer `requested`
-(`commerce_return_lines_decided`) and to move a line to another request
-(`commerce_return_lines_request_changed`). In 1.15.0 a role with direct write
-rights on the table, such as `service_role`, could change the lines of a
-decided request. Create a new request instead of editing a decided one.
-
-`20261207140024_platform_sessions_and_otp.sql` grants `service_role`
-`EXECUTE` on `subscription_delivery_alignment_confirm_replacement`, which no
-1.15.0 native migration granted. That function records that a replacement
-parcel was delivered and moves the next cycle later. Call it only after the
-replacement reached the customer, and revoke the grant if no service-role
-code needs it.
-
-The managed admin invite and client auth-link gateways in `./identity` look
-up an auth user by e-mail with `identity_find_auth_user_by_email`, and page
-through the user list as before when that function is missing.
-
-`createAdminBffPreflight` again exempts direct (`node-postgres`)
-operator-token writes from the machine-write fence, as in 1.15.0.
-
-Native and managed installations now use one canonical customer e-mail for
-promotion limits. Both rails add `public.commerce_canonical_customer_email`
-in 1.16.0; 1.15.0 SQL on either rail counted per-customer use by client row
-only. Besides trimming, lowercasing and removing a `+tag`, the function
-removes dots from the local part of `gmail.com` and `googlemail.com`
-addresses, folds `googlemail.com` into `gmail.com`, and returns NULL for
-blank input. The counts that use it are described under "Promotion limits by
-customer e-mail" in Security hardening below.
-`createPostgresQuoteCustomerEligibility` now asks the database for that key,
-so its `plus_normalized` match kind also covers Gmail dot folding; the wire
-value is unchanged. Its exact match now ignores case and surrounding spaces
-in the stored e-mail, so such a client reports `matchKind: "exact"` instead
-of `plus_normalized`.
-
-Migration: Native installations apply
-`20261219090001_security_v5_native_remediation.sql` and
-`20261219231805_canonical_customer_email_parity.sql`; neither needs a
-backfill.
-
-Version 2 checkout goals accept a box, renewal groups and an optional
-expected purchase total. Check for a bundle before reading a line SKU.
-Inspect the verification findings for missing component, promotion and
-group evidence. A valid selection alone cannot establish readiness.
-
-Migration: When inspecting a v2 line, replace unconditional reads of
-`line.sku` with `line.bundle ? line.bundle.code : line.sku` for display.
-Keep the full bundle choices when reporting a validated selection. Older
-SKU-only goals and observations require no changes.
-
-The US test-card checkout can sell subscriptions on separate schedules
-in one order. The first delivery is shared. Each subscription then renews
-on its own with the original card, its own address and tax calculation.
-
-Migration: Apply `20261207140029_checkout_group_obligations.sql` before
-updating the starter and renewal worker. Follow “Separate renewal intervals”
-in the checkout guide. Existing single schedules keep their current method.
-Set `offer.independentRenewals` to `false` to stop new grouped purchases.
-Keep the migration and original account for servicing existing payments.
-Revoking a shared card stops charges on every linked subscription.
-`subscription_method_health_read` adds `groupMethod: true` when the method
-is the card linked to a purchase group; allow the field in strict parsers.
-
-The US test-card checkout can combine a virtual subscription box and a
-one-time extra on one schedule. The catalogue accepts explicit net targets.
-Existing callers keep gross pricing. One optional automatic fixed discount
-can apply to a single loose unit with the configured SKU.
-
-Migration: Apply `20261207140028_checkout_net_box.sql` and update the
-starter host and renewal worker together. Follow the net pricing instructions
-in the reader guide under “Sell a virtual bundle”.
-Use the same account and tax configuration for existing subscriptions.
-Disable new box sales with `offer.bundleSales: false`. Keep the migration,
-receipts and catalogue available for servicing. Live sales, coupon entry and
-merchant-initiated refunds stay outside this test profile.
-
-The native starter can exercise a mixed USD net-price checkout with one
-renewal interval on its offline card fixture. Account order details now
-add destination tax to the agreed net amounts once. The existing account
-reader signature and response shape are unchanged.
-
-Migration: Apply `20261207140026_checkout_us_mixed.sql` before updating the
-native checkout host. Previously a tax-exclusive cart used one mode per
-order. Keep those carts unchanged. For the controlled mixed exercise, pass
-`lineKey` and `mode` together on each invocation line and keep their order
-through tax calculation. Update the worker and host together before accepting
-the first mixed order. Keep the original offline adapter, tax bridge and
-receipts available for renewal and repair even after disabling new sales.
-For mixed US orders using `@openlup/platform/payments/stripe` in test mode,
-also apply
-`20261207140027_checkout_payment_scope.sql`. Update the host and renewal
-worker together. Set the adapter's own account reference to the test account
-in the store's USD payment limits. Keep that account available for recovery.
-The operator can reconcile signed initial-order refunds against paid positions
-with a tax adapter that supports line reversals and recovery. Live sales and
-store-initiated provider refunds remain outside this flow.
-
-`public.payment_order_refund_review_orders()` returns the `order_id` of each
-order whose `payment_order_refund_balance` status is `payment_review`. It
-computes the balance only for orders with a refund, dispute or held-group
-fact, instead of for every order. Like the balance read, it runs as a
-security-definer function and only `service_role` may execute it. The
-starter's support exception queue now reads refund review through it, with
-the same rows and order.
-
-Migration: Native installations apply
-`20261219231807_order_refund_review_orders.sql`. It only adds the function.
-
-`public.customer_support_receipts()` lists customer support requests,
-invoice correction requests and operator reviews from
-`customer_account_events` with digests of their keys and details instead of
-the payload. Only `service_role` may execute it. The starter reads support
-request receipts through it.
-
-Migration: Native installations apply
-`20261219231803_customer_support_receipts.sql`. It only adds the function.
-
-When PostgreSQL skips a locked or superseded prepared retry, the native retry
-driver keeps the original diagnostic and withholds the escalation callback.
-A still-prepared attempt remains eligible for readback after its lease expires.
-This change does not authorize another payment attempt.
-
-Set `reconcileChanges: true` on `createPostgresLifecycleMessages` to include
-reactivations, checkout bundle edits and stock waits. The worker rechecks
-current facts, recipients and applicable delivery controls after binding.
-Stage notices marked `reconciled` until send. Use `discardBinding` to clear
-temporary renderings after dispatch. Return true from `isObsoleteCapture`
-only for a proven stale capture before transport or a changed frozen
-recipient after a recorded attempt. The worker suppresses future dispatch
-and reports a failure for reconciliation even if the native receipt is
-missing. Preserve the capture and transport receipt. An unavailable receipt
-read is transient. A still-eligible change with updated facts during
-rendering is deferred under its original key.
-
-If a transport keeps separate durable evidence, implement
-`hasPriorAttempt(messageKey)` to report a recorded attempt when the native
-receipt is missing. Return false for a deferred or unattempted notice.
-Throw if evidence is unavailable so the worker can retry before recording
-a suppression or policy refusal. A stop after an attempt counts as a
-failure for reconciliation, including a recipient change detected after
-binding an upcoming reminder. This check leaves native receipts unchanged.
-
-Implement `reconcileAtRiskReceipt` to restore accepted warning receipts without
-sending. The worker checks up to 100 unresolved keys per subscription and
-cause under lock before applying the day cap. It fails that warning if
-the callback throws or the backlog exceeds this bound.
-
-Migration: Existing callers can leave this option unset. Before opting in,
-bind these notice kinds and stop any other consumer of stock-wait notices.
-
-When the previous payment attempt needs reconciliation, a replacement
-payment method can no longer trigger a new recovery schedule. Both token
-redemption and a method webhook return `scheduled=false` with
-`recovery_reconciliation_required` from the recorded-method scheduler. Check
-the original attempt with the provider before retrying. A saved method alone
-does not confirm the payment outcome. A net-priced renewal returns
-`scheduled=false` with `recovery_manual_review` and records no retry schedule,
-because its retry is always manual.
-
-Every `reconcile` result of `subscription_retry_decision` now carries a
-`reconcileReason`: `prepared`, `payment_outcome_unconfirmed`,
-`failure_evidence_inconsistent`, `attempt_history_gap`, `legacy_carrier` or
-`refused_method_unknown`. Routing is unchanged. The operator payment-failed
-notice is sent for `attempt_history_gap`, `legacy_carrier` and
-`refused_method_unknown` when no success evidence exists. No customer
-payment-failed notice is sent for any reconcile cause.
-
-Apply `20261219231802_recovery_reconciliation_guard.sql` and
-`20261219231804_retry_reconcile_reason.sql` before relying on these refusals.
-The migrations preserve existing schedules and method bindings. Continue
-reconciling attempts already in flight.
-
-`subscription_retry_decision` now returns `reconcileReason`
-`payment_outcome_unconfirmed` instead of `attempt_history_gap` or
-`legacy_carrier` when the settlement intent has verified `payment.succeeded`
-evidence or a capture awaiting review. Routing is unchanged. The operator
-payment-failed notice is therefore no longer sent while a successful payment
-may exist. Reconcile that payment with the provider before any retry.
-
-The starter's `recoverSubscriptionPayment` now requests recovery details and
-returns `support` for a `review_required` phase, so a reconcile obligation
-never shows the authorized-retry text.
-
-Apply `20261219231806_retry_reason_success_first.sql` before relying on the
-changed reason.
-
-A sandbox retry can now bind a method to its current evidence. Return
-`methodEvidenceRef` from `readFrozenMandate` or include it in a direct
-`NativeRetryRequest`. The neutral starter supplies it for scheduled and
-operator retries. A change to that evidence before preparation prevents
-dispatch, even when the method reference stays the same.
-
-Apply `20261219231801_subscription_retry_decision.sql` before enabling
-this check. Existing integrations that omit the optional field retain
-their request shape. Reconcile previously prepared attempts as usual.
-
-Set `freshOperationIds` on the driver or the binding's `retry` options
-to restrict new attempts by canonical renewal operation UUID on each run.
-An empty set still permits failure propagation and prepared readback.
-Omitting it keeps the existing selection.
-
-Recipe `server/` code may import only `node:crypto`, `node:buffer`,
-`node:url` and `node:util`; move any other Node built-in behind a port the
-application supplies, because the recipe isolation check now refuses it.
-
-`createHardenedFetch` refuses `localhost`, private, loopback and link-local
-addresses as allowed origins and request targets. When `fetchImpl` is the
-global `fetch`, it also refuses hostnames that resolve to them. Use it only for
-public HTTPS origins and reach internal services through another client.
-
-Portable search and Customer 360 lookup, search and snapshot now have stable
-schemas, types and version constants on `./account-support/read-contracts`.
-Portable summary, detail and the combined read port remain experimental.
-`stockWaitHealth` and its projection, state and notice types are stable.
-The database reader, admin page, operator summary and timeline remain experimental.
-
-Migration: Keep existing imports and v2 payloads. The PostgreSQL report now
-refers to the shared read declarations in the read-contracts report. Compare
-stock wait evidence at the same observation time without changing alert rules.
-Use `./communications` for the stable `runCommunicationsAdapterConformance`
-export. Its `./communications/testing` alias remains test support only.
-
-Identity erasure through `createPostgresPrivacyUnitOfWork` in `./identity`
-now also revokes the subject's platform sessions, redacts their order notes
-and clears the contact's external reference and metadata. It calls
-functions from `20261207140024_platform_sessions_and_otp.sql`,
-`20261207140025_commerce_order_notes.sql` and
-`20261219090001_security_v5_native_remediation.sql`, so erasure fails until
-they are applied.
-
-`createCustomerPreferencePrivacyContributor` also covers
-`customer.communication_preferences`. Its export adds a `communication`
-object and returns `{ payment: [], delivery: [] }` instead of `[]` for a
-subject without a contact. Without the communication-preference functions
-from `20261219090001_security_v5_native_remediation.sql`, the export reports
-incomplete coverage with an `unresolved` obligation, and erasure refuses
-with `PRIVACY_OWNERSHIP_UNDECLARED`.
-Once an erasure prepares, writes to the communication preference tables
-wait until its transaction ends.
-`createIdentityPersonalDataContributor` now treats `external_ref`, and a
-`metadata` object that holds only `checkout`, as owned contact fields. It
-exports them and no longer reports them as unresolved, so an erasure that
-1.15.0 refused for these fields can proceed.
-
-Migration: Apply the three migrations before deploying a server that runs
-privacy export or erasure. Update consumers that compare export payloads.
-
-`createPostgresPackageEditor` and `createPostgresSizedEditor` in
-`./subscriptions` now bind the preview `quoteHash` to the next cycle date.
-A preview taken before the upgrade or before a reschedule fails apply with
-`subscription_reprice_quote_not_accepted`. Previews of purchase-group
-subscriptions also carry `packageEdit.shipping`.
-
-Migration: Preview again after deploying, and do not keep quote hashes
-across the upgrade. Allow the optional `shipping` field in strict parsers.
-
-`createPostgresLifecycleMessages` rechecks every dunning notice before and
-after `bind`. A customer notice is skipped with `notice_payment_ineligible`
-when the subscription is no longer active, or the case, cycle, retry rung
-or retry date has moved on. An operator notice that fails the first check
-is skipped with `notice_policy_refused`. `payload.nextRetryAt` is removed
-unless `subscription_retry_decision` routes the attempt to `retry`; before
-`20261219231801_subscription_retry_decision.sql` it is always removed for
-native retry obligations.
-
-Migration: Make dunning templates work without `nextRetryAt`, and expect
-fewer sends and the new skip reasons in monitoring.
-
-`createNativeRetryDriver` dispatches a fresh retry only when
-`subscription_retry_decision` routes it to `retry` or `authorized`, also
-for rows selected for failure propagation. Without
-`20261219231801_subscription_retry_decision.sql` it uses a conservative
-filter: fewer than four attempts, no customer-action, hard-decline,
-mandate-dead or webhook failure, and a recorded method that can be charged
-unattended and was not already used for this attempt. A skipped row adds no
-result entry.
-
-Migration: Apply the migration before upgrading workers, and expect fewer
-automatic retries.
-
-`createPostgresRetryStore` in `./subscriptions` applies the same decision
-once `20261219231801_subscription_retry_decision.sql` is applied.
-`candidates` returns only obligations that `subscription_retry_decision`
-routes to `retry` or `authorized`, so obligations that need customer action,
-reconciliation or operator review, including net-priced renewals, are no
-longer listed. `prepare` refuses every other route with
-`subscription_retry_recovery_not_authorized`; 1.15.0 refused only from the
-fourth attempt, or after a hard decline, without a recovery authorization.
-For a subscription without recorded payment method references, `prepare`
-can also fail with PostgreSQL `lock_not_available` while another transaction
-updates the subscription's method state.
-
-Migration: Send obligations that the store no longer lists, or that
-`prepare` refuses, to customer recovery, reconciliation or operator review
-instead of charging them. Retry after `lock_not_available`.
-
-`createPostgresPaymentMethodStore().schedule` in `./payments`, with its
-default `method_ref_webhook` entry, starts a recovery retry without a
-redeemed recovery link only when `subscription_retry_decision` routes the
-obligation to `retry`. After a customer-action, authentication or
-dead-mandate failure, or with a method that was refused or cannot be charged
-unattended, it now returns `scheduled=false` with `recovery_not_ready`.
-1.15.0 refused this entry only without a pending retry date, from the fourth
-attempt, after a `hard_do_not_retry` failure, or for a method updated before
-the case opened. `schedulePostgresRetryOnDurableMethodUpdate` uses this
-entry and then returns `not_scheduled` with the same reason, so
-`consumePostgresPaymentMethodDelivery` schedules no retry either.
-`createPostgresPaymentWebhookMethodRefPort` is unaffected by this change: it
-schedules with the `recovery_redeem` entry, which already needed a redeemed
-recovery link in 1.15.0, and returns only `replayed`. Redeeming the recovery
-link can still schedule the retry after such a webhook.
-
-Migration: Send the customer the recovery link after these failures instead
-of relying on a saved method alone. Apply
-`20261219231804_retry_reconcile_reason.sql`.
-
-`createPostgresCommerceOmsPort` in `./commerce/server/postgres` now answers
-`listOrders`, `getOrderDetail` and `addNote` instead of throwing
-`CommerceOmsPersistenceError`. Detail and notes need
-`20261207140025_commerce_order_notes.sql`. `listOrders` accepts the page,
-page size, search, status, mode, date range and withdrawn-order selectors
-with the created or updated sort. It throws a validation error for the
-`attention_priority_desc` sort and for the payment, fulfilment, inventory,
-accounting, provider, attention and next-action filters. Remove any fallback
-that relied on the error.
-
-The native checkout and acquisition persistence in
-`./commerce/server/native-checkout` refuse a new tax-exclusive order that
-carries a purchase selection with `CommerceOrderDraftPersistenceError`
-(`exclusive_purchase_selection_unavailable`) until
-`20261207140026_checkout_us_mixed.sql` is applied.
-
-`createDbBackedCommerceQuotePort` in `./pricing` throws `CommerceQuoteError`
-`PRICING_INVARIANT_VIOLATION` with reason
-`included_vat_quote_total_negative` instead of returning a negative net or
-tax total. Its quotes also carry the `subscription_price_fallback`
-component described for `@openlup/core`.
-
-`editCutoff` in `./account-support` subtracts the edit window in absolute
-hours, as PostgreSQL does. In a process outside UTC the result can move by
-one hour across a daylight-saving change. Customer order detail from the
-PostgreSQL store can include `paidActivationGaps`, and provider audit
-payloads from `@openlup/platform/payments/stripe` add `cardOnly`, `providerChargeId`, `livemode` and
-`providerAccountRef`. Allow these fields in strict parsers. OMS order money
-derivation no longer logs mismatch diagnostics with `console.warn`.
-
-Experimental subpaths and options also change:
-
-- `./observability`: attribute keys containing `private_key`, `tax_id`,
-  `pesel`, `magic_link` or `session_id` (with `_`, `-` or no separator) and
-  keys with an `otp`, `pin` or `nip` segment, such as `user_pin` or
-  `smsOtp`, are redacted. String values also redact URL passwords, JWTs and
-  `sk_`, `rk_` and `whsec_` keys. Keys containing `ssn` or `cvv` stay
-  redacted.
-- `./recipe-guardrails`: recipe egress patterns and CSP directives refuse a
-  wildcard over a public suffix, such as `*.vercel.app` or `*.co.uk`, and
-  need at least two host labels. The ambient-fetch and environment-read
-  rules also refuse bracket, aliased and destructured access and network or
-  `process` module imports. Use explicit origins and ports.
-- `./lifecycle`: `evaluateCheckoutGoal` reports `checkout_promotion_unproven`
-  for a `mixed_extra` capability and new fix text for a refused v2
-  selection. Invalid v2 goals give different validation paths. `openlup
-  verify --app` adds `checkout.recheck` to JSON output and requirement and
-  recheck lines to text output.
-- `./adapter-kit`: `createHardenedFetch` also refuses `.localhost` names,
-  reports `PRIVATE_IP_REJECTED` when a name resolves to a private address
-  and `UPSTREAM_NETWORK_ERROR` when that lookup fails.
-- The `expectedOneTimePromotion` option of
-  `createPostgresAcquisitionCheckoutPersistence` also requires the
-  promotion to be inside its validity window, otherwise
-  `acquisition_terms_changed`.
-
-`expandCheckoutBundles` and `resolveCheckoutBundles` remain experimental and
-gain overloads with an optional `amountKind`. The API report lists the old
-signatures as removed, but calls without `amountKind` compile unchanged and
-return gross amounts.
-
-`createPostgresLifecycleMessages` can include the next renewal's items,
-cadence, shipping, discount, tax status and prior paid renewal in
-`payload.upcomingCharge`. Obsolete or blocked reminders are suppressed.
-
-Migration: Set `requireUpcomingCharge` to opt in. Existing hosts retain
-their current payload by default. Hosts with immutable captures can supply
-`isObsoleteCapture` to classify a proven pre-send mismatch during binding.
-A proven mismatch permanently stops dispatch for that source. The worker
-preserves any failed receipt and reports the need for reconciliation.
-
-### Security hardening
-
-1.16.0 is the first release that applies the
-security-hardening exception of the stable compatibility policy
-to the 1.x compatibility contract. Each change below narrows documented
-behaviour of a stable subpath or of the shipped SQL to close a security
-weakness. Each entry states what 1.15.0 did, what 1.16.0
-does and the action your application takes, and names the setting that keeps
-the earlier behaviour where one exists.
-
-The hardening spans native SQL, managed SQL, authentication redirects, the data gateway, outbound egress and storage adapters:
-
-- Native SQL (`20261219090001_security_v5_native_remediation.sql`): adds `commerce_canonical_customer_email`, advisory-locked promotion redemptions accounting for active reservations, privacy export/erasure coverage for `customer_communication_preferences*`, and SHA-256 `grant_digest` lookup on `subscriber_review_access_grants`.
-- Managed SQL (`supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql` and `supabase/migrations/20261219220000_revoke_default_browser_select.sql`): pins `pg_temp` in `SECURITY DEFINER` search paths, tightens role and function ACLs plus admin RLS policies, validates payment method chargeability on expired dunning recovery redeem, adds `identity_find_auth_user_by_email`, and revokes default `public` table `SELECT` grants from `anon` and `authenticated` for newly created tables.
-- Runtime: checks auth e-mail redirect origins and paths, refuses filterless query-builder updates, pins data gateway claims to their lane, requires 256-bit customer session tokens, adds `createHardenedFetch` SSRF/DNS-rebinding protection, and validates blob list prefixes and content types. Workspace dev dependencies update `vite` to `8.1.7` and `minimatch` to `11.0.18`.
-
-Migration: Apply `20261219090001_security_v5_native_remediation.sql` in chronological native order (and `supabase/migrations/20261219090000_security_managed_closure_and_recovery.sql` followed by `supabase/migrations/20261219220000_revoke_default_browser_select.sql` on managed PostgreSQL) before deploying the `1.16.0` server runtime.
-
-#### Auth send-email hook redirect origin
-
-In 1.15.0 the Auth send-email hook in `./communications` accepted a
-`redirect_to` on another origin and did not check the path. It also set
-permissive CORS headers on its JSON responses and on `OPTIONS`.
-
-In 1.16.0 the hook checks `redirect_to` before it sends. Its configured
-origin is the first that is set of `APP_BASE_URL`, the composition's
-`legacyBaseUrl`, `CUSTOMER_AUTH_REDIRECT_ORIGIN` and `SITE_URL`, otherwise
-the host's default origin. The hook answers 500 with `Email origin policy
-failed: invalid_email_origin` and sends no mail when:
-
-- `redirect_to` has a different origin or carries user credentials;
-- the configured origin uses `http` on a host other than `localhost`,
-  `127.0.0.1` or `[::1]`;
-- the redirect path fails the magic-link return-path rules.
-
-An empty `redirect_to`, when the request has no `site_url` and the
-composition no `defaultRedirectTo`, falls back to the default origin
-(`EMAIL_DEFAULT_ORIGIN` or the composition's `defaultOrigin`), and the hook
-refuses it in the same way when that origin differs from its configured
-origin.
-
-A callback with one `returnTo` passes when the callback path and the decoded
-`returnTo` value each pass those rules and the target has no `returnTo` of
-its own. A hidden preview origin error still reports the origin resolver's
-own code, as in 1.15.0. The hook no longer sets CORS headers, including on
-`OPTIONS`. The auth service calls it server to server.
-
-Migration: Before upgrading, set the configured origin to the `https`
-origin of every `redirect_to` the application sends, including `www` and
-apex variants and preview hosts, and make the auth provider's site URL use
-the same origin. A deployment accepts one origin, so give each preview
-deployment its own setting. Add your own CORS headers on the host route only
-if a browser caller relied on them.
-
-#### Webhook signature versions
-
-In 1.15.0 `verifyStandardWebhookSignature` in `./communications` compared
-the digest after any version prefix.
-
-In 1.16.0 a signature matches only as `v1,<base64>` or as a legacy bare
-digest. Any other version prefix, such as `v2,<base64>`, no longer matches,
-and the Auth send-email hook answers 401 for it. Space-separated signatures
-for key rotation remain supported.
-
-Migration: Use `v1,<base64>` for HMAC-SHA256 signatures.
-
-#### One-time code verification
-
-In 1.15.0 `createCustomerVerifyOtpHandler` in `./identity` did not check the
-`Content-Type` or `Origin`, did not limit attempts, and did not compare the
-verified session e-mail with the request e-mail.
-
-In 1.16.0 the handler allows 10 verification attempts per client address and
-e-mail in a 15-minute window, then answers `RATE_LIMITED`. A successful
-verification releases the budget. Each process keeps its own count, so every
-instance of a multi-instance deployment allows its own 10 attempts. The count
-is best effort: a process tracks at most 50,000 address and e-mail pairs and
-drops the oldest when full. When `APP_BASE_URL`,
-`CUSTOMER_AUTH_REDIRECT_ORIGIN` or `SITE_URL` is set, a request whose
-`Origin` matches none of them gets `FORBIDDEN`. Without them the handler does
-not check `Origin`. A `Content-Type` that is present and not JSON gets 400,
-and the handler returns 401 when the verified session e-mail differs from the
-request e-mail.
-
-Migration: Behind a proxy or load balancer, pass `extractClientIp`, as for
-the magic-link handler. Otherwise every request counts against the proxy
-address, and one party's failed attempts can exhaust the budget for another
-customer's e-mail. Send `application/json` and the e-mail the code was
-issued for.
-
-#### Customer session token length
-
-In 1.15.0 a custom `generateToken` for `createPostgresCustomerSessionBinding`
-or `resolveCustomerSessionBinding` in `./identity` could return a token of
-any length.
-
-In 1.16.0 it must return a base64url token of at least 43 characters
-(32 bytes); a shorter token makes `requestChallenge` throw
-`customer_challenge_token_entropy_insufficient`.
-
-Migration: Lengthen short tokens in test fixtures and proofs that supply
-their own `generateToken`.
-
-#### Magic-link request checks
-
-In 1.15.0 `createCustomerMagicLinkHandler` and `createAdminMagicLinkHandler`
-in `./identity` checked neither the `Content-Type` nor the `Origin` of a
-request.
-
-In 1.16.0 both handlers answer `BAD_REQUEST` for a `Content-Type` that is
-present and not JSON, and `FORBIDDEN` for an `Origin` other than the
-resolved magic-link origin or one of `redirectOrigins`. Requests without
-these headers pass as before.
-
-Migration: Add every storefront origin that posts to a magic-link route to
-`redirectOrigins`, and send `application/json`. Listing an origin in
-`redirectOrigins` keeps accepting its requests.
-
-#### Direct admin sign-in configuration
-
-In 1.15.0, on `node-postgres`, `resolveAdminAuthBinding` in `./identity`
-continued with operator identity sign-in alone, when that was configured,
-if `PLATFORM_OPERATOR_TOKEN` or `PLATFORM_OPERATOR_ID` was set without a
-valid operator configuration.
-
-In 1.16.0 that combination resolves to `direct_admin_auth_config_invalid`.
-
-Migration: Complete the operator token configuration, or unset both
-variables to use operator identity sign-in alone.
-
-#### Admin user handler error text
-
-In 1.15.0 the admin user handlers in `./identity` returned internal error
-text.
-
-In 1.16.0 an invite that fails without a mapped code, or with
-`IDENTITY_ACTION_FAILED`, answers `Admin user invite failed`. A removal that
-fails without a mapped code, or with `UPSTREAM_UNAVAILABLE`, answers
-`Admin user revoke failed`. Mapped refusals such as `SELF_REVOKE_FORBIDDEN`
-keep their message.
-
-Migration: Branch on the error code rather than the message text.
-
-#### Request body parsing
-
-In 1.15.0 `adaptRequest` in `./http` parsed any buffered body that started
-with `{` or `[` as JSON, whatever its `Content-Type`.
-
-In 1.16.0 it parses a buffered body as JSON only for `application/json`, an
-`application/*+json` type or `application/csp-report`, or when the
-`Content-Type` is absent or empty and the body starts with `{` or `[`. Any
-other type leaves `req.body` as the trimmed text.
-
-Migration: Send a JSON content type, or parse a string `req.body` in the
-handler. For example, `navigator.sendBeacon` with a string body sends
-`text/plain`.
-
-#### BFF request URLs
-
-In 1.15.0 `createBffDispatcher` in `./bff` routed a request URL that
-contains a backslash or starts with `//` by its path and threw on malformed
-percent-encoding in a route parameter. `rewriteBffRouterRequestUrl` accepted
-those URL shapes. Both read the `Host` header.
-
-In 1.16.0 the dispatcher answers 400 `BAD_REQUEST` with `Invalid request
-URL` for these URLs and for malformed route-parameter encoding.
-`rewriteBffRouterRequestUrl` throws `URIError` for the same URL shapes.
-Neither reads the `Host` header any more.
-
-Migration: Send normalised request paths. Handle the 400 answer where a
-client built such URLs.
-
-#### Data gateway queries and claims
-
-In 1.15.0 `PgGatewayClient.rpc` in `./data` resolved a function name through
-`search_path`, `PgQueryBuilder` compiled an update without a filter, and
-`createPostgresDataGateway` passed a supplied `role` claim on the actor lane
-and set no claims for anonymous or service work.
-
-In 1.16.0 `PgGatewayClient.rpc` calls `public.<name>(...)`, so a function
-outside `public` no longer resolves, and tests or proxies that match the SQL
-text see the qualified name. `PgQueryBuilder` refuses an update without a
-filter. `createPostgresDataGateway` clears `request.jwt.claims` for anonymous
-work, sets the `service_role` claim on the service lane, and always sends
-`role: "authenticated"` on the actor lane, ignoring a supplied `role` claim.
-
-Migration: Call RPC functions in `public`, add a filter to every update, and
-do not rely on a custom `role` claim on the actor lane. Update tests or
-proxies that match the SQL text.
-
-#### Blob prefixes and content types
-
-In 1.15.0 the blob adapters in `./blob` did not check list prefixes or
-upload content types.
-
-In 1.16.0 `list` on `createSupabaseBlobStorage`, and `list` and
-`listDetailed` on `createVercelBlobStorage`, refuse a prefix that fails the
-key rules (`blob_prefix_invalid`); an empty prefix still lists everything.
-`createS3BlobStorage` refuses an empty content type or one with control
-characters on `upload` and signed uploads (`blob_content_type_invalid`).
-Other adapters and methods are unchanged.
-
-Migration: Pass list prefixes that follow the key rules, and set a
-non-empty content type without control characters.
-
-#### Literal bundle search
-
-In 1.15.0 the bundle catalogue stores in `./catalog` treated `%`, `_` and
-`\` in the `listBundles` `query` as wildcards.
-
-In 1.16.0 they match these characters literally.
-
-Migration: Do not rely on wildcards in a bundle search query.
-
-#### One-time code after an e-mail change
-
-In 1.15.0 `public.customer_identity_challenge_redeem` redeemed an unexpired
-customer challenge without comparing it with the client's current e-mail.
-A code issued before the customer's e-mail changed still signed in, and a
-client without an e-mail made the store in `./identity` throw.
-
-In 1.16.0, with `20261219090001_security_v5_native_remediation.sql`, the
-function returns NULL and leaves the challenge unused when the client's
-current e-mail is missing or no longer matches the e-mail the code was
-issued for. `createPostgresCustomerChallengeStore` then returns `null`,
-`verifyChallenge` returns `null`, and `createCustomerVerifyOtpHandler`
-answers 401 `UNAUTHORIZED`.
-
-Migration: Ask customers to request a new code after changing their e-mail
-address. Treat a `null` result from `redeem` or `verifyChallenge` as an
-invalid or expired code.
-
-#### Promotion limits by customer e-mail
-
-In 1.15.0 the promotion SQL counted per-customer redemptions and
-reservations by client row only, on managed and native installations. On
-native installations the paid-order counts behind first-order and
-paid-history conditions also used that one client row, a quote's global
-count included only redeemed claims, and an order draft counted expired
-reservations that were not yet swept.
-
-In 1.16.0 these counts span every client row whose
-`commerce_canonical_customer_email` equals the customer's, so `+tag`
-variants, dotted and undotted Gmail spellings and `googlemail.com` addresses
-count as one customer. A client row without an e-mail still counts alone.
-
-- Managed: `private.commerce_promotion_code_claim_checked`,
-  `commerce_promotion_codes_quote_candidates` and
-  `commerce_promotion_codes_quote_candidates_v2` count reserved and redeemed
-  claims across those rows. A claim takes a lock per code and customer.
-- Native: `commerce_promotion_paid_order_counts`, the per-customer count of
-  `commerce_promotion_redemption_counts` and
-  `commerce_create_promoted_order_draft_with_outbox` count across those rows,
-  which reaches `./promotions` and `./commerce/server/native-checkout`. An
-  order draft takes a lock per promotion and customer e-mail. A quote's
-  global count also includes unexpired reservations, and a draft no longer
-  counts expired reservations.
-
-The refusal codes are unchanged.
-
-Migration: Expect a customer with several client rows for one mailbox to
-reach a per-customer limit, or to fail a first-order condition, sooner, and
-expect a quote to report a global limit while reservations are held. No
-setting restores counting by client row.
-
-#### Managed payment recovery methods
-
-In 1.15.0 `subscription_resume_after_expired_dunning` stored the supplied
-payment method reference and kind, then checked only that the subscription
-had some chargeable stored method.
-`subscription_record_payment_recovery_before_expired_resume` stored the
-supplied reference and kind without checking a stored method row.
-
-In 1.16.0 `subscription_resume_after_expired_dunning` refuses with
-`subscription_resume_after_expired_method_not_chargeable` unless the supplied
-reference is an active stored method of that subscription and client that
-permits unattended charges and has not expired. It stores the stored
-method's kind and ignores the supplied kind.
-`subscription_record_payment_recovery_before_expired_resume` refuses with
-the same code when a stored method with that reference belongs to another
-client or subscription, is inactive or expired, or does not permit
-unattended charges. When a stored method exists, its kind replaces the
-supplied kind in the subscription and in the recorded event. Without a
-stored method row, it continues as before.
-
-Migration: Record the replacement method before you resume an expired
-subscription with it, and pass the provider reference of that method.
-
-#### Managed feedback and signup-attempt functions
-
-In 1.15.0 `submit_feedback_by_hash` updated a feedback row again after it was
-submitted, stored `p_photo_urls` and stored `p_open_feedback` at any length.
-An out-of-range rating failed on the table's check constraint.
-`public_record_signup_attempt` counted both quotas before deciding and
-returned the e-mail count on an IP refusal.
-
-In 1.16.0 `submit_feedback_by_hash` refuses a second submission with
-`feedback_already_submitted` and a rating outside 1 to 5 with
-`feedback_invalid_rating` (SQLSTATE `22023`). It ignores `p_photo_urls`
-and keeps the first 4,000 characters of `p_open_feedback`.
-`public_record_signup_attempt` serializes attempts per endpoint and hashed
-address and e-mail. On an IP quota it returns `ip_quota` with
-`attempts_by_email` 0 and does not count e-mail attempts.
-
-Migration: Submit feedback once, store photos through another path, and
-limit free text to 4,000 characters. Do not read `attempts_by_email` after an
-`ip_quota` refusal.
-
-#### Managed definer search paths and account-event keys
-
-In 1.15.0 the managed SQL left the `search_path` of each SECURITY DEFINER
-routine as it was and accepted repeated account-event idempotency keys.
-`20261219090000_security_managed_closure_and_recovery.sql` pins `pg_temp`
-in those search paths and adds a unique idempotency index on account
-events. It aborts for some routines, as listed below, and on duplicate keys.
-
-Migration: Before a managed installation upgrades to this release, run this read-only
-preflight as the migration role. It reports what
-`20261219090000_security_managed_closure_and_recovery.sql` will refuse or
-change. The first query lists SECURITY DEFINER routines in `public` and
-`private` whose `search_path` does not end in `pg_temp`:
-
-```sql
-WITH definer AS (
-  SELECT n.nspname AS schema_name, p.proname AS routine_name,
-    pg_catalog.pg_get_function_identity_arguments(p.oid) AS identity_args,
-    pg_catalog.pg_get_userbyid(p.proowner) AS owner_name,
-    (SELECT pg_catalog.substr(cfg, 13) FROM pg_catalog.unnest(p.proconfig) AS cfg
-      WHERE cfg LIKE 'search_path=%' LIMIT 1) AS search_path
-  FROM pg_catalog.pg_proc p
-  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname IN ('public', 'private') AND p.prosecdef
-    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend dep
-      WHERE dep.classid = 'pg_catalog.pg_proc'::regclass AND dep.objid = p.oid AND dep.deptype = 'e')
-), parsed AS (
-  SELECT definer.*, ARRAY(
-    SELECT token.value
-    FROM pg_catalog.unnest(pg_catalog.string_to_array(definer.search_path, ',')) WITH ORDINALITY AS raw(value, ordinal)
-    CROSS JOIN LATERAL (SELECT pg_catalog.btrim(pg_catalog.btrim(raw.value), '''') AS value) AS token
-    WHERE token.value <> '' ORDER BY raw.ordinal
-  ) AS tokens
-  FROM definer
-)
-SELECT schema_name, routine_name, identity_args, owner_name, search_path,
-  pg_catalog.cardinality(tokens) = 0 AS no_search_path,
-  '""' = ANY (tokens) AS empty_token,
-  owner_name <> current_user
-    AND NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
-    AND NOT pg_catalog.pg_has_role(current_user, owner_name, 'MEMBER WITH ADMIN OPTION') AS owner_not_administered
-FROM parsed
-WHERE pg_catalog.cardinality(tokens) = 0
-  OR pg_catalog.lower(tokens[pg_catalog.cardinality(tokens)]) <> 'pg_temp'
-ORDER BY schema_name, routine_name, identity_args;
-```
-
-- `no_search_path`: the upgrade sets `pg_catalog, pg_temp`, which breaks
-  unqualified references to `public`. Set an explicit `search_path` that
-  ends in `pg_temp` first.
-- `empty_token`: the upgrade aborts. Replace the empty `''` entry with an
-  explicit `search_path` that ends in `pg_temp`.
-- `owner_not_administered`: the upgrade aborts. Transfer the routine to the
-  migration role, or grant that role ADMIN on the owner.
-
-Rows without a flag are rewritten safely. The second query lists account
-events that would abort the new idempotency index:
-
-```sql
-SELECT client_id, event_type, payload ->> 'idempotencyKey' AS idempotency_key, count(*) AS row_count
-FROM public.customer_account_events
-WHERE payload ->> 'idempotencyKey' IS NOT NULL
-GROUP BY client_id, event_type, payload ->> 'idempotencyKey'
-HAVING count(*) > 1
-ORDER BY client_id, event_type, idempotency_key;
-```
-
-Keep one row for each listed key and remove the others before upgrading.
-
-The migration sets `lock_timeout` to 2 seconds and aborts when it waits
-longer for a lock; run it again when fewer sessions hold locks.
-
-#### Managed browser access
-
-In 1.15.0 the browser roles held the table grants listed below and could
-execute `public_record_signup_attempt`, both `submit_package_ratings_by_hash`
-overloads, `get_feedback_by_hash` and `catalog_publication_require_human_admin`.
-Admin policies on legacy tables accepted any `admin_users` row.
-
-In 1.16.0 `authenticated` loses `INSERT` and full `SELECT` on `public.customer_account_events`, and the customer insert policy is dropped; browser sessions keep `SELECT` on `id`, `client_id`, `event_type`, `entity_type`, `entity_id`, `occurred_at` and `created_at` only. `anon` loses `SELECT` and `INSERT` on `public.admin_users`. Admin policies on the legacy tester, waitlist, business inquiry and e-mail webhook attempt tables and one legacy event table now require `public.is_admin_user()`, an active membership with the `admin` role, so inactive and non-admin members lose browser access to them. Only `service_role` may execute those five functions, and only `service_role` may execute `commerce_canonical_customer_email` and `identity_find_auth_user_by_email`, which are new in 1.16.0. Where the `openlup_mcp_reader` role exists, it loses `EXECUTE` on these functions except `commerce_canonical_customer_email`, and on `submit_feedback_by_hash`. It also loses table-wide `SELECT` on `public.feedback` and `public.commerce_order_feedback` and keeps `SELECT` on named columns only: every `feedback` column except `hash`, and every `commerce_order_feedback` column except `token` and `effect_token`. Tables that `postgres` creates in `public` no longer grant `SELECT` to `anon` and `authenticated` by default; existing tables keep their grants.
-
-Migration: Move any browser write or `payload` read of account events, and any browser call to the functions above, to a server path. A reader query on the two feedback tables must select named columns instead of `*`. Any newly added managed-rail table intended for direct browser reads must declare an explicit `GRANT SELECT` alongside RLS policies.
