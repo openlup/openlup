@@ -257,7 +257,7 @@ node tests/postgres/runIdentityEnvelopeConformance.mjs --phase email-trust
 node tests/postgres/runIdentityEnvelopeConformance.mjs --phase joint
 ```
 
-It requires Node 24, npm 11.19.0, Docker with a running daemon, Supabase CLI
+It requires Node 24, npm 11.21.3, Docker with a running daemon, Supabase CLI
 2.122.0, installed dependencies (including the existing SDK and TS loader), built
 core/platform artifacts, the complete unchanged committed managed migration
 chain, a writable temporary directory and free loopback port blocks. CLI images
@@ -629,7 +629,7 @@ node tests/identity/runAcceptance.mjs --bundle node-supabase
 ```
 
 Both commands require the composed identity runtime, installed Node 24 and npm
-11.19.0, Docker and installed browser tooling. The direct command requires a
+11.21.3, Docker and installed browser tooling. The direct command requires a
 cached `postgres:16` image. Managed execution additionally requires installed
 Supabase CLI 2.122.0; its owned migration replay includes the committed identity
 service-role capabilities forward.
@@ -791,7 +791,7 @@ From the repository root, build core/platform, then run:
 node tests/postgres/runOidcIdentityConformance.mjs
 ```
 
-This opt-in command requires Node 24, npm 11.19.0, Docker Compose, installed
+This opt-in command requires Node 24, npm 11.21.3, Docker Compose, installed
 Playwright Chromium, cached PostgreSQL 16 and the exact cached issuer image in
 [`docker-compose.identity-oidc.yml`](../../docker-compose.identity-oidc.yml).
 It never pulls images or installs dependencies. The recipe uses Keycloak

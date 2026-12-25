@@ -23,7 +23,7 @@ the operator panel. The directory must be new or empty. A release becomes
 available here some time after npm; until then the command names the newest
 release it can create, for use with `--release`.
 
-Use Node 24, npm 11.21.3, Git, tar and a running Docker daemon with
+Use Node >=24.22.1 (pinned 24.24.0), npm 11.21.3, Git, tar and a running Docker daemon with
 Compose and Buildx. Check `docker compose version`, `docker buildx version`
 and `docker version` from the same shell. Check free disk space for the
 images and a writable npm cache. If the default cache is unavailable, choose

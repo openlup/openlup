@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { env as processEnvironment } from "node:process";
 import { Pool } from "pg";
 import { afterEach, expect, it, vi } from "vitest";
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, runPostgresContainer, waitForPostgresTcpReady } from "../helpers/postgresContainer.js";
@@ -214,8 +215,11 @@ it("refuses a reused cluster catalogue before the proof can create global roles"
 it("keeps credentials, paths and raw worker errors out of process output and failed receipts", () => {
   const f = fixture();
   const receipt = join(f.root, "receipt.json");
+  const fakeNpmOk = join(f.root, "fake-npm-ok.cjs");
+  writeFileSync(fakeNpmOk, 'console.log("11.21.3");\n');
+  const childEnv = { ...processEnvironment, npm_execpath: fakeNpmOk };
   const result = spawnSync(process.execPath, ["tests/postgres/runM14RecipeConformance.mjs", "--target", "self-host",
-    "--credentials", f.path, "--receipt", receipt], { encoding: "utf8", timeout: 30000 });
+    "--credentials", f.path, "--receipt", receipt], { encoding: "utf8", env: childEnv, timeout: 30000 });
   expect(result.status).toBe(1);
   const bytes = readFileSync(receipt, "utf8");
   const allOutput = result.stdout + result.stderr + bytes;
@@ -225,10 +229,22 @@ it("keeps credentials, paths and raw worker errors out of process output and fai
   expect(() => loadCredentials(f.path, "self-host")).not.toThrow();
   // Receipts never overwrite an earlier result or a caller-selected link.
   const again = spawnSync(process.execPath, ["tests/postgres/runM14RecipeConformance.mjs", "--target", "self-host",
-    "--credentials", f.path, "--receipt", receipt], { encoding: "utf8", timeout: 30000 });
+    "--credentials", f.path, "--receipt", receipt], { encoding: "utf8", env: childEnv, timeout: 30000 });
   expect(again.status).toBe(1);
   expect(readFileSync(receipt, "utf8")).toBe(bytes);
 }, 35000);
+
+it("refuses self-host when npm differs from the exact repository pin before creating a receipt or spawning work", () => {
+  const f = fixture();
+  const receipt = join(f.root, "receipt.json");
+  const fakeNpmStale = join(f.root, "fake-npm-stale.cjs");
+  writeFileSync(fakeNpmStale, 'console.log("11.19.0");\n');
+  const result = spawnSync(process.execPath, ["tests/postgres/runM14RecipeConformance.mjs", "--target", "self-host",
+    "--credentials", f.path, "--receipt", receipt], { encoding: "utf8", env: { ...processEnvironment, npm_execpath: fakeNpmStale }, timeout: 30000 });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("npm requires exact 11.21.3");
+  expect(() => readFileSync(receipt)).toThrow();
+});
 
 it("drops the owned phase database before application groups and their restricted grantors", async () => {
   if (!await dockerAvailable()) throw new Error("Role cleanup proof requires Docker PostgreSQL 16");

@@ -29,7 +29,7 @@ node tests/postgres/runM14RecipeConformance.mjs --target self-host --credentials
 ```
 
 Build the workspace packages first with `npm run pretest`. The runner requires
-Node 24, npm 11.19.0 and an absolute credential-file path outside Git checkouts,
+Node 24, npm 11.21.3 and an absolute credential-file path outside Git checkouts,
 owned by the invoking user with mode 600. It never prints credentials, that path
 or raw child output. Receipt destinations must be new files. The credential
 JSON has `schemaVersion: 1`, `target: "self-host"`, `region: "local"`,

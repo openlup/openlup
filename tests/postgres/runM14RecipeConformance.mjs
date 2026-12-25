@@ -295,10 +295,15 @@ export async function main(args = process.argv.slice(2)) {
   if (args.length !== 6 || args[0] !== "--target" || args[2] !== "--credentials" || args[4] !== "--receipt" || !targets.includes(args[1])) refuse("usage: --target self-host|neon|rds|s3|hosted-oidc|hosted-node --credentials /external/file.json --receipt /new/receipt.json");
   const [, target, , credentials, , destination] = args;
   const pins = readToolchainPins(root);
+  const expectedNpm = pins.npm.replace(/^npm@/u, "");
+  const observedNpm = npmVersion();
   const toolchainError = toolchainVersionError("Node", pins.node, process.versions.node)
-    ?? toolchainVersionError("npm", pins.npm, npmVersion());
+    ?? toolchainVersionError("npm", pins.npm, observedNpm);
   if (toolchainError) throw new RecipeToolchainError(toolchainError);
   const config = loadCredentials(credentials, target); // Refuse bad declarations before spawning or connecting.
+  if ((target === "self-host" || target === "hosted-oidc") && observedNpm !== expectedNpm) {
+    throw new RecipeToolchainError(`npm requires exact ${expectedNpm} (${pins.npm}); found ${observedNpm}. Run npm install --global ${pins.npm} under the selected Node version.`);
+  }
   const workerTmp = resolve(root, ".context/scratch/m14-10r-tmp");
   if (target === "rds") mkdirSync(workerTmp, { recursive: true, mode: 0o700 });
   const fd = openSync(destination, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);

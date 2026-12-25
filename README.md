@@ -93,7 +93,7 @@ each subpath.
 
 ## Quickstart
 
-Requires Node 24 and npm 11.19.0.
+Requires Node >=24.22.1 (pinned 24.24.0) and npm 11.21.3.
 
 **Build your own store.** The starter runs as a local demonstration with test
 payments and captured email. It is not ready to sell. A live store needs your own

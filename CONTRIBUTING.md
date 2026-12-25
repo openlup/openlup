@@ -19,8 +19,8 @@ alone does not establish that an install or feature works.
 
 ## Use a package or contribute source
 
-For an application task, start from your application's root with Node 24 and
-npm 11.19.0: `npm install --save-exact @openlup/core@<version>`, where `<version>`
+For an application task, start from your application's root with Node >=24.22.1 and
+npm 11.21.3: `npm install --save-exact @openlup/core@<version>`, where `<version>`
 is the current set on npm (`npm view @openlup/core version`); install every
 `@openlup/*` package you use at that same version. Read the installed
 `AGENTS.md` and its [typed wiring example](packages/core/AGENTS.md#wiring-example),

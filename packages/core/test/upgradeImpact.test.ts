@@ -659,7 +659,7 @@ describe("capability-aware runDoctor", () => {
       nodeEngine: ">=24.22.1",
     });
 
-    for (const blockedVersion of ["24.21.0", "24.22.0"]) {
+    for (const blockedVersion of ["24.21.0", "24.22.0", "24.22.1-rc.1"]) {
       const report = runDoctor({ root, nodeVersion: blockedVersion });
       expect(report.verdict).toBe("blocked");
       expect(report.checks.nodeEngine.status).toBe("failed");
@@ -667,7 +667,7 @@ describe("capability-aware runDoctor", () => {
       expect(report.checks.nodeEngine.issue).toContain(">=24.22.1");
     }
 
-    for (const readyVersion of ["24.22.1", "24.24.0"]) {
+    for (const readyVersion of ["24.22.1", "24.22.1+build.1", "24.24.0"]) {
       const report = runDoctor({ root, nodeVersion: readyVersion });
       expect(report.verdict).toBe("ready");
       expect(report.checks.nodeEngine.status).toBe("passed");
