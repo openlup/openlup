@@ -19389,6 +19389,16 @@
       "path": "supabase/migrations/20261219231834_managed_retry_authority.sql",
       "sha256": "6d8a3366441b2d40807e2a409dd8e698c223a9c478228002f00385c2975f07b5",
       "prefixSha256": "88a364166832839c8b14918228b72476652fc9c7d64415634d77b3bf6f45f206"
+    },
+    {
+      "path": "supabase/migrations/20261225095100_managed_auto_resume_paid_history.sql",
+      "sha256": "254af113f7a00a4c17f5e6c2d5af0a814571e8470adc3f7146555271ca39554b",
+      "prefixSha256": "10912a68db26d5733426af963f576ba243fd00933ab440e9c6b0c212263a6c7a"
+    },
+    {
+      "path": "supabase/migrations/20261225095200_managed_apply_result_terminal_cycle_guard.sql",
+      "sha256": "3877e29d094e8062a356fc9cb73f4855ae2e89d53f331f26353cab32bb889b99",
+      "prefixSha256": "6701c8f0456b44d4a67629ba859695ed6149d3f7e434c87269892ce1a79f75e8"
     }
   ]
 }
