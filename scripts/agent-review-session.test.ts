@@ -787,6 +787,30 @@ describe('native review decisions', () => {
     const done = recordReport(late, report({ reviewer: 'other', tree: fifth.tree }), time);
     expect(explainSession(done, fifth, time).campaignAdvisory.progressBlocker).toContain('spent');
     const pending = recordRegroup(eligible, 'Distinct pre-existing gap', time, undefined, true);
+    // A plain 3 → 2 → 1 chain earns one more full review, never a PASS.
+    const shrinking = successor(pending);
+    expect(explainSession(shrinking, fourth, time).campaignAdvisory).toMatchObject({
+      progressEligible: true, stopRepairs: true,
+    });
+    const renewed = recordRegroup(shrinking, 'Last independent gap', time, undefined, true);
+    expect(explainSession(renewed, fourth, time).campaignAdvisory.regroupReady).toBe(true);
+    const final = prepareCandidate(renewed, fifth, time);
+    expect(verdict(final, fifth, time).ok).toBe(false);
+    const one = recordReport(final, report({ tree: fifth.tree, closes: ['F'] }), time);
+    expect(verdict(one, fifth, time).ok).toBe(false);
+    const both = recordReport(one, report({ tree: fifth.tree, reviewer: 'second independent' }), time);
+    expect(verdict(both, fifth, time).ok).toBe(true);
+    const oneShot = recordRegroup(session, 'One conditional repair', time, 'limited', false, true);
+    const limited = { ...pending, history: [...oneShot.history, ...pending.history.slice(grouped.history.length)] };
+    expect(explainSession(successor(limited), fourth, time).campaignAdvisory.progressBlocker).toContain('spent');
+    // Even a shrinking full panel cannot revive an invalid historical transition.
+    const malformed = structuredClone(pending);
+    malformed.history.find(event => event.type === 'regroup').progress = null;
+    expect(explainSession(successor(malformed), fourth, time).campaignAdvisory.progressEligible).toBeUndefined();
+    const interrupted = recordReport(pending, report({ reviewer: 'late', tree: third.tree }), time);
+    const replay = explainSession(successor(interrupted), fourth, time);
+    expect(replay.campaignAdvisory.stopRepairs).toBe(true);
+    expect(replay.campaignAdvisory.progressEligible).toBeUndefined();
     for (const base of [third.base, '6'.repeat(40)]) {
       const moved = { ...third, head: '7'.repeat(40), tree: '8'.repeat(40), base };
       const { status, nextAction } = explainSession(pending, moved, time);
