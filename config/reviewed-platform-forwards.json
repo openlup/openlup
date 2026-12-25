@@ -19479,6 +19479,16 @@
       "path": "supabase/migrations/20261225095200_managed_apply_result_terminal_cycle_guard.sql",
       "sha256": "3877e29d094e8062a356fc9cb73f4855ae2e89d53f331f26353cab32bb889b99",
       "prefixSha256": "6701c8f0456b44d4a67629ba859695ed6149d3f7e434c87269892ce1a79f75e8"
+    },
+    {
+      "path": "supabase/migrations/20261225220000_communication_webhook_permission_atomicity.sql",
+      "sha256": "394d9df77d14fb95ea3f691a7544b2f26ffaeb6603a5ef3ffffca2ac05de9ca2",
+      "prefixSha256": "61a15466670e84498a3175703c5c01596c1bb8152927f03f72cf1bac80fbc7af"
+    },
+    {
+      "path": "supabase/migrations/20261225220100_admin_rls_human_role_closure.sql",
+      "sha256": "5216d4b7af1676c1f16030523cb67d3a6d3cb099bc785f0f28b444365e55ab04",
+      "prefixSha256": "925c94c1eb0924e7d7725c81ab74d285f0b5c6571eff8a8cd3ce9de2a21af7e2"
     }
   ]
 }
