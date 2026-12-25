@@ -751,13 +751,25 @@ test('card retrieval preserves the presence of a decline but only exposes an all
   error = { metadata: { paymentIntentId: 'local-intent' }, latest_charge: { id: 'ch_test', created: 1767323045 } };
   assert.deepEqual(await client.retrievePaymentIntentForRecovery(intent.id), { intent: expected, localIntentId: 'local-intent', chargedAt: 1767323045 });
   for (const code of ['card_declined', sentinel]) {
-    // The issuer's reason and advice decide whether a retry may follow, so they are kept when they are known.
-    for (const reason of [{ decline_code: 'insufficient_funds', advice_code: 'try_again_later' }, { decline_code: sentinel, advice_code: sentinel }]) {
-      error = { last_payment_error: { code, message: sentinel, payment_method: { id: sentinel }, ...reason } };
-      assert.deepEqual(await client.retrievePaymentIntent(intent.id), {
-        ...expected, last_payment_error: { code: code === sentinel ? null : code, ...(reason.decline_code === sentinel ? {} : reason) },
-      });
-    }
+    // Without an error type the observation stays redacted to the presence of a decline and an allowlisted code.
+    error = { last_payment_error: { code, message: sentinel, payment_method: { id: sentinel }, decline_code: 'insufficient_funds' } };
+    assert.deepEqual(await client.retrievePaymentIntent(intent.id), {
+      ...expected, last_payment_error: { code: code === sentinel ? null : code },
+    });
+  }
+  // A provider card error has a type. The issuer's reason and advice decide whether a retry may follow, so they are kept when known.
+  const typed = { type: 'card_error', code: 'card_declined', message: sentinel, payment_method: { id: 'pm_test', type: 'card' } };
+  for (const reason of [{}, { decline_code: 'insufficient_funds', advice_code: 'try_again_later' }]) {
+    error = { last_payment_error: { ...typed, ...reason } };
+    assert.deepEqual(await client.retrievePaymentIntent(intent.id), {
+      ...expected, last_payment_error: { type: 'card_error', code: 'card_declined', ...reason },
+    });
+  }
+  // An unknown code, reason or advice is no answer: the read is refused, so no refusal is recorded or retried from it.
+  for (const unknown of [{ code: sentinel }, { decline_code: sentinel }, { advice_code: sentinel }]) {
+    error = { last_payment_error: { ...typed, ...unknown } };
+    await assert.rejects(client.retrievePaymentIntent(intent.id), ProviderUnavailable);
+    await assert.rejects(client.retrievePaymentIntentForRecovery(intent.id), ProviderUnavailable);
   }
 });
 
