@@ -550,7 +550,13 @@ Use the trusted service operation
 substitute actually reached the customer when durable delivery evidence cannot
 record it. `aligned` means arrival happened. Confirmation uses its own instant
 plus cadence under the same later-only clamp. Replaying an aligned case returns
-the stored schedule without adding another cadence. Ordinary case resolution
+the stored schedule without adding another cadence. Confirmation covers the
+parcels present for that order and subscription at confirmation time. A later
+replacement needs new evidence. For older confirmations without a parcel
+list, the reader uses an exact parcel match or a creation time strictly before
+confirmation. An unmatched parcel with an equal timestamp remains outstanding.
+
+Ordinary case resolution
 returns `subscription_delivery_alignment_release_would_strand` while an active
 subscription still has an unsuperseded, undelivered parcel, leaving protection
 and the schedule unchanged.

@@ -327,6 +327,50 @@ it('an operator release admits one renewal for an order that was never sent, and
  const uncorrelated=await unsent('auto_align',null);await arrival(await open(uncorrelated.order));
  expect(await admit(uncorrelated.subscription)).toMatchObject({allowed:false,reason:'missing_renewal_correlation'});
 });
+it('keeps an exchange independent of a released missing parcel case',async()=>{
+ const f=await unsent();
+ await release((await cases(f.order))[0].id);
+ const first=await open(f.order);
+ expect(await admit(f.subscription)).toMatchObject({allowed:false,state:'protected'});
+ await arrival(first);
+ const parcel=await replacement(h.pool,f,first);
+ const port=createPostgresDeliveryAlignmentPort(executor(h.pool));
+ expect(await port.read(parcel)).toEqual({disposition:'outstanding',nextCycleAt:null});
+ expect(await arrival(parcel,'2026-09-08T12:00:00Z')).toMatchObject({disposition:'aligned',nextCycleAt:'2026-10-06T12:00:00.000Z'});
+ expect(await admit(f.subscription,'2026-10-02T12:00:00Z')).toMatchObject({allowed:false,reason:'stale_next_cycle_at'});
+ expect(await admit(f.subscription,'2026-10-06T12:00:00Z')).toMatchObject({allowed:true});
+ expect((await cases(f.order)).map(row=>row.state)).toEqual(['released','aligned','aligned']);
+});
+
+it.each(['snapshot','legacy'])('limits a confirmed exchange to its split parcels even when two decisions have the same date (%s)',async history=>{
+ const f=await fixture(h.pool);
+ await h.pool.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
+ expect(await admit(f.subscription)).toMatchObject({allowed:false});
+ const promised='2098-10-02T12:00:00.000Z';
+ await h.pool.query('UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1',[f.subscription,promised]);
+ await arrival(f.shipment);
+ const first=await replacement(h.pool,f);
+ const sibling=await replacement(h.pool,f,f.shipment,2);
+ await openCase(h.pool,f);
+ const held=(await cases(f.order)).find(row=>row.shipment_id===first);
+ const confirm=()=>h.pool.query("SELECT public.subscription_delivery_alignment_confirm_replacement($1,'both replacements received') AS answer",[held.id]);
+ const port=createPostgresDeliveryAlignmentPort(executor(h.pool));
+ expect((await confirm()).rows[0].answer).toMatchObject({confirmed:true,state:'aligned'});
+ expect((await cases(f.order)).find(row=>row.id===held.id).metadata.replacementConfirmation.parcelIds.sort())
+  .toEqual([f.shipment,first,sibling].sort());
+ if(history==='legacy') await h.pool.query(
+  "UPDATE public.subscription_delivery_alignment_cases SET metadata=metadata #- '{replacementConfirmation,parcelIds}' WHERE predecessor_order_id=$1",[f.order]);
+ expect(await port.read(first)).toEqual({disposition:'aligned',nextCycleAt:promised});
+ expect(await port.read(sibling)).toEqual({disposition:'aligned',nextCycleAt:promised});
+ const next=await replacement(h.pool,f,first,3);
+ // A transaction timestamp cannot distinguish this parcel from the confirmed generation.
+ await h.pool.query('UPDATE public.fulfillment_shipments SET created_at=(SELECT aligned_at FROM public.subscription_delivery_alignment_cases WHERE id=$1) WHERE id=$2',[held.id,next]);
+ await confirm();
+ expect(await port.read(next)).toEqual({disposition:'outstanding',nextCycleAt:null});
+ expect(await arrival(next,'2098-10-05T12:00:00Z')).toMatchObject({disposition:'aligned',nextCycleAt:'2098-11-02T12:00:00.000Z'});
+ expect(await schedule(h.pool,f.subscription)).toMatchObject({next_cycle_at:new Date('2098-11-02T12:00:00Z')});
+});
+
 it('a confirmed arrival without a parcel record admits its aligned date',async()=>{
  const f=await unsent();const [held]=await cases(f.order);
  expect((await h.pool.query("SELECT public.subscription_delivery_alignment_confirm_replacement($1,'arrived') AS response",[held.id])).rows[0].response).toMatchObject({state:'aligned',confirmed:true});

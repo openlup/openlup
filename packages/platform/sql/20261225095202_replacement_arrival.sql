@@ -8,6 +8,7 @@ AS $$
 DECLARE
   v_case public.subscription_delivery_alignment_cases%ROWTYPE;
   v_inherited_case_id uuid;
+  v_confirmed_parcels uuid[];
   v_missing_case_id uuid;
   v_order public.commerce_orders%ROWTYPE;
   v_subscription public.subscriptions%ROWTYPE;
@@ -107,7 +108,8 @@ BEGIN
       SELECT id INTO v_inherited_case_id
         FROM public.subscription_delivery_alignment_cases
        WHERE predecessor_order_id = NEW.order_id AND subscription_id = v_subscription.id
-       ORDER BY (state IN ('protected', 'manual_review')) DESC, created_at ASC, id ASC
+       ORDER BY CASE state WHEN 'manual_review' THEN 0 WHEN 'protected' THEN 1 WHEN 'aligned' THEN 2 ELSE 3 END,
+                aligned_at DESC NULLS LAST, created_at ASC, id ASC
        LIMIT 1;
       IF v_inherited_case_id IS NOT NULL THEN
         SELECT * INTO v_case
@@ -116,9 +118,23 @@ BEGIN
          FOR UPDATE;
       END IF;
     END IF;
+    -- A confirmation covers that subscription's parcels at the time of
+    -- attestation. Older records lack the snapshot. An equal timestamp on
+    -- a different parcel is not sufficient evidence.
+    v_confirmed_parcels := ARRAY(
+      SELECT parcel.id FROM public.fulfillment_shipments parcel
+       WHERE parcel.order_id = NEW.order_id AND EXISTS (
+         SELECT 1 FROM public.subscription_delivery_alignment_cases confirmed
+          WHERE confirmed.predecessor_order_id = NEW.order_id
+            AND confirmed.subscription_id = v_subscription.id AND confirmed.state = 'aligned'
+            AND confirmed.metadata ? 'replacementConfirmation'
+            AND COALESCE((confirmed.metadata #> '{replacementConfirmation,parcelIds}') ? parcel.id::text,
+                         confirmed.shipment_id = parcel.id OR parcel.created_at < confirmed.aligned_at)
+       )
+    );
     IF v_case.id IS NULL OR v_case.state = 'shadow'
        OR (v_case.state = 'aligned' AND v_case.shipment_id IS DISTINCT FROM NEW.id
-           AND NEW.replaces_shipment_id IS NOT NULL AND NOT (v_case.metadata ? 'replacementConfirmation')) THEN
+           AND NEW.replaces_shipment_id IS NOT NULL AND NOT (NEW.id = ANY(v_confirmed_parcels))) THEN
       -- A refused claim may have left admission with no case or only shadow cases.
       <<qualify_arrival>>
       BEGIN
@@ -238,6 +254,7 @@ BEGIN
       SELECT 1 FROM public.fulfillment_shipments outstanding
        WHERE outstanding.order_id = v_case.predecessor_order_id
          AND outstanding.delivered_at IS NULL
+         AND NOT (outstanding.id = ANY(v_confirmed_parcels))
          AND NOT EXISTS (
            SELECT 1 FROM public.fulfillment_shipments successor
             WHERE successor.replaces_shipment_id = outstanding.id
@@ -339,5 +356,114 @@ BEGIN
      WHERE predecessor_order_id = v_case.predecessor_order_id AND subscription_id = v_subscription.id;
   END LOOP;
   RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.subscription_delivery_alignment_confirm_replacement(
+  p_case_id uuid,
+  p_note text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_case public.subscription_delivery_alignment_cases%ROWTYPE;
+  v_subscription public.subscriptions%ROWTYPE;
+  v_subscription_id uuid;
+  v_target timestamptz;
+  v_parcel_ids uuid[];
+BEGIN
+  IF p_case_id IS NULL OR NULLIF(btrim(p_note), '') IS NULL THEN
+    RAISE EXCEPTION 'subscription_delivery_alignment_invalid_replacement' USING ERRCODE = '22023';
+  END IF;
+
+  -- Identity first, then the aggregate lock, then the case lock: the same order
+  -- admission, delivery and resolution use, so this cannot deadlock against them.
+  SELECT subscription_id INTO v_subscription_id
+    FROM public.subscription_delivery_alignment_cases
+   WHERE id = p_case_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'subscription_delivery_alignment_case_not_found' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT * INTO v_subscription
+    FROM public.subscriptions
+   WHERE id = v_subscription_id
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'subscription_delivery_alignment_subscription_not_found' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT * INTO v_case
+    FROM public.subscription_delivery_alignment_cases
+   WHERE id = p_case_id
+   FOR UPDATE;
+
+  -- A case this call already aligned answers with its stored schedule instead of
+  -- shifting again. Without this the second call would add another cadence.
+  IF v_case.state = 'aligned' THEN
+    RETURN jsonb_build_object(
+      'caseId', v_case.id,
+      'state', v_case.state,
+      'confirmed', true,
+      'nextCycleAt', v_case.aligned_next_cycle_at
+    );
+  END IF;
+  IF v_case.state NOT IN ('protected', 'manual_review') THEN
+    RAISE EXCEPTION 'subscription_delivery_alignment_case_not_open' USING ERRCODE = '22023';
+  END IF;
+
+  -- A non-active subscription has no autonomous renewal to align. Confirming a
+  -- replacement there would move a schedule nobody is going to read, and would
+  -- hide the case from the operator queue on the strength of a schedule shift
+  -- that changes nothing.
+  IF v_subscription.status <> 'active' THEN
+    RAISE EXCEPTION 'subscription_delivery_alignment_replacement_requires_active_subscription' USING ERRCODE = '22023';
+  END IF;
+
+  -- The confirmation instant plus the subscription's own cadence, and never
+  -- earlier than the schedule already promised. `GREATEST` is what makes this
+  -- monotonic: the same one-way rule the delivery path applies.
+  v_target := now() + make_interval(days => v_subscription.cadence_days);
+  UPDATE public.subscriptions
+     SET next_cycle_at = CASE
+           WHEN next_cycle_at IS NULL THEN v_target
+           ELSE GREATEST(next_cycle_at, v_target)
+         END,
+         updated_at = now()
+   WHERE id = v_subscription.id
+   RETURNING next_cycle_at INTO v_target;
+
+  -- A later replacement must not inherit confirmation merely because
+  -- both writes share a transaction timestamp or a clamped renewal date.
+  v_parcel_ids := ARRAY(SELECT id FROM public.fulfillment_shipments
+                        WHERE order_id = v_case.predecessor_order_id ORDER BY id);
+
+  -- This attestation addresses the selected subscription and all of its
+  -- split parcels. A peer can have its own manual review, cadence or dunning.
+  UPDATE public.subscription_delivery_alignment_cases
+     SET state = 'aligned',
+         aligned_next_cycle_at = v_target,
+         aligned_at = now(),
+         updated_at = now(),
+         metadata = metadata || jsonb_build_object(
+           'replacementConfirmation',
+           jsonb_build_object('note', p_note, 'confirmedAt', now(), 'nextCycleAt', v_target, 'parcelIds', v_parcel_ids)
+         )
+   WHERE predecessor_order_id = v_case.predecessor_order_id AND subscription_id = v_subscription.id
+     AND state IN ('protected', 'manual_review');
+
+  SELECT * INTO v_case
+    FROM public.subscription_delivery_alignment_cases
+   WHERE id = v_case.id;
+
+  RETURN jsonb_build_object(
+    'caseId', v_case.id,
+    'state', v_case.state,
+    'confirmed', true,
+    'nextCycleAt', v_case.aligned_next_cycle_at
+  );
 END;
 $$;

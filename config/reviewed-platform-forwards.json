@@ -12534,6 +12534,11 @@
             "signature": "public.subscription_delivery_alignment_on_delivery()",
             "searchPath": "pg_catalog, pg_temp",
             "beforeSha256": "f72b9b72dcca4edda05e30118009373de26e3b9d427cab2838331e727ef23322"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_confirm_replacement(uuid,text)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "843a3658f88359c55eb445d4888446f070b0a10cec6825a47c3b4b8804b32bfb"
           }
         ],
         "createdFunctions": [],
@@ -19344,12 +19349,17 @@
     },
     {
       "path": "db/platform/migrations/20261225095202_replacement_arrival.sql",
-      "sha256": "573fe05b340ccf770ec4d37de67df1b57eecba0adceda62274e8a0676fba24c3",
+      "sha256": "6eb8ed6c41ab04af446fbbb4fb7539c6c2a88454a4fc801287c7d3443f9f06c5",
       "functions": [
         {
           "signature": "public.subscription_delivery_alignment_on_delivery()",
           "beforeSha256": "f72b9b72dcca4edda05e30118009373de26e3b9d427cab2838331e727ef23322",
-          "afterSha256": "fbd50cf6b7d5526f7f770caddebd735104b4bcd89d558e1c20fc7cf0cf1b9ff4"
+          "afterSha256": "9ef6e2bc82a5cccac101123373cb2191d98e1ce22ef89d5166b3f66a9259b352"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_confirm_replacement(uuid,text)",
+          "beforeSha256": "843a3658f88359c55eb445d4888446f070b0a10cec6825a47c3b4b8804b32bfb",
+          "afterSha256": "d3fe1f4fde3b0471e82e16ddb74523762a6bd668109bbc817aa11df3a93b7816"
         }
       ]
     }
