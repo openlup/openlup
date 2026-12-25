@@ -769,7 +769,7 @@ describe('six real Git witnesses', () => {
     await expect(f.cli('verify')).rejects.toThrow('exact delta');
   });
 
-  it.each(['continue', 'late report', 'owner', 'full review', 'shrinking chain'] as const)('bounds a progress regroup (%s)', async scenario => {
+  it.each(['continue', 'late report', 'owner', 'full review', 'shrinking chain', 'rethink', 'ongoing'] as const)('bounds a progress regroup (%s)', async scenario => {
     const { f, request, writeReport, reportPath } = await campaignFixture();
     const advance = async (label: string) => {
       await writeFile(join(f.cwd, 'source.txt'), label);
@@ -787,10 +787,42 @@ describe('six real Git witnesses', () => {
     const repeat = scenario === 'shrinking chain';
     if (repeat) await fail('third');
     await expect(progress()).rejects.toThrow('progress');
-    await f.cli('regroup', '--summary', 'Address both findings');
+    const ongoing = scenario === 'ongoing';
+    if (ongoing) {
+      const before = await readFile(f.statePath, 'utf8');
+      await expect(f.cli('regroup', '--summary', '--conditional', '--decision', 'scope-1', '--ongoing')).rejects.toThrow('use regroup');
+      expect(await readFile(f.statePath, 'utf8')).toBe(before);
+    }
+    await f.cli('regroup', '--summary', 'Address both findings', ...(ongoing ? ['--decision', 'scope-1', '--ongoing'] : []));
     await advance('successor');
     await f.cli('prepare', request);
     await fail('new-gap', repeat ? ['F1', 'second', 'third'] : ['F1', 'second']);
+    if (scenario === 'rethink' || ongoing) {
+      const rethink = (method: string) => f.cli('regroup', '--summary', 'Independent gaps reproduced on parent', '--rethink', method);
+      await fail('other-gap');
+      if (ongoing) await fail('third-gap');
+      await expect(progress()).rejects.toThrow('progress');
+      await writeFile(join(f.cwd, 'source.txt'), 'dirty');
+      await expect(rethink('use native parser')).rejects.toThrow('progress');
+      await writeFile(join(f.cwd, 'source.txt'), 'successor');
+      await rethink('use native parser');
+      await advance('next');
+      await expect(f.cli('prepare', '--new', request)).rejects.toThrow('REGROUP_REQUIRED');
+      await f.cli('prepare', request);
+      await fail('remaining', ['new-gap', 'other-gap', ...(ongoing ? ['third-gap'] : [])]);
+      await fail('another');
+      if (ongoing) await fail('third-other');
+      await expect(rethink(' Use  native parser ')).rejects.toThrow('different method');
+      await rethink('validate at source');
+      await advance('resolved');
+      await f.cli('prepare', request);
+      await expect(f.cli('verify')).rejects.toThrow();
+      await writeReport({ reviewer: 'independent', tree: f.git('rev-parse', 'HEAD^{tree}'),
+        closes: ['remaining', 'another', ...(ongoing ? ['third-other'] : [])] });
+      await f.cli('record', reportPath);
+      await expect(f.cli('verify')).resolves.toBe(0);
+      return;
+    }
     if (repeat) await fail('other-gap');
     await writeFile(join(f.cwd, 'source.txt'), 'dirty');
     await expect(progress()).rejects.toThrow('progress');
@@ -848,7 +880,7 @@ describe('six real Git witnesses', () => {
     }
     await fail('another', ['new-gap']);
     await expect(progress()).rejects.toThrow('progress');
-    await expect(f.cli('regroup', '--summary', 'again')).rejects.toThrow('accountable human');
+    await expect(f.cli('regroup', '--summary', 'again')).rejects.toThrow('--rethink');
   });
 
   async function regroupedFixture() {

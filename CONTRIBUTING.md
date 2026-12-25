@@ -504,7 +504,9 @@ is outside those grants, continue independent checks and raise only the gap.
    reviewing the rest of the change. After a material
    failure on the regrouped candidate, pause edits and finish all assigned
    reviews. Diagnose without editing. Only the [bounded continuation](docs/platform/contributing/delivery.md#bounded-continuation)
-   permits further repairs without a new human ruling. Recheck each head. Otherwise present the
+   permits further repairs without a new human ruling. Recheck each head.
+   Use the offered route autonomously within authority, including a changed
+   method for distinct gaps after confirmed closure. Otherwise present the
    accountable human with options and continue only within their ruling.
 9. **Preserve review coverage after PASS.** A test-only CI fix uses no review
    round. Review the delta with one reviewer unless protected paths or mode

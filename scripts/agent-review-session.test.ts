@@ -786,6 +786,11 @@ describe('native review decisions', () => {
     expect(explainSession(late, fifth, time).nextAction).toContain('Finish assigned reviews first');
     const done = recordReport(late, report({ reviewer: 'other', tree: fifth.tree }), time);
     expect(explainSession(done, fifth, time).campaignAdvisory.progressBlocker).toContain('spent');
+    expect(explainSession(done, fifth, time).campaignAdvisory.rethinkEligible).toBeUndefined();
+    const flat = recordReport(shrunk, fail('H', fourth.tree), time);
+    expect(explainSession(flat, fourth, time).campaignAdvisory.rethinkEligible).toBeUndefined();
+    const unauthorized = recordRegroup(flat, 'Changed strategy', time, undefined, true, false, { rethink: 'new parser' });
+    expect(explainSession(unauthorized, fourth, time).campaignAdvisory.regroupReady).toBe(false);
     const pending = recordRegroup(eligible, 'Distinct pre-existing gap', time, undefined, true);
     // A plain 3 → 2 → 1 chain earns one more full review, never a PASS.
     const shrinking = successor(pending);

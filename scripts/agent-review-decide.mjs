@@ -501,7 +501,21 @@ export function deferFinding(session, { findingId, target, decision, reason }, n
   next.history.push({ type: 'defer', at: now, findingId, target, decision, reason });
   return next;
 }
-export function recordRegroup(session, summary, now, decision, progress = false, conditional = false) {
+function validateContinuation(event, strategies) {
+  if (event.ongoing !== undefined) {
+    demand(event.ongoing === true && !event.progress && !event.conditional &&
+      identity(event.decision) && !event.decision.trim().startsWith('--'), 'ongoing requires a fresh decision reference');
+  }
+  if (event.rethink !== undefined) {
+    demand(event.progress === true && event.decision === undefined && !event.conditional &&
+      identity(event.rethink) && !event.rethink.trim().startsWith('--'), 'rethink requires a new method');
+    const key = normalizeSummary(event.rethink);
+    demand(!strategies.has(key), 'rethink requires a different method');
+    strategies.add(key);
+  }
+}
+
+export function recordRegroup(session, summary, now, decision, progress = false, conditional = false, { rethink, ongoing } = {}) {
   stateValid(session);
   if (typeof summary === 'string' && summary.length > IDENTITY_LIMIT && summary.trim()) {
     demand(false, `regroup summary is ${summary.length} characters (limit ${IDENTITY_LIMIT.toLocaleString('en-US')}); shorten it`);
@@ -514,7 +528,11 @@ export function recordRegroup(session, summary, now, decision, progress = false,
     demand(identity(decision) && !session.history.some(event => event.type === 'regroup' && event.decision === decision.trim()),
       'use a fresh decision reference for this regroup');
   }
-  next.history.push({ type: 'regroup', at: now, summary, ...(conditional ? { conditional: true } : {}), ...(progress ? { progress: true } : {}), ...(decision === undefined ? {} : { decision: decision.trim() }) });
+  const event = { type: 'regroup', at: now, summary, ...(conditional && { conditional }),
+    ...(progress && { progress }), ...(ongoing && { ongoing }), ...(rethink !== undefined && { rethink }),
+    ...(decision === undefined ? {} : { decision: decision.trim() }) };
+  validateContinuation(event, new Set(session.history.filter(item => item.rethink).map(item => normalizeSummary(item.rethink))));
+  next.history.push(event);
   return next;
 }
 function validateHistory(session, options = {}) {
@@ -523,6 +541,7 @@ function validateHistory(session, options = {}) {
   let openAtPrepare = new Set(); const closedInCurrentRound = new Set();
   const confirmedDefersInCurrentRound = new Set();
   const rulings = new Set();
+  const strategies = new Set();
   for (const event of session.history) {
     demand(['prepare', 'report', 'continue', 'rules', 'renew', 'defer', 'regroup'].includes(event.type), 'unknown history event');
     if (event.type === 'rules') { demand(event.version === 3, 'unknown rules transition'); enabled = true; }
@@ -532,8 +551,9 @@ function validateHistory(session, options = {}) {
     }
     if (event.type === 'regroup') {
       demand(identity(event.summary), 'invalid historical regroup summary');
-      if (event.conditional !== undefined) {
-        demand(event.conditional === true && !event.progress && identity(event.decision) &&
+      validateContinuation(event, strategies);
+      if (event.conditional !== undefined || event.ongoing) {
+        demand((event.conditional === true || event.ongoing === true) && !event.progress && identity(event.decision) &&
           !event.decision.trim().startsWith('--') && !rulings.has(event.decision.trim()), 'invalid conditional ruling');
       }
       if (identity(event.decision)) rulings.add(event.decision.trim());
@@ -614,13 +634,15 @@ export function verdict(session, observed, now, options = {}) {
 }
 // Evidence for a single additional repair, never proof of authority or a PASS.
 // Return the first unmet condition. A plain ruling never inherits an older grant.
-function progressBlocker(session, options, repeatableAnchor) {
+const COUNT_BLOCKER = 'Open material count did not fall to a smaller positive number.';
+
+function progressBlocker(session, options, repeatableAnchor, rethink = false) {
   const { history } = session;
   const anchor = history.findLastIndex(event => event.type === 'regroup');
   const ruling = history[anchor];
   if (session.version !== 3 || anchor < 1) return 'No supported regroup.';
   if (ruling.progress && anchor !== repeatableAnchor) return 'Continuation spent or superseded by later evidence.';
-  if (!ruling.progress && !ruling.conditional && (ruling.decision || history.slice(0, anchor).some(event => event.type === 'regroup'))) {
+  if (!ruling.progress && !ruling.conditional && !ruling.ongoing && (ruling.decision || history.slice(0, anchor).some(event => event.type === 'regroup'))) {
     return 'No conditional repair in the latest ruling.';
   }
   if (history.some(event => event.type === 'defer')) return 'Deferral in review history.';
@@ -628,6 +650,7 @@ function progressBlocker(session, options, repeatableAnchor) {
   const old = latestPrepare(prior);
   const next = history[anchor + 1];
   if (next?.type !== 'prepare' || history.slice(anchor + 2).some(event => event.type !== 'report')) return 'Intervening evidence.';
+  if ((rethink || ruling.ongoing) && (anchor !== repeatableAnchor || old.candidate.base !== next.candidate.base)) return 'Requires a repeatable chain on the same base.';
   if (classifyRisk(old.candidate, old.intent.risk) !== classifyRisk(next.candidate, next.intent.risk)) return 'Risk changed.';
   if (old.authorSessionId !== next.authorSessionId || digest(old.intent) !== digest(next.intent)) return 'Author or intent changed.';
   if (old.candidate.head === next.candidate.head || old.candidate.tree === next.candidate.tree) return 'No distinct repair.';
@@ -648,10 +671,13 @@ function progressBlocker(session, options, repeatableAnchor) {
   const remaining = findingState(session, options).open;
   const closed = new Set(currentReports(session).flatMap(report => report.closes));
   if (![...previous.keys()].every(id => closed.has(id))) return 'Missing explicit closure.';
-  if (!remaining.size || remaining.size >= previous.size) return 'Open material count did not fall to a smaller positive number.';
+  if (!remaining.size) return COUNT_BLOCKER;
   const known = prior.history.flatMap(event => event.report?.findings ?? []);
-  return currentReports(session).every(report => report.findings.every(item => !item.material ||
-    !known.some(oldItem => oldItem.id === item.id || normalizeSummary(oldItem.summary) === normalizeSummary(item.summary)))) ? undefined : 'Repeated finding ID or summary.';
+  const distinct = currentReports(session).every(report => report.findings.every(item => !item.material ||
+    !known.some(oldItem => oldItem.id === item.id || normalizeSummary(oldItem.summary) === normalizeSummary(item.summary))));
+  if (!distinct) return 'Repeated finding ID or summary.';
+  if (rethink) return remaining.size >= previous.size ? undefined : 'Use progress for shrinking findings.';
+  return remaining.size < previous.size ? undefined : COUNT_BLOCKER;
 }
 
 // A regroup is about the next distinct candidate. Remaining votes still
@@ -665,7 +691,7 @@ function campaignAdvice(session, options, needsReview, panelIncomplete) {
   let head;
   let regroupReady = false;
   let reviewingRegroup = false;
-  // Only an accepted plain chain can repeat. Ignored history and one-shot
+  // Only a plain chain or an explicit ongoing ruling can repeat. Ignored history and one-shot
   // owner rulings must never mint another continuation.
   let repeatableAnchor = -1;
   for (const [index, event] of session.history.entries()) {
@@ -689,13 +715,13 @@ function campaignAdvice(session, options, needsReview, panelIncomplete) {
           classifyRisk(successor.candidate, successor.intent.risk) !== classifyRisk(bound.candidate, bound.intent.risk) ||
           successor.candidate.tree === bound.candidate.tree || successor.authorSessionId !== bound.authorSessionId ||
           digest(successor.intent) !== digest(bound.intent))) ||
-          progressBlocker(prefixSession(session, index), options, repeatableAnchor)) continue;
+          progressBlocker(prefixSession(session, index), options, repeatableAnchor, event.rethink !== undefined)) continue;
         const previous = session.history.findLastIndex((item, i) => i < index && item.type === 'regroup');
         if (previous === repeatableAnchor && latestPrepare(prefixSession(session, previous)).candidate.base === bound.candidate.base) {
           repeatableAnchor = index;
         }
       } else if (reviewingRegroup && !identity(event.decision) && !qualifiedBefore(index)) continue;
-      if (event.progress === undefined && event.decision === undefined && index === session.history.findIndex(item => item.type === 'regroup')) {
+      if (event.ongoing === true || (event.progress === undefined && event.decision === undefined && index === session.history.findIndex(item => item.type === 'regroup'))) {
         repeatableAnchor = index;
       }
       regroupReady = true;
@@ -814,6 +840,9 @@ export function explainSession(session, observed = session?.candidate, now = Dat
     const blocker = status !== 'needs_agent_review' ? 'Reconcile candidate and review evidence.'
       : panelIncomplete ? 'Finish assigned reviews first.'
         : progressBlocker(session, options, repeatableAnchor);
+    if (blocker === COUNT_BLOCKER && !progressBlocker(session, options, repeatableAnchor, true)) {
+      campaignAdvisory.rethinkEligible = true;
+    }
     if (blocker) campaignAdvisory.progressBlocker = blocker;
     else campaignAdvisory.progressEligible = true;
   }
@@ -850,9 +879,11 @@ export function explainSession(session, observed = session?.candidate, now = Dat
     nextAction = 'Finish assigned reviews, then prepare one distinct regrouped candidate.';
   }
   if (campaignAdvisory?.stopRepairs && candidateStatus !== 'unreadable') {
-    let escalation = (campaignAdvisory.progressBlocker ?? '') + ' Take the material failure to the accountable human. Further work needs regroup --summary "<new approach>" --decision <fresh ruling reference>.';
+    let escalation = (campaignAdvisory.progressBlocker ?? '') + ' Check for a fresh ruling from the accountable human before asking. Record it with regroup --summary "<new approach>" --decision <fresh ruling reference>. Append --ongoing only for explicit continuing repair authority.';
     if (campaignAdvisory.materialAfterRegroup && status !== 'needs_agent_review') {
       escalation = 'Reconcile the exact candidate and review evidence before deciding. Preserve history and recheck status. If the blocker remains and no continuation qualifies, obtain a fresh ruling from the accountable human.';
+    } else if (campaignAdvisory.rethinkEligible) {
+      escalation = 'Regroup autonomously within continuing repair authority and unchanged risk. Confirm distinct pre-existing gaps and independently challenge the new method. Use regroup --summary "<cause and verification>" --rethink "<different method>". Respect narrower limits.';
     } else if (campaignAdvisory.progressEligible) {
       const prior = session.history.filter(event => event.type === 'prepare').at(-2);
       const baseCheck = prior?.candidate.base === session.candidate.base ? '' :
@@ -862,7 +893,7 @@ export function explainSession(session, observed = session?.candidate, now = Dat
       escalation = 'Finish assigned reviews first and recheck status before taking an unresolved failure to the accountable human.';
     }
     nextAction = [
-      'Stop automatic repairs.',
+      campaignAdvisory.rethinkEligible || campaignAdvisory.progressEligible ? 'Pause edits for autonomous regroup.' : 'Stop automatic repairs.',
       campaignAdvisory.failedHeads.length ? 'Failed heads: ' + campaignAdvisory.failedHeads.map(sha => sha.slice(0, 8)).join(', ') + '.' : '',
       'Finish recording assigned reviews on ' + session.candidate.head.slice(0, 8) + '.',
       openMaterial.length ? 'Open: ' + openMaterial.map(item => item.id).join(', ') + '.' : '',
