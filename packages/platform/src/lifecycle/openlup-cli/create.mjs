@@ -73,6 +73,7 @@ async function newestCreatable(release, installedPins, work, fetchImpl) {
   const { versions = {} } = JSON.parse(String(await download(REGISTRY, fetchImpl) ?? "{}"));
   const older = Object.keys(versions).filter(value => RELEASE.test(value) && compareReleases(value, release) < 0)
     .sort(compareReleases).reverse().slice(0, OLDER_RELEASES_TO_TRY);
+  let operationalError;
   for (const candidate of older) {
     const inputs = await releaseInputs(candidate, fetchImpl);
     if (!inputs) continue;
@@ -82,10 +83,13 @@ async function newestCreatable(release, installedPins, work, fetchImpl) {
       probeDir = await fs.mkdtemp(join(work, "probe-"));
       await downloadAndVerifyArchive(candidate, commit, pin, lock, probeDir, fetchImpl);
       return candidate;
-    } catch { continue; } finally {
+    } catch (error) {
+      if (!(error instanceof ReleaseVerificationError)) operationalError ??= error;
+    } finally {
       if (probeDir) await fs.rm(probeDir, { recursive: true, force: true });
     }
   }
+  if (operationalError) throw operationalError;
   return undefined;
 }
 
@@ -104,6 +108,16 @@ function validateReleaseManifest(rawBytes, release) {
   }
   if (integrities.size !== REQUIRED_PACKAGES.length) failVerify(badMsg);
   return { commit: manifest.commit, integrities };
+}
+
+function resolveLockEntry(packages, ownerPath, depName) {
+  for (let cursor = ownerPath; ; ) {
+    const candidate = cursor ? `${cursor}/node_modules/${depName}` : `node_modules/${depName}`;
+    if (Object.hasOwn(packages, candidate)) return packages[candidate];
+    if (!cursor) return undefined;
+    const idx = cursor.lastIndexOf("/node_modules/");
+    cursor = idx === -1 ? "" : cursor.slice(0, idx);
+  }
 }
 
 function validateReleaseLockfile(rawBytes, release, integrities) {
@@ -136,8 +150,8 @@ function validateReleaseLockfile(rawBytes, release, integrities) {
   const allowed = new Set();
   for (const [name, integrity] of integrities) {
     const pkgPath = `node_modules/${name}`, entry = lock.packages[pkgPath];
-    if (!isPlainObject(entry) || entry.link || entry.version !== release
-      || entry.integrity !== integrity || entry.resolved !== expectedTarballUrl(name, release)) failVerify(errMsg);
+    if (!isPlainObject(entry) || entry.link || (entry.name !== undefined && entry.name !== name)
+      || entry.version !== release || entry.integrity !== integrity || entry.resolved !== expectedTarballUrl(name, release)) failVerify(errMsg);
     allowed.add(pkgPath);
   }
   for (const [pkgPath, entry] of Object.entries(lock.packages)) {
@@ -148,6 +162,17 @@ function validateReleaseLockfile(rawBytes, release, integrities) {
     if (url.origin !== REGISTRY_ORIGIN || url.username || url.password || url.search || url.hash) failVerify(errMsg);
     const refs = [pkgPath, entry.name, entry.resolved, decoded, ...DEP_SECTIONS.flatMap(s => Object.entries(entry[s] ?? {}).flat())];
     if (refs.some(v => typeof v === "string" && /@openlup\/|%40openlup/iu.test(v))) failVerify(errMsg);
+  }
+  for (const [pkgPath, entry] of Object.entries(lock.packages)) {
+    if (!pkgPath || entry.dependencies === undefined) continue;
+    if (!isPlainObject(entry.dependencies)) failVerify(errMsg);
+    for (const [depName, spec] of Object.entries(entry.dependencies)) {
+      if (typeof spec !== "string" || !spec) failVerify(errMsg);
+      const rec = resolveLockEntry(lock.packages, pkgPath, depName);
+      if (!entry.optional && !entry.devOptional && rec === undefined) failVerify(errMsg);
+      if (rec !== undefined && (!isPlainObject(rec) || rec.link || typeof rec.version !== "string"
+        || (EXACT_VERSION.test(spec) && rec.version !== spec))) failVerify(errMsg);
+    }
   }
   return lock;
 }
@@ -451,7 +476,7 @@ export async function verifyExtractedArchive(extractedRoot, release, pin, _lock)
 
 async function downloadAndVerifyArchive(release, commit, pin, lock, workDir, fetchImpl) {
   const archive = await download(`https://github.com/${REPOSITORY}/archive/${commit}.tar.gz`, fetchImpl);
-  if (!archive) throw new Error(`The source archive of ${commit} was not found.`);
+  if (!archive) failVerify(`The source archive of ${commit} was not found.`);
   if (archive.length > MAX_ARCHIVE_BYTES) failVerify("The downloaded source archive exceeds the size limit.");
   const prefix = `openlup-${commit}`;
   const collected = await inspectTarGz(archive, prefix, { collectPaths: TARGET_ARCHIVE_MANIFESTS.map(path => `${prefix}/${path}`) });

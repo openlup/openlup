@@ -752,6 +752,125 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     }
   });
 
+  it("enforces transitive lockfile pins, OpenLup package identity, and operational error propagation in fallback discovery", async () => {
+    const appPkgJson = JSON.stringify({
+      name: "store",
+      version: "0.0.0",
+      dependencies: { "@openlup/core": "1.16.0", "@openlup/outbox": "1.16.0", "@openlup/platform": "1.16.0", pg: "8.16.3" },
+    });
+    const pgArchive = sourceArchive(extractor, { extraFiles: { "examples/neutral-store/package.json": appPkgJson } });
+    const buildPgLock = (rel: string, integrities: Record<string, string>, pgTypesRec?: Record<string, unknown>, nested = false) => {
+      const base = JSON.parse(buildLockfile(rel, integrities, {
+        pg: { version: "8.16.3", resolved: "https://registry.npmjs.org/pg/-/pg-8.16.3.tgz", integrity: sha512Sri("pg"), dependencies: { "pg-types": "2.2.0" } },
+      }, { rootVersion: "0.0.0", rootDependencies: { pg: "8.16.3" } }));
+      if (pgTypesRec) base.packages[nested ? "node_modules/pg/node_modules/pg-types" : "node_modules/pg-types"] = pgTypesRec;
+      else delete base.packages["node_modules/pg-types"];
+      return JSON.stringify(base);
+    };
+    const okPgTypes = { version: "2.2.0", resolved: "https://registry.npmjs.org/pg-types/-/pg-types-2.2.0.tgz", integrity: sha512Sri("pg-types") };
+
+    // Negative controls: mismatched transitive version & deleted transitive record fail BEFORE archive download.
+    for (const [slug, pgTypesRec] of [
+      ["trans-mismatch", { ...okPgTypes, version: "2.1.0" }],
+      ["trans-missing", undefined],
+    ] as const) {
+      const target = join(root, slug);
+      const { result, urls } = await create([target, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+        starterPins: { "1.16.0": { snapshot: sha256Hex("{}"), rules: pgArchive.rulesDigest, extractor: pgArchive.extractorDigest } },
+        tamperArchive: pgArchive.archive,
+        tamperLockfile: (rel, integrities) => buildPgLock(rel, integrities, pgTypesRec),
+      });
+      expect(result).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(result.findings![0].fix).toContain(`Leave ${target} untouched`);
+      expect(urls.some(u => u.includes("github.com/"))).toBe(false);
+    }
+
+    // Fallback skips 1.18.0 when its transitive record mismatches and recommends verified 1.17.1.
+    const appPkg1171 = JSON.stringify({
+      name: "store",
+      version: "0.0.0",
+      dependencies: { "@openlup/core": "1.17.1", "@openlup/outbox": "1.17.1", "@openlup/platform": "1.17.1", pg: "8.16.3" },
+    });
+    const pgArchive1171 = sourceArchive(extractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/package.json": appPkg1171 } });
+    const { result: transFallback } = await create(
+      [join(root, "trans-fallback"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        starterPins: {
+          "1.17.1": { snapshot: sha256Hex("{}"), rules: pgArchive1171.rulesDigest, extractor: pgArchive1171.extractorDigest },
+          "1.18.0": { snapshot: sha256Hex("{}"), rules: pgArchive1171.rulesDigest, extractor: pgArchive1171.extractorDigest },
+        },
+        tamperLockfile: (rel, integrities) => buildPgLock(rel, integrities, rel === "1.18.0" ? { ...okPgTypes, version: "2.1.0" } : okPgTypes),
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, commit),
+        archiveByRelease: { [commit]: pgArchive1171.archive },
+      },
+    );
+    expect(transFallback).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(transFallback.findings![0].fix).toContain("--release 1.17.1");
+    expect(transFallback.findings![0].fix).not.toContain("--release 1.18.0");
+
+    // Positive controls: matching top-level and nested transitive records succeed.
+    for (const [idx, nested] of [false, true].entries()) {
+      const { result: ok } = await create([join(root, `trans-ok-${idx}`), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+        starterPins: { "1.16.0": { snapshot: sha256Hex("{}"), rules: pgArchive.rulesDigest, extractor: pgArchive.extractorDigest } },
+        tamperArchive: pgArchive.archive,
+        tamperLockfile: (rel, integrities) => buildPgLock(rel, integrities, okPgTypes, nested),
+      });
+      expect(ok).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+    }
+
+    // Explicit conflicting name on @openlup/* lock records fails before archive download; matching name passes.
+    for (const pkg of ["@openlup/platform", "@openlup/core"] as const) {
+      const badNameTarget = join(root, `bad-name-${pkg.slice(9)}`);
+      const { result, urls } = await create([badNameTarget, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+        extraLockPackages: { [pkg]: { name: "other-name" } },
+      });
+      expect(result).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(result.findings![0].fix).toContain(`Leave ${badNameTarget} untouched`);
+      expect(urls.some(u => u.includes("github.com/"))).toBe(false);
+    }
+    const { result: goodName } = await create([join(root, "good-name"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      extraLockPackages: { "@openlup/platform": { name: "@openlup/platform" } },
+    });
+    expect(goodName).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+
+    // Operational failures during fallback (HTTP 503 registry or missing tar binary) surface operational guidance, not missing-release advice.
+    const { result: op503 } = await create(
+      [join(root, "op-503"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        tamperRegistry: () => { throw new Error("https://registry.npmjs.org/@openlup/core/1.18.0 answered 503."); },
+      },
+    );
+    expect(op503).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(op503.findings![0].observed).toContain("503");
+    expect(op503.findings![0].fix).toContain("Check network access, Node 24, npm, Git and tar.");
+
+    const emptyBin = join(root, "empty-bin");
+    mkdirSync(emptyBin, { recursive: true });
+    const origPath = testProcessEnv.PATH ?? "";
+    try {
+      const { result: noTar } = await create(
+        [join(root, "op-notar"), "--release", "1.19.0"],
+        ["1.17.1", "1.18.0"],
+        ["1.17.1", "1.18.0", "1.19.0"],
+        extractor,
+        {
+          tamperRegistry: (_name, _rel, meta) => { testProcessEnv.PATH = emptyBin; return meta; },
+        },
+      );
+      expect(noTar).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(noTar.findings![0].observed).toContain("tar could not be started");
+      expect(noTar.findings![0].fix).toContain("Check network access, Node 24, npm, Git and tar.");
+    } finally {
+      testProcessEnv.PATH = origPath;
+    }
+  });
+
   it("independently refuses tampered extractor, helper, starter tree, agent rules, and snapshot before executing extract.mjs", async () => {
     const pwnMarker = join(root, "executed-by-marker-extractor");
     const markerExtractor = `${extractor}\nwriteFileSync(${JSON.stringify(pwnMarker)}, "executed");\n`;
