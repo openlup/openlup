@@ -1,12 +1,17 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runCreate } from "../../src/lifecycle/openlup-cli/create.mjs";
+import { gzipSync } from "node:zlib";
+import { inspectTarGz, runCreate, verifyExtractedArchive } from "../../src/lifecycle/openlup-cli/create.mjs";
 
 const commit = "a".repeat(40);
-const lock = JSON.stringify({ name: "store", lockfileVersion: 3, requires: true, packages: { "": { name: "store" } } });
+const AGENT_RULES_BLOCK = "<!-- BEGIN:openlup-agent-rules -->\n# Fixture Rules\n<!-- END:openlup-agent-rules -->\n";
+const DEFAULT_HELPER_FILES: Record<string, string> = {
+  "scripts/packages/pack-manifest-input.ts": "export const packManifestHelper = 1;\n",
+};
 // Stands in for the release's extractor: records its arguments and leaves an installable package.
 const extractor = `import { mkdirSync, writeFileSync, copyFileSync } from "node:fs";
 import { argv } from "node:process";
@@ -18,22 +23,158 @@ writeFileSync(target + "/options.json", JSON.stringify(options));
 copyFileSync(options[options.indexOf("--lockfile") + 1], target + "/package-lock.json");`;
 
 let root: string;
+let fixtureSeq = 0;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "create-store-")); vi.spyOn(process.stderr, "write").mockReturnValue(true); });
 afterEach(() => { vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
 
-function sourceArchive(source: string): Buffer {
-  const file = join(root, "source", `openlup-${commit}`, "examples/neutral-store/extract.mjs");
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, source);
-  execFileSync("tar", ["-czf", join(root, "source.tar.gz"), "-C", join(root, "source"), `openlup-${commit}`]);
-  return readFileSync(join(root, "source.tar.gz"));
+const sha256Hex = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+const sha512Sri = (bytes: string | Buffer) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+const sortPairs = (pairs: [string, string][]) => pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+
+function sourceArchive(
+  source: string,
+  { extraFiles = {}, helperFiles = DEFAULT_HELPER_FILES, rulesBlock = AGENT_RULES_BLOCK }: {
+    extraFiles?: Record<string, string>;
+    helperFiles?: Record<string, string>;
+    rulesBlock?: string;
+  } = {},
+): { archive: Buffer; extractorDigest: string; rulesDigest: string } {
+  fixtureSeq += 1;
+  const stage = join(root, `stage-${fixtureSeq}`);
+  const prefix = `openlup-${commit}`;
+  const files: Record<string, string> = {
+    "examples/neutral-store/extract.mjs": source,
+    "examples/neutral-store/AGENTS.template.md": rulesBlock,
+    ...extraFiles,
+    ...helperFiles,
+  };
+  const pairs: [string, string][] = [];
+  for (const [relPath, content] of Object.entries(files)) {
+    const dest = join(stage, prefix, relPath);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, content);
+    if (!relPath.startsWith("examples/neutral-store/release-inputs/")) {
+      pairs.push([relPath, sha256Hex(content)]);
+    }
+  }
+  const tgz = join(root, `source-${fixtureSeq}.tar.gz`);
+  execFileSync("tar", ["-czf", tgz, "-C", stage, prefix], { env: { COPYFILE_DISABLE: "1" } });
+  return {
+    archive: readFileSync(tgz),
+    extractorDigest: sha256Hex(JSON.stringify(sortPairs(pairs))),
+    rulesDigest: sha256Hex(rulesBlock.trimEnd()),
+  };
+}
+
+function buildLockfile(release: string, integrities: Record<string, string>, overrides: Record<string, Record<string, unknown>> = {}) {
+  return JSON.stringify({
+    name: "store",
+    lockfileVersion: 3,
+    requires: true,
+    packages: {
+      "": { name: "store" },
+      ...Object.fromEntries(Object.entries(integrities).map(([name, integrity]) => [
+        `node_modules/${name}`,
+        {
+          version: release,
+          resolved: `https://registry.npmjs.org/${name}/-/${name.slice(9)}-${release}.tgz`,
+          integrity,
+          ...(overrides[name] ?? {}),
+        },
+      ])),
+    },
+  });
+}
+
+function buildManifest(release: string, integrities: Record<string, string>, commitSha = commit) {
+  return JSON.stringify({
+    schemaVersion: 2,
+    commit: commitSha,
+    packages: Object.entries(integrities).map(([name, integrity]) => ({ name, version: release, integrity })),
+  });
+}
+
+function buildPlatformTgz(packageJson: Record<string, unknown>): Buffer {
+  fixtureSeq += 1;
+  const stage = join(root, `platform-stage-${fixtureSeq}`);
+  mkdirSync(join(stage, "package"), { recursive: true });
+  writeFileSync(join(stage, "package/package.json"), JSON.stringify(packageJson));
+  const tgz = join(root, `platform-${fixtureSeq}.tar.gz`);
+  execFileSync("tar", ["-czf", tgz, "-C", stage, "package"], { env: { COPYFILE_DISABLE: "1" } });
+  return readFileSync(tgz);
+}
+
+function buildRawUstarEntry(name: string, typeflag: string, payload = Buffer.alloc(0), linkname = ""): Buffer {
+  const header = Buffer.alloc(512, 0);
+  Buffer.from(name, "utf8").copy(header, 0, 0, 100);
+  Buffer.from("0000644\0", "ascii").copy(header, 100);
+  Buffer.from("0000000\0", "ascii").copy(header, 108);
+  Buffer.from("0000000\0", "ascii").copy(header, 116);
+  Buffer.from(`${payload.length.toString(8).padStart(11, "0")}\0`, "ascii").copy(header, 124);
+  Buffer.from("00000000000\0", "ascii").copy(header, 136);
+  header.fill(0x20, 148, 156);
+  header[156] = typeflag.charCodeAt(0);
+  Buffer.from(linkname, "utf8").copy(header, 157, 0, 100);
+  Buffer.from("ustar\0", "ascii").copy(header, 257);
+  Buffer.from("00", "ascii").copy(header, 263);
+  let sum = 0;
+  for (let i = 0; i < 512; i += 1) sum += header[i]!;
+  Buffer.from(`${sum.toString(8).padStart(6, "0")}\0 `, "ascii").copy(header, 148);
+  const padLen = (512 - (payload.length % 512)) % 512;
+  return Buffer.concat([header, payload, Buffer.alloc(padLen, 0)]);
 }
 
 interface Result { state: string; text?: string; operator?: Record<string, string>; brief?: Record<string, string>; recommendedStart?: string; exitCode: number; code?: string; release?: string; start?: string; composeProject?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
 
 /** `available` releases have both inputs; every other release answers 404 as before qualification. */
-async function create(args: string[], available: string[], published = available, source = extractor) {
-  const archive = sourceArchive(source);
+async function create(
+  args: string[],
+  available: string[],
+  published = available,
+  source = extractor,
+  {
+    starterPins,
+    tamperArchive,
+    tamperManifest,
+    tamperLockfile,
+    tamperRegistry,
+    tamperPlatformTarball,
+    platformTarballBody,
+  }: {
+    starterPins?: Record<string, unknown>;
+    tamperArchive?: Buffer;
+    tamperManifest?: (release: string, integrities: Record<string, string>) => string;
+    tamperLockfile?: (release: string, integrities: Record<string, string>) => string;
+    tamperRegistry?: (name: string, release: string, defaultMeta: Record<string, unknown>) => Record<string, unknown>;
+    tamperPlatformTarball?: Buffer;
+    platformTarballBody?: (pins: Record<string, unknown>) => Buffer;
+  } = {},
+) {
+  const built = sourceArchive(source);
+  const archive = tamperArchive ?? built.archive;
+  const { version: installedVersion } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
+  const allVersions = Array.from(new Set([...available, ...published, installedVersion]));
+  const computedPins = Object.fromEntries(allVersions.map(v => [v, {
+    snapshot: sha256Hex("{}"),
+    rules: built.rulesDigest,
+    extractor: built.extractorDigest,
+  }]));
+  const pinsToUse = starterPins ?? computedPins;
+  const integritiesByRelease = Object.fromEntries(allVersions.map(v => {
+    const tgz = platformTarballBody ? platformTarballBody(computedPins) : buildPlatformTgz({
+      name: "@openlup/platform",
+      version: v,
+      openlupStarterSnapshots: { [v]: computedPins[v] },
+    });
+    return [v, {
+      integrities: {
+        "@openlup/core": sha512Sri(`core-${v}`),
+        "@openlup/outbox": sha512Sri(`outbox-${v}`),
+        "@openlup/platform": sha512Sri(tgz),
+      },
+      platformTgz: tgz,
+    }];
+  }));
   const urls: string[] = [];
   const results: Result[] = [];
   await runCreate(args, {
@@ -42,13 +183,44 @@ async function create(args: string[], available: string[], published = available
     renderFinding: () => "",
     cliFinding: (_code: string, observed: string, _cause: string, fix: string) => ({ observed, fix }),
     setJson: () => undefined,
+    starterPins: pinsToUse,
     fetchImpl: async (url: string) => {
       urls.push(url);
-      if (url.startsWith("https://registry.npmjs.org/")) return Response.json({ versions: Object.fromEntries(published.map(version => [version, {}])) });
-      if (url === `https://github.com/openlup/openlup/archive/${commit}.tar.gz`) return new Response(new Uint8Array(archive));
+      if (url === "https://registry.npmjs.org/@openlup/core") {
+        return Response.json({ versions: Object.fromEntries(published.map(version => [version, {}])) });
+      }
+      const pkgMetaMatch = /^https:\/\/registry\.npmjs\.org\/((?:@|%40)openlup(?:%2f|\/)[^/]+)\/([^/]+)$/iu.exec(url);
+      if (pkgMetaMatch) {
+        const pkgName = decodeURIComponent(pkgMetaMatch[1]!);
+        const rel = pkgMetaMatch[2]!;
+        const data = integritiesByRelease[rel];
+        if (!data) return new Response(null, { status: 404 });
+        const baseMeta = {
+          name: pkgName,
+          version: rel,
+          dist: {
+            tarball: `https://registry.npmjs.org/${pkgName}/-/${pkgName.slice(9)}-${rel}.tgz`,
+            integrity: data.integrities[pkgName as keyof typeof data.integrities],
+          },
+        };
+        return Response.json(tamperRegistry ? tamperRegistry(pkgName, rel, baseMeta) : baseMeta);
+      }
+      const platformTgzMatch = /^https:\/\/registry\.npmjs\.org\/@openlup\/platform\/-\/platform-([^/]+)\.tgz$/u.exec(url);
+      if (platformTgzMatch) {
+        const rel = platformTgzMatch[1]!;
+        const bytes = tamperPlatformTarball ?? integritiesByRelease[rel]?.platformTgz;
+        return bytes ? new Response(new Uint8Array(bytes)) : new Response(null, { status: 404 });
+      }
+      if (url === `https://github.com/openlup/openlup/archive/${commit}.tar.gz`) {
+        return new Response(new Uint8Array(archive));
+      }
       const release = /openlup-core-v([^/]+)\//.exec(url)?.[1] ?? "";
       if (!available.includes(release)) return new Response(null, { status: 404 });
-      return new Response(url.endsWith("manifest.json") ? JSON.stringify({ commit }) : lock);
+      const integrities = integritiesByRelease[release]!.integrities;
+      if (url.endsWith("manifest.json")) {
+        return new Response(tamperManifest ? tamperManifest(release, integrities) : buildManifest(release, integrities));
+      }
+      return new Response(tamperLockfile ? tamperLockfile(release, integrities) : buildLockfile(release, integrities));
     },
   });
   expect(results).toHaveLength(1);
@@ -150,5 +322,148 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     expect(result).toMatchObject({ state: "refused", exitCode: 64, code: "OPENLUP_E_CLI_INPUT" });
     expect(result.findings![0].fix).toContain("openlup create <directory> [--release X.Y.Z] [--json]");
     expect(urls).toEqual([]);
+  });
+
+  it("refuses tampered manifest schema, package version, missing/extra packages, and registry mismatch before downloading the source archive", async () => {
+    const archiveUrl = `https://github.com/openlup/openlup/archive/${commit}.tar.gz`;
+    for (const tamperManifest of [
+      (rel: string, integrities: Record<string, string>) => JSON.stringify({
+        schemaVersion: 1, commit,
+        packages: Object.entries(integrities).map(([name, integrity]) => ({ name, version: rel, integrity })),
+      }),
+      (_rel: string, integrities: Record<string, string>) => buildManifest("1.15.0", integrities),
+      (rel: string, integrities: Record<string, string>) => JSON.stringify({
+        schemaVersion: 2, commit,
+        packages: Object.entries(integrities).slice(0, 2).map(([name, integrity]) => ({ name, version: rel, integrity })),
+      }),
+      (rel: string, integrities: Record<string, string>) => JSON.stringify({
+        schemaVersion: 2, commit,
+        packages: [
+          ...Object.entries(integrities).map(([name, integrity]) => ({ name, version: rel, integrity })),
+          { name: "@openlup/extra", version: rel, integrity: integrities["@openlup/core"] },
+        ],
+      }),
+    ]) {
+      const { result, urls } = await create([join(root, "bad-manifest"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, { tamperManifest });
+      expect(result).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(urls).not.toContain(archiveUrl);
+    }
+
+    const { result: badRegistry, urls: regUrls } = await create(
+      [join(root, "bad-reg"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor,
+      { tamperRegistry: (name, _rel, meta) => name === "@openlup/core" ? { ...meta, dist: { ...(meta.dist as object), integrity: sha512Sri("other") } } : meta },
+    );
+    expect(badRegistry).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(badRegistry.findings![0].observed).toContain("Registry integrity check failed");
+    expect(regUrls).not.toContain(archiveUrl);
+  });
+
+  it("refuses lockfile integrity mismatch and non-registry tarballs before downloading the source archive", async () => {
+    const archiveUrl = `https://github.com/openlup/openlup/archive/${commit}.tar.gz`;
+    for (const tamperLockfile of [
+      (rel: string, integrities: Record<string, string>) => buildLockfile(rel, integrities, {
+        "@openlup/core": { integrity: sha512Sri("forged-core") },
+      }),
+      (rel: string, integrities: Record<string, string>) => buildLockfile(rel, integrities, {
+        "@openlup/platform": { resolved: "https://evil.example.invalid/platform.tgz" },
+      }),
+    ]) {
+      const { result, urls } = await create([join(root, "bad-lock"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, { tamperLockfile });
+      expect(result).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(urls).not.toContain(archiveUrl);
+    }
+  });
+
+  it("refuses missing extractor pins before downloading the source archive", async () => {
+    const archiveUrl = `https://github.com/openlup/openlup/archive/${commit}.tar.gz`;
+    const { result, urls } = await create([join(root, "missing-pin"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: { "1.16.0": { snapshot: sha256Hex("{}"), rules: sha256Hex("rules") } },
+    });
+    expect(result).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(result.findings![0].observed).toContain("No trusted starter digest is pinned");
+    expect(urls).not.toContain(archiveUrl);
+  });
+
+  it("refuses tampered extractor, helper, starter tree, or agent rules before executing extract.mjs", async () => {
+    const pwnMarker = join(root, "executed-by-tampered-extractor");
+    const maliciousSource = `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(pwnMarker)}, "pwned");\n${extractor}`;
+    const scenarios = [
+      sourceArchive(maliciousSource).archive,
+      sourceArchive(maliciousSource, { helperFiles: { "scripts/packages/pack-manifest-input.ts": "// tampered helper\n" } }).archive,
+      sourceArchive(maliciousSource, { extraFiles: { "examples/neutral-store/unexpected.mjs": "// injected file\n" } }).archive,
+      sourceArchive(maliciousSource, { rulesBlock: "<!-- BEGIN:openlup-agent-rules -->\n# Tampered\n<!-- END:openlup-agent-rules -->\n" }).archive,
+    ];
+    for (let i = 0; i < scenarios.length; i += 1) {
+      const { result } = await create([join(root, `tampered-${i}`), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+        tamperArchive: scenarios[i],
+      });
+      expect(result).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(result.findings![0].observed).toContain("failed integrity verification");
+      expect(existsSync(pwnMarker)).toBe(false);
+    }
+  });
+
+  it("refuses tar symlinks and path traversal entries before disk extraction", async () => {
+    const symlinkTar = gzipSync(Buffer.concat([
+      buildRawUstarEntry(`openlup-${commit}/examples/neutral-store/extract.mjs`, "2", Buffer.alloc(0), "/etc/passwd"),
+      Buffer.alloc(1024, 0),
+    ]));
+    const traversalTar = gzipSync(Buffer.concat([
+      buildRawUstarEntry(`openlup-${commit}/../escape.txt`, "0", Buffer.from("x")),
+      Buffer.alloc(1024, 0),
+    ]));
+    for (const [idx, tamperArchive] of [symlinkTar, traversalTar].entries()) {
+      const { result } = await create([join(root, `unsafe-tar-${idx}`), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, { tamperArchive });
+      expect(result).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(result.findings![0].observed).toContain("unsafe");
+    }
+  });
+
+  it("resolves newer release pins from an integrity-checked @openlup/platform tarball and refuses a tampered tarball", async () => {
+    const { result } = await create([join(root, "newer-ok"), "--release", "1.99.0"], ["1.99.0"], undefined, extractor, {
+      starterPins: {},
+    });
+    expect(result).toMatchObject({ state: "complete", exitCode: 0, release: "1.99.0" });
+
+    const forgedTgz = buildPlatformTgz({
+      name: "@openlup/platform",
+      version: "1.99.0",
+      openlupStarterSnapshots: { "1.99.0": { snapshot: sha256Hex("{}"), rules: sha256Hex("x"), extractor: sha256Hex("y") } },
+    });
+    const { result: refused } = await create([join(root, "newer-bad"), "--release", "1.99.0"], ["1.99.0"], undefined, extractor, {
+      starterPins: {},
+      tamperPlatformTarball: forgedTgz,
+    });
+    expect(refused).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(refused.findings![0].observed).toContain("No trusted starter digest is pinned");
+  });
+
+  it("verifies openlup-core-v1.18.0 platform digest pins match real git archive extraction", async () => {
+    const repoRoot = join(dirname(new URL("../../package.json", import.meta.url).pathname), "../..");
+    const platformPkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
+      openlupStarterSnapshots: Record<string, { snapshot: string; rules: string; extractor: string }>;
+    };
+    const pin = platformPkg.openlupStarterSnapshots["1.18.0"];
+    expect(pin).toBeDefined();
+    expect(pin.snapshot).toMatch(/^[a-f0-9]{64}$/u);
+    expect(pin.rules).toMatch(/^[a-f0-9]{64}$/u);
+    expect(pin.extractor).toMatch(/^[a-f0-9]{64}$/u);
+
+    const manifest = JSON.parse(readFileSync(join(repoRoot, "examples/neutral-store/release-inputs/openlup-core-v1.18.0/manifest.json"), "utf8")) as {
+      commit: string;
+    };
+    const prefix = `openlup-${manifest.commit}`;
+    const archive = execFileSync("git", ["archive", "--format=tar.gz", `--prefix=${prefix}/`, "openlup-core-v1.18.0"], {
+      cwd: repoRoot,
+      maxBuffer: 128 * 1024 * 1024,
+    });
+    await inspectTarGz(archive, prefix);
+
+    const work = join(root, "real-tag-1-18-0");
+    mkdirSync(work, { recursive: true });
+    const tgz = join(work, "archive.tar.gz");
+    writeFileSync(tgz, archive);
+    execFileSync("tar", ["-xzf", tgz, "-C", work]);
+    await expect(verifyExtractedArchive(join(work, prefix), "1.18.0", pin)).resolves.toBeUndefined();
   });
 });

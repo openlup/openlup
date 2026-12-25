@@ -564,87 +564,108 @@
   "openlupStarterSnapshots": {
     "0.43.0": {
       "snapshot": "026c38b104bea3668d0b7a5f25e3d55b2c5f488f2f3e55aabb618dd2f72e72d2",
-      "rules": "179fa321fc156e43bc78c60563c49c857e059cf2f63eda705bab74802bc44d4a"
+      "rules": "179fa321fc156e43bc78c60563c49c857e059cf2f63eda705bab74802bc44d4a",
+      "extractor": "fc1c966386b8c1eb79a48568c33abe6479daa8296711742bcb7018376674d475"
     },
     "1.1.0": {
       "snapshot": "ca2fa43b11579050dbce54467df5be7617ca13ca853bd02d6fa9eb8ffe762968",
-      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b"
+      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b",
+      "extractor": "1a54debac212a7af05d7d8712e68ad91cd13ed2f9952979a32fc1a2d9f0e3219"
     },
     "1.10.0": {
       "snapshot": "81a1957453b09ec9d61aca7a79c1b31f4f67f1727c35d777c6a5531a14a1b8d5",
-      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12"
+      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12",
+      "extractor": "327331ae4c2e959bb5a985712db46a02e3515cf2f9c17dff10f840ad2b1a152e"
     },
     "1.11.0": {
       "snapshot": "478ac0993a689a33ae27c0c9c977cbcfa8d900e12af3fa04cae1bae18c652ab7",
-      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12"
+      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12",
+      "extractor": "a3d859c6c771d7641db50b49306a1532962bb3a7fa40002e5db9e490c2118af4"
     },
     "1.12.0": {
       "snapshot": "3616d7ff865b0ff7e65355a6f834b9ff22902241d597b04bbf2c046326ba8603",
-      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12"
+      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12",
+      "extractor": "f3ec09f5829407cfed09166ca953d53b9c4c665724ce67bcc7162f19f88d7701"
     },
     "1.13.0": {
       "snapshot": "d36da771a22317394dbae184da1df268dd36e540276d01daee91f601e32d4846",
-      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12"
+      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12",
+      "extractor": "2b952adf92a69979f25cf69cf5d18def96690214a3e518d184f3b35f9ee6e731"
     },
     "1.14.0": {
       "snapshot": "7fd7c67bb0e757723fed99d7593c22f03da317c524e86c663e42fed6f8d5705f",
-      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12"
+      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12",
+      "extractor": "a9fc8e3f24897acecebaf3bedfc27424c9aaa9c34c1fe9c4207da245eede4241"
     },
     "1.15.0": {
       "snapshot": "8494644978a599171d881299f870f72f80d6288d837d09ace29e05d627b40cb1",
-      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12"
+      "rules": "40ebff7e35c834da1513bf34a5c493076965a91ff019f3b944230a542a2ffa12",
+      "extractor": "2cbc52816b04d0e651bf08a0a56b000d8e9f9c6956ecba9a06ad99b64ade980a"
     },
     "1.16.0": {
       "snapshot": "e802d81361bf6f58d6b53f92509b9b6a2d5ab87a1298aa5531766dd0c015b3d0",
-      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a"
+      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a",
+      "extractor": "73b4bef26b18513514da412e7590eca64537f786b2c951dd32b3c8423f719986"
     },
     "1.17.0": {
       "snapshot": "8d64571447c403f2aee842f025b2053c645c497a4bf028c5c9630037d35151c9",
-      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a"
+      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a",
+      "extractor": "aa0f42f9faa349507808a8857816019467124ab2fa256a6a2260b692f00cd4e8"
     },
     "1.17.1": {
       "snapshot": "a8dff5957e9d1b4c426a43a53e053ec7aff42b4eb6c9bac3b13a795f6fe4b2a1",
-      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a"
+      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a",
+      "extractor": "3d66ed9ef0cc1d3afb4900201079b1231a6441469c0d9da704bba08aed226b6b"
     },
     "1.18.0": {
       "snapshot": "aacd70cabc651c5868d538fda5f34b5ef362b3e92095259e5ca9ac31bd433caf",
-      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a"
+      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a",
+      "extractor": "ca12abd2bf672a76e484575441f4f110249963a5c4821957f6f31b69e14d342a"
     },
     "1.2.0": {
       "snapshot": "701e5ceb7a0f98a23c1ed7fe60d90d206ea215cc5e39230164a39e0f9475a152",
-      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b"
+      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b",
+      "extractor": "b41ce7d541eb9000962fe849fb65c85f33afce087491096b537c722a74002775"
     },
     "1.3.0": {
       "snapshot": "4ab4f1afbb32219ce7ae53d545b2eb7f1833748aac28f111afc4124249cdcf58",
-      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b"
+      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b",
+      "extractor": "73c1c583e18b788df3948a93f6d82263948fa7a315756466165e258648514f7a"
     },
     "1.4.0": {
       "snapshot": "85725d0027341349906485855023865e7b40cf2a02c9e5040842035b9701bb0c",
-      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b"
+      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b",
+      "extractor": "4312b6b525569e418114f59c9b347c992ef275df8c5329560e446696fd7b47df"
     },
     "1.5.0": {
       "snapshot": "20f225eec2bad09f5eddd9df511a64fe1e9b332cde7c0fba639925fded213752",
-      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b"
+      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b",
+      "extractor": "ea953587d80e3d1fd4c10bbbd57ea2148d8b9ae23a4818ded08abc7068f3b057"
     },
     "1.5.1": {
       "snapshot": "4ce278de9cd7d1e4d173b6a10db5e1f06532c7b1642a095b78e2cd233d3055a5",
-      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b"
+      "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b",
+      "extractor": "a3a7e9896de1e21bbee329ccb362820dd1572ef0619a1adacfad2af30403f890"
     },
     "1.6.0": {
       "snapshot": "d46f50cf14392958455593c93c4810cbd907ed90819902d614d393255d06b4db",
-      "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681"
+      "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681",
+      "extractor": "9f349b462c869a5aa240a26b9e2d5bde989320e977f96ae5c3057bdd462f3b99"
     },
     "1.7.0": {
       "snapshot": "fa88fa5b3e1591ba751be1f0c75e01ac8f774747e15edd459e3ba4cb431d01ba",
-      "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681"
+      "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681",
+      "extractor": "2c953882bef4c7c9d1190c78d28b8a448db482db3b6d9c91ccee1532ae1f78bd"
     },
     "1.8.0": {
       "snapshot": "00e345b37990507ff4341de5a3e1e19ac0773f25f2f4de6ce5d526430b373ae8",
-      "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681"
+      "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681",
+      "extractor": "d5303725e70e89d840075f37d53fba0e91cde06873f9cd4d1515a7bafcb16da8"
     },
     "1.9.0": {
       "snapshot": "71149cc8ff4ee70d70bc24f56eb5292c74858c48e68482e7eeace7830e20bcbd",
-      "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681"
+      "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681",
+      "extractor": "db8602bc9f9f7827263ff9438ab146cf0300e5fa069558e4591d4e4fe6768919"
     }
   }
 }
