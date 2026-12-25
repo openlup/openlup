@@ -2424,8 +2424,17 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         await installer!.query(`ALTER TABLE public.subscription_method_state_events ADD CONSTRAINT fixture_group_fault
           CHECK (event_key NOT LIKE 'purchase:%:56') NOT VALID`);
         try {
+          const read = () => call('checkout.read', { orderRef: orderId, token: order.value.token });
+          expect(await read()).toMatchObject({ ok: true, value: { status: 'pending_payment' } });
           await event();
-          expect(await duties()).toMatchObject([{ days: 28, status: 'active' }, { days: 56, status: 'pending', id: null }]);
+          const partial = await duties();
+          expect(partial).toMatchObject([{ days: 28, status: 'active' }, { days: 56, status: 'pending', id: null }]);
+          // A paid return and a redelivery cannot bypass the second group's failed attachment.
+          const [redelivery, panel] = await Promise.all([event(), read()]);
+          expect(redelivery).toMatchObject({ status: 503 });
+          expect(panel).toMatchObject({ ok: true, value: { status: 'paid' } });
+          expect(await duties()).toEqual(partial);
+          expect(attempts).toHaveLength(start + 1);
         } finally {
           await installer!.query('ALTER TABLE public.subscription_method_state_events DROP CONSTRAINT fixture_group_fault');
         }
