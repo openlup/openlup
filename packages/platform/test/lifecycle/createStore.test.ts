@@ -157,6 +157,7 @@ function buildLockfile(
   }
   return JSON.stringify({
     name: "store",
+    ...(rootVersion !== undefined ? { version: rootVersion } : {}),
     lockfileVersion: 3,
     requires: true,
     packages: {
@@ -1709,9 +1710,11 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
           dev: true,
           bin: { vite: "bin/vite.js" },
           dependencies: { "@types/pg": "^8.0.0" },
+          peerDependencies: { jiti: "^2.0.0" },
+          peerDependenciesMeta: { jiti: { optional: true } },
           optionalDependencies: { "@rolldown/binding-darwin-arm64": "1.1.8" },
         },
-        "@types/pg": { version: "8.11.0", resolved: "https://registry.npmjs.org/@types/pg/-/@types/pg-8.11.0.tgz".replace("@types/pg-8.11.0", "pg-8.11.0"), integrity: sha512Sri("@types/pg-8.11.0"), devOptional: true },
+        "@types/pg": { version: "8.11.0", resolved: "https://registry.npmjs.org/@types/pg/-/pg-8.11.0.tgz", integrity: sha512Sri("@types/pg-8.11.0"), devOptional: true },
         "@rolldown/binding-darwin-arm64": {
           version: "1.1.8",
           resolved: "https://registry.npmjs.org/@rolldown/binding-darwin-arm64/-/binding-darwin-arm64-1.1.8.tgz",
@@ -1737,29 +1740,39 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       if (name === "pg") {
         return { ...meta, dependencies: { ms: "2.1.3" }, peerDependencies: { "@types/pg": "^8.0.0" }, peerDependenciesMeta: { "@types/pg": { optional: true } } };
       }
-      if (name === "vite") return { ...meta, bin: "./bin/vite.js", dependencies: { "@types/pg": "^8.0.0" }, optionalDependencies: { "@rolldown/binding-darwin-arm64": "1.1.8" } };
+      if (name === "vite") return { ...meta, bin: "./bin/vite.js", dependencies: { "@types/pg": "^8.0.0" }, peerDependencies: { jiti: "^2.0.0" }, peerDependenciesMeta: { jiti: { optional: true } }, optionalDependencies: { "@rolldown/binding-darwin-arm64": "1.1.8" } };
       if (name === "@rolldown/binding-darwin-arm64") return { ...meta, cpu: ["arm64"], os: ["darwin"] };
       if (name === "react-dom") return { ...meta, dependencies: { ms: "2.1.3" } };
       return meta;
     };
 
-    const lockCases: [string, (l: Record<string, Record<string, Record<string, unknown>>>) => void][] = [
-      ["missing-platform-bin", l => { delete l.packages["node_modules/@openlup/platform"].bin; }],
-      ["missing-vite-bin", l => { delete l.packages["node_modules/vite"].bin; }],
-      ["empty-bin-obj", l => { l.packages["node_modules/ms"].bin = {}; }],
-      ["cpu-mismatch", l => { l.packages["node_modules/@rolldown/binding-darwin-arm64"].cpu = ["x64"]; }],
-      ["os-mismatch", l => { l.packages["node_modules/@rolldown/binding-darwin-arm64"].os = ["linux"]; }],
-      ["empty-libc-obj", l => { l.packages["node_modules/@rolldown/binding-darwin-arm64"].libc = {}; }],
-      ["empty-cpu-obj", l => { l.packages["node_modules/@rolldown/binding-darwin-arm64"].cpu = {}; }],
-      ["string-os", l => { l.packages["node_modules/@rolldown/binding-darwin-arm64"].os = "darwin"; }],
-      ["peer-meta-mismatch", l => { l.packages["node_modules/@openlup/platform"].peerDependenciesMeta = { "@openlup/core": { optional: true } }; }],
-      ["duplicate-copy-mismatch", l => { l.packages["node_modules/pg/node_modules/ms"].os = ["linux"]; }],
-      ["dev-instead-of-devoptional", l => { delete l.packages["node_modules/@types/pg"].devOptional; l.packages["node_modules/@types/pg"].dev = true; }],
-      ["unreached-pkg", l => {
-        l.packages["node_modules/extra-unused"] = { version: "1.0.0", resolved: "https://registry.npmjs.org/extra-unused/-/extra-unused-1.0.0.tgz", integrity: sha512Sri("extra-unused-1.0.0") };
+    type LockPkgMap = Record<string, Record<string, Record<string, unknown>>>;
+    const lockCases: [string, (l: Record<string, unknown>) => void][] = [
+      ["missing-platform-bin", l => { delete (l as LockPkgMap).packages["node_modules/@openlup/platform"].bin; }],
+      ["missing-vite-bin", l => { delete (l as LockPkgMap).packages["node_modules/vite"].bin; }],
+      ["empty-bin-obj", l => { (l as LockPkgMap).packages["node_modules/ms"].bin = {}; }],
+      ["cpu-mismatch", l => { (l as LockPkgMap).packages["node_modules/@rolldown/binding-darwin-arm64"].cpu = ["x64"]; }],
+      ["os-mismatch", l => { (l as LockPkgMap).packages["node_modules/@rolldown/binding-darwin-arm64"].os = ["linux"]; }],
+      ["empty-libc-obj", l => { (l as LockPkgMap).packages["node_modules/@rolldown/binding-darwin-arm64"].libc = {}; }],
+      ["empty-cpu-obj", l => { (l as LockPkgMap).packages["node_modules/@rolldown/binding-darwin-arm64"].cpu = {}; }],
+      ["string-os", l => { (l as LockPkgMap).packages["node_modules/@rolldown/binding-darwin-arm64"].os = "darwin"; }],
+      ["peer-meta-mismatch", l => { (l as LockPkgMap).packages["node_modules/@openlup/platform"].peerDependenciesMeta = { "@openlup/core": { optional: true } }; }],
+      ["duplicate-copy-mismatch", l => { (l as LockPkgMap).packages["node_modules/pg/node_modules/ms"].engines = { node: ">=18" }; }],
+      ["dev-instead-of-devoptional", l => { delete (l as LockPkgMap).packages["node_modules/@types/pg"].devOptional; (l as LockPkgMap).packages["node_modules/@types/pg"].dev = true; }],
+      ["optional-peer-only-pkg", l => {
+        (l as LockPkgMap).packages["node_modules/jiti"] = { version: "2.7.0", resolved: "https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz", integrity: sha512Sri("jiti-2.7.0"), dev: true, optional: true };
       }],
-      ["prod-marked-optional", l => { l.packages["node_modules/pg"].optional = true; }],
-      ["prod-marked-dev", l => { l.packages["node_modules/pg"].dev = true; }],
+      ["peer-local-nested-copy", l => {
+        (l as LockPkgMap).packages["node_modules/pg/node_modules/@types/pg"] = { version: "8.11.0", resolved: "https://registry.npmjs.org/@types/pg/-/pg-8.11.0.tgz", integrity: sha512Sri("@types/pg-8.11.0"), dev: true, optional: true };
+      }],
+      ["top-level-version-mismatch", l => { l.version = "9.9.9"; }],
+      ["top-level-name-mismatch", l => { l.name = "other"; }],
+      ["top-level-requires-false", l => { l.requires = false; }],
+      ["unreached-pkg", l => {
+        (l as LockPkgMap).packages["node_modules/extra-unused"] = { version: "1.0.0", resolved: "https://registry.npmjs.org/extra-unused/-/extra-unused-1.0.0.tgz", integrity: sha512Sri("extra-unused-1.0.0") };
+      }],
+      ["prod-marked-optional", l => { (l as LockPkgMap).packages["node_modules/pg"].optional = true; }],
+      ["prod-marked-dev", l => { (l as LockPkgMap).packages["node_modules/pg"].dev = true; }],
     ];
     for (const [slug, mutate] of lockCases) {
       const target = join(root, `rich-${slug}`);
@@ -1770,6 +1783,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
         tamperLockfile: (rel, integrities) => buildRichLock(rel, integrities, mutate),
       });
       expect(result, slug).toMatchObject({ state: "failed", exitCode: 74 });
+      if (slug === "duplicate-copy-mismatch") expect(result.findings![0].observed, slug).toContain("Registry integrity check failed for ms@2.1.3");
       expect(result.findings![0].fix, slug).toContain(`Leave ${target} untouched`);
       expect(urls.some(u => u.includes("github.com/")), slug).toBe(false);
 

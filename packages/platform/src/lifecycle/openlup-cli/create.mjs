@@ -19,11 +19,7 @@ const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies",
 const ROOT_MANIFEST_KEYS = ["name", "version", ...DEP_SECTIONS, "peerDependenciesMeta", "overrides", "engines", "os", "cpu"];
 const ALLOWED_TOP_KEYS = new Set(["name", "version", "lockfileVersion", "requires", "packages"]);
 const ALLOWED_ROOT_KEYS = new Set([...ROOT_MANIFEST_KEYS, "license", "private"]);
-const ALLOWED_LOCK_ENTRY_KEYS = new Set([
-  "name", "version", "resolved", "integrity", "dependencies", "optionalDependencies", "peerDependencies",
-  "peerDependenciesMeta", "bin", "cpu", "os", "libc", "engines", "hasInstallScript",
-  "bundleDependencies", "bundledDependencies", "dev", "optional", "devOptional", "license", "funding",
-]);
+const ALLOWED_LOCK_ENTRY_KEYS = new Set(["name", "version", "resolved", "integrity", "dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "bin", "cpu", "os", "libc", "engines", "hasInstallScript", "bundleDependencies", "bundledDependencies", "dev", "optional", "devOptional", "license", "funding"]);
 const LOCK_PATH = /^(?:node_modules\/(?:@[^/@]+\/)?[^/@]+)(?:\/node_modules\/(?:@[^/@]+\/)?[^/@]+)*$/u;
 const NPM_ERROR_LINE = /npm (?:ERR!|error) /u;
 const NPM_OPERATIONAL_ERROR = /npm (?:ERR!|error) code (?:EACCES|EPERM|ENOSPC|ENOMEM|EMFILE|ENFILE|EROFS|EIO|ENOENT|EBUSY|EAGAIN)\b|Exit prior to config file resolving|FATAL ERROR:/u;
@@ -117,7 +113,8 @@ function validateReleaseLockfile(rawBytes, release, integrities) {
     seen.add(path.toLowerCase());
   }
   const rootEntry = lock.packages[""];
-  if (!isPlainObject(rootEntry) || !isPlainObject(rootEntry.dependencies) || !Object.keys(rootEntry).every(k => ALLOWED_ROOT_KEYS.has(k))) failVerify(errMsg);
+  if (!isPlainObject(rootEntry) || !isPlainObject(rootEntry.dependencies) || !Object.keys(rootEntry).every(k => ALLOWED_ROOT_KEYS.has(k))
+    || lock.name !== rootEntry.name || lock.version !== rootEntry.version || (lock.requires !== undefined && lock.requires !== true)) failVerify(errMsg);
   for (const name of REQUIRED_PACKAGES) if (rootEntry.dependencies[name] !== release) failVerify(errMsg);
   for (const section of DEP_SECTIONS) {
     const deps = rootEntry[section];
@@ -153,18 +150,32 @@ function validateReleaseLockfile(rawBytes, release, integrities) {
 }
 
 function verifyLockfileReachability(pkgs, release, errMsg) {
+  const parentOf = p => (p.includes("/node_modules/") ? p.slice(0, p.lastIndexOf("/node_modules/")) : "");
   const resolvePath = (from, name) => {
-    for (let cur = from; ; cur = cur.includes("/node_modules/") ? cur.slice(0, cur.lastIndexOf("/node_modules/")) : "") {
+    for (let cur = from; ; cur = parentOf(cur)) {
       const c = cur ? `${cur}/node_modules/${name}` : `node_modules/${name}`;
       if (Object.hasOwn(pkgs, c)) return c;
       if (!cur) return null;
     }
   };
-  const mask = new Map(), q = [], mark = (p, b) => { const prev = mask.get(p) ?? 0; if ((prev & b) !== b) { mask.set(p, prev | b); q.push([p, b]); } };
-  const walk = (from, deps, opt, bit, pm) => { for (const n of Object.keys(deps ?? {})) { const t = resolvePath(from, n); if (t) mark(t, (opt || pm?.[n]?.optional) ? ((bit === 1 || bit === 2) ? 2 : 8) : bit); } };
+  const mask = new Map(), q = [], mark = (p, b) => { const prev = mask.get(p) ?? 0; if ((prev & b) !== b) { mask.set(p, prev | b); q.push([p, b]); return true; } return false; };
+  const walk = (from, deps, opt, bit) => { for (const n of Object.keys(deps ?? {})) { const t = resolvePath(from, n); if (t) mark(t, opt ? ((bit & 3) ? 2 : 8) : bit); } };
   const root = pkgs[""], v1 = compareReleases(release, "1.0.0") >= 0;
-  walk("", root.dependencies, false, 1); walk("", root.optionalDependencies, true, 1); walk("", root.devDependencies, false, 4); walk("", root.peerDependencies, false, 1, root.peerDependenciesMeta);
-  while (q.length) { const [p, b] = q.shift(), e = pkgs[p]; walk(p, e.dependencies, false, b); walk(p, e.optionalDependencies, true, b); walk(p, e.peerDependencies, false, b, e.peerDependenciesMeta); }
+  walk("", root.dependencies, false, 1); walk("", root.optionalDependencies, true, 1); walk("", root.devDependencies, false, 4);
+  for (const n of Object.keys(root.peerDependencies ?? {})) if (!root.peerDependenciesMeta?.[n]?.optional) walk("", { [n]: 1 }, false, 1);
+  for (let changed = true; changed;) {
+    changed = false;
+    while (q.length) {
+      const [p, b] = q.shift(), e = pkgs[p], up = parentOf(p);
+      walk(p, e.dependencies, false, b); walk(p, e.optionalDependencies, true, b);
+      for (const n of Object.keys(e.peerDependencies ?? {})) if (!e.peerDependenciesMeta?.[n]?.optional) walk(up, { [n]: 1 }, false, b);
+      changed = true;
+    }
+    for (const [p, b] of [["", 1], ...mask.entries()]) for (const n of Object.keys(pkgs[p].peerDependencies ?? {})) if (pkgs[p].peerDependenciesMeta?.[n]?.optional) {
+      const t = resolvePath(p ? parentOf(p) : "", n);
+      if (t && mask.has(t) && mark(t, (b & 3) ? 2 : 8)) changed = true;
+    }
+  }
   for (const [p, e] of Object.entries(pkgs)) {
     if (!p) continue;
     if (["dev", "optional", "devOptional"].some(k => e[k] !== undefined && typeof e[k] !== "boolean")) failVerify(errMsg);
@@ -419,18 +430,14 @@ async function collectStarterTree(extractedRoot, relDir, pairs) {
     const absPath = join(absDir, name), stat = await fs.lstat(absPath);
     if (stat.isSymbolicLink()) failVerify("The downloaded source archive contains an unsafe entry.");
     if (stat.isDirectory()) await collectStarterTree(extractedRoot, relPath, pairs);
-    else if (stat.isFile()) {
-      if ((stat.mode & 0o600) !== 0o600) failVerify("The downloaded source archive contains an unsafe entry.");
-      pairs.push([relPath, (stat.mode & 0o100) ? "100755" : "100644", sha256Hex(await fs.readFile(absPath))]);
-    } else failVerify("The downloaded source archive contains an unsafe entry.");
+    else if (stat.isFile() && (stat.mode & 0o600) === 0o600) pairs.push([relPath, (stat.mode & 0o100) ? "100755" : "100644", sha256Hex(await fs.readFile(absPath))]);
+    else failVerify("The downloaded source archive contains an unsafe entry.");
   }
 }
 
 function verifyArchiveManifests(collected, prefix, release, lock) {
   const errMsg = `The downloaded source archive for OpenLup ${release} is incomplete or failed integrity verification.`;
-  const appBytes = collected.get(`${prefix}/examples/neutral-store/package.json`);
-  if (!appBytes) failVerify(errMsg);
-  const app = parseJson(appBytes, `The starter package manifest for OpenLup ${release} is invalid.`);
+  const app = parseJson(collected.get(`${prefix}/examples/neutral-store/package.json`) ?? failVerify(errMsg), `The starter package manifest for OpenLup ${release} is invalid.`);
   if (!isPlainObject(app)) failVerify(`The starter package manifest for OpenLup ${release} is invalid.`);
   delete app.providerQualification;
   const expected = new Set(REQUIRED_PACKAGES);
@@ -454,17 +461,14 @@ function verifyArchiveManifests(collected, prefix, release, lock) {
 
 export async function verifyExtractedArchive(extractedRoot, release, pin, _lock) {
   const failMsg = `The downloaded source archive for OpenLup ${release} failed integrity verification.`;
-  await assertOrdinaryDirectory(extractedRoot);
-  await assertOrdinaryDirectory(join(extractedRoot, "examples"));
+  await assertOrdinaryDirectory(extractedRoot); await assertOrdinaryDirectory(join(extractedRoot, "examples"));
   const pairs = [];
   await collectStarterTree(extractedRoot, "examples/neutral-store", pairs);
   for (const relPath of EXTRACTOR_HELPER_PATHS) {
     const full = await lstatNoSymlinkPath(extractedRoot, relPath, { optional: true });
-    if (full) {
-      const stat = await fs.lstat(full);
-      if ((stat.mode & 0o400) !== 0o400) failVerify(failMsg);
-      pairs.push([relPath, (stat.mode & 0o100) ? "100755" : "100644", sha256Hex(await fs.readFile(full))]);
-    }
+    if (!full) continue;
+    if (((await fs.lstat(full)).mode & 0o400) !== 0o400) failVerify(failMsg);
+    pairs.push([relPath, ((await fs.lstat(full)).mode & 0o100) ? "100755" : "100644", sha256Hex(await fs.readFile(full))]);
   }
   if (!pairs.some(([path]) => path === "examples/neutral-store/extract.mjs") || sha256Hex(JSON.stringify(sortPairs(pairs))) !== pin.extractor) failVerify(failMsg);
   const rules = AGENT_RULES_BLOCK.exec(await fs.readFile(await lstatNoSymlinkPath(extractedRoot, "examples/neutral-store/AGENTS.template.md"), "utf8"))?.[0];
@@ -477,12 +481,10 @@ async function downloadAndVerifyArchive(release, commit, pin, lock, workDir, fet
   const archive = await download(`https://github.com/${REPOSITORY}/archive/${commit}.tar.gz`, fetchImpl);
   if (!archive) failVerify(`The source archive of ${commit} was not found.`);
   if (archive.length > MAX_ARCHIVE_BYTES) failVerify("The downloaded source archive exceeds the size limit.");
-  const prefix = `openlup-${commit}`, collected = await inspectTarGz(archive, prefix, { collectPaths: TARGET_ARCHIVE_MANIFESTS.map(path => `${prefix}/${path}`) });
-  verifyArchiveManifests(collected, prefix, release, lock);
-  const source = join(workDir, "source.tar.gz");
+  const prefix = `openlup-${commit}`, source = join(workDir, "source.tar.gz"), extractedRoot = join(workDir, prefix);
+  verifyArchiveManifests(await inspectTarGz(archive, prefix, { collectPaths: TARGET_ARCHIVE_MANIFESTS.map(p => `${prefix}/${p}`) }), prefix, release, lock);
   await fs.writeFile(source, archive);
   await run("tar", ["-xzf", source, "-C", workDir], workDir);
-  const extractedRoot = join(workDir, prefix);
   await verifyExtractedArchive(extractedRoot, release, pin, lock);
   return extractedRoot;
 }
