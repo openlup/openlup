@@ -531,12 +531,38 @@ replacement link. It does not invent a delivery timestamp for the lost parcel.
 The latest unsuperseded replacement remains outstanding until it reaches the
 customer, even after dispatch.
 
+An approved return or refund is not proof of delivery. Request an exchange
+separately. The native replacement command requires an eligible paid order
+and refuses an order already marked refunded. A partial refund does not
+select the contents of a replacement parcel.
+
+When a parcel arrives after an earlier delivery already aligned the same
+order, a linked exchange in `auto_align` can extend the next cycle again.
+An earlier shadow observation does not stop that extension. A case that
+already captured protection keeps its original mode. Explicit confirmation
+of receipt also settles observed parcels covered by that confirmation.
+The earlier decision remains in the history. Only current parcels count
+toward the last arrival. For example, with a 28-day cadence an exchange
+delivered on September 8 can move October 2 to October 6. Replaying either
+arrival leaves October 6 unchanged. An open dunning case requires review.
+The fulfillment read reports an outstanding exchange before the next
+admission check. Use renewal admission itself to decide whether to charge.
+
 Use the trusted service operation
 `subscription_delivery_alignment_confirm_replacement` only to attest that a
 substitute actually reached the customer when durable delivery evidence cannot
 record it. `aligned` means arrival happened. Confirmation uses its own instant
 plus cadence under the same later-only clamp. Replaying an aligned case returns
-the stored schedule without adding another cadence. Ordinary case resolution
+the stored schedule without adding another cadence. Confirmation covers the
+parcels present for that order and subscription at confirmation time. A later
+replacement needs new evidence. For older confirmations without a parcel
+list, only an exact shipment match counts. A transaction can start before
+confirmation and insert a parcel afterwards. Unmatched replacements remain
+outstanding until delivery evidence or a new explicit confirmation covers them.
+Renewal admission honors that evidence when another parcel in the same order
+is exchanged again. Every current parcel still needs its own coverage.
+
+Ordinary case resolution
 returns `subscription_delivery_alignment_release_would_strand` while an active
 subscription still has an unsuperseded, undelivered parcel, leaving protection
 and the schedule unchanged.
@@ -549,13 +575,20 @@ Select the native control through
 
 | Mode | Effect on new cases |
 | --- | --- |
-| `off` | No new delivery protection; the installation default |
+| `off` | No new delivery protection. Native migration default |
 | `shadow` | Records observations without blocking renewal or automatically changing the schedule |
 | `protect` | Blocks renewal for outstanding delivery; eligible arrival releases protection without automatically shifting the date |
 | `auto_align` | Blocks renewal and automatically applies the later-only date shift after eligible arrival |
 
-Installation alone does not enforce automatic late-delivery alignment. Existing
-cases retain captured protection after a control change, including a return to
+Check the effective mode on the intended native database with
+`SELECT public.subscription_delivery_alignment_get_mode()`. The
+[starter requirement](../how-to/build/customize-the-starter.md#require-automatic-delivery-alignment-for-new-purchases)
+controls acceptance of new purchases. Removing it does not switch off the
+database control. The separate managed installation seeds a missing control
+row with `auto_align` and preserves an existing choice. The native exchange
+behavior described above is not a guarantee of managed parity.
+
+Existing cases retain captured protection after a control change, including a return to
 `off`. Arrival with open dunning, later renewal artifacts or missing cycle
 correlation can require manual review instead of automatic alignment.
 

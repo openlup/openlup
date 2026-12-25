@@ -12525,6 +12525,30 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "replacement-arrival",
+        "path": "db/platform/migrations/20261225095202_replacement_arrival.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_delivery_alignment_on_delivery()",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "f72b9b72dcca4edda05e30118009373de26e3b9d427cab2838331e727ef23322"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_confirm_replacement(uuid,text)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "843a3658f88359c55eb445d4888446f070b0a10cec6825a47c3b4b8804b32bfb"
+          },
+          {
+            "signature": "public.subscription_delivery_alignment_admit_renewal(uuid,timestamptz,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "b335851b8fca212bf76852438262cccc21f3b83660e660ea0702f914bb206538"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19325,6 +19349,27 @@
           "signature": "public.payment_truth_apply_terminal(uuid,text,text,timestamptz,text,text,jsonb,text,text,text)",
           "beforeSha256": "66f1e24a0d57dccb5df33bb98761b48a7592c67b99f0d38e82c79c7832795a48",
           "afterSha256": "d294e0727fd3eeac83d1bf75aabde60631ad890a16533c2933fe42e39573c913"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261225095202_replacement_arrival.sql",
+      "sha256": "ee64e34e05a31b0338500168d6a54d9ecaedc323cedcc2f5297d488909cda356",
+      "functions": [
+        {
+          "signature": "public.subscription_delivery_alignment_on_delivery()",
+          "beforeSha256": "f72b9b72dcca4edda05e30118009373de26e3b9d427cab2838331e727ef23322",
+          "afterSha256": "51f1f5e16d3a7e2146ea0341d725f82b64742ac5d9736618e50679effa9163d8"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_confirm_replacement(uuid,text)",
+          "beforeSha256": "843a3658f88359c55eb445d4888446f070b0a10cec6825a47c3b4b8804b32bfb",
+          "afterSha256": "3d76a8d0bfbcddbf158442e33a80b8e378c457539c7cd10ca56ba593b04964a8"
+        },
+        {
+          "signature": "public.subscription_delivery_alignment_admit_renewal(uuid,timestamptz,timestamptz)",
+          "beforeSha256": "b335851b8fca212bf76852438262cccc21f3b83660e660ea0702f914bb206538",
+          "afterSha256": "9ca54c6b689c1721eecd3cc41830d97fc2147e80a6518f347f6ea15f9f57ab1b"
         }
       ]
     }
