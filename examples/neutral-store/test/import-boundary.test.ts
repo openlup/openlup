@@ -633,7 +633,7 @@ test('an extracted application outside any node_modules runs ./lifecycle ownersh
 test('the lifecycle transport witness copies every module lifecycle.mjs loads at start-up', () => {
   const modules = new Set<string>();
   assert.deepEqual(startupPackages(readSource, preInstallEntries, modules), []);
-  const source = readFileSync(resolve(root, 'test/lifecycle.test.ts'), 'utf8');
+  const source = readFileSync(resolve(root, 'test/lifecycle-transport.test.ts'), 'utf8');
   const list = /for \(const path of \[('lifecycle', 'lifecycle\.mjs',[^\]]*)\]\)/.exec(source)?.[1];
   assert.ok(list, 'the copied module list of the lifecycle transport witness');
   const copied = new Set([...list.matchAll(/'([^']+)'/g)].map(match => match[1]!));

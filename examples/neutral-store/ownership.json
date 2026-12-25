@@ -271,6 +271,7 @@
     "test/installation.test.ts",
     "test/catalogue-apply.test.ts",
     "test/catalogue-media.test.ts",
+    "test/lifecycle-transport.test.ts",
     "test/lifecycle.test.ts",
     "test/live-quote.test.ts",
     "test/starter-upgrade.test.mjs",

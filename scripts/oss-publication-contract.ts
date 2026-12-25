@@ -21,6 +21,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "examples/neutral-store/lifecycle",
   "examples/neutral-store/lifecycle.mjs",
   "examples/neutral-store/test/installation.test.ts",
+  "examples/neutral-store/test/lifecycle-transport.test.ts",
   "examples/neutral-store/test/lifecycle.test.ts",
   "examples/neutral-store/test/worker.test.ts",
   "examples/neutral-store/test/starter-upgrade.test.mjs",

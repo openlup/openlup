@@ -3474,6 +3474,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/lifecycle-transport.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/lifecycle.test.ts",
       "class": "public-output"
     },
