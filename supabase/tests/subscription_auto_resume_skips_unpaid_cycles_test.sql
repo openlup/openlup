@@ -18,7 +18,7 @@
 -- Run via: supabase db reset && supabase test db
 
 BEGIN;
-SELECT plan(15);
+SELECT plan(20);
 
 SELECT has_function(
   'public', 'subscription_auto_resume_due',
@@ -198,6 +198,82 @@ SELECT is(
     WHERE idempotency_key = 'subscription_auto_resume:d5200000-0000-4000-8000-000000000001'),
   'subscription.system.auto_resume',
   'auto-resume: the promoted row still writes its audit event');
+
+-- ---- Order-history regression arms -----------------------------------------
+INSERT INTO public.clients (id, email) VALUES
+  ('d5000000-0000-4000-8000-000000000006', 'auto-resume-history-order@example.invalid'),
+  ('d5000000-0000-4000-8000-000000000007', 'auto-resume-activation-order@example.invalid'),
+  ('d5000000-0000-4000-8000-000000000008', 'auto-resume-upcoming-order@example.invalid');
+
+INSERT INTO public.subscriptions (
+  id, client_id, cadence_days, currency, status, next_cycle_at, template_version,
+  payment_method_kind, payment_method_ref
+) VALUES
+  ('d5100000-0000-4000-8000-000000000006', 'd5000000-0000-4000-8000-000000000006', 28, 'XTS', 'paused', '2026-06-01T00:00:00Z', 1, 'card', 'pm_auto_resume_hist_order'),
+  ('d5100000-0000-4000-8000-000000000007', 'd5000000-0000-4000-8000-000000000007', 28, 'XTS', 'paused', '2026-06-01T00:00:00Z', 1, 'card', 'pm_auto_resume_act_order'),
+  ('d5100000-0000-4000-8000-000000000008', 'd5000000-0000-4000-8000-000000000008', 28, 'XTS', 'paused', '2026-06-01T00:00:00Z', 1, 'card', 'pm_auto_resume_up_order');
+
+INSERT INTO public.subscription_lines (subscription_id, variant_id, qty, sort_order, is_addon, template_version)
+SELECT s.id, 'd5400000-0000-4000-8000-000000000001', 1, 0, false, 1
+  FROM public.subscriptions s
+ WHERE s.id IN (
+   'd5100000-0000-4000-8000-000000000006',
+   'd5100000-0000-4000-8000-000000000007',
+   'd5100000-0000-4000-8000-000000000008'
+ );
+
+INSERT INTO public.subscription_pause_windows (
+  id, subscription_id, pause_preset, starts_at, ends_at, reason, idempotency_key
+) VALUES
+  ('d5200000-0000-4000-8000-000000000006', 'd5100000-0000-4000-8000-000000000006', '2_weeks', '2026-06-01T10:00:00Z', '2026-06-16T10:00:00Z', 'auto-resume-hist-order', 'auto-resume-hist-order-pause'),
+  ('d5200000-0000-4000-8000-000000000007', 'd5100000-0000-4000-8000-000000000007', '2_weeks', '2026-06-01T10:00:00Z', '2026-06-16T10:00:00Z', 'auto-resume-act-order', 'auto-resume-act-order-pause'),
+  ('d5200000-0000-4000-8000-000000000008', 'd5100000-0000-4000-8000-000000000008', '2_weeks', '2026-06-01T10:00:00Z', '2026-06-16T10:00:00Z', 'auto-resume-up-order', 'auto-resume-up-order-pause');
+
+-- Row 6: historical paid cycle at an older scheduled_at with a paid order.
+INSERT INTO public.subscription_cycles (
+  id, subscription_id, cycle_number, scheduled_at, status, paid_at, engine_idempotency_key, retry_attempt
+) VALUES
+  ('d5500000-0000-4000-8000-000000000007', 'd5100000-0000-4000-8000-000000000006', 1, '2026-05-04T00:00:00Z', 'paid', '2026-05-04T01:00:00Z', 'auto-resume-hist-order-cycle-1', 0),
+  ('d5500000-0000-4000-8000-000000000008', 'd5100000-0000-4000-8000-000000000008', 2, '2026-06-01T00:00:00Z', 'planned', NULL, 'auto-resume-up-order-cycle-2', 0);
+
+INSERT INTO public.commerce_orders (
+  id, client_id, currency, region_code, size_constraint, status, total_cents, subtotal_cents,
+  mode, subscription_id, subscription_cycle_id
+) VALUES
+  ('d5600000-0000-4000-8000-000000000006', 'd5000000-0000-4000-8000-000000000006', 'XTS', 'ZZ', '{"kind":"unit_count","value":1}'::jsonb, 'paid', 2680, 2680,
+   'subscription_cycle', 'd5100000-0000-4000-8000-000000000006', 'd5500000-0000-4000-8000-000000000007'),
+  ('d5600000-0000-4000-8000-000000000007', 'd5000000-0000-4000-8000-000000000007', 'XTS', 'ZZ', '{"kind":"unit_count","value":1}'::jsonb, 'paid', 2680, 2680,
+   'one_time', 'd5100000-0000-4000-8000-000000000007', NULL),
+  ('d5600000-0000-4000-8000-000000000008', 'd5000000-0000-4000-8000-000000000008', 'XTS', 'ZZ', '{"kind":"unit_count","value":1}'::jsonb, 'paid', 2680, 2680,
+   'subscription_cycle', 'd5100000-0000-4000-8000-000000000008', 'd5500000-0000-4000-8000-000000000008');
+
+CREATE TEMP TABLE _auto_resume_orders AS
+SELECT public.subscription_auto_resume_due(100, '2026-06-16T10:00:00Z'::timestamptz) AS r;
+
+SELECT is(
+  (SELECT status FROM public.subscriptions WHERE id = 'd5100000-0000-4000-8000-000000000006'),
+  'active',
+  'auto-resume: a paid historical cycle order at an older scheduled_at does not block resume');
+
+SELECT is(
+  (SELECT status FROM public.subscriptions WHERE id = 'd5100000-0000-4000-8000-000000000007'),
+  'active',
+  'auto-resume: an initial one_time activation order with NULL cycle id does not block resume');
+
+SELECT is(
+  (SELECT status FROM public.subscriptions WHERE id = 'd5100000-0000-4000-8000-000000000008'),
+  'paused',
+  'auto-resume: a paid order linked to the upcoming planned cycle at next_cycle_at keeps the subscription paused');
+
+SELECT is(
+  (SELECT resumed_at FROM public.subscription_pause_windows WHERE id = 'd5200000-0000-4000-8000-000000000008'),
+  NULL,
+  'auto-resume: the upcoming paid-order pause window stays unresumed');
+
+SELECT is(
+  (SELECT r ->> 'resumed' FROM _auto_resume_orders),
+  '2',
+  'auto-resume: only historical-paid and initial-activation rows resume in the follow-up tick');
 
 SELECT * FROM finish();
 ROLLBACK;
