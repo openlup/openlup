@@ -559,6 +559,8 @@ replacement needs new evidence. For older confirmations without a parcel
 list, only an exact shipment match counts. A transaction can start before
 confirmation and insert a parcel afterwards. Unmatched replacements remain
 outstanding until delivery evidence or a new explicit confirmation covers them.
+Renewal admission honors that evidence when another parcel in the same order
+is exchanged again. Every current parcel still needs its own coverage.
 
 Ordinary case resolution
 returns `subscription_delivery_alignment_release_would_strand` while an active

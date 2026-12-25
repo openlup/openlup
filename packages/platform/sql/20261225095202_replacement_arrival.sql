@@ -490,3 +490,289 @@ BEGIN
   );
 END;
 $$;
+
+CREATE OR REPLACE FUNCTION public.subscription_delivery_alignment_admit_renewal(
+  p_subscription_id uuid,
+  p_scheduled_at timestamptz,
+  p_as_of timestamptz DEFAULT now()
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_subscription public.subscriptions%ROWTYPE;
+  v_predecessor public.subscription_delivery_alignment_cycles%ROWTYPE;
+  v_order public.commerce_orders%ROWTYPE;
+  v_mode text;
+  v_fulfillment public.fulfillment_shipments%ROWTYPE;
+  v_has_fulfillment boolean := false;
+  v_has_undelivered boolean := false;
+  v_needs_evidence boolean := false;
+  v_has_paid_predecessor boolean := false;
+  v_group_cycle uuid;
+  v_group_order uuid;
+  v_existing_state text;
+  v_ledger_state text;
+BEGIN
+  IF p_subscription_id IS NULL OR p_scheduled_at IS NULL OR p_as_of IS NULL THEN
+    RAISE EXCEPTION 'subscription_delivery_alignment_invalid_admission' USING ERRCODE = '22023';
+  END IF;
+
+  -- Look up the exact paid activation. This leaves unknown paid history
+  -- unnumbered and preserves installations with a narrow legacy login.
+  IF has_function_privilege('public.subscription_purchase_group_links(uuid,uuid)', 'EXECUTE') THEN
+    SELECT g.order_id, g.cycle_id INTO v_group_order, v_group_cycle
+      FROM public.subscription_purchase_group_links(NULL, p_subscription_id) g
+      JOIN public.subscription_cycles c ON c.id = g.cycle_id AND c.subscription_id = g.subscription_id
+     WHERE g.subscription_id = p_subscription_id AND g.status = 'active'
+       AND c.renewal_operation_id IS NULL AND c.status = 'paid';
+    IF FOUND AND NOT EXISTS (
+      SELECT 1 FROM public.subscription_delivery_alignment_cycles
+       WHERE subscription_id = p_subscription_id AND status = 'paid' AND cycle_number > 0
+    ) THEN
+      -- Serialize the first admission with the shipment commands before
+      -- acquiring a child lock or inserting a case with a parcel FK.
+      PERFORM 1 FROM public.subscriptions s
+        JOIN public.subscription_cycles c ON c.subscription_id = s.id
+        JOIN public.commerce_orders o ON o.subscription_cycle_id = c.id
+       WHERE o.id = v_group_order FOR UPDATE OF s;
+    END IF;
+  END IF;
+
+  SELECT * INTO v_subscription
+    FROM public.subscriptions
+   WHERE id = p_subscription_id
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'subscription_delivery_alignment_subscription_not_found' USING ERRCODE = '22023';
+  END IF;
+
+  IF v_subscription.status <> 'active' THEN
+    RETURN jsonb_build_object('allowed', false, 'state', 'not_active', 'reason', 'subscription_not_active');
+  END IF;
+
+  -- D13 native translation note: this entry admits NEW cycles only.
+  -- Existing renewal/dunning retries bypass admission and receipts structurally.
+  SELECT * INTO v_predecessor
+    FROM public.subscription_delivery_alignment_cycles
+   WHERE subscription_id = p_subscription_id
+     AND status = 'paid'
+     AND cycle_number >= 0
+   ORDER BY cycle_number DESC NULLS LAST, scheduled_at DESC
+   LIMIT 1;
+  v_has_paid_predecessor := FOUND;
+  IF NOT v_has_paid_predecessor AND v_group_cycle IS NOT NULL THEN
+    SELECT * INTO STRICT v_predecessor FROM public.subscription_delivery_alignment_cycles WHERE id = v_group_cycle;
+    v_predecessor.cycle_number := 0;
+    v_predecessor.order_id := v_group_order;
+    v_has_paid_predecessor := true;
+  END IF;
+
+  -- A later paid cycle is authoritative proof that an older collision no
+  -- longer controls the next renewal. Release it atomically under the same
+  -- subscription lock so a completed retry cannot strand future normal cycles.
+  IF v_has_paid_predecessor THEN
+    UPDATE public.subscription_delivery_alignment_cases
+       SET state = 'released',
+           updated_at = now()
+     WHERE subscription_id = p_subscription_id
+       AND state IN ('protected', 'manual_review')
+       AND predecessor_cycle_number < v_predecessor.cycle_number;
+  END IF;
+
+  SELECT state INTO v_existing_state
+    FROM public.subscription_delivery_alignment_cases
+   WHERE subscription_id = p_subscription_id
+     AND state IN ('protected', 'manual_review')
+     AND (NOT v_has_paid_predecessor OR predecessor_cycle_number >= v_predecessor.cycle_number OR predecessor_cycle_number IS NULL)
+   ORDER BY predecessor_cycle_number DESC, created_at DESC, id DESC
+   LIMIT 1;
+  IF v_existing_state IS NOT NULL THEN
+    RETURN jsonb_build_object(
+      'allowed', false,
+      'state', v_existing_state,
+      'reason', CASE WHEN v_existing_state = 'protected'
+        THEN 'delivery_alignment_protected' ELSE 'delivery_alignment_manual_review' END
+    );
+  END IF;
+
+  SELECT mode INTO v_mode
+    FROM public.subscription_delivery_alignment_control
+   WHERE singleton = true;
+  IF COALESCE(v_mode, 'off') = 'off' THEN
+    RETURN jsonb_build_object('allowed', true, 'state', 'off', 'reason', 'mode_off');
+  END IF;
+  -- Shadow is observation-only. A stale caller is useful telemetry but it must
+  -- never turn this rollout mode into an implicit admission gate or rewrite a
+  -- case using a schedule we no longer own.
+  IF COALESCE(v_mode, 'off') = 'shadow'
+     AND v_subscription.next_cycle_at IS DISTINCT FROM p_scheduled_at THEN
+    RETURN jsonb_build_object('allowed', true, 'state', 'shadow', 'reason', 'stale_shadow');
+  END IF;
+  IF v_subscription.next_cycle_at IS DISTINCT FROM p_scheduled_at THEN
+    RETURN jsonb_build_object('allowed', false, 'state', 'stale', 'reason', 'stale_next_cycle_at');
+  END IF;
+  IF p_scheduled_at > p_as_of THEN
+    RETURN jsonb_build_object('allowed', true, 'state', 'none', 'reason', 'not_due');
+  END IF;
+
+  -- Unknown paid history cannot outrank a known predecessor, but ignoring it
+  -- could admit a charge while an uncorrelated parcel is still outstanding.
+  -- Refuse without a receipt; shadow remains observation-only. Do not invent
+  -- an ordinal from scheduled_at or silently classify it as activation.
+  IF EXISTS (
+    SELECT 1 FROM public.subscription_delivery_alignment_cycles
+     WHERE subscription_id = p_subscription_id
+       AND status = 'paid' AND cycle_number IS NULL AND id IS DISTINCT FROM v_group_cycle
+  ) THEN
+    RETURN jsonb_build_object(
+      'allowed', v_mode = 'shadow',
+      'state', CASE WHEN v_mode = 'shadow' THEN 'shadow' ELSE 'manual_review' END,
+      'reason', 'missing_renewal_correlation'
+    );
+  END IF;
+
+  IF NOT v_has_paid_predecessor OR v_predecessor.order_id IS NULL THEN
+    PERFORM public.subscription_delivery_alignment_record_allowed_receipt(
+      p_subscription_id, p_scheduled_at, v_subscription.next_cycle_at, 'renewal_admission'
+    );
+    RETURN jsonb_build_object('allowed', true, 'state', 'none', 'reason', 'no_paid_predecessor');
+  END IF;
+
+  SELECT * INTO v_order
+   FROM public.commerce_orders
+   WHERE id = v_predecessor.order_id;
+  IF NOT FOUND OR (v_order.subscription_cycle_id IS DISTINCT FROM v_predecessor.id
+                    AND v_group_cycle IS DISTINCT FROM v_predecessor.id) THEN
+    PERFORM public.subscription_delivery_alignment_record_allowed_receipt(
+      p_subscription_id, p_scheduled_at, v_subscription.next_cycle_at, 'renewal_admission'
+    );
+    RETURN jsonb_build_object('allowed', true, 'state', 'none', 'reason', 'predecessor_not_subscription_cycle');
+  END IF;
+
+  FOR v_fulfillment IN
+    SELECT *
+      FROM public.fulfillment_shipments
+     WHERE order_id = v_order.id
+     ORDER BY created_at ASC, id ASC
+  LOOP
+    v_has_fulfillment := true;
+    -- Superseded parcels do not count. Without this the lost original would
+    -- keep this admission answering `protected` long after its replacement
+    -- reached the customer, and the subscription would never renew again.
+    IF v_fulfillment.delivered_at IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM public.fulfillment_shipments successor
+          WHERE successor.replaces_shipment_id = v_fulfillment.id
+       )
+    THEN
+      v_has_undelivered := true;
+      -- A confirmed sibling may never get a carrier timestamp. Only an
+      -- exact attestation can cover a current parcel with no such signal.
+      IF NOT EXISTS (
+        SELECT 1 FROM public.subscription_delivery_alignment_cases confirmed
+         WHERE confirmed.predecessor_order_id = v_order.id
+           AND confirmed.subscription_id = p_subscription_id AND confirmed.state = 'aligned'
+           AND confirmed.metadata ? 'replacementConfirmation'
+           AND COALESCE((confirmed.metadata #> '{replacementConfirmation,parcelIds}') ? v_fulfillment.id::text,
+                        confirmed.shipment_id = v_fulfillment.id)
+      ) THEN
+        v_needs_evidence := true;
+      END IF;
+    END IF;
+  END LOOP;
+
+  -- Do not open a delivery case merely because a normal parcel exists. It is
+  -- delay evidence only once the autonomous renewal is actually overdue.
+  IF NOT v_has_fulfillment THEN
+    PERFORM public.subscription_delivery_alignment_upsert_case(
+      NULL, v_order.id, p_subscription_id, v_predecessor.id,
+      v_predecessor.cycle_number, v_mode, 'missing_fulfillment',
+      v_subscription.next_cycle_at,
+      CASE WHEN v_mode = 'shadow' THEN NULL ELSE 'missing_fulfillment' END
+    );
+    IF v_mode = 'shadow' THEN
+      RETURN jsonb_build_object('allowed', true, 'state', 'shadow', 'reason', 'delivery_alignment_shadow');
+    END IF;
+    -- The upsert preserves a settled case. Honour that answer here too: without
+    -- a parcel an operator's release, or a confirmed arrival, is the only exit.
+    SELECT state INTO v_ledger_state
+      FROM public.subscription_delivery_alignment_cases
+     WHERE subscription_id = p_subscription_id
+       AND predecessor_order_id = v_order.id
+       AND shipment_id IS NULL;
+    IF v_ledger_state IN ('released', 'aligned') THEN
+      PERFORM public.subscription_delivery_alignment_record_allowed_receipt(
+        p_subscription_id, p_scheduled_at, v_subscription.next_cycle_at, 'renewal_admission'
+      );
+      RETURN jsonb_build_object('allowed', true, 'state', v_ledger_state, 'reason', 'delivery_alignment_case_settled');
+    END IF;
+    RETURN jsonb_build_object('allowed', false, 'state', 'manual_review', 'reason', 'delivery_alignment_manual_review');
+  END IF;
+  -- Existing review and protection already refused above. When only
+  -- attested parcels lack scans, do not reopen delivered or superseded
+  -- siblings via the all-parcel upsert. Keep the aligned admission receipt.
+  IF v_has_undelivered AND NOT v_needs_evidence AND v_mode <> 'shadow' THEN
+    PERFORM public.subscription_delivery_alignment_record_allowed_receipt(
+      p_subscription_id, p_scheduled_at, v_subscription.next_cycle_at, 'renewal_admission'
+    );
+    RETURN jsonb_build_object('allowed', true, 'state', 'aligned', 'reason', 'delivery_alignment_case_settled');
+  END IF;
+  IF NOT v_has_undelivered THEN
+    PERFORM public.subscription_delivery_alignment_record_allowed_receipt(
+      p_subscription_id, p_scheduled_at, v_subscription.next_cycle_at, 'renewal_admission'
+    );
+    RETURN jsonb_build_object('allowed', true, 'state', 'none', 'reason', 'predecessor_delivered');
+  END IF;
+
+  FOR v_fulfillment IN
+    SELECT *
+      FROM public.fulfillment_shipments
+     WHERE order_id = v_order.id
+     ORDER BY created_at ASC, id ASC
+  LOOP
+    PERFORM public.subscription_delivery_alignment_upsert_case(
+      v_fulfillment.id, v_order.id, p_subscription_id, v_predecessor.id,
+      v_predecessor.cycle_number, v_mode, 'overdue_renewal',
+      v_subscription.next_cycle_at
+    );
+  END LOOP;
+
+  IF v_mode = 'shadow' THEN
+    RETURN jsonb_build_object('allowed', true, 'state', 'shadow', 'reason', 'delivery_alignment_shadow');
+  END IF;
+
+  -- The ledger owns this answer. The upsert above preserves a state an operator
+  -- or the delivery path already settled, so reading the row is the only way for
+  -- the response to agree with it. A blocking state still refuses; a settled one
+  -- is admitted and takes the same one-time receipt the other admitted paths
+  -- take, because the cycle-insert backstop would otherwise reject a renewal
+  -- this call has just declared allowed. A missing row cannot happen here (the
+  -- loop above wrote one for every fulfillment) and is treated as blocking.
+  SELECT state INTO v_ledger_state
+    FROM public.subscription_delivery_alignment_cases
+   WHERE subscription_id = p_subscription_id
+     AND predecessor_order_id = v_order.id
+   ORDER BY (state IN ('protected', 'manual_review')) DESC, updated_at DESC, id DESC
+   LIMIT 1;
+  v_ledger_state := COALESCE(v_ledger_state, 'protected');
+  IF v_ledger_state IN ('protected', 'manual_review') THEN
+    RETURN jsonb_build_object(
+      'allowed', false,
+      'state', v_ledger_state,
+      'reason', CASE WHEN v_ledger_state = 'protected'
+        THEN 'delivery_alignment_protected' ELSE 'delivery_alignment_manual_review' END
+    );
+  END IF;
+  PERFORM public.subscription_delivery_alignment_record_allowed_receipt(
+    p_subscription_id, p_scheduled_at, v_subscription.next_cycle_at, 'renewal_admission'
+  );
+  RETURN jsonb_build_object(
+    'allowed', true,
+    'state', v_ledger_state,
+    'reason', 'delivery_alignment_case_settled'
+  );
+END;
+$$;

@@ -459,6 +459,43 @@ it.each(['snapshot','legacy'])('limits a confirmed exchange to its split parcels
  expect(await schedule(h.pool,f.subscription)).toMatchObject({next_cycle_at:new Date('2098-11-02T12:00:00Z')});
 });
 
+it.each(['unobserved','shadow'])('admits a later split exchange beside a confirmed sibling (%s)',async history=>{
+ const f=await fixture(h.pool);
+ const promised='2098-10-02T12:00:00.000Z';
+ await openCase(h.pool,f);
+ await h.pool.query('UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1',[f.subscription,promised]);
+ await arrival(f.shipment);
+ const first=await replacement(h.pool,f);
+ const sibling=await replacement(h.pool,f,f.shipment,2);
+ const due=async(at:string)=> (await h.pool.query('SELECT public.subscription_delivery_alignment_admit_renewal($1,$2,$2) AS answer',[f.subscription,at])).rows[0].answer;
+ expect(await due(promised)).toMatchObject({allowed:false});
+ const held=(await cases(f.order)).find(row=>row.shipment_id===first);
+ const confirm=()=>h.pool.query("SELECT public.subscription_delivery_alignment_confirm_replacement($1,'both received') AS answer",[held.id]);
+ const receipt=(await confirm()).rows[0].answer;
+ expect(receipt).toMatchObject({confirmed:true,state:'aligned'});
+ const one=await replacement(h.pool,f,first,3);
+ const two=await replacement(h.pool,f,first,4);
+ if(history==='shadow'){
+  await changeDeliveryMode('shadow');
+  expect(await due(promised)).toMatchObject({allowed:true,state:'shadow'});
+  await changeDeliveryMode('auto_align');
+ }
+ const deliver=()=>arrival(two,'2098-10-05T12:00:00Z');
+ expect(await arrival(one,'2098-10-04T12:00:00Z')).toMatchObject({disposition:'outstanding'});
+ expect(await due(promised)).toMatchObject({allowed:false});
+ const moved='2098-11-02T12:00:00.000Z';
+ expect(await deliver()).toMatchObject({disposition:'aligned',nextCycleAt:moved});
+ expect(await due(promised)).toMatchObject({allowed:false,reason:'stale_next_cycle_at'});
+ expect(await due(moved)).toMatchObject({allowed:true,state:'aligned'});
+ expect(await deliver()).toMatchObject({replayed:true,nextCycleAt:moved});
+ expect((await confirm()).rows[0].answer).toEqual(receipt);
+ expect(await due(moved)).toMatchObject({allowed:true,state:'aligned'});
+ expect((await schedule(h.pool,f.subscription)).next_cycle_at.toISOString()).toBe(moved);
+ const next=await replacement(h.pool,f,sibling,5);
+ expect(await due(moved)).toMatchObject({allowed:false,state:'protected'});
+ expect((await cases(f.order)).find(row=>row.shipment_id===next).state).toBe('protected');
+});
+
 it('keeps an unmatched legacy replacement protected even when its transaction started before confirmation',async()=>{
  const f=await fixture(h.pool);
  const held=await openCase(h.pool,f);
