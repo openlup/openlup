@@ -441,6 +441,20 @@ BEGIN
   v_parcel_ids := ARRAY(SELECT id FROM public.fulfillment_shipments
                         WHERE order_id = v_case.predecessor_order_id ORDER BY id);
 
+  -- Admission checks every shipment if a carrier signal is missing. Give
+  -- each attested parcel a ledger row before settling this snapshot so a
+  -- sibling without a prior exception cannot reopen the confirmed delivery.
+  PERFORM public.subscription_delivery_alignment_upsert_case(
+    parcel.id, v_case.predecessor_order_id, v_case.subscription_id,
+    v_case.predecessor_cycle_id, v_case.predecessor_cycle_number,
+    v_case.captured_mode, v_case.evidence_kind, v_case.observed_next_cycle_at
+  )
+    FROM unnest(v_parcel_ids) AS parcel(id)
+   WHERE NOT EXISTS (
+     SELECT 1 FROM public.subscription_delivery_alignment_cases prior
+      WHERE prior.subscription_id = v_case.subscription_id AND prior.shipment_id = parcel.id
+   );
+
   -- This attestation addresses the selected subscription and all of its
   -- split parcels. A peer can have its own manual review, cadence or dunning.
   UPDATE public.subscription_delivery_alignment_cases

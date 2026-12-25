@@ -400,6 +400,30 @@ it.each(['snapshot','legacy'])('limits a confirmed exchange to its split parcels
  expect(await schedule(h.pool,f.subscription)).toMatchObject({next_cycle_at:new Date('2098-11-02T12:00:00Z')});
 });
 
+it('admits a confirmed split exchange without reopening a sibling that had no case',async()=>{
+ const f=await fixture(h.pool);
+ await openCase(h.pool,f);
+ await arrival(f.shipment);
+ const first=await replacement(h.pool,f);
+ const sibling=await replacement(h.pool,f,f.shipment,2);
+ await arrival(first,'2026-09-08T12:00:00Z');
+ const rows=await cases(f.order);
+ const held=rows.find(row=>row.shipment_id===first);
+ expect(held.state).toBe('protected');
+ expect(rows.some(row=>row.shipment_id===sibling)).toBe(false);
+ // The second parcel also arrived, but only the operator has evidence.
+ const confirm=()=>h.pool.query("SELECT public.subscription_delivery_alignment_confirm_replacement($1,'both received') AS answer",[held.id]);
+ const due=async()=> (await h.pool.query('SELECT public.subscription_delivery_alignment_admit_renewal(id,next_cycle_at,next_cycle_at) AS answer FROM public.subscriptions WHERE id=$1',[f.subscription])).rows[0].answer;
+ const answer=(await confirm()).rows[0].answer;
+ expect(answer).toMatchObject({confirmed:true,state:'aligned'});
+ expect(await due()).toMatchObject({allowed:true,state:'aligned'});
+ expect((await cases(f.order)).find(row=>row.shipment_id===sibling)).toMatchObject({state:'aligned'});
+ const next=await replacement(h.pool,f,first,3);
+ expect((await confirm()).rows[0].answer).toEqual(answer);
+ expect(await createPostgresDeliveryAlignmentPort(executor(h.pool)).read(next)).toEqual({disposition:'outstanding',nextCycleAt:null});
+ expect(await due()).toMatchObject({allowed:false,state:'protected'});
+});
+
 it('a confirmed arrival without a parcel record admits its aligned date',async()=>{
  const f=await unsent();const [held]=await cases(f.order);
  expect((await h.pool.query("SELECT public.subscription_delivery_alignment_confirm_replacement($1,'arrived') AS response",[held.id])).rows[0].response).toMatchObject({state:'aligned',confirmed:true});
