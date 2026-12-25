@@ -220,6 +220,7 @@
     "host/staff.ts",
     "index.html",
     "installation/brief.ts",
+    "installation/delivery-settings.ts",
     "installation/held-jobs.ts",
     "installation/install.ts",
     "installation/operator-roster.ts",

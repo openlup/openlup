@@ -2502,6 +2502,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/installation/delivery-settings.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/installation/held-jobs.ts",
       "class": "public-output"
     },
