@@ -102,7 +102,7 @@ const controls = async () => Object.fromEntries<string | null>((await owner.quer
 const record = async () => (await owner.query("SELECT value_text FROM public.commerce_settings WHERE key='starter_jobs_hold'")).rows[0]?.value_text as string | undefined;
 const hold = (reason: 'restored' | 'replaced' = 'restored', backupAt = new Date().toISOString()) => holdStoreJobs(client, config, { reason, backupAt });
 const heldAt = async () => JSON.parse((await record())!).heldAt as string;
-const release = async () => releaseStoreJobs(client, await heldAt(), connect);
+const release = async () => releaseStoreJobs(client, config, await heldAt(), connect);
 const recurring = () => admitStoreJobs(runtime, 'recurring');
 const mails = async (event: string, order: string) => (await owner.query('SELECT status FROM public.outbox_events WHERE event_type=$1 AND aggregate_id=$2', [event, order])).rows.map(row => row.status);
 
@@ -155,12 +155,12 @@ describe('the hold and its release', () => {
 
     await hold(); await hold();
     await owner.query("UPDATE public.platform_job_controls SET paused_until='2031-01-01T00:00:00Z' WHERE job_name='adopter-other'");
-    expect(await releaseStoreJobs(client, '2026-01-01T00:00:00.000Z', connect)).toMatchObject({ released: false, kind: 'refused', code: 'starter_jobs_release_time' });
+    expect(await releaseStoreJobs(client, config, '2026-01-01T00:00:00.000Z', connect)).toMatchObject({ released: false, kind: 'refused', code: 'starter_jobs_release_time' });
     expect(await recurring()).toMatchObject({ admitted: false, code });
     const { heldAt: at } = JSON.parse((await record())!);
-    expect(await releaseStoreJobs(client, at, connect)).toMatchObject({ released: true, observed: expect.stringContaining('No source for changes after the backup') });
+    expect(await releaseStoreJobs(client, config, at, connect)).toMatchObject({ released: true, observed: expect.stringContaining('No source for changes after the backup') });
     expect(await controls()).toEqual({ ...before, [names.renewal]: null, [names.care]: null, 'adopter-other': '2031-01-01 00:00:00+00' });
-    expect(await releaseStoreJobs(client, at, connect)).toEqual({ released: false, observed: 'Nothing is held.' });
+    expect(await releaseStoreJobs(client, config, at, connect)).toEqual({ released: false, observed: 'Nothing is held.' });
     expect(await readHeldJobs(client, config, connect)).toEqual({ held: false, observed: 'Nothing is held.' });
     expect(await recurring()).toEqual({ admitted: true });
   });
@@ -207,7 +207,7 @@ describe('the hold and its release', () => {
     await hold();
     const at = await heldAt(), other = await connect(name);
     try {
-      const results = await Promise.all([client, other].map(db => releaseStoreJobs(db, at, connect)));
+      const results = await Promise.all([client, other].map(db => releaseStoreJobs(db, config, at, connect)));
       expect(results.map(result => result.released).sort()).toEqual([false, true]);
       expect(results).toContainEqual({ released: false, observed: 'Nothing is held.' });
     } finally { await other.end(); }
@@ -218,7 +218,7 @@ describe('the hold and its release', () => {
     const guide = { code, fix: expect.stringContaining('“Release held recurring jobs”') };
     expect(await recurring()).toMatchObject({ admitted: false, ...guide });
     expect(await readHeldJobs(client, config, connect)).toMatchObject({ held: true, ...guide });
-    expect(await releaseStoreJobs(client, 'any', connect)).toMatchObject({ released: false, ...guide });
+    expect(await releaseStoreJobs(client, config, 'any', connect)).toMatchObject({ released: false, ...guide });
     await putBackStoreJobs(client, await hold());
     expect(await record()).toBe('{');
     const page = await readFile(new URL('../../packages/core/docs/guide/how-to/operate/background-jobs.md', import.meta.url), 'utf8');
@@ -252,7 +252,7 @@ describe('the hold and its release', () => {
     await owner.query('INSERT INTO public.platform_job_controls (job_name,active_driver,paused_until) VALUES ($1,$2,$3) ON CONFLICT (job_name) DO UPDATE SET paused_until=EXCLUDED.paused_until', [names.renewal, 'scheduler', 'infinity']);
     await hold(); const at = await heldAt(), good = await record();
     await owner.query("UPDATE public.commerce_settings SET value_text=replace(value_text,'infinity','now') WHERE key='starter_jobs_hold'");
-    expect(await releaseStoreJobs(client, at, connect)).toMatchObject({ released: false, code });
+    expect(await releaseStoreJobs(client, config, at, connect)).toMatchObject({ released: false, code });
     await owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='starter_jobs_hold'", [good]);
     expect(await release()).toMatchObject({ released: true }); expect(await controls()).toMatchObject({ [names.renewal]: 'infinity' });
   });
@@ -573,7 +573,7 @@ describe('the release compares with the databases that a restore put aside', () 
       await owner.query("BEGIN; SET LOCAL lock_timeout='100ms'; UPDATE public.subscriptions SET status=status; COMMIT").then(() => blocked.push('changed'), error => blocked.push(error.code));
       return connect(database);
     };
-    expect(await releaseStoreJobs(client, await heldAt(), watched)).toMatchObject({ released: true });
+    expect(await releaseStoreJobs(client, config, await heldAt(), watched)).toMatchObject({ released: true });
     expect(blocked).toEqual(['55P03', '55P03']);
   });
   it('refuses until the erasure of a customer is repeated here', async () => {

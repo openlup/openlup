@@ -176,6 +176,19 @@ async function amountOf(db: Db, subscriptionId: string, scheduledAt: string) {
   } catch { return { amountMinor: null, currency: null }; } finally { await db.query('ROLLBACK'); }
 }
 
+/** The renewal payments without a final result. The running store asks the provider about them, also while it is held.
+ * `stopsRelease`: an answer can still come. Not every connection answers, so a payment that nobody could ask about stops for a day.
+ * An `unconfirmed` one has tax on top and is never charged again, so it stops nothing. */
+async function openPayments(db: Db, config: StoreConfig, hold: JobsHold) {
+  const { rows } = await db.query(`SELECT d.subscription_id AS subscription,c.email AS customer,${iso('d.since')} AS "sentAt",${iso('d.asked')} AS "askedAt",d.answer,
+      CASE WHEN d.asked>=$1::timestamptz AND d.answer<>'not_recorded' THEN d.answer NOT IN ('unreachable','unclear','unconfirmed') ELSE $1::timestamptz>now()-interval '1 day' END AS "stopsRelease"
+    FROM public.subscription_renewal_payments_due(now(),NULL,2147483647,'infinity') d JOIN public.subscriptions s ON s.id=d.subscription_id
+      JOIN public.clients c ON c.id=s.client_id WHERE d.phase='open' ORDER BY d.since,1`, [hold.heldAt]);
+  const other = await otherStoreSubscriptions(db, config), own: Row[] = [];
+  for (const row of rows) if (!await other?.(String(row.subscription))) own.push(row);
+  return own;
+}
+
 /** `./lifecycle jobs`: everything that a person needs before the release. It changes nothing. */
 export async function readHeldJobs(db: Db, config: StoreConfig, connect = connectInstaller) {
   const hold = await readJobsHold(db);
@@ -216,13 +229,13 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
     release: { command: `./lifecycle jobs release ${heldAt}`, renewalsChargedAtOnce: dueRenewals.length, ...(ofOtherStore ? { dueRenewalsOfOtherStore: ofOtherStore } : {}), totalMinor: totals,
       ...(config.renewal.enabled ? {} : { renewalsAreOff: true }), renewalsWithoutSentNotice: dueRenewals.filter(row => !row.noticeSent).length,
       waitingMails: mails[0]!.waiting, waitingTaxPostings: tax ? tax.unposted.length + tax.uncorrected.length : 0 },
-    dueRenewals, openOrdersAtBackup: openOrders,
+    dueRenewals, paymentsWithoutResult: await openPayments(db, config, hold), openOrdersAtBackup: openOrders,
     previousDatabases: previous.length ? previous : 'No source for changes after the backup.',
-    note: 'These lists show only what the databases know. Compare the payments at the provider since the backup too.' };
+    note: 'These lists show only what the databases know. A renewal that was charged after the backup is not in them without a previous database.' };
 }
 
 /** `./lifecycle jobs release <heldAt>`. It releases in one transaction, so a failed step leaves the store held. */
-export async function releaseStoreJobs(db: Db, heldAt: string, connect = connectInstaller) {
+export async function releaseStoreJobs(db: Db, config: StoreConfig, heldAt: string, connect = connectInstaller) {
   return change(db, async () => {
     const hold = await readJobsHold(db);
     if (!hold) return { released: false as const, observed: 'Nothing is held.' };
@@ -235,6 +248,15 @@ export async function releaseStoreJobs(db: Db, heldAt: string, connect = connect
       : [...other.subscriptions, ...other.erasures].filter(row => row.stopsRelease.length).map(row => ({ database: other.database, ...row })));
     if (cases.length)
       return { released: false as const, kind: 'refused' as const, ...jobsReleaseGuidance.differences(cases.length), cases };
+    const payments = (await openPayments(db, config, hold)).filter(payment => payment.stopsRelease);
+    if (payments.length) return { released: false as const, kind: 'refused' as const, ...jobsReleaseGuidance.payments(payments.length), payments };
+    // The backup does not know why a payment was declined after it, nor whether the customer left since. Only the customer
+    // allows the next charge of such a renewal, with the link in the mail. The mark is for this one charge.
+    await db.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
+      SELECT d.subscription_id,'subscription.renewal_payment_held','renewal-payment-held:'||d.operation_id||':'||coalesce((SELECT attempt_sequence FROM public.subscription_retry_obligations WHERE renewal_operation_id=d.operation_id),0),jsonb_build_object('renewalOperationId',d.operation_id,'backupAt',$1::text),now()
+      FROM public.subscription_renewal_payments_due(now(),NULL,2147483647,'infinity') d WHERE d.phase='open' OR d.phase='refused' AND EXISTS (SELECT FROM public.subscription_retry_receipts f
+        JOIN public.subscription_retry_obligations r ON r.id=f.obligation_id WHERE r.renewal_operation_id=d.operation_id AND f.kind='failure' AND f.created_at>$1::timestamptz)
+      ON CONFLICT DO NOTHING`, [hold.backupAt]);
     // An order that is open here can be paid already, so no reminder that is due now goes out. An order never gets the same
     // reminder twice, so a discarded one does not come back. One call reads the 1,000 oldest open orders of a day, and the
     // orders from before the backup are the oldest. A second call would read the same ones.

@@ -32,6 +32,10 @@ test('renewal review gives separate remedies and keeps provider detail out of ac
     assert.deepEqual(reviewFor({ id: 'renewal-1', failure_code: 'indeterminate', state: 'review_required', net_fixed }),
       { operationId: 'renewal-1', netFixed: net_fixed, nextRetryAt: null, issue });
   }
+  // Only the customer allows the next charge after a payment that nobody could find.
+  for (const [retry_route, issue] of [['retry', 'unclassified'], ['customer', 'confirmation'], ['authorized', 'confirmation']] as const) {
+    assert.equal(reviewFor({ id: 'renewal-1', failure_code: 'indeterminate', state: 'review_required', net_fixed: false, retry_route }).issue, issue);
+  }
   for (const [net_declined, issue] of [[true, 'final'], [false, 'unclassified']] as const) {
     assert.equal(reviewFor({ id: 'renewal-1', failure_code: 'provider_webhook_failed', state: 'review_required', net_fixed: true, net_declined }).issue, issue);
   }
@@ -59,9 +63,14 @@ test('renewal facts give the customer a matching reference, with timing only whe
     for (const text of [usable('method_expiring', 'transient'), usable('healthy', 'final'), usable('healthy', 'transient', false)]) {
       assert.match(text, reorder); assert.doesNotMatch(text, pause);
     }
+    const confirm = facts({ ...review, issue: 'confirmation', nextRetryAt: null });
+    assert.match(confirm, pl ? /linku do płatności/ : /payment link/);
     const pending = facts({ ...review, netFixed: true, issue: 'unresolved', nextRetryAt: null });
     assert.match(pending, pl ? /Poczekaj na weryfikację/ : /Wait for verification/);
-    for (const text of [manual, pending]) {
+    assert.match(pending, pl ? /Sklep sprawdza to u dostawcy płatności/ : /The store asks the payment provider/);
+    // Nobody knows yet whether the customer paid.
+    assert.doesNotMatch(pending, pl ? /nie pobrano|nowe zamówienie/ : /not charged|new order/);
+    for (const text of [manual, confirm, pending]) {
       assert.match(text, /renewal-1/);
       assert.doesNotMatch(text, /2027|Next eligible attempt|Najbliższa możliwa próba/);
     }

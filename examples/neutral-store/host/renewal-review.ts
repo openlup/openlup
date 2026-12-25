@@ -10,6 +10,9 @@ export const refusedCard = (subscription: string, intent: string, decision: stri
   AND ${decision}->>'failureClass' IN ('hard_do_not_retry','mandate_dead') AND public.subscription_method_health_read(${subscription})->>'provider_method_ref'
     =public.payment_provider_attempt_read(${intent},NULL)#>>'{requestPayload,paymentMethodRef}')`;
 
+/** SQL: the last payment of this case ended without an answer from the provider. */
+export const unconfirmedPayment = (cases: string) => `coalesce(${cases}.failure_reason='provider_payment_unconfirmed',false)`;
+
 // A refused original can outlive a recovered retry. Only the current unpaid
 // obligation can establish a schedule. The retry owner still rechecks at dispatch.
 export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
@@ -139,8 +142,8 @@ function renewalIssue(row: Record<string, unknown>): Review['issue'] {
     case 'payment_method_revoked': case 'missing_provider_method_ref': case 'payment_method_unavailable': return 'method';
     case 'hard_do_not_retry': return 'final';
     case 'soft_retryable': case 'soft_retry_delayed': case 'temporary': return 'transient';
-    // A decline without a usable reason. With tax on top the customer has to act on it.
-    case 'indeterminate': return row.net_fixed === true ? 'final' : 'unclassified';
+    // A decline without a usable reason. With tax on top the customer has to act on it. A payment that nobody could find needs the customer's confirmation.
+    case 'indeterminate': return row.net_fixed === true ? 'final' : ['customer', 'authorized'].includes(String(row.retry_route)) ? 'confirmation' : 'unclassified';
     // The provider can also report a decline without any reason, for example when the payment is canceled there.
     default: return row.net_declined === true ? 'final' : 'unclassified';
   }
@@ -206,6 +209,8 @@ export async function readRecoveryPage({ pool, scope }: RecoveryReporting, page:
               OR first_failure.input->>'failureClass'=e.payload#>>'{openlupEvidence,refusal,code}')
             AND (a.failure_class IS NULL OR a.failure_class=e.payload#>>'{openlupEvidence,refusal,code}')
         ) ELSE first_failure.result->>'failure_class' END AS failure_code,
+        -- Nobody could find this payment, so the customer confirms the next one.
+        CASE WHEN first_failure.input->>'reason'='provider_payment_unconfirmed' THEN 'customer' END AS retry_route,
         greatest(0,floor(extract(epoch FROM now()-coalesce((first_failure.result->>'failed_at')::timestamptz,o.created_at)))) AS age,
         CASE WHEN c.status='paused' OR sc.status='skipped' THEN 'paused'
              WHEN c.status='cancelled' OR sc.status='cancelled' OR i.status='cancelled' THEN 'cancelled'

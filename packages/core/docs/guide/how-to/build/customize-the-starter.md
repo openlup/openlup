@@ -2246,15 +2246,8 @@ start the store again.
 After that start, the background worker charges due subscriptions without a further
 command, in the sandbox or with the connected payment provider. If you start the
 host without `--worker`, only the renewal command above does this. If the process
-ends before the store saved the payment reference, that renewal waits. It is not
-charged again. If the payment succeeded, the provider's signed event normally
-finishes it, also when the payment was a retry. If the provider refused the payment, its event has no effect: the store
-starts no retry and sends no notice by itself. If there is no final result five
-minutes after the start of that run, the operator panel shows the renewal under
-Exceptions. If the provider has the payment, record it with
-`./lifecycle renewal-result`. If that payment was a retry, the command cannot
-record it. Then ask the provider to send the event of that payment again.
-Nobody can close the case from the panel yet.
+ends before the store saved the result of a payment, the next runs ask the provider
+and [finish the renewal](../../reference/limits.md#renewal-payments-without-a-final-result).
 A purchase must
 complete payment and reach its scheduled cycle before it is eligible.
 Use an isolated demonstration and a successful sandbox outcome to read back
@@ -2272,11 +2265,11 @@ result can also include a `reason` and `nextStep`.
 | Retry reason | Next step |
 | --- | --- |
 | `provider_pending` | Wait for the provider result or the next eligible readback. |
-| `provider_evidence_unavailable` | Check provider readback availability and the configured adapter. |
+| `provider_evidence_unavailable`, `provider_attempt_missing` | None. The store asks the provider again. |
 | `provider_capture_manual_review` | Review the recorded capture and local settlement before retrying. |
 | `provider_money_mismatch` | Compare the pinned payment identity, amount and currency against the provider record. |
 | `prepared_receipt_missing` | Check the stored preparation receipt on the renewal operation. |
-| `provider_attempt_missing` or `prepared_attempt_mismatch` | Review the prepared and active attempt identities before applying any provider result. |
+| `prepared_attempt_mismatch` | Review the prepared and active attempt identities before applying any provider result. |
 | `recovery_requires_review` | Review the existing recovery before authorizing a new attempt. |
 | `retry_row_failed` | Inspect the local renewal-job failure and rerun after resolving its cause. |
 
@@ -2285,10 +2278,10 @@ sent. Each run checks it again:
 
 | Reason of a deferred retry | Next step |
 | --- | --- |
-| `earlier_payment_unresolved` | Check the earlier payment of this renewal at the provider. If it is open, cancel it there. If it collected money, the store may not be able to book it: the event of a payment that was declined in the direct reply has no effect. Send no new payment link, and give the case to the person who operates the store. |
+| `earlier_payment_unresolved` | None. The store asks the provider again. |
 | `earlier_payment_account_unknown` | The earlier payment has no saved account, or it belongs to another account or mode. Nothing cancels it. Agree another way to pay with the customer. |
 | `provider_close_unsupported` | The payment adapter cannot cancel a payment. Agree another way to pay with the customer. |
-| `retry_overdue` | The retry is older than `renewal.retryMaxAgeHours`, and the link in the customer's message has ended. First check at the provider that no earlier payment of this renewal collected money. Then send a new payment link. If the page refuses the customer's confirmation, see [failed renewals](../../reference/limits.md#failed-renewals-with-a-payment-provider). |
+| `retry_overdue` | The retry is older than `renewal.retryMaxAgeHours`, and the link in the customer's message has ended. Send a new payment link. If the page refuses the customer's confirmation, see [failed renewals](../../reference/limits.md#failed-renewals-with-a-payment-provider). |
 | `renewal_consent_withdrawn` | The terms no longer hold the permission that the renewal started with. Ask the customer to allow renewal charges. |
 | `payment_method_unavailable` | Check the saved payment method of this subscription. |
 | `customer_confirmation_ended` | The confirmation of the customer can no longer be used. Send a new payment link. |

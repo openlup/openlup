@@ -611,16 +611,13 @@ with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
 - If the store saved the provider's reference for the payment, the worker reads
   the result at the provider. It finishes the renewal when the provider has a
   result, and asks again later when it has none.
-- If the reference was not saved, the worker cannot know whether the provider took
-  the payment. The renewal waits, and the store does not charge it again. The
-  provider's signed event normally finishes it if the payment succeeded. If no event
-  comes, `./lifecycle renewal-result` records the payment after it reads it at the
-  provider. The command cannot record a retry. For a retry, ask the provider to send
-  the event of that payment again. After a refusal the case stays open, and nobody can close it from the
-  panel yet. An event that an earlier release accepted has no effect.
+- If the reference was not saved, the worker looks for the payment in the provider's
+  list of the customer's payments and records the result. If the complete list does
+  not have it, nothing was taken, and the next retry charges.
 
 Until the renewal has a final result, the operator panel shows it under Exceptions as
-**Renewal payment not confirmed**. The [exceptions guide](support-exceptions.md) gives the steps.
+**Renewal payment not confirmed**. The [exceptions guide](support-exceptions.md) says what to do
+when it stays there.
 
 To see that the worker runs, read the output of the host. For the supplied
 container, use `docker logs` with the container's name, or

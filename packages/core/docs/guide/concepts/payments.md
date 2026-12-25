@@ -160,7 +160,8 @@ the renewal refusal owner, using the original execution key and durable prepared
 instant. It records one failure rung and attributed case without another provider
 call. The card provider readback supplies no occurrence time. Other unresolved
 attempts remain ambiguous until
-timestamped evidence arrives; receipt time never becomes provider time. Verified
+timestamped evidence arrives or `createPostgresProviderRenewalSettle` records the
+[provider's own answer](../reference/limits.md#renewal-payments-without-a-final-result); receipt time never becomes provider time. Verified
 webhooks retain the first receipt separately, settle the exact active attempt
 and complete native renewal/recovery bookkeeping with the same settlement key.
 Untimestamped evidence retains a null native source occurrence and returns no

@@ -118,7 +118,7 @@ export function DunningView({
     review_required: pl ? 'Wymaga weryfikacji' : 'Review required',
   };
   function guidance(item: DunningItem) {
-    if (item.issue === 'unresolved') return pl ? 'Uzgodnij wynik próby z dostawcą płatności. Nie ponawiaj.' : 'Reconcile the payment attempt with the provider. Do not retry.';
+    if (item.issue === 'unresolved') return pl ? 'Sklep sam pyta dostawcę płatności o wynik. Nie ponawiaj.' : 'The store asks the payment provider for the result. Do not retry.';
     if (item.netFixed) return pl ? 'Ręcznie sprawdź zamówienie, podatek i płatność. Bez automatycznej próby.' : 'Manually review the order, tax and payment. Automatic retry excluded.';
     if (item.nextRetryAt) return (pl ? 'Najbliższa możliwa próba' : 'Next eligible attempt') + ' ' + new Date(item.nextRetryAt).toLocaleString(locale, { timeZoneName: 'short' });
     return {

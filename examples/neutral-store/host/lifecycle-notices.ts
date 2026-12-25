@@ -14,8 +14,8 @@ import { createNoticeArtifacts, isNoticeKind, type NoticeArtifactV1 } from './no
 import { assertRenewalConfig, declinedRenewalAdvice, pauseOffered, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { copy as portalCopy } from '../owned/copy.ts';
-import { refusedCardAdvice } from '../shared/recovery-config.ts';
-import { refusedCard } from './renewal-review.ts';
+import { refusedCardAdvice, unconfirmedPaymentAdvice } from '../shared/recovery-config.ts';
+import { refusedCard, unconfirmedPayment } from './renewal-review.ts';
 import type { StoreEmailDelivery, StoreEmailMessage } from './email-delivery.ts';
 import { routes } from '../shared/routes.ts';
 
@@ -144,7 +144,7 @@ export function createLifecycleNoticeHost(input: {
       n.recovery_url_path,n.payload,obligation.state AS obligation_state,
       public.subscription_retry_decision(obligation.id,now())->>'route' AS route,
       public.subscription_retry_decision(obligation.id,now())->>'failureClass' AS failure_class,
-      ${refusedCard('s.id', 'intent.id', 'public.subscription_retry_decision(obligation.id,now())')} AS card_refused,
+      ${refusedCard('s.id', 'intent.id', 'public.subscription_retry_decision(obligation.id,now())')} AS card_refused, ${unconfirmedPayment('c')} AS unconfirmed,
       operation.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' AS pricing_mode,
       EXISTS (SELECT FROM public.subscription_dunning_notifications link
         WHERE link.case_id=n.case_id AND link.recipient_kind='customer' AND link.recipient_ref=n.recipient_ref
@@ -393,6 +393,8 @@ export function createLifecycleNoticeHost(input: {
           const known = cause(current?.failure_class ?? payload.failureClass), advice = refusedCardAdvice(locale);
           lines.push(record && !record.body.includes(known) ? cause(payload.failureClass) : known);
           if (record ? record.body.includes(advice) : current?.card_refused === true) lines.push(advice);
+          const earlier = unconfirmedPaymentAdvice(locale);
+          if (record ? record.body.includes(earlier) : current?.unconfirmed === true) lines.push(earlier);
         }
         if (notice.kind.startsWith('payment_') && owner.status === 'active') lines.push(copy.active);
         else if (!reconcile || (typeof payload.status === 'string' && !['subscription.address_changed', 'subscription.package_changed'].includes(kind))) {
@@ -414,8 +416,11 @@ export function createLifecycleNoticeHost(input: {
             ? 'Anulowanie weszło w życie — żadne kolejne opłaty cykliczne nie zostaną pobrane dla tej subskrypcji.'
             : 'Cancellation confirmed — no further recurring charges will be made for this subscription.');
         }
-        if (typeof payload.nextRetryAt === 'string' && Date.parse(payload.nextRetryAt) > Date.now()) lines.push(`${copy.retry}: ${new Intl.DateTimeFormat(locale, {
-          timeZone: config.market.timezone, dateStyle: 'long' }).format(new Date(payload.nextRetryAt))}`);
+        if (typeof payload.nextRetryAt === 'string' && Date.parse(payload.nextRetryAt) > Date.now()) {
+          const retry = `${copy.retry}: ${new Intl.DateTimeFormat(locale, { timeZone: config.market.timezone, dateStyle: 'long' }).format(new Date(payload.nextRetryAt))}`;
+          // Where only the customer's confirmation charges again, no date is promised.
+          if (record ? record.body.includes(retry) : current?.route !== 'customer') lines.push(retry);
+        }
         const when = (label: string, value: unknown) => {
           if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return;
           const timeZone = config.market.timezone;
@@ -515,7 +520,7 @@ export function createLifecycleNoticeHost(input: {
           [notice.id])).rows[0];
         if (!claim?.claim_token) return fail();
         claims.set(notice.messageKey, { lease: String(claim.claim_token), template: notice.templateSlug,
-          retry: kind === 'payment_failed' && typeof notice.payload.nextRetryAt === 'string' });
+          retry: kind === 'payment_failed' && typeof notice.payload.nextRetryAt === 'string' && current?.route !== 'customer' });
       }
       return { recipientReference: record.recipientReference, templateReference: record.templateReference,
         ...(tokenId ? { accessGrantReference: `token:${tokenId}` } : {}) };

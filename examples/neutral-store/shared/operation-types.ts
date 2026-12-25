@@ -436,6 +436,8 @@ const declarations = [
     renewal: z.object({ orderRef: uuid, subscriptionRef: uuid, total: money,
       failedAttempts: z.int().positive().optional(), automaticRetryLimit: z.int().positive().optional(),
       nextRetryAt: z.iso.datetime().nullable().optional(),
+      /** An earlier payment ended without an answer from the provider. */
+      unconfirmed: z.boolean().optional(),
       phase: z.enum(['scheduled', 'processing', 'dispatched', 'review_required']).optional() }).optional() }) })],
   ['account.billing', checkedAtBinding('customer', { input: accountSchemas.billingInput, result: accountSchemas.billingResult })],
   ['account.defaults', checkedAtBinding('customer', { input: accountSchemas.defaultsInput, result: accountSchemas.defaultsResult })],

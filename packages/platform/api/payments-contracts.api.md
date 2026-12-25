@@ -164,6 +164,8 @@ export type PaymentRefundCreateResult = {
 } | {
     kind: "refused";
     refusal: PaymentRefusalEnvelope;
+    /** The provider says that the whole payment already went back to the customer. */
+    alreadyRefunded?: true;
     diagnostics?: Readonly<Record<string, string | number | boolean | null>>;
 } | {
     kind: "unsupported";
@@ -569,6 +571,18 @@ export interface PaymentReadbackPort {
         expectedMoney: PaymentMoney;
         purpose: ProviderReadPurpose;
     }): Promise<PaymentReadbackEnvelope>;
+    /**
+     * The payments that the provider holds for one local payment intent and one provider customer. Read them from a list that
+     * shows a new payment at once, not from a search index that can lag. `complete` is true only when the answer covers every
+     * payment of this customer: only then does a missing payment prove that the provider never took it.
+     */
+    findPayments?(input: {
+        intentRef: string;
+        customerRef: string;
+    }): Promise<{
+        complete: boolean;
+        providerPaymentRefs: readonly string[];
+    }>;
 }
 /** Present only when capabilities declare exact absence supported. */
 export interface PaymentAbsencePort {

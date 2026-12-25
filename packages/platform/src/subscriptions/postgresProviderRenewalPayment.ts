@@ -42,7 +42,7 @@ function unusable(row: RenewalPaymentRow, provider: string, reference: string): 
   if (row.retry === "prepared") return "payment_ambiguous";
   if (row.state === "refused") return null;
   if (row.state !== "attempt_prepared") return "payment_not_prepared";
-  if (row.attempts !== 1) return "payment_ambiguous";
+  if (row.attempts.length !== 1) return "payment_ambiguous";
   return acceptsRenewalReference(row, provider, reference) ? null
     : row.attemptRef || row.operationRef ? "another_reference_saved" : "payment_not_prepared";
 }

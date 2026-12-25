@@ -36,6 +36,15 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
     jsonb_build_array(r.cycle_id,r.obligation_id,r.attempt_sequence,r.state)::text
   FROM cases r WHERE r.net_fixed
   UNION ALL
+  -- Without a proof the payment can be the booked one under another name. The store returns nothing for it.
+  SELECT CASE WHEN review.payload ? 'proved' THEN 'payment_return' ELSE 'payment_check' END, review.id, review.occurred_at, i.order_id, NULL::uuid, review.subscription_id, review.payload->>'providerPaymentRef'
+  FROM public.subscription_events review JOIN public.commerce_settlement_intents i ON i.renewal_operation_id::text=review.payload->>'renewalOperationId'
+  WHERE review.event_type='subscription.renewal_payment_review' AND i.status IN ('settled','cancelled')
+    AND (review.payload ? 'proved' OR NOT EXISTS (SELECT FROM public.subscription_events proved WHERE proved.subscription_id=review.subscription_id AND proved.event_type=review.event_type
+      AND proved.payload->>'renewalOperationId'=review.payload->>'renewalOperationId' AND proved.payload->'proved' ? (review.payload->>'providerPaymentRef')))
+    AND NOT EXISTS (SELECT FROM public.subscription_events returned WHERE returned.subscription_id=review.subscription_id
+      AND returned.idempotency_key='renewal-payment-returned:'||i.renewal_operation_id||':'||(review.payload->>'providerPaymentRef'))
+  UNION ALL
   SELECT 'renewal_unconfirmed', op.id, op.opened, i.order_id, s.client_id, op.subscription_id, op.witness
   FROM ${unconfirmedRenewals} JOIN public.subscriptions s ON s.id=op.subscription_id
   LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
@@ -78,16 +87,17 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   GROUP BY d.id
 ), projected AS (
   SELECT f.kind, f.witness, date_trunc('milliseconds',f.opened) AS evidence, f.kind||':'||f.source AS reference, f.order_id AS "orderId",
+    CASE WHEN f.kind IN ('payment_return','payment_check') THEN f.witness END AS payment,
     coalesce(f.client_id,o.client_id) AS "customerId", coalesce(f.subscription_id,c.subscription_id,a.subscription_id) AS "subscriptionId",
     CASE WHEN f.order_id IS NULL THEN 'inspect_customer' ELSE 'inspect_order' END AS action,
-    CASE WHEN f.kind IN ('payment','net_review','renewal_unconfirmed','refund') THEN 'payments' WHEN f.kind='activation' THEN 'subscriptions'
+    CASE WHEN f.kind IN ('payment','net_review','payment_return','payment_check','renewal_unconfirmed','refund') THEN 'payments' WHEN f.kind='activation' THEN 'subscriptions'
          WHEN f.kind='document' THEN 'accounting' ELSE 'fulfillment' END AS team,
     CASE WHEN urgent THEN 'P1' ELSE 'P2' END AS priority,
     date_trunc('milliseconds',opened) + CASE WHEN urgent THEN interval '1 hour' ELSE interval '4 hours' END AS due
   FROM faults f LEFT JOIN public.commerce_orders o ON o.id=f.order_id
   LEFT JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
   LEFT JOIN public.subscription_activations a ON a.order_id=o.id
-  CROSS JOIN LATERAL (SELECT f.kind IN ('payment','net_review','renewal_unconfirmed','refund','activation') AS urgent) policy
+  CROSS JOIN LATERAL (SELECT f.kind IN ('payment','net_review','payment_return','payment_check','renewal_unconfirmed','refund','activation') AS urgent) policy
 )`;
 
 // Rank by the live occurrence, before pagination. Fetch history only for the visible page.
@@ -109,10 +119,10 @@ ORDER BY deadline,reference LIMIT $6`;
 export async function readExceptions(pool: Pool, { scope, reference, after, dueThrough, limit = 25 }: OperationInput<'operator.exceptionsList'>,
   storeId: string, actorId: string): Promise<Page | null> {
   const values = [storeId, scope?.kind, scope?.id, after?.dueAt, after?.reference, limit + 1, dueThrough, reference];
-  type Row = Omit<Item, 'dueAt' | 'evidenceAt'> & { deadline: Date; due: Date; evidence: Date; witness: string };
+  type Row = Omit<Item, 'dueAt' | 'evidenceAt' | 'payment'> & { payment: string | null; deadline: Date; due: Date; evidence: Date; witness: string };
   const page = (rows: Row[], staff?: Page['staff'], order?: 'source') => {
-    const items = rows.slice(0, limit).map(({ deadline, due: _due, evidence, witness: _witness, ...row }) =>
-      ({ ...row, dueAt: deadline.toISOString(), evidenceAt: evidence.toISOString() }));
+    const items = rows.slice(0, limit).map(({ deadline, due: _due, evidence, witness: _witness, payment, ...row }) =>
+      ({ ...row, ...(payment ? { payment } : {}), dueAt: deadline.toISOString(), evidenceAt: evidence.toISOString() }));
     const last = items.at(-1);
     return exceptionsResult.parse({ items, ...(staff ? { staff } : {}),
       next: last && rows.length > limit ? { dueAt: last.dueAt, reference: last.reference, ...(order && { order }) } : null });

@@ -50,10 +50,17 @@ export interface StripeRecoveryClient {
   retrievePaymentIntentForRecovery(paymentIntentId: string): Promise<{ intent: StripeIntentLike; localIntentId: string | null; chargedAt: number | null }>;
 }
 
+/** Optional list of a customer's payments. With it, a renewal whose payment reference was lost ends without a person. */
+export interface StripePaymentListClient {
+  /** Every PaymentIntent of one customer, from the list by `customer`, never from search. `localIntentId` is `metadata.paymentIntentId`
+   * of each payment. `complete` is false when the provider has more payments than this answer. */
+  listCustomerPaymentIntents(customer: string): Promise<{ payments: readonly { id: string; localIntentId: string | null }[]; complete: boolean }>;
+}
+
 /** Host-owned client, credentials, SDK construction and mode policy. clock returns UTC seconds. */
 export interface StripePaymentAdapterConfig {
   client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader
-    & Partial<StripeRefundClient> & Partial<StripeRecoveryClient>;
+    & Partial<StripeRefundClient> & Partial<StripeRecoveryClient> & Partial<StripePaymentListClient>;
   webhookSigningSecrets: readonly string[];
   mode: "live" | "test";
   supportedCurrencies: readonly string[];
@@ -225,14 +232,16 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       const { localIntentId, chargedAt } = recovered;
       // Only a paid read gets a time. With one, a renewal run would record a refusal that it cannot classify.
       const paidAt = answer.kind === "succeeded" && Number.isSafeInteger(chargedAt) && chargedAt! > 0 ? new Date(chargedAt! * 1000).toISOString() : null;
-      const ended = answer.kind === "succeeded" || canceled
-        || (intent.status === "requires_payment_method" && Boolean(intent.last_payment_error));
+      // A cancelled payment keeps the decline that came before, so it did not end unfinished.
+      const declined = canceled || intent.status === "requires_payment_method" ? intent.last_payment_error : null;
       return { ...facts, answer: { ...answer, providerOccurredAt: answer.providerOccurredAt ?? paidAt,
-        ...(localIntentId ? { intentRef: localIntentId } : {}), ...(ended ? {} : { unfinished: true as const }) } };
+        ...(localIntentId ? { intentRef: localIntentId } : {}),
+        ...(answer.kind === "succeeded" || canceled || declined ? {} : { unfinished: true as const }) } };
     } catch { return { answer: unknownReadback(base) }; }
   };
   const read: ReadPayment = async input => (await observe(input)).answer;
   const refunds = createStripeRefunds(config.client);
+  const listPayments = config.client.listCustomerPaymentIntents?.bind(config.client);
   return {
     ...(ownAccountRef ? { accountScope: Object.freeze({ accountRef: ownAccountRef, mode: config.mode }) } : {}),
     capabilities: { ...stripePaymentCapabilities, supportedCurrencies, close: config.client.cancelPaymentIntent ? "supported" : "unsupported",
@@ -290,6 +299,10 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
         await reader.closePayment!({ providerPaymentId: input.identity.providerPaymentRef! }).catch(() => undefined);
         return settled(await observe(input));
       } } : {}),
+      ...(listPayments ? { async findPayments({ intentRef, customerRef }: { intentRef: string; customerRef: string }) {
+        const { payments, complete } = await listPayments(customerRef);
+        return { complete, providerPaymentRefs: payments.filter(payment => payment.localIntentId === intentRef).map(payment => payment.id) };
+      } } : {}),
     },
   };
 }
@@ -315,7 +328,9 @@ function createStripeRefunds(client: Partial<StripeRefundClient>): Required<Pick
         refund = await createRefund({ paymentIntent: providerPaymentRef, amount: money.amountMinor,
           metadata: { [refundRequestKey]: providerIdempotencyKey } }, { idempotencyKey: providerIdempotencyKey });
       } catch (error) {
-        if (error instanceof Error && "code" in error && refundRefusals.has(error.code)) return refused;
+        if (error instanceof Error && "code" in error && refundRefusals.has(error.code)) {
+          return error.code === "charge_already_refunded" ? { ...refused, alreadyRefunded: true } : refused;
+        }
         throw error;
       }
       if (refund.status === "failed" || refund.status === "canceled") return refused;

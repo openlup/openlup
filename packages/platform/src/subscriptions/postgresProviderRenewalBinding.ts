@@ -1,32 +1,15 @@
 import { createHash } from "node:crypto";
-import { classifyPaymentFailure, PAYMENT_FAILURE_CLASSES, PAYMENT_FAILURE_HINTS, type PaymentFailureClass } from "@openlup/core/payment";
+import type { PaymentFailureClass } from "@openlup/core/payment";
+import { renewalRefusal } from "./renewalRefusal.js";
 import { createPostgresRetryStore, type NativeRetryPreparation } from "./postgresRetryStore.js";
 import { nativeInstant } from "./nativeInstant.js";
 import { subscriptionRecord, type NativeRenewalCodec, type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { RenewalExecutionRequest, RenewalPaymentEvidence, RenewalPaymentRail, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { RenewalFailureHandoffPort } from "./contracts/dunning.js";
 import type { NativeRetryDriverOptions } from "./nativeRetryDriver.js";
-import { acceptsRenewalReference, closePaidRenewal, readRenewalPayment, referenceInUse, saveRenewalReference, type RenewalPaymentRow } from "./renewalPaymentReference.js";
+import { attachRenewalPayment, closePaidRenewal, describesRenewal, readRenewalPayment, referenceInUse, RENEWAL_REFERENCE_MAX, reportSecondPayment, type RenewalPaymentRow } from "./renewalPaymentReference.js";
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
-
-// Keep the narrow port compatible with older implementations that have no refusal.
-function renewalRefusal(value: unknown) {
-  if (!value || typeof value !== "object" || !("code" in value)) return undefined;
-  const code = PAYMENT_FAILURE_CLASSES.find(item => item === value.code);
-  if (!code) return undefined;
-  const hints = "hints" in value && Array.isArray(value.hints) ? value.hints : [];
-  const adviceCode = "adviceCode" in value && typeof value.adviceCode === "string" ? value.adviceCode : undefined;
-  const neutralReasonHints = PAYMENT_FAILURE_HINTS.filter(hint => hints.includes(hint));
-  const derived = classifyPaymentFailure({ adviceCode, neutralReasonHints }).failureClass;
-  let failureClass = code;
-  if (code !== "hard_do_not_retry" && derived === "hard_do_not_retry") failureClass = derived;
-  else if (code === "soft_retryable" || code === "soft_retry_delayed") {
-    if (hints.length !== neutralReasonHints.length) failureClass = "indeterminate";
-    else if (derived !== "soft_retryable" && (adviceCode || hints.length)) failureClass = derived;
-  }
-  return { code: failureClass, hints: neutralReasonHints, adviceCode };
-}
 
 /** The subscription owner consumes only these injected payment facts. */
 export interface ProviderRenewalResultInput {
@@ -74,8 +57,13 @@ export interface ProviderRenewalPaymentPorts {
     readonly accountScope?: Readonly<{ accountRef: string; mode: "test" | "live" }>;
     readbackPort: { readPayment(input: { identity: { provider: string; intentRef: string; attemptRef: string; providerPaymentRef: string };
     expectedMoney: { amountMinor: number; currency: string }; purpose: "recovery"; includeDiagnostic?: true }): Promise<
-      { kind: "succeeded" | "failed" | "pending"; observedMoney: { amountMinor: number; currency: string }; providerOccurredAt: string | null; capturedAmountBasis?: "provider_capture_v1"; providerAccountRef?: string; intentRef?: string; unfinished?: true }
-      | { kind: "unknown" | "unsupported" | "absent"; diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review" }> } };
+      { kind: "succeeded" | "failed" | "pending"; observedMoney: { amountMinor: number; currency: string }; providerOccurredAt: string | null; capturedAmountBasis?: "provider_capture_v1"; providerAccountRef?: string; intentRef?: string; unfinished?: true; refusal?: { code: PaymentFailureClass } }
+      | { kind: "unknown" | "unsupported" | "absent"; diagnostic?: "identity_mismatch" | "money_mismatch" | "capture_review" }>;
+      /** The provider's own list of the payments of one renewal. It alone proves that the provider never took a payment. */
+      findPayments?(input: { intentRef: string; customerRef: string }): Promise<{ complete: boolean; providerPaymentRefs: readonly string[] }> };
+    /** With both, a second collected payment of a renewal goes back to the customer without a person. */
+    createRefund?(request: { providerPaymentRef: string; providerIdempotencyKey: string; money: { amountMinor: number; currency: string }; reason?: string }): Promise<{ kind: "accepted"; status: "pending" | "succeeded" } | { kind: "refused" | "unsupported"; alreadyRefunded?: true }>;
+    findRefund?(request: { providerPaymentRef: string; providerIdempotencyKey: string }): Promise<{ kind: "found"; status: "pending" | "succeeded" | "failed" } | { kind: "absent" | "unknown" }> };
   reconciliation: {
     recordEvidence(input: { idempotencyKey: string; provider: string; providerPaymentId: string | null; paymentIntentId: string;
       paymentAttemptId: string; localStatus: string; providerStatus: string; correctionStatus: "observed"; checkedAt: string;
@@ -83,7 +71,7 @@ export interface ProviderRenewalPaymentPorts {
     applyTerminalResult(input: { idempotencyKey: string; expectedOrderId: string; expectedPaymentIntentId: string;
       expectedPaymentAttemptId: string; expectedPaymentId: string; provider: string; providerPaymentId: string; localStatus: string;
       providerStatus: string; resultStatus: "succeeded" | "failed"; occurredAt: string; failureReason: string | null; checkedAt: string;
-      payload: Record<string, unknown> }): Promise<unknown>;
+      failureClassification?: { failureClass: string; decidedBy: string } | null; payload: Record<string, unknown> }): Promise<unknown>;
   };
 }
 export interface PostgresProviderRenewalBinding {
@@ -200,12 +188,10 @@ export function createPostgresProviderRenewalBinding(input: {
         money: { amountMinor: request.amountMinor, currency: request.currency }, mode: payments.mode, purpose: "renewal-unattended",
         orderRef: request.orderRef, clientId: request.clientId, customerRef: request.customerRef ?? undefined,
         storedMethod: { reference: request.paymentMethodRef, mandate: { recurringModel: request.recurringModel } } }).catch(async (error: unknown) => {
-        const second = error instanceof Error && "secondPaymentRef" in error ? error.secondPaymentRef : null;
-        // Two payments of one renewal: a person has to return one of them.
-        if (second) await db.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
-          VALUES($1::uuid,'subscription.renewal_payment_review',$2,$3::jsonb,$4::timestamptz) ON CONFLICT DO NOTHING`, [row.subscription_id,
-          `renewal-payment-review:${String(row.id)}:${String(second)}`, JSON.stringify({ renewalOperationId: row.id, provider: payments.provider,
-            providerPaymentRef: second, paymentAttemptId: null }), input.now()]);
+        const other = error instanceof Error && "secondPaymentRef" in error ? error.secondPaymentRef : null;
+        // The reply names another payment than the event before it. The next question to the provider tells which one it is.
+        if (other) await reportSecondPayment(db, { subscriptionId: String(row.subscription_id), operationId: String(row.id) },
+          { provider: payments.provider, reference: String(other), at: input.now() });
         throw error;
       });
       const { execution, attempt } = result;
@@ -493,40 +479,38 @@ export function createPostgresProviderRenewalBinding(input: {
     return { replayed: applied.replayed };
   }
   /**
-   * A run can end after the charge and before it saves the provider's reference. The signed success names the store's
-   * payment intent and the payment. One transaction saves its reference, admits it and applies it, or leaves nothing.
-   * Null: the event passes unchanged, because it can never close this renewal. A fault throws, and the provider sends
-   * the event again. A refusal always passes unchanged: only the run and the operator know enough to end the renewal.
+   * The signed success of a renewal payment. A run can end too early, so the event can name a payment that is not saved yet, also
+   * while the renewal already counts as refused or a retry of it is open. The event names the store's payment intent. One transaction
+   * then saves its reference, admits it and applies it, or leaves nothing. A fault throws, and the provider sends the event again.
+   * Null: the event passes unchanged. A collected payment that the store does not know is kept, and the renewal job decides about it.
    */
   async function ingestLateEvent(event: Parameters<ProviderRenewalWebhookIngest>[0]): Promise<Awaited<ReturnType<ProviderRenewalWebhookIngest>> | null> {
-    if (event.eventType !== "payment.succeeded" || !event.paymentIntentId || event.provider !== payments.provider || !event.providerPaymentId
-      || (event as { capturedAmountBasis?: unknown }).capturedAmountBasis !== "provider_capture_v1") return null;
-    const intent = event.paymentIntentId, reference = event.providerPaymentId;
-    const unusable = new Error("The database cannot use this event");
-    const late = (row: RenewalPaymentRow | null) => {
-      // A purchase that fixed an account needs an event that names it. For any other purchase, an event without an account
-      // is signed for this store's own endpoint, and a named account must be the known one.
-      const account = event.rawPayload.providerAccountRef ?? null;
-      if (account !== (row?.accountRef ?? (account === null ? null : payments.adapter.accountScope?.accountRef))) return null;
-      return row && acceptsRenewalReference(row, payments.provider, reference) && !(row.attemptRef && row.operationRef)
-        && event.amountMinor === row.amountMinor && event.currency === row.currency
-        && !(event.paymentAttemptId && UUID.test(event.paymentAttemptId) && event.paymentAttemptId.toLowerCase() !== row.attemptId) ? row : null;
-    };
+    const intent = event.paymentIntentId, reference = event.providerPaymentId, attempt = event.paymentAttemptId ?? "", { adapter } = payments;
     // A rail without this member keeps its earlier behaviour, so nothing new is read for it.
-    if (!payments.controlFor(db).ingestPaymentEvent) return null;
-    if (!late(await readRenewalPayment(db, { intentId: intent }))) return null;
-    try {
+    if (event.eventType !== "payment.succeeded" || !intent || event.provider !== payments.provider || !reference?.trim()
+      || [...reference].length > RENEWAL_REFERENCE_MAX || !payments.controlFor(db).ingestPaymentEvent) return null;
+    // An event without an account is signed for this store's own endpoint.
+    const { capturedAmountBasis, amountMinor, currency, rawPayload: { providerAccountRef } } = event as typeof event & { capturedAmountBasis?: "provider_capture_v1"; rawPayload: { providerAccountRef?: string } };
+    const answer = { kind: "succeeded" as const, observedMoney: { amountMinor: amountMinor!, currency: currency! }, providerOccurredAt: event.occurredAt, capturedAmountBasis, providerAccountRef };
+    const late = (row: RenewalPaymentRow | null) => row?.provider === payments.provider && describesRenewal(payments, row, answer, true) ? row : null;
+    // Beside a saved reference, the payment owner books that payment.
+    const open = (row: RenewalPaymentRow | null) => row?.payable && row.intentStatus !== "settled"
+      && (row.attemptRef ? row.attemptRef === reference && !row.operationRef : !UUID.test(attempt) || attempt.toLowerCase() === row.attemptId) ? row : null;
+    const found = late(await readRenewalPayment(db, { intentId: intent }));
+    if (!found) return null;
+    const unusable = new Error("The database cannot use this event");
+    if (open(found)) try {
       return await input.withTransaction(async tx => {
         const control = payments.controlFor(tx);
-        if (!control.ingestPaymentEvent) return null;
         // The lock of a live run's finalize call, so that run and this event cannot both write.
         await tx.query("SELECT public.payment_provider_lock_aggregate($1::uuid)", [intent]);
-        const row = late(await readRenewalPayment(tx, { intentId: intent }));
-        if (!row) return null;
-        await saveRenewalReference(tx, row, { reference, at: nativeInstant(input.now()), acknowledge: ack => input.settlement(tx).acknowledgeExternalAttempt(ack) });
-        const ingested = await control.ingestPaymentEvent(event);
+        const row = open(late(await readRenewalPayment(tx, { intentId: intent })));
+        if (!row) throw unusable;
+        const paymentAttemptId = await attachRenewalPayment(tx, row, { provider: payments.provider, reference, account: adapter.accountScope,
+          at: nativeInstant(input.now()), acknowledge: ack => input.settlement(tx).acknowledgeExternalAttempt(ack) });
+        const ingested = await control.ingestPaymentEvent!({ ...event, paymentAttemptId });
         // An earlier release stored this event without an attempt, or the provider gave no time. It can give no result.
-        if (ingested.paymentAttemptId !== row.attemptId || !ingested.occurredAt) throw unusable;
+        if (ingested.paymentAttemptId !== paymentAttemptId || !ingested.occurredAt) throw unusable;
         // The key of the ingress. Its own call after this transaction repeats this result.
         await applySuccess(tx, { idempotencyKey: `provider-webhook:${event.provider}:${event.providerEventId}:apply`,
           paymentIntentId: intent, paymentEventId: ingested.paymentEventId, resultStatus: "succeeded",
@@ -534,9 +518,11 @@ export function createPostgresProviderRenewalBinding(input: {
         return ingested;
       });
     } catch (error) {
-      if (error === unusable || referenceInUse(error)) return null;
-      throw error;
+      if (error !== unusable && !referenceInUse(error)) throw error;
     }
+    const saved = found.attempts.find(({ id }) => id === found.attemptId)?.names ?? [];
+    if (!saved.includes(reference) || (!found.payable && found.intentStatus !== "settled")) await reportSecondPayment(db, found, { provider: payments.provider, reference, at: nativeInstant(input.now()) });
+    return null;
   }
   function composeWebhook<C extends ProviderRenewalWebhookControl>(event: ProviderRenewalWebhook, control: C): Omit<C, "applyPaymentResult"> & { applyPaymentResult: NonNullable<ProviderRenewalWebhookControl["applyPaymentResult"]> } {
     let ingested: Awaited<ReturnType<ProviderRenewalWebhookIngest>> | undefined;
@@ -544,7 +530,8 @@ export function createPostgresProviderRenewalBinding(input: {
       ingested = await ingestLateEvent(delivery) ?? await control.ingestPaymentEvent!(delivery);
       return ingested;
     } } : {}), async applyPaymentResult(request) {
-      const op = (await db.query(`SELECT op.*,i.order_id FROM public.commerce_settlement_intents i
+      const op = (await db.query(`SELECT op.*,i.order_id,i.status<>'settled' AND (i.status='cancelled' OR o.status IN ('cancelled','expired')) AS ended
+        FROM public.commerce_settlement_intents i JOIN public.commerce_orders o ON o.id=i.order_id
         JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id WHERE i.id=$1::uuid`, [request.paymentIntentId])).rows[0];
       if (op && request.resultStatus === "failed" && ingested?.paymentEventId === request.paymentEventId
         && ingested?.paymentIntentId === request.paymentIntentId && ingested.paymentAttemptId) {
@@ -558,6 +545,8 @@ export function createPostgresProviderRenewalBinding(input: {
         // Suffixing the apply key preserves webhook idempotency and failure truth while preventing SQL webhook dunning handoff for net_fixed renewals.
         return control.applyPaymentResult!({ ...request, idempotencyKey: `${request.idempotencyKey}:no-dunning` });
       }
+      // The payment of a renewal that ended unpaid goes back. The order has no success that its refund could change.
+      if (op?.ended && ["refunded", "partially_refunded", "disputed"].includes(request.resultStatus)) return { replayed: false, kind: "ignored_failure_protected_state" };
       if (request.resultStatus !== "succeeded" || !op) return control.applyPaymentResult!(request);
       if (!ingested || ingested.paymentEventId !== request.paymentEventId || ingested.paymentIntentId !== request.paymentIntentId) {
         throw new Error("payment_event_receipt_unavailable");
