@@ -18,8 +18,30 @@ it('A1 settles late split arrivals at max(arrivals)+cadence with the outer sched
  await h.pool.query("UPDATE public.subscriptions SET next_cycle_at='2026-10-10T12:00:00Z' WHERE id=$1",[f.subscription]);
  expect(await arrival(two,'2026-09-01T12:00:00Z')).toMatchObject({disposition:'aligned',nextCycleAt:'2026-10-10T12:00:00.000Z'});
  const before=await cases(f.order);expect(before.every(row=>row.state==='aligned')).toBe(true);
+ await arrival(one,'2026-09-08T12:00:00Z');
  await arrival(two,'2026-09-01T12:00:00Z');expect(await cases(f.order)).toEqual(before);
  expect((await schedule(h.pool,f.subscription)).next_cycle_at.toISOString()).toBe('2026-10-10T12:00:00.000Z');
+});
+it.each([
+ ['01','08','08-29','10-06'],
+ ['08','01','08-29','10-06'],
+ ['01','08','10-10','10-10'],
+])('split arrivals on September %s then %s clamp %s to %s even after replay',async(firstDay,lastDay,initial,expected)=>{
+ const f=await fixture(h.pool);
+ const first=await replacement(h.pool,f),last=await replacement(h.pool,f,f.shipment,2);
+ await h.pool.query('UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1',[f.subscription,`2026-${initial}T12:00:00Z`]);
+ await openCase(h.pool,f);
+ const recordFirst=()=>arrival(first,`2026-09-${firstDay}T12:00:00Z`);
+ const recordLast=()=>arrival(last,`2026-09-${lastDay}T12:00:00Z`);
+ await recordFirst();
+ expect(await admit(f.subscription,`2026-${initial}T12:00:00Z`)).toMatchObject({allowed:false,state:'protected'});
+ const due=`2026-${expected}T12:00:00.000Z`;
+ expect(await recordLast()).toMatchObject({disposition:'aligned',nextCycleAt:due});
+ const settled=await cases(f.order);
+ await recordLast();
+ await recordFirst();
+ expect(await cases(f.order)).toEqual(settled);
+ expect((await schedule(h.pool,f.subscription)).next_cycle_at).toEqual(new Date(due));
 });
 it('A2 earlier evidence, duplicate receipts and changed non-null arrival cannot pull in or stack a settled case',async()=>{
  const f=await fixture(h.pool);await openCase(h.pool,f);
@@ -36,6 +58,29 @@ it('A3 an arrived ancestor cannot settle its undelivered unsuperseded replacemen
  expect((await cases(f.order))[0].state).toBe('protected');expect((await schedule(h.pool,f.subscription)).status).toBe('active');
  expect((await h.pool.query('SELECT delivered_at FROM public.fulfillment_shipments WHERE id=$1',[next])).rows[0].delivered_at).toBeNull();
  expect(await admit(f.subscription)).toMatchObject({allowed:false,state:'protected'});
+});
+it('admits a replacement cycle only at its adjusted date after replay of the original arrival',async()=>{
+ const f=await fixture(h.pool);
+ await openCase(h.pool,f);
+ const parcel=await replacement(h.pool,f);
+ const receipts=async()=> (await h.pool.query(
+  'SELECT id,scheduled_at,consumed_at FROM public.subscription_delivery_alignment_admission_receipts WHERE subscription_id=$1',[f.subscription])).rows;
+ const due='2026-10-06T12:00:00.000Z';
+ const check=async(asOf:string)=>(await h.pool.query(
+  'SELECT public.subscription_delivery_alignment_admit_renewal($1,$2,$3) AS result',[f.subscription,due,asOf])).rows[0].result;
+ expect(await arrival(f.shipment)).toMatchObject({disposition:'outstanding'});
+ expect(await admit(f.subscription)).toMatchObject({allowed:false,state:'protected'});
+ expect(await arrival(parcel,'2026-09-08T12:00:00Z')).toMatchObject({disposition:'aligned',nextCycleAt:due});
+ await arrival(f.shipment);
+ expect(await admit(f.subscription)).toMatchObject({allowed:false,reason:'stale_next_cycle_at'});
+ // A matching future schedule passes the alignment check but grants no receipt.
+ expect(await check('2026-10-06T11:59:59.999Z')).toMatchObject({reason:'not_due'});
+ expect(await receipts()).toEqual([]);
+ expect(await check(due)).toMatchObject({allowed:true,reason:'predecessor_delivered'});
+ const issued=await receipts();
+ expect(issued).toEqual([{id:expect.any(String),scheduled_at:new Date(due),consumed_at:null}]);
+ await check(due);
+ expect(await receipts()).toEqual(issued);
 });
 it('A4 actual arrival of a second replacement inherits the original case and settles exactly once',async()=>{
  const f=await fixture(h.pool);const original=await openCase(h.pool,f);const one=await replacement(h.pool,f);const two=await replacement(h.pool,f,one,2);
