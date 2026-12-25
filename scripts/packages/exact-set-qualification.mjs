@@ -499,7 +499,7 @@ function targetIdentity(receipt, application, environment, postgresImages) {
     if (receipt.mode || extraction?.mode !== 'released' || extraction.sourceRevision !== tagCommit ||
         !extraction.contentSha256 || !packages.length || 'OPENLUP_QUALIFICATION_DATABASE_URL' in environment ||
         packages.some(p => !p.integrity || !p.provenanceSha256 || !p.verificationSource)) return;
-    const git = (...args) => execFileSync('git', args, { cwd: application, env: environment, encoding: 'utf8', stdio: 'pipe' }).trim();
+    const git = (...args) => execFileSync('/usr/bin/git', args, { cwd: application, env: environment, encoding: 'utf8', stdio: 'pipe' }).trim();
     if (git('status', '--porcelain', '--untracked-files=all')) return;
     if (sha256(readFileSync(join(application, 'package-lock.json'))) !== extraction.lockfileSha256) return;
     const profile = Object.keys(environment).sort().filter(key => key !== 'npm_config_cache').map(key => [key, environment[key]]);
@@ -530,7 +530,7 @@ function targetIdentity(receipt, application, environment, postgresImages) {
 
 // The lifecycle suite conditionally exercises the locally available PG16 image.
 function localPostgresImages() {
-  return execFileSync('docker', ['image', 'ls', '--digests', '--no-trunc', '--format', '{{.Digest}} {{.ID}}', 'postgres'],
+  return execFileSync('/usr/bin/docker', ['image', 'ls', '--digests', '--no-trunc', '--format', '{{.Digest}} {{.ID}}', 'postgres'],
     { encoding: 'utf8', stdio: 'pipe', timeout: 5000 }).split('\n').sort();
 }
 
