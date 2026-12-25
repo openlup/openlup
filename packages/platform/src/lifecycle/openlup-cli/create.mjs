@@ -20,22 +20,12 @@ const ROOT_MANIFEST_KEYS = ["name", "version", ...DEP_SECTIONS, "peerDependencie
 const LOCK_PATH = /^(?:node_modules\/(?:@[^/@]+\/)?[^/@]+)(?:\/node_modules\/(?:@[^/@]+\/)?[^/@]+)*$/u;
 const NPM_ERROR_LINE = /npm (?:ERR!|error) /u;
 const NPM_OPERATIONAL_ERROR = /npm (?:ERR!|error) code (?:EACCES|EPERM|ENOSPC|ENOMEM|EMFILE|ENFILE|EROFS|EIO|ENOENT|EBUSY|EAGAIN)\b|Exit prior to config file resolving|FATAL ERROR:/u;
-const TARGET_ARCHIVE_MANIFESTS = [
-  "examples/neutral-store/package.json",
-  "config/openlup-packages.json",
-  "packages/core/package.json",
-  "packages/outbox/package.json",
-  "packages/platform/package.json",
-];
+const TARGET_ARCHIVE_MANIFESTS = ["examples/neutral-store/package.json", "config/openlup-packages.json", "packages/core/package.json", "packages/outbox/package.json", "packages/platform/package.json"];
 const SHA256_HEX = /^[a-f0-9]{64}$/u;
 const SHA512_SRI = /^sha512-[A-Za-z0-9+/]{86}==$/u;
 const COMMIT_SHA = /^[a-f0-9]{40}$/u;
 const AGENT_RULES_BLOCK = /^<!-- BEGIN:openlup-agent-rules -->$[\s\S]*?^<!-- END:openlup-agent-rules -->$/mu;
-const EXTRACTOR_HELPER_PATHS = [
-  "scripts/packages/pack-manifest-input.ts",
-  "scripts/packages/package-manifest-policy.ts",
-  "config/openlup-packages.json",
-];
+const EXTRACTOR_HELPER_PATHS = ["scripts/packages/pack-manifest-input.ts", "scripts/packages/package-manifest-policy.ts", "config/openlup-packages.json"];
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const MAX_UNCOMPRESSED_ARCHIVE_BYTES = 1024 * 1024 * 1024;
 const MAX_TAR_META_BYTES = 1024 * 1024;
@@ -145,11 +135,10 @@ function validateReleaseLockfile(rawBytes, release, integrities) {
   }
   for (const [pkgPath, entry] of Object.entries(lock.packages)) {
     if (!pkgPath || allowed.has(pkgPath)) continue;
+    const pkgName = pkgPath.slice(pkgPath.lastIndexOf("node_modules/") + 13);
     if (!isPlainObject(entry) || entry.link || typeof entry.version !== "string" || !entry.version
       || typeof entry.resolved !== "string" || typeof entry.integrity !== "string" || !SHA512_SRI.test(entry.integrity)
-      || (entry.name !== undefined && (typeof entry.name !== "string" || !entry.name))) failVerify(errMsg);
-    const pkgName = entry.name ?? pkgPath.slice(pkgPath.lastIndexOf("node_modules/") + 13);
-    if (entry.resolved !== expectedTarballUrl(pkgName, entry.version)) failVerify(errMsg);
+      || (entry.name !== undefined && entry.name !== pkgName) || entry.resolved !== expectedTarballUrl(pkgName, entry.version)) failVerify(errMsg);
     let decoded;
     try { decoded = decodeURIComponent(entry.resolved); } catch { failVerify(errMsg); }
     const refs = [pkgPath, entry.name, entry.resolved, decoded, ...DEP_SECTIONS.flatMap(s => Object.entries(entry[s] ?? {}).flat())];
@@ -186,13 +175,24 @@ async function verifyLockfileGraph(lock, rawLockBytes, release, work) {
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 
-async function verifyRegistryPackages(release, integrities, fetchImpl) {
-  await Promise.all([...integrities].map(async ([name, integrity]) => {
-    const raw = await download(`${REGISTRY_ORIGIN}/${encodeURIComponent(name)}/${release}`, fetchImpl);
-    if (!raw) failVerify(`Registry metadata for ${name}@${release} was not found.`);
-    const meta = parseJson(raw, `Registry integrity check failed for ${name}@${release}.`);
-    if (!isPlainObject(meta) || meta.name !== name || meta.version !== release || !isPlainObject(meta.dist)
-      || meta.dist.integrity !== integrity || meta.dist.tarball !== expectedTarballUrl(name, release)) failVerify(`Registry integrity check failed for ${name}@${release}.`);
+async function verifyRegistryPackages(lock, release, integrities, fetchImpl) {
+  const items = new Map([...integrities].map(([name, integrity]) => [`${name}@${release}`, { name, version: release, integrity }]));
+  for (const [pkgPath, entry] of Object.entries(lock.packages)) {
+    if (!pkgPath) continue;
+    const name = pkgPath.slice(pkgPath.lastIndexOf("node_modules/") + 13), key = `${name}@${entry.version}`;
+    if (items.has(key) && items.get(key).integrity !== entry.integrity) failVerify(`The release lockfile has conflicting integrity values for ${key}.`);
+    items.set(key, { name, version: entry.version, integrity: entry.integrity });
+  }
+  const queue = [...items.values()];
+  await Promise.all(Array.from({ length: Math.min(12, queue.length) }, async () => {
+    while (queue.length) {
+      const { name, version, integrity } = queue.shift();
+      const raw = await download(`${REGISTRY_ORIGIN}/${encodeURIComponent(name)}/${version}`, fetchImpl);
+      if (!raw) failVerify(`Registry metadata for ${name}@${version} was not found.`);
+      const meta = parseJson(raw, `Registry integrity check failed for ${name}@${version}.`);
+      if (!isPlainObject(meta) || meta.name !== name || meta.version !== version || !isPlainObject(meta.dist)
+        || meta.dist.integrity !== integrity || meta.dist.tarball !== expectedTarballUrl(name, version)) failVerify(`Registry integrity check failed for ${name}@${version}.`);
+    }
   }));
 }
 
@@ -200,7 +200,7 @@ async function admitReleaseInputs(release, inputs, installedPins, work, fetchImp
   const { commit, integrities } = validateReleaseManifest(inputs.manifest, release);
   const lock = validateReleaseLockfile(inputs.lockfile, release, integrities);
   await verifyLockfileGraph(lock, inputs.lockfile, release, work);
-  await verifyRegistryPackages(release, integrities, fetchImpl);
+  await verifyRegistryPackages(lock, release, integrities, fetchImpl);
   const pin = await resolveTrustedPin(release, installedPins, integrities.get("@openlup/platform"), fetchImpl);
   return { commit, pin, lock };
 }

@@ -289,28 +289,32 @@ async function create(
       if (url === "https://registry.npmjs.org/@openlup/core") {
         return Response.json({ versions: Object.fromEntries(published.map(version => [version, {}])) });
       }
-      const pkgMetaMatch = /^https:\/\/registry\.npmjs\.org\/((?:@|%40)openlup(?:%2f|\/)[^/]+)\/([^/]+)$/iu.exec(url);
-      if (pkgMetaMatch) {
-        const pkgName = decodeURIComponent(pkgMetaMatch[1]!);
-        const rel = pkgMetaMatch[2]!;
-        const data = integritiesByRelease[rel];
-        if (!data) return new Response(null, { status: 404 });
-        const baseMeta = {
-          name: pkgName,
-          version: rel,
-          dist: {
-            tarball: `https://registry.npmjs.org/${pkgName}/-/${pkgName.slice(9)}-${rel}.tgz`,
-            integrity: data.integrities[pkgName as keyof typeof data.integrities],
-          },
-        };
-        const body = tamperRegistry ? tamperRegistry(pkgName, rel, baseMeta) : baseMeta;
-        return body === null ? new Response(null, { status: 404 }) : Response.json(body);
-      }
       const platformTgzMatch = /^https:\/\/registry\.npmjs\.org\/@openlup\/platform\/-\/platform-([^/]+)\.tgz$/u.exec(url);
       if (platformTgzMatch) {
         const rel = platformTgzMatch[1]!;
         const bytes = tamperPlatformTarball ?? integritiesByRelease[rel]?.platformTgz;
         return bytes ? new Response(new Uint8Array(bytes)) : new Response(null, { status: 404 });
+      }
+      const pkgMetaMatch = /^https:\/\/registry\.npmjs\.org\/(.+)\/([^/]+)$/iu.exec(url);
+      if (pkgMetaMatch && !pkgMetaMatch[1]!.includes("/-/")) {
+        const pkgName = decodeURIComponent(pkgMetaMatch[1]!);
+        const rel = pkgMetaMatch[2]!;
+        const data = integritiesByRelease[rel];
+        if (pkgName.startsWith("@openlup/") && !data) return new Response(null, { status: 404 });
+        const shortName = pkgName.includes("/") ? pkgName.slice(pkgName.indexOf("/") + 1) : pkgName;
+        const integrity = pkgName.startsWith("@openlup/")
+          ? data!.integrities[pkgName as keyof typeof data.integrities]
+          : sha512Sri(`${pkgName}-${rel}`);
+        const baseMeta = {
+          name: pkgName,
+          version: rel,
+          dist: {
+            tarball: `https://registry.npmjs.org/${pkgName}/-/${shortName}-${rel}.tgz`,
+            integrity,
+          },
+        };
+        const body = tamperRegistry ? tamperRegistry(pkgName, rel, baseMeta) : baseMeta;
+        return body === null ? new Response(null, { status: 404 }) : Response.json(body);
       }
       const archiveByRel = new RegExp(`^https://github\\.com/openlup/openlup/archive/([0-9a-f]{40})\\.tar\\.gz$`).exec(url);
       if (archiveByRel) {
@@ -779,13 +783,13 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     const pgArchive = sourceArchive(extractor, { extraFiles: { "examples/neutral-store/package.json": appPkgJson } });
     const buildPgLock = (rel: string, integrities: Record<string, string>, pgTypesRec?: Record<string, unknown>, nested = false) => {
       const base = JSON.parse(buildLockfile(rel, integrities, {
-        pg: { version: "8.16.3", resolved: "https://registry.npmjs.org/pg/-/pg-8.16.3.tgz", integrity: sha512Sri("pg"), dependencies: { "pg-types": "2.2.0" } },
+        pg: { version: "8.16.3", resolved: "https://registry.npmjs.org/pg/-/pg-8.16.3.tgz", integrity: sha512Sri("pg-8.16.3"), dependencies: { "pg-types": "2.2.0" } },
       }, { rootVersion: "0.0.0", rootDependencies: { pg: "8.16.3" } }));
       if (pgTypesRec) base.packages[nested ? "node_modules/pg/node_modules/pg-types" : "node_modules/pg-types"] = pgTypesRec;
       else delete base.packages["node_modules/pg-types"];
       return JSON.stringify(base);
     };
-    const okPgTypes = { version: "2.2.0", resolved: "https://registry.npmjs.org/pg-types/-/pg-types-2.2.0.tgz", integrity: sha512Sri("pg-types") };
+    const okPgTypes = { version: "2.2.0", resolved: "https://registry.npmjs.org/pg-types/-/pg-types-2.2.0.tgz", integrity: sha512Sri("pg-types-2.2.0") };
 
     // Negative controls: mismatched transitive version & deleted transitive record fail BEFORE archive download.
     for (const [slug, pgTypesRec] of [
@@ -942,32 +946,32 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
         "@playwright/test": {
           version: "1.62.0",
           resolved: "https://registry.npmjs.org/@playwright/test/-/test-1.62.0.tgz",
-          integrity: sha512Sri("pw-test"),
+          integrity: sha512Sri("@playwright/test-1.62.0"),
           dependencies: { playwright: "1.62.0", rolldown: "1.0.0" },
         },
         playwright: {
           version: "1.62.0",
           resolved: "https://registry.npmjs.org/playwright/-/playwright-1.62.0.tgz",
-          integrity: sha512Sri("pw"),
+          integrity: sha512Sri("playwright-1.62.0"),
         },
         rolldown: {
           version: "1.0.0",
           resolved: "https://registry.npmjs.org/rolldown/-/rolldown-1.0.0.tgz",
-          integrity: sha512Sri("rolldown"),
+          integrity: sha512Sri("rolldown-1.0.0"),
           dependencies: { "@oxc-project/types": "=0.139.0", "undici-types": "~7.18.0", "pg-connection-string": "^2.14.0" },
         },
-        "@oxc-project/types": { version: "0.139.0", resolved: "https://registry.npmjs.org/@oxc-project/types/-/types-0.139.0.tgz", integrity: sha512Sri("oxc") },
-        "undici-types": { version: "7.18.2", resolved: "https://registry.npmjs.org/undici-types/-/undici-types-7.18.2.tgz", integrity: sha512Sri("undici") },
-        "pg-connection-string": { version: "2.15.0", resolved: "https://registry.npmjs.org/pg-connection-string/-/pg-connection-string-2.15.0.tgz", integrity: sha512Sri("pgcs") },
+        "@oxc-project/types": { version: "0.139.0", resolved: "https://registry.npmjs.org/@oxc-project/types/-/types-0.139.0.tgz", integrity: sha512Sri("@oxc-project/types-0.139.0") },
+        "undici-types": { version: "7.18.2", resolved: "https://registry.npmjs.org/undici-types/-/undici-types-7.18.2.tgz", integrity: sha512Sri("undici-types-7.18.2") },
+        "pg-connection-string": { version: "2.15.0", resolved: "https://registry.npmjs.org/pg-connection-string/-/pg-connection-string-2.15.0.tgz", integrity: sha512Sri("pg-connection-string-2.15.0") },
       }, { rootVersion: "0.0.0", rootDevDependencies: { "@playwright/test": "1.62.0" } }));
       if (mutate) mutate(base);
       return JSON.stringify(base);
     };
 
     const mutations: [string, (parsed: Record<string, Record<string, Record<string, unknown>>>) => void][] = [
-      ["eq-semver", l => { l.packages["node_modules/@oxc-project/types"].version = "0.138.0"; }],
-      ["tilde-semver", l => { l.packages["node_modules/undici-types"].version = "7.17.0"; }],
-      ["caret-semver", l => { l.packages["node_modules/pg-connection-string"].version = "2.13.0"; }],
+      ["eq-semver", l => { (l.packages["node_modules/rolldown"].dependencies as Record<string, string>)["@oxc-project/types"] = "=0.138.0"; }],
+      ["tilde-semver", l => { (l.packages["node_modules/rolldown"].dependencies as Record<string, string>)["undici-types"] = "~7.17.0"; }],
+      ["caret-semver", l => { (l.packages["node_modules/rolldown"].dependencies as Record<string, string>)["pg-connection-string"] = "^2.16.0"; }],
       ["outbox-peer", l => { l.packages["node_modules/@openlup/outbox"].peerDependencies = { "@openlup/core": "1.17.1" }; }],
       ["platform-peer", l => { l.packages["node_modules/@openlup/platform"].peerDependencies = { "@openlup/core": "1.17.1" }; }],
       ["optional-del", l => { l.packages["node_modules/@playwright/test"].optional = true; delete l.packages["node_modules/playwright"]; }],
@@ -1026,8 +1030,8 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     });
     const buildOvrLock = (rel: string, integrities: Record<string, string>, rootOverrides?: Record<string, unknown>, pgTypesVer: unknown = "2.1.0") => {
       const lock = JSON.parse(buildLockfile(rel, integrities, {
-        pg: { version: "8.16.3", resolved: "https://registry.npmjs.org/pg/-/pg-8.16.3.tgz", integrity: sha512Sri("pg"), dependencies: { "pg-types": "2.2.0" } },
-        "pg-types": { version: pgTypesVer, resolved: `https://registry.npmjs.org/pg-types/-/pg-types-${String(pgTypesVer)}.tgz`, integrity: sha512Sri("pg-types") },
+        pg: { version: "8.16.3", resolved: "https://registry.npmjs.org/pg/-/pg-8.16.3.tgz", integrity: sha512Sri("pg-8.16.3"), dependencies: { "pg-types": "2.2.0" } },
+        "pg-types": { version: pgTypesVer, resolved: `https://registry.npmjs.org/pg-types/-/pg-types-${String(pgTypesVer)}.tgz`, integrity: sha512Sri(`pg-types-${String(pgTypesVer)}`) },
       }, { rootVersion: "0.0.0", rootDependencies: { pg: "8.16.3" } }));
       if (rootOverrides) lock.packages[""].overrides = rootOverrides;
       return JSON.stringify(lock);
@@ -1231,7 +1235,97 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     expect(unresFb).toMatchObject({ state: "failed", exitCode: 74 });
     expect(unresFb.findings![0].fix).toContain("--release 1.17.1");
     expect(unresFb.findings![0].fix).not.toContain("--release 1.18.0");
-  }, 45_000);
+
+    // Third-party integrity-only mismatch refuses against npm registry metadata before archive download & in fallback; restoring integrity restores 1.18.0.
+    const viteBadIntegTarget = join(root, "vite-bad-integrity");
+    const { result: viteBadInteg, urls: viteBadIntegUrls } = await create([viteBadIntegTarget, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: vitePins,
+      tamperArchive: vite1160.archive,
+      tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, {
+        vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.7.tgz", integrity: sha512Sri("vite-8.1.6") },
+      }, { rootVersion: "0.0.0", rootDevDependencies: { vite: "8.1.7" } }),
+    });
+    expect(viteBadInteg).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(viteBadInteg.findings![0].observed).toContain("Registry integrity check failed for vite@8.1.7");
+    expect(viteBadInteg.findings![0].fix).toContain(`Leave ${viteBadIntegTarget} untouched`);
+    expect(viteBadIntegUrls.some(u => u.includes("github.com/"))).toBe(false);
+
+    const { result: viteBadIntegFb } = await create(
+      [join(root, "vite-bad-integ-fb"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        starterPins: vitePins,
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: vite1171.archive, [commit1180]: vite1180.archive },
+        tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, rel === "1.18.0" ? {
+          vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.7.tgz", integrity: sha512Sri("vite-8.1.6") },
+        } : {}, { rootVersion: "0.0.0", rootDevDependencies: { vite: "8.1.7" } }),
+      },
+    );
+    expect(viteBadIntegFb).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(viteBadIntegFb.findings![0].fix).toContain("--release 1.17.1");
+    expect(viteBadIntegFb.findings![0].fix).not.toContain("--release 1.18.0");
+
+    // Undeclared third-party package alias (`node_modules/react-dom.name = "react"`) refuses pre-download & in fallback; restoring react-dom restores 1.18.0.
+    const reactPkgJson = (ver: string) => JSON.stringify({
+      name: "store",
+      version: "0.0.0",
+      dependencies: { "@openlup/core": ver, "@openlup/outbox": ver, "@openlup/platform": ver, react: "18.3.1", "react-dom": "18.3.1" },
+    });
+    const react1160 = sourceArchive(extractor, { extraFiles: { "examples/neutral-store/package.json": reactPkgJson("1.16.0") } });
+    const react1171 = sourceArchive(extractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/package.json": reactPkgJson("1.17.1") } });
+    const react1180 = sourceArchive(extractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/package.json": reactPkgJson("1.18.0") } });
+    const reactPins = {
+      "1.16.0": { snapshot: sha256Hex("{}"), rules: react1160.rulesDigest, extractor: react1160.extractorDigest },
+      "1.17.1": { snapshot: sha256Hex("{}"), rules: react1171.rulesDigest, extractor: react1171.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: react1180.rulesDigest, extractor: react1180.extractorDigest },
+    };
+    const aliasTarget = join(root, "undeclared-alias");
+    const aliasOverride = {
+      "react-dom": { name: "react", version: "18.3.1", resolved: "https://registry.npmjs.org/react/-/react-18.3.1.tgz", integrity: sha512Sri("react-18.3.1") },
+    };
+    const { result: aliasBad, urls: aliasUrls } = await create([aliasTarget, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: reactPins,
+      tamperArchive: react1160.archive,
+      tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, aliasOverride, { rootVersion: "0.0.0", rootDependencies: { react: "18.3.1", "react-dom": "18.3.1" } }),
+    });
+    expect(aliasBad).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(aliasBad.findings![0].fix).toContain(`Leave ${aliasTarget} untouched`);
+    expect(aliasUrls.some(u => u.includes("github.com/"))).toBe(false);
+
+    const { result: aliasFb } = await create(
+      [join(root, "alias-fb"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        starterPins: reactPins,
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: react1171.archive, [commit1180]: react1180.archive },
+        tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, rel === "1.18.0" ? aliasOverride : {}, { rootVersion: "0.0.0", rootDependencies: { react: "18.3.1", "react-dom": "18.3.1" } }),
+      },
+    );
+    expect(aliasFb).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(aliasFb.findings![0].fix).toContain("--release 1.17.1");
+    expect(aliasFb.findings![0].fix).not.toContain("--release 1.18.0");
+
+    const { result: aliasRestored } = await create(
+      [join(root, "alias-restored-fb"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        starterPins: reactPins,
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: react1171.archive, [commit1180]: react1180.archive },
+        tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, {}, { rootVersion: "0.0.0", rootDependencies: { react: "18.3.1", "react-dom": "18.3.1" } }),
+      },
+    );
+    expect(aliasRestored).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(aliasRestored.findings![0].fix).toContain("--release 1.18.0");
+  }, 60_000);
 
   it("independently refuses tampered extractor, helper, starter tree, agent rules, and snapshot before executing extract.mjs", async () => {
     const pwnMarker = join(root, "executed-by-marker-extractor");
