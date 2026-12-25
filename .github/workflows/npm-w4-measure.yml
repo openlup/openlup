@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          ref: dd770d24732c24d2309616c44b661c38ed47acb3
+          ref: f8538406715e083147c2789db0a02677da9acb26
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.21.0
@@ -180,6 +180,8 @@ jobs:
               assert all(obj['result']=='PASS' for obj in [r,u,u['from'],u['to'],schema,r['canary']])
               assert u['from']['setVersion']=='1.17.1' and u['to']['setVersion']=='1.18.0'
               assert schema['compatibleCodeRollback'] and schema['postgresMajor']==16 and schema['replayApplied']==0
+              assert r['canary']['imageDigest']==r['image']['manifestDigest']
+              assert all(r['canary'][phase]['result']=='PASS' for phase in ('install','journey','recovery'))
               assert (u['to'].get('npmTestSource')=='published')==(route=='shared')
               bom=json.load(open(path+'.bom.json'))
               assert bom['image']['manifestDigest']==bom['sbom']['image']['subjectDigest']==r['image']['manifestDigest']
@@ -192,6 +194,7 @@ jobs:
               checks=[c['command'][:2] for c in r['checks']+u['checks'] if c['result']=='PASS' and c['command'][0]=='npm']
               log=open(path+'.log').read()
               t=tests(log)
+              print('W4 suite results',route,[(n,sum(x.startswith('﹣') for x in lines)) for n,lines in t])
               print(route,[(n,len(lines),digest(lines)) for n,lines in t])
               if route=='control':
                   assert len(t)==8 and t[0]==t[4] and len(t[0][1])>=2609
