@@ -31390,6 +31390,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261225095000_channel_order_ingested_dormant.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
