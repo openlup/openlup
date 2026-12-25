@@ -302,7 +302,7 @@ retain registry-origin checks. The receipt identifies the target as
 the upgraded predecessor fails the receipt and blocks dispatch. This candidate
 proof supplies no published provenance, schema, image or canary qualification.
 
-After publication, the unchanged qualification job adds one step using the existing
+After publication, the qualification job runs the
 [distribution CLI proof](../../scripts/packages/distribution-cli-proof.ts) in
 pair mode. Its no-pair mode retains the fixed published 0.35.0→0.36.0 witness
 and existing PR execution. Pair mode chooses the greatest stable core release
@@ -312,6 +312,14 @@ starters reuse the exact-set extractor, lock checker, isolated install and npm
 signature/provenance checks above; older sources are labelled `reconstructed`.
 The shared released-input consumer proof checks both extracted applications,
 including the target application that supplies the installed upgrade CLI.
+
+The combined `--published-upgrade` command keeps two separate target extractions,
+installs and signature checks. Only the PostgreSQL 17 probe receives its database
+URL. The second fresh target can reuse a passing `npm test` once in the same
+process when both clean trees, lockfiles, installed files, verified packages and
+runtime profiles match. The receipt records `upgrade.to.npmTestSource` as
+`published` on reuse. Uncertain comparisons run both tests. Settings, typecheck,
+build, edit checks and all migrated applications retain their own proofs.
 
 Managed snapshots are derived from each extracted `ownership.json`, excluding
 generated and owned paths. A release that changes an owned file or its contract

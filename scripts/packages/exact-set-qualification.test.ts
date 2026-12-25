@@ -1,11 +1,12 @@
 // The starter carrier of a release set: the candidate snapshot check before approval and the released carrier artifact.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { env } from "node:process";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION, supportsPairedTests, testStarterPair } from "./exact-set-qualification.mjs";
+import { publishedTargetTests, assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION, supportsPairedTests, testStarterPair } from "./exact-set-qualification.mjs";
 import { readCatalogues } from "./fresh-store-proof.ts";
 import { encodeStarterSnapshot } from "./starter-snapshot.ts";
 
@@ -219,5 +220,59 @@ describe("bounded starter pair", () => {
       expect(checks[index]).toEqual({ command: ["npm", "test", "--", "--test-concurrency=4", "--test-reporter=spec"], result: failed ? "FAIL" : "PASS" });
       if (!failed) expect(readFileSync(join(dir, role, "done"), "utf8")).toBe(join(dir, role + "-test-cache"));
     }
+  });
+});
+
+describe("published target test reuse", () => {
+  function target() {
+    const app = mkdtempSync(join(tmpdir(), "released-target-"));
+    directories.push(app);
+    write(app, ".gitignore", "node_modules/\n");
+    write(app, "package-lock.json", "{}");
+    write(app, "node_modules/module/index.js", "export {};");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: app, stdio: "pipe" });
+    git("init", "--initial-branch=main");
+    git("add", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "-c", "commit.gpgsign=false", "commit", "-m", "extraction");
+    const receipt = {
+      ...qualificationReceipt(tag, commit),
+      extraction: { mode: "released", sourceRevision: commit, contentSha256: sha256("tree"), lockfileSha256: sha256("{}") },
+      packages: [{ integrity: "integrity", verificationSource: "audit", provenanceSha256: sha256("bundle") }],
+    };
+    return { app, receipt, profile: { PATH: env.PATH, npm_config_cache: join(app, "../cache-" + directories.length) } };
+  }
+
+  it("uses a successful proof once across independent clean installs", () => {
+    const a = target(), b = target(), proof = publishedTargetTests(() => []);
+    let runs = 0;
+    const run = () => { runs++; };
+    proof.published(a.receipt, a.app, a.profile, run);
+    proof.fresh(b.receipt, b.app, b.profile, run);
+    expect(b.receipt).toHaveProperty("npmTestSource", "published");
+    expect(runs).toBe(1);
+    proof.fresh(b.receipt, b.app, b.profile, run);
+    expect(runs).toBe(2);
+  });
+
+  it.each(["lock", "environment", "postgres", "installed", "dirty", "provenance", "candidate", "images", "failure"])("runs again for %s", (change) => {
+    const images: string[] = [];
+    const { app, receipt, profile } = target(), proof = publishedTargetTests(() => images);
+    const publish = () => proof.published(receipt, app, profile, () => {
+      if (change === "failure") throw new Error("failed test");
+    });
+    if (change === "failure") expect(publish).toThrow("failed test");
+    else publish();
+    if (change === "lock") write(app, "package-lock.json", "{ }");
+    if (change === "environment") Object.assign(profile, { NODE_ENV: "production" });
+    if (change === "postgres") Object.assign(profile, { OPENLUP_QUALIFICATION_DATABASE_URL: "fixture" });
+    if (change === "installed") write(app, "node_modules/module/index.js", "changed");
+    if (change === "images") images.push("postgres");
+    if (change === "dirty") write(app, "extra", "untracked");
+    if (change === "provenance") receipt.packages[0]!.provenanceSha256 = sha256("different");
+    if (change === "candidate") receipt.extraction.mode = "candidate";
+    let ran = false;
+    proof.fresh(receipt, app, profile, () => { ran = true; });
+    expect(ran).toBe(true);
+    expect(receipt).not.toHaveProperty("npmTestSource");
   });
 });

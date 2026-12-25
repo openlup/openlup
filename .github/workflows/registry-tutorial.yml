@@ -148,7 +148,7 @@ jobs:
     needs: registry-tutorial
     if: ${{ always() && (github.repository == 'openlup/openlup' && ((github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'workflow_run' && github.event.workflow_run.repository.full_name == 'openlup/openlup' && github.event.workflow_run.head_repository.full_name == 'openlup/openlup' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release' && startsWith(github.event.workflow_run.head_branch, 'openlup-core-v')))) }}
     runs-on: ubuntu-24.04
-    # Sum of the bounded steps (11 + 27 + 3 + 3) plus setup, image pulls and the BOM.
+    # Sum of the bounded steps (38 + 3 + 3) plus setup, image pulls and the BOM.
     timeout-minutes: 55
     permissions:
       contents: read
@@ -197,15 +197,11 @@ jobs:
           echo "container=$container" >> "$GITHUB_OUTPUT"
           echo "port=$(docker port "$container" 5432/tcp | cut -d: -f2)" >> "$GITHUB_OUTPUT"
       - name: Qualify the exact published set
-        # Local 1.6.0 (2026-12-06): 165s; 4x rounded up to minutes. Remeasure the first hosted run.
-        timeout-minutes: 11
+        # Include both standalone budgets for the independent fallback.
+        timeout-minutes: 38
         env:
           OPENLUP_QUALIFICATION_DATABASE_URL: postgresql://postgres@127.0.0.1:${{ steps.postgres.outputs.port }}/postgres
-        run: node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$RUNNER_TEMP/exact-set-qualification.json"
-      - name: Qualify interrupted adjacent-set starter upgrade
-        # Local 1.5.1→1.6.0 (2026-12-06): 392s on Node 24.21.0/npm 11.19.0; 4x rounded up. Remeasure first hosted run.
-        timeout-minutes: 27
-        run: node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$RUNNER_TEMP/exact-set-qualification.json" --upgrade
+        run: node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$RUNNER_TEMP/exact-set-qualification.json" --published-upgrade
       - name: Qualify released-pair schema compatibility and code rollback
         id: schema
         # Local 0.39.0→0.40.0: 32.951s; 0.40.0→0.41.0: 32.884s; 1.5.1→1.6.0: 28s; 4x rounded up. Remeasure first hosted run.
