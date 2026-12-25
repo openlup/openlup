@@ -119,8 +119,8 @@ BEGIN
       END IF;
     END IF;
     -- A confirmation covers that subscription's parcels at the time of
-    -- attestation. Older records lack the snapshot. An equal timestamp on
-    -- a different parcel is not sufficient evidence.
+    -- attestation. Older records cover only their own shipment. Transaction
+    -- start times cannot establish which parcels the operator saw.
     v_confirmed_parcels := ARRAY(
       SELECT parcel.id FROM public.fulfillment_shipments parcel
        WHERE parcel.order_id = NEW.order_id AND EXISTS (
@@ -129,7 +129,7 @@ BEGIN
             AND confirmed.subscription_id = v_subscription.id AND confirmed.state = 'aligned'
             AND confirmed.metadata ? 'replacementConfirmation'
             AND COALESCE((confirmed.metadata #> '{replacementConfirmation,parcelIds}') ? parcel.id::text,
-                         confirmed.shipment_id = parcel.id OR parcel.created_at < confirmed.aligned_at)
+                         confirmed.shipment_id = parcel.id)
        )
     );
     IF v_case.id IS NULL OR v_case.state = 'shadow'

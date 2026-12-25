@@ -400,6 +400,37 @@ it.each(['snapshot','legacy'])('limits a confirmed exchange to its split parcels
  expect(await schedule(h.pool,f.subscription)).toMatchObject({next_cycle_at:new Date('2098-11-02T12:00:00Z')});
 });
 
+it('keeps an unmatched legacy replacement protected even when its transaction started before confirmation',async()=>{
+ const f=await fixture(h.pool);
+ const held=await openCase(h.pool,f);
+ const port=createPostgresDeliveryAlignmentPort(executor(h.pool));
+ const tx=await h.pool.connect();
+ const confirm=()=>h.pool.query("SELECT public.subscription_delivery_alignment_confirm_replacement($1,'original received')",[held.id]);
+ const due=async()=> (await h.pool.query('SELECT public.subscription_delivery_alignment_admit_renewal(id,next_cycle_at,next_cycle_at) AS answer FROM public.subscriptions WHERE id=$1',[f.subscription])).rows[0].answer;
+ let later:string;
+ try {
+  await tx.query('BEGIN');
+  await confirm();
+  // Restore the pre-upgrade evidence format. Only the original was attested.
+  await h.pool.query("UPDATE public.subscription_delivery_alignment_cases SET metadata=metadata #- '{replacementConfirmation,parcelIds}' WHERE id=$1",[held.id]);
+  later=await replacement(tx,f);
+  await tx.query('COMMIT');
+ } finally {
+  await tx.query('ROLLBACK');
+  tx.release();
+ }
+ expect((await h.pool.query('SELECT s.created_at < c.aligned_at AS earlier FROM public.fulfillment_shipments s, public.subscription_delivery_alignment_cases c WHERE s.id=$1 AND c.id=$2',[later,held.id])).rows[0].earlier).toBe(true);
+ const before=await port.read(later);
+ const sibling=await replacement(h.pool,f,f.shipment,2);
+ expect(await due()).toMatchObject({allowed:false});
+ await arrival(sibling,'2098-10-04T12:00:00Z');
+ await confirm();
+ expect(await due()).toMatchObject({allowed:false,state:'protected'});
+ expect(before).toEqual({disposition:'outstanding',nextCycleAt:null});
+ expect(await arrival(later,'2098-10-05T12:00:00Z')).toMatchObject({disposition:'aligned',nextCycleAt:'2098-11-02T12:00:00.000Z'});
+ expect(await due()).toMatchObject({allowed:true});
+});
+
 it('admits a confirmed split exchange without reopening a sibling that had no case',async()=>{
  const f=await fixture(h.pool);
  await openCase(h.pool,f);

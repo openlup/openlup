@@ -553,8 +553,9 @@ plus cadence under the same later-only clamp. Replaying an aligned case returns
 the stored schedule without adding another cadence. Confirmation covers the
 parcels present for that order and subscription at confirmation time. A later
 replacement needs new evidence. For older confirmations without a parcel
-list, the reader uses an exact parcel match or a creation time strictly before
-confirmation. An unmatched parcel with an equal timestamp remains outstanding.
+list, only an exact shipment match counts. A transaction can start before
+confirmation and insert a parcel afterwards. Unmatched replacements remain
+outstanding until delivery evidence or a new explicit confirmation covers them.
 
 Ordinary case resolution
 returns `subscription_delivery_alignment_release_would_strand` while an active

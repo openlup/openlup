@@ -28,7 +28,7 @@ export async function readDeliveryAlignment(db: PgExecutor, fulfillmentRef: stri
               AND confirmed.subscription_id = d.subscription_id AND confirmed.state = 'aligned'
               AND confirmed.metadata ? 'replacementConfirmation'
               AND COALESCE((confirmed.metadata #> '{replacementConfirmation,parcelIds}') ? parcel.id::text,
-                           confirmed.shipment_id = parcel.id OR parcel.created_at < confirmed.aligned_at)
+                           confirmed.shipment_id = parcel.id)
           )
       ) AS exchange_pending
       FROM decisions d
