@@ -905,14 +905,15 @@ if (command === 'refusals') {
       process.exitCode = status ?? 1;
     }
   } catch (error) {
-    if (command === 'delivery') {
-      process.stderr.write('Check the running store, installed control and configuration. Use ./lifecycle delivery [preview <mode> | apply <mode> <revision>] --configuration <id>. Modes: off, shadow, protect, auto_align.\n');
-      process.exitCode = 2;
+    const finding = commandRefusal(error, command === 'delivery' ? '/delivery' : '/jobs', true);
+    if (command === 'delivery' && finding.code.startsWith('starter_argument_')) {
+      process.stderr.write('Use ./lifecycle delivery [preview <mode> | apply <mode> <revision>] --configuration <id>. Modes: off, shadow, protect, auto_align.\n');
     } else {
-      const finding = commandRefusal(error, '/jobs', true);
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
-      process.exitCode = 2;
+      if (command === 'delivery' && !installationFinding(error) && !readStarterDiagnostic(error))
+        process.stderr.write('Check the database control, recorded delivery history and installer permissions. After maintenance, inspect the mode again before retrying.\n');
     }
+    process.exitCode = 2;
   } finally { try { handoff?.cleanup(); } finally { await unlock?.(); } }
 } else if (command === 'operator' && runtimeMounted()) {
   // Internal entry inside the application container. The host command below adds the rosters as the database owner.

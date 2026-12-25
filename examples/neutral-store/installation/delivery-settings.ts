@@ -44,8 +44,14 @@ export async function configureDelivery(db: ClientBase, configs: StoreConfig[], 
       FROM public.subscription_delivery_alignment_control WHERE singleton ${apply ? 'FOR UPDATE' : ''}`);
     const current = mode.parse(control.rows[0]?.mode);
     const target = request.target ?? current;
+    const enforcing = target === 'auto_align' || target === 'protect';
+    const lockReadiness = apply && enforcing;
+    if (lockReadiness) {
+      // Exclude trigger changes until commit without blocking ordinary inserts.
+      await db.query('LOCK TABLE public.subscription_cycles, public.fulfillment_shipments IN ROW EXCLUSIVE MODE NOWAIT');
+    }
     const { rows: [readiness] } = await db.query(`SELECT
-      EXISTS (SELECT FROM public.fulfillment_ports WHERE routable) AS routable,
+      EXISTS (SELECT FROM public.fulfillment_ports WHERE routable ${lockReadiness ? 'ORDER BY port_key LIMIT 1 FOR SHARE' : ''}) AS routable,
       to_regprocedure('public.subscription_delivery_alignment_admit_renewal(uuid,timestamptz,timestamptz)') IS NOT NULL
       AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.subscription_cycles'::regclass
         AND tgname='trg_subscription_delivery_alignment_guard_cycle_insert' AND tgenabled IN ('O','A')) AS admission,
@@ -55,7 +61,6 @@ export async function configureDelivery(db: ClientBase, configs: StoreConfig[], 
         WHERE state IN ('protected','manual_review')) AS open_cases`);
     const stored = await db.query('SELECT value_text::jsonb AS changes FROM public.commerce_settings WHERE key=$1',[historyKey]);
     const history = receipts.parse(stored.rowCount ? stored.rows[0].changes : []);
-    const enforcing = target === 'auto_align' || target === 'protect';
     const blocked = requiredBy.length && target !== 'auto_align'
       ? 'This database serves a configuration requiring auto_align. Review purchase.deliveryAlignment first.'
       : enforcing && !(readiness.routable && readiness.admission && readiness.arrival)

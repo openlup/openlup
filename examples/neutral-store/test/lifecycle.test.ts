@@ -1383,6 +1383,9 @@ test('jobs reads and releases in the installation container and passes its exit 
       assert.deepEqual([refused.status, refused.stdout, refused.stderr.split('\n')[0]], [2, '', 'starter_runtime_project_other_store']);
       assert.ok(refused.stderr.includes(other), refused.stderr);
     }
+    const conflict = delivery('--configuration', 'coffee');
+    assert.deepEqual([conflict.status, conflict.stdout, conflict.stderr.split('\n')[0]], [2, '', 'starter_runtime_project_other_store']);
+    assert.ok(conflict.stderr.includes(other), conflict.stderr);
     assert.doesNotMatch(io(), / run /u);
   } finally { for (const path of [app, home]) rmSync(path, { recursive: true, force: true }); }
 });

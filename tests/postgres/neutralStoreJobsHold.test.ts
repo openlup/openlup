@@ -117,7 +117,7 @@ it('previews database-wide delivery control, records applied transitions and ref
   expect(current).toMatchObject({ kind: 'current', effective: 'off', history: [] });
   const active = await owner.query('SELECT port_key FROM public.fulfillment_ports WHERE routable');
   try {
-    await owner.query('UPDATE public.fulfillment_ports SET routable=false');
+    await owner.query("UPDATE public.fulfillment_ports SET routable=false, unavailable_reason='closed' WHERE routable");
     expect(await run('preview', 'protect')).toMatchObject({ kind: 'refused', readiness: { routable: false } });
     await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('delivery-test','manual')");
     await owner.query('ALTER TABLE public.subscription_cycles DISABLE TRIGGER trg_subscription_delivery_alignment_guard_cycle_insert');
@@ -131,6 +131,33 @@ it('previews database-wide delivery control, records applied transitions and ref
     expect(await run('apply', 'off', unchanged.revision)).toMatchObject({ kind: 'unchanged', history: [] });
     const stale = await run('preview', 'auto_align');
     expect(stale).toMatchObject({ kind: 'preview', effective: 'off', readiness: { admission: true, arrival: true } });
+    if (!('revision' in stale) || !stale.revision) throw new Error('Missing port preview');
+    const concurrent = await owner.connect();
+    const applying = (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    const waitForLock = () => expect.poll(async () => (await owner.query(
+      "SELECT wait_event_type FROM pg_stat_activity WHERE pid=$1", [applying])).rows[0].wait_event_type).toBe('Lock');
+    try {
+      // The port owner starts disabling the last route before the installer reads readiness.
+      await concurrent.query('BEGIN');
+      await concurrent.query("UPDATE public.fulfillment_ports SET routable=false, unavailable_reason='closed' WHERE port_key='delivery-test'");
+      const pending = run('apply', 'auto_align', stale.revision);
+      try { await waitForLock(); } finally { await concurrent.query('COMMIT'); }
+      expect(await pending).toMatchObject({ kind: 'refused', effective: 'off', history: [] });
+      await concurrent.query("UPDATE public.fulfillment_ports SET routable=true, unavailable_reason=null WHERE port_key='delivery-test'");
+      // Hold the history read after readiness. The checked route must remain locked until commit.
+      await concurrent.query('BEGIN');
+      await concurrent.query('LOCK TABLE public.commerce_settings IN ACCESS EXCLUSIVE MODE');
+      const change = run('apply', 'auto_align', stale.revision);
+      try {
+        await waitForLock();
+        await expect(concurrent.query("SELECT port_key FROM public.fulfillment_ports WHERE port_key='delivery-test' FOR UPDATE NOWAIT"))
+          .rejects.toMatchObject({ code: '55P03' });
+      } finally { await concurrent.query('ROLLBACK'); }
+      expect(await change).toMatchObject({ kind: 'updated', effective: 'auto_align' });
+    } finally {
+      await concurrent.query('ROLLBACK');
+      concurrent.release();
+    }
     const peer = structuredClone(config);
     peer.id = 'shared';
     peer.purchase.deliveryAlignment = 'auto_align';
@@ -143,12 +170,12 @@ it('previews database-wide delivery control, records applied transitions and ref
     }
     if (!('revision' in stale) || !stale.revision) throw new Error('Missing stale preview');
     expect(await run('apply', 'auto_align', stale.revision)).toMatchObject({ kind: 'refused' });
-    expect((await run()).history.map(change => change.to)).toEqual(['off', 'auto_align', 'protect', 'shadow']);
+    expect((await run()).history.map(change => change.to)).toEqual(['off', 'auto_align', 'protect', 'shadow', 'auto_align']);
   } finally {
     await owner.query("SELECT public.subscription_delivery_alignment_set_mode('off')");
     await owner.query("DELETE FROM public.commerce_settings WHERE key='starter_delivery_mode_changes'");
     await owner.query("DELETE FROM public.fulfillment_ports WHERE port_key='delivery-test'");
-    await owner.query('UPDATE public.fulfillment_ports SET routable=true WHERE port_key=ANY($1)',[active.rows.map(row => row.port_key)]);
+    await owner.query('UPDATE public.fulfillment_ports SET routable=true, unavailable_reason=null WHERE port_key=ANY($1)',[active.rows.map(row => row.port_key)]);
   }
 });
 
