@@ -1906,6 +1906,74 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     expect(richFbOk).toMatchObject({ state: "failed", exitCode: 74 });
     expect(richFbOk.findings![0].fix).toContain("--release 1.18.0");
 
+    // NODE_ENV=production must not omit devDependencies during pre-download lockfile graph verification.
+    const jitiAppPkg = (ver: string, jitiVer: string) => JSON.stringify({
+      name: "store",
+      version: "0.0.0",
+      dependencies: { "@openlup/core": ver, "@openlup/outbox": ver, "@openlup/platform": ver, pg: "8.22.0", "react-dom": "18.3.1" },
+      devDependencies: { vite: "8.1.7", jiti: jitiVer },
+    });
+    const jitiBad1160 = sourceArchive(extractor, { extraFiles: { "examples/neutral-store/package.json": jitiAppPkg("1.16.0", "1.20.0"), "examples/neutral-store/.gitignore": "/package-lock.json\n" } });
+    const jitiBad1180 = sourceArchive(extractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/package.json": jitiAppPkg("1.18.0", "1.20.0"), "examples/neutral-store/.gitignore": "/package-lock.json\n" } });
+    const jitiGood1160 = sourceArchive(extractor, { extraFiles: { "examples/neutral-store/package.json": jitiAppPkg("1.16.0", "2.7.0"), "examples/neutral-store/.gitignore": "/package-lock.json\n" } });
+    const jitiGood1180 = sourceArchive(extractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/package.json": jitiAppPkg("1.18.0", "2.7.0"), "examples/neutral-store/.gitignore": "/package-lock.json\n" } });
+    const buildJitiLock = (rel: string, integrities: Record<string, string>, jitiVer: string) => buildRichLock(rel, integrities, l => {
+      l.packages[""].devDependencies = { vite: "8.1.7", jiti: jitiVer };
+      l.packages["node_modules/jiti"] = {
+        version: jitiVer,
+        resolved: `https://registry.npmjs.org/jiti/-/jiti-${jitiVer}.tgz`,
+        integrity: sha512Sri(`jiti-${jitiVer}`),
+        dev: true,
+      };
+    });
+    const savedNodeEnv = testProcessEnv.NODE_ENV;
+    testProcessEnv.NODE_ENV = "production";
+    try {
+      const badJitiTarget = join(root, "prod-env-bad-jiti");
+      const { result: prodBadDirect, urls: prodBadUrls } = await create([badJitiTarget, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+        starterPins: { ...pins, "1.16.0": { snapshot: sha256Hex("{}"), rules: jitiBad1160.rulesDigest, extractor: jitiBad1160.extractorDigest } },
+        tamperArchive: jitiBad1160.archive,
+        tamperRegistry: richRegistry,
+        tamperLockfile: (rel, integrities) => buildJitiLock(rel, integrities, "1.20.0"),
+      });
+      expect(prodBadDirect).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(prodBadDirect.findings![0].fix).toContain(`Leave ${badJitiTarget} untouched`);
+      expect(prodBadUrls.some(u => u.includes("registry.npmjs.org/") && !u.endsWith("/@openlup/core"))).toBe(false);
+      expect(prodBadUrls.some(u => u.includes("github.com/"))).toBe(false);
+
+      const { result: prodBadFb } = await create([join(root, "prod-env-bad-jiti-fb"), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], extractor, {
+        starterPins: { ...pins, "1.18.0": { snapshot: sha256Hex("{}"), rules: jitiBad1180.rulesDigest, extractor: jitiBad1180.extractorDigest } },
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: arch1171.archive, [commit1180]: jitiBad1180.archive },
+        tamperRegistry: richRegistry,
+        tamperLockfile: (rel, integrities) => (rel === "1.18.0" ? buildJitiLock(rel, integrities, "1.20.0") : buildRichLock(rel, integrities)),
+      });
+      expect(prodBadFb).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(prodBadFb.findings![0].fix).toContain("--release 1.17.1");
+      expect(prodBadFb.findings![0].fix).not.toContain("--release 1.18.0");
+
+      const { result: prodGoodDirect } = await create([join(root, "prod-env-good-jiti"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+        starterPins: { ...pins, "1.16.0": { snapshot: sha256Hex("{}"), rules: jitiGood1160.rulesDigest, extractor: jitiGood1160.extractorDigest } },
+        tamperArchive: jitiGood1160.archive,
+        tamperRegistry: richRegistry,
+        tamperLockfile: (rel, integrities) => buildJitiLock(rel, integrities, "2.7.0"),
+      });
+      expect(prodGoodDirect).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+
+      const { result: prodGoodFb } = await create([join(root, "prod-env-good-jiti-fb"), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], extractor, {
+        starterPins: { ...pins, "1.18.0": { snapshot: sha256Hex("{}"), rules: jitiGood1180.rulesDigest, extractor: jitiGood1180.extractorDigest } },
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: arch1171.archive, [commit1180]: jitiGood1180.archive },
+        tamperRegistry: richRegistry,
+        tamperLockfile: (rel, integrities) => (rel === "1.18.0" ? buildJitiLock(rel, integrities, "2.7.0") : buildRichLock(rel, integrities)),
+      });
+      expect(prodGoodFb).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(prodGoodFb.findings![0].fix).toContain("--release 1.18.0");
+    } finally {
+      if (savedNodeEnv === undefined) delete testProcessEnv.NODE_ENV;
+      else testProcessEnv.NODE_ENV = savedNodeEnv;
+    }
+
     // Partial outage & concurrent fulfillment order: HTTP 503 always wins over concurrent HTTP 404 regardless of resolution order.
     for (const firstReject of ["core", "outbox"] as const) {
       const { result: partialOutage } = await create([join(root, `partial-outage-${firstReject}`), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], extractor, {
@@ -1961,8 +2029,10 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     expect(existsSync(rwMarker)).toBe(true);
 
     // Concatenated tar.gz members after zero-block end marker (missing core manifest before end) fail before tar and in fallback.
-    const part1_1160 = sourceArchive(rwExtractor, { omitFiles: ["packages/core/package.json"] });
-    const part1_1180 = sourceArchive(rwExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, omitFiles: ["packages/core/package.json"] });
+    const concatMarker = join(root, "concat-marker");
+    const concatExtractor = `${extractor}\nwriteFileSync(${JSON.stringify(concatMarker)}, "executed");\n`;
+    const part1_1160 = sourceArchive(concatExtractor, { omitFiles: ["packages/core/package.json"] });
+    const part1_1180 = sourceArchive(concatExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, omitFiles: ["packages/core/package.json"] });
     const part2Core1160 = gzipSync(Buffer.concat([
       buildRawUstarEntry(`openlup-${commit}/packages/core/package.json`, "0", Buffer.from(JSON.stringify({ name: "@openlup/core", version: "1.16.0" }))),
       Buffer.alloc(1024, 0),
@@ -1975,8 +2045,6 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     const concat1180 = Buffer.concat([part1_1180.archive, part2Core1180]);
     await expect(inspectTarGz(concat1160, `openlup-${commit}`)).rejects.toThrow(/malformed/u);
 
-    const concatMarker = join(root, "concat-marker");
-    const concatExtractor = `${extractor}\nwriteFileSync(${JSON.stringify(concatMarker)}, "executed");\n`;
     const single1160 = sourceArchive(concatExtractor);
     const single1171 = sourceArchive(concatExtractor, { releaseVersion: "1.17.1" });
     const single1180 = sourceArchive(concatExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180 });

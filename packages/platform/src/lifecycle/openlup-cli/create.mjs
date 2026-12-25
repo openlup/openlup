@@ -188,9 +188,9 @@ function verifyLockfileReachability(pkgs, release, errMsg) {
 async function verifyLockfileGraph(lock, rawLockBytes, release, work) {
   const dir = await fs.mkdtemp(join(work, "lockcheck-")), cacheDir = join(dir, "cache"), userRc = join(dir, "user.npmrc"), globalRc = join(dir, "global.npmrc");
   const rootEntry = lock.packages[""], manifest = Object.fromEntries(ROOT_MANIFEST_KEYS.filter(k => rootEntry[k] !== undefined).map(k => [k, rootEntry[k]]));
-  const env = Object.fromEntries(Object.entries(runtimeEnv).filter(([k]) => !k.toLowerCase().startsWith("npm_")));
+  const env = Object.fromEntries(Object.entries(runtimeEnv).filter(([k]) => !/^(?:npm_|node_env$)/iu.test(k)));
   const runNpm = args => new Promise((done, fail) => {
-    const child = spawn("npm", [...args, "--offline", "--cache", cacheDir, "--userconfig", userRc, "--globalconfig", globalRc], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn("npm", [...args, "--include=dev", "--offline", "--cache", cacheDir, "--userconfig", userRc, "--globalconfig", globalRc], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.on("data", chunk => { if (stderr.length < 65536) stderr += chunk; });
     child.on("error", () => fail(new Error("npm could not be started.")));
