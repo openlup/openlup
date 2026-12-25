@@ -1478,8 +1478,59 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     const tgz = join(work, "archive.tar.gz");
     writeFileSync(tgz, archive);
     execFileSync("tar", ["-xzf", tgz, "-C", work]);
-    const realLock = JSON.parse(readFileSync(join(repoRoot, "examples/neutral-store/release-inputs/openlup-core-v1.18.0/package-lock.json"), "utf8"));
+    const realLockRaw = readFileSync(join(repoRoot, "examples/neutral-store/release-inputs/openlup-core-v1.18.0/package-lock.json"), "utf8");
+    const realManifestRaw = readFileSync(join(repoRoot, "examples/neutral-store/release-inputs/openlup-core-v1.18.0/manifest.json"), "utf8");
+    const realLock = JSON.parse(realLockRaw) as { packages: Record<string, Record<string, unknown>> };
     await expect(verifyExtractedArchive(join(work, prefix), "1.18.0", pin, realLock)).resolves.toBeUndefined();
+
+    // Exercise the real 1.18.0 manifest, lockfile, platform pin, and git archive through full admission (including npm ci, npm ls, reachability, and mode-sensitive digest checks).
+    const realMetaByPkg = new Map<string, Record<string, unknown>>();
+    for (const [pkgPath, entry] of Object.entries(realLock.packages)) {
+      if (!pkgPath) continue;
+      const name = pkgPath.slice(pkgPath.lastIndexOf("node_modules/") + 13);
+      realMetaByPkg.set(`${name}@${String(entry.version)}`, {
+        name,
+        version: entry.version,
+        dependencies: entry.dependencies,
+        optionalDependencies: entry.optionalDependencies,
+        peerDependencies: entry.peerDependencies,
+        peerDependenciesMeta: entry.peerDependenciesMeta,
+        bin: entry.bin,
+        cpu: entry.cpu,
+        os: entry.os,
+        libc: entry.libc,
+        engines: entry.engines,
+        hasInstallScript: entry.hasInstallScript,
+        bundleDependencies: entry.bundleDependencies ?? entry.bundledDependencies,
+        license: entry.license,
+        funding: entry.funding,
+        dist: { tarball: entry.resolved, integrity: entry.integrity },
+      });
+    }
+    const admissionResults: Result[] = [];
+    await runCreate([join(root, "real-admission-probe"), "--release", "1.19.0"], {
+      emit: (value: Result, text: string) => { admissionResults.push({ ...value, text }); },
+      refuse: (exitCode: number, code: string, observed: string, fix: string) => { admissionResults.push({ state: "refused", exitCode, code, findings: [{ observed, fix }] }); },
+      renderFinding: () => "",
+      cliFinding: (_code: string, observed: string, _cause: string, fix: string) => ({ observed, fix }),
+      setJson: () => undefined,
+      starterPins: { "1.18.0": pin },
+      fetchImpl: async (url: string) => {
+        if (url === "https://registry.npmjs.org/@openlup/core") return Response.json({ versions: { "1.18.0": {}, "1.19.0": {} } });
+        if (url.endsWith("/openlup-core-v1.18.0/manifest.json")) return new Response(realManifestRaw);
+        if (url.endsWith("/openlup-core-v1.18.0/package-lock.json")) return new Response(realLockRaw);
+        if (url === `https://github.com/openlup/openlup/archive/${manifest.commit}.tar.gz`) return new Response(new Uint8Array(archive));
+        const m = /^https:\/\/registry\.npmjs\.org\/(.+)\/([^/]+)$/u.exec(url);
+        if (m && !m[1]!.includes("/-/")) {
+          const rec = realMetaByPkg.get(`${decodeURIComponent(m[1]!)}@${m[2]!}`);
+          if (rec) return Response.json(rec);
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    expect(admissionResults).toHaveLength(1);
+    expect(admissionResults[0]).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(admissionResults[0]!.findings![0].fix).toContain("--release 1.18.0");
   });
 
   it("refuses missing transitive dependency declarations against registry metadata while accepting optional-only lock entries", async () => {
@@ -1685,6 +1736,12 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     };
     const buildRichLock = (rel: string, integrities: Record<string, string>, mutate?: (l: Record<string, Record<string, Record<string, unknown>>>) => void) => {
       const lock = JSON.parse(buildLockfile(rel, integrities, {
+        "@openlup/core": {
+          version: rel,
+          resolved: `https://registry.npmjs.org/@openlup/core/-/core-${rel}.tgz`,
+          integrity: integrities["@openlup/core"],
+          license: "Apache-2.0",
+        },
         "@openlup/platform": {
           version: rel,
           resolved: `https://registry.npmjs.org/@openlup/platform/-/platform-${rel}.tgz`,
@@ -1698,7 +1755,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
           resolved: "https://registry.npmjs.org/pg/-/pg-8.22.0.tgz",
           integrity: sha512Sri("pg-8.22.0"),
           dependencies: { ms: "2.1.3" },
-          peerDependencies: { "@types/pg": "^8.0.0" },
+          peerDependencies: { "@types/pg": "^8.20.0" },
           peerDependenciesMeta: { "@types/pg": { optional: true } },
         },
         "react-dom": { version: "18.3.1", resolved: "https://registry.npmjs.org/react-dom/-/react-dom-18.3.1.tgz", integrity: sha512Sri("react-dom-18.3.1"), dependencies: { ms: "2.1.3" } },
@@ -1708,13 +1765,14 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
           resolved: "https://registry.npmjs.org/vite/-/vite-8.1.7.tgz",
           integrity: sha512Sri("vite-8.1.7"),
           dev: true,
+          funding: { url: "https://example.invalid/sponsor" },
           bin: { vite: "bin/vite.js" },
           dependencies: { "@types/pg": "^8.0.0" },
           peerDependencies: { jiti: "^2.0.0" },
           peerDependenciesMeta: { jiti: { optional: true } },
           optionalDependencies: { "@rolldown/binding-darwin-arm64": "1.1.8" },
         },
-        "@types/pg": { version: "8.11.0", resolved: "https://registry.npmjs.org/@types/pg/-/pg-8.11.0.tgz", integrity: sha512Sri("@types/pg-8.11.0"), devOptional: true },
+        "@types/pg": { version: "8.20.0", resolved: "https://registry.npmjs.org/@types/pg/-/pg-8.20.0.tgz", integrity: sha512Sri("@types/pg-8.20.0"), devOptional: true },
         "@rolldown/binding-darwin-arm64": {
           version: "1.1.8",
           resolved: "https://registry.npmjs.org/@rolldown/binding-darwin-arm64/-/binding-darwin-arm64-1.1.8.tgz",
@@ -1734,13 +1792,14 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       return JSON.stringify(lock);
     };
     const richRegistry = (name: string, rel: string, meta: Record<string, unknown>) => {
+      if (name === "@openlup/core") return { ...meta, license: "Apache-2.0" };
       if (name === "@openlup/platform") {
         return { ...meta, bin: { openlup: "./bin/openlup.mjs" }, peerDependencies: { "@openlup/core": rel }, peerDependenciesMeta: { "@openlup/core": { optional: false } } };
       }
       if (name === "pg") {
-        return { ...meta, dependencies: { ms: "2.1.3" }, peerDependencies: { "@types/pg": "^8.0.0" }, peerDependenciesMeta: { "@types/pg": { optional: true } } };
+        return { ...meta, dependencies: { ms: "2.1.3" }, peerDependencies: { "@types/pg": "^8.20.0" }, peerDependenciesMeta: { "@types/pg": { optional: true } } };
       }
-      if (name === "vite") return { ...meta, bin: "./bin/vite.js", dependencies: { "@types/pg": "^8.0.0" }, peerDependencies: { jiti: "^2.0.0" }, peerDependenciesMeta: { jiti: { optional: true } }, optionalDependencies: { "@rolldown/binding-darwin-arm64": "1.1.8" } };
+      if (name === "vite") return { ...meta, funding: "https://example.invalid/sponsor", bin: "./bin/vite.js", dependencies: { "@types/pg": "^8.0.0" }, peerDependencies: { jiti: "^2.0.0" }, peerDependenciesMeta: { jiti: { optional: true } }, optionalDependencies: { "@rolldown/binding-darwin-arm64": "1.1.8" } };
       if (name === "@rolldown/binding-darwin-arm64") return { ...meta, cpu: ["arm64"], os: ["darwin"] };
       if (name === "react-dom") return { ...meta, dependencies: { ms: "2.1.3" } };
       return meta;
@@ -1751,6 +1810,8 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       ["missing-platform-bin", l => { delete (l as LockPkgMap).packages["node_modules/@openlup/platform"].bin; }],
       ["missing-vite-bin", l => { delete (l as LockPkgMap).packages["node_modules/vite"].bin; }],
       ["empty-bin-obj", l => { (l as LockPkgMap).packages["node_modules/ms"].bin = {}; }],
+      ["license-mismatch", l => { (l as LockPkgMap).packages["node_modules/@openlup/core"].license = "MIT"; }],
+      ["funding-mismatch", l => { (l as LockPkgMap).packages["node_modules/vite"].funding = { url: "https://example.invalid/other" }; }],
       ["cpu-mismatch", l => { (l as LockPkgMap).packages["node_modules/@rolldown/binding-darwin-arm64"].cpu = ["x64"]; }],
       ["os-mismatch", l => { (l as LockPkgMap).packages["node_modules/@rolldown/binding-darwin-arm64"].os = ["linux"]; }],
       ["empty-libc-obj", l => { (l as LockPkgMap).packages["node_modules/@rolldown/binding-darwin-arm64"].libc = {}; }],
@@ -1759,11 +1820,17 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       ["peer-meta-mismatch", l => { (l as LockPkgMap).packages["node_modules/@openlup/platform"].peerDependenciesMeta = { "@openlup/core": { optional: true } }; }],
       ["duplicate-copy-mismatch", l => { (l as LockPkgMap).packages["node_modules/pg/node_modules/ms"].engines = { node: ">=18" }; }],
       ["dev-instead-of-devoptional", l => { delete (l as LockPkgMap).packages["node_modules/@types/pg"].devOptional; (l as LockPkgMap).packages["node_modules/@types/pg"].dev = true; }],
+      ["invalid-optional-peer-range", l => {
+        const typesPg = (l as LockPkgMap).packages["node_modules/@types/pg"];
+        typesPg.version = "8.18.0";
+        typesPg.resolved = "https://registry.npmjs.org/@types/pg/-/pg-8.18.0.tgz";
+        typesPg.integrity = sha512Sri("@types/pg-8.18.0");
+      }],
       ["optional-peer-only-pkg", l => {
         (l as LockPkgMap).packages["node_modules/jiti"] = { version: "2.7.0", resolved: "https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz", integrity: sha512Sri("jiti-2.7.0"), dev: true, optional: true };
       }],
       ["peer-local-nested-copy", l => {
-        (l as LockPkgMap).packages["node_modules/pg/node_modules/@types/pg"] = { version: "8.11.0", resolved: "https://registry.npmjs.org/@types/pg/-/pg-8.11.0.tgz", integrity: sha512Sri("@types/pg-8.11.0"), dev: true, optional: true };
+        (l as LockPkgMap).packages["node_modules/pg/node_modules/@types/pg"] = { version: "8.20.0", resolved: "https://registry.npmjs.org/@types/pg/-/pg-8.20.0.tgz", integrity: sha512Sri("@types/pg-8.20.0"), dev: true, optional: true };
       }],
       ["top-level-version-mismatch", l => { l.version = "9.9.9"; }],
       ["top-level-name-mismatch", l => { l.name = "other"; }],
@@ -1799,7 +1866,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       expect(fb.findings![0].fix, `fb-${slug}`).not.toContain("--release 1.18.0");
     }
 
-    // Positive controls: normalized `./` bin, matching cpu/os, peerDependenciesMeta, devOptional, two identical ms copies, and 0.43.0 dev overlap compatibility.
+    // Positive controls: normalized `./` bin, string->object funding, peer:true compat, matching license/cpu/os, devOptional, two identical ms copies, and 0.43.0 dev overlap compatibility.
     const { result: richOk } = await create([join(root, "rich-ok"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
       starterPins: pins,
       tamperArchive: arch1160.archive,
@@ -1807,6 +1874,16 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       tamperLockfile: (rel, integrities) => buildRichLock(rel, integrities),
     });
     expect(richOk).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+
+    const { result: peerFlagOk } = await create([join(root, "peer-flag-ok"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: pins,
+      tamperArchive: arch1160.archive,
+      tamperRegistry: richRegistry,
+      tamperLockfile: (rel, integrities) => buildRichLock(rel, integrities, l => {
+        (l as LockPkgMap).packages["node_modules/ms"].peer = true;
+      }),
+    });
+    expect(peerFlagOk).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
 
     const { result: v043Ok } = await create([join(root, "v043-dev-ok"), "--release", "0.43.0"], ["0.43.0"], undefined, extractor, {
       starterPins: pins,
@@ -1882,5 +1959,57 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     const { result: roFixed } = await create([join(root, "ro-fixed"), "--release", "1.16.0"], ["1.16.0"], undefined, rwExtractor, { starterPins: rwPins, tamperArchive: rwBase1160.archive });
     expect(roFixed).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
     expect(existsSync(rwMarker)).toBe(true);
+
+    // Concatenated tar.gz members after zero-block end marker (missing core manifest before end) fail before tar and in fallback.
+    const part1_1160 = sourceArchive(rwExtractor, { omitFiles: ["packages/core/package.json"] });
+    const part1_1180 = sourceArchive(rwExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, omitFiles: ["packages/core/package.json"] });
+    const part2Core1160 = gzipSync(Buffer.concat([
+      buildRawUstarEntry(`openlup-${commit}/packages/core/package.json`, "0", Buffer.from(JSON.stringify({ name: "@openlup/core", version: "1.16.0" }))),
+      Buffer.alloc(1024, 0),
+    ]));
+    const part2Core1180 = gzipSync(Buffer.concat([
+      buildRawUstarEntry(`openlup-${commit1180}/packages/core/package.json`, "0", Buffer.from(JSON.stringify({ name: "@openlup/core", version: "1.18.0" }))),
+      Buffer.alloc(1024, 0),
+    ]));
+    const concat1160 = Buffer.concat([part1_1160.archive, part2Core1160]);
+    const concat1180 = Buffer.concat([part1_1180.archive, part2Core1180]);
+    await expect(inspectTarGz(concat1160, `openlup-${commit}`)).rejects.toThrow(/malformed/u);
+
+    const concatMarker = join(root, "concat-marker");
+    const concatExtractor = `${extractor}\nwriteFileSync(${JSON.stringify(concatMarker)}, "executed");\n`;
+    const single1160 = sourceArchive(concatExtractor);
+    const single1171 = sourceArchive(concatExtractor, { releaseVersion: "1.17.1" });
+    const single1180 = sourceArchive(concatExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180 });
+    const concatPins = {
+      "1.16.0": { snapshot: sha256Hex("{}"), rules: single1160.rulesDigest, extractor: single1160.extractorDigest },
+      "1.17.1": { snapshot: sha256Hex("{}"), rules: single1171.rulesDigest, extractor: single1171.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: single1180.rulesDigest, extractor: single1180.extractorDigest },
+    };
+    const concatTarget = join(root, "concat-tar-target");
+    const { result: concatDirect } = await create([concatTarget, "--release", "1.16.0"], ["1.16.0"], undefined, concatExtractor, {
+      starterPins: concatPins,
+      tamperArchive: concat1160,
+    });
+    expect(concatDirect).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(concatDirect.findings![0].observed).toContain("malformed");
+    expect(concatDirect.findings![0].fix).toContain(`Leave ${concatTarget} untouched`);
+    expect(existsSync(concatMarker)).toBe(false);
+
+    const { result: concatFb } = await create([join(root, "concat-tar-fb"), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], concatExtractor, {
+      starterPins: concatPins,
+      tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+      archiveByRelease: { [commit]: single1171.archive, [commit1180]: concat1180 },
+    });
+    expect(concatFb).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(concatFb.findings![0].fix).toContain("--release 1.17.1");
+    expect(concatFb.findings![0].fix).not.toContain("--release 1.18.0");
+
+    const { result: concatFixed } = await create([join(root, "concat-tar-ok"), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], concatExtractor, {
+      starterPins: concatPins,
+      tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+      archiveByRelease: { [commit]: single1171.archive, [commit1180]: single1180.archive },
+    });
+    expect(concatFixed).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(concatFixed.findings![0].fix).toContain("--release 1.18.0");
   }, 60_000);
 });

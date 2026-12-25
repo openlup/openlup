@@ -16,10 +16,10 @@ const RELEASE = /^(\d+)\.(\d+)\.(\d+)$/;
 const OLDER_RELEASES_TO_TRY = 5;
 const REQUIRED_PACKAGES = ["@openlup/core", "@openlup/outbox", "@openlup/platform"];
 const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
-const ROOT_MANIFEST_KEYS = ["name", "version", ...DEP_SECTIONS, "peerDependenciesMeta", "overrides", "engines", "os", "cpu"];
+const ROOT_MANIFEST_KEYS = ["name", "version", ...DEP_SECTIONS, "peerDependenciesMeta", "overrides", "engines", "os", "cpu", "license"];
 const ALLOWED_TOP_KEYS = new Set(["name", "version", "lockfileVersion", "requires", "packages"]);
-const ALLOWED_ROOT_KEYS = new Set([...ROOT_MANIFEST_KEYS, "license", "private"]);
-const ALLOWED_LOCK_ENTRY_KEYS = new Set(["name", "version", "resolved", "integrity", "dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "bin", "cpu", "os", "libc", "engines", "hasInstallScript", "bundleDependencies", "bundledDependencies", "dev", "optional", "devOptional", "license", "funding"]);
+const ALLOWED_ROOT_KEYS = new Set([...ROOT_MANIFEST_KEYS, "private"]);
+const ALLOWED_LOCK_ENTRY_KEYS = new Set(["name", "version", "resolved", "integrity", "dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "bin", "cpu", "os", "libc", "engines", "hasInstallScript", "bundleDependencies", "bundledDependencies", "dev", "optional", "devOptional", "peer", "license", "funding"]);
 const LOCK_PATH = /^(?:node_modules\/(?:@[^/@]+\/)?[^/@]+)(?:\/node_modules\/(?:@[^/@]+\/)?[^/@]+)*$/u;
 const NPM_ERROR_LINE = /npm (?:ERR!|error) /u;
 const NPM_OPERATIONAL_ERROR = /npm (?:ERR!|error) code (?:EACCES|EPERM|ENOSPC|ENOMEM|EMFILE|ENFILE|EROFS|EIO|ENOENT|EBUSY|EAGAIN)\b|Exit prior to config file resolving|FATAL ERROR:/u;
@@ -178,7 +178,7 @@ function verifyLockfileReachability(pkgs, release, errMsg) {
   }
   for (const [p, e] of Object.entries(pkgs)) {
     if (!p) continue;
-    if (["dev", "optional", "devOptional"].some(k => e[k] !== undefined && typeof e[k] !== "boolean")) failVerify(errMsg);
+    if (["dev", "optional", "devOptional", "peer"].some(k => e[k] !== undefined && typeof e[k] !== "boolean")) failVerify(errMsg);
     const m = mask.get(p) ?? 0, dev = Boolean(e.dev), opt = Boolean(e.optional), devOpt = Boolean(e.devOptional);
     if (!m || ((m & 1) ? (dev || opt || devOpt) : (m & 6) === 4 ? (!dev || opt || devOpt)
       : (m & 6) === 2 ? (dev || !opt || devOpt) : m === 8 ? (!dev || !opt || devOpt) : (v1 ? (dev || opt || !devOpt) : (opt || devOpt === dev)))) failVerify(errMsg);
@@ -188,18 +188,20 @@ function verifyLockfileReachability(pkgs, release, errMsg) {
 async function verifyLockfileGraph(lock, rawLockBytes, release, work) {
   const dir = await fs.mkdtemp(join(work, "lockcheck-")), cacheDir = join(dir, "cache"), userRc = join(dir, "user.npmrc"), globalRc = join(dir, "global.npmrc");
   const rootEntry = lock.packages[""], manifest = Object.fromEntries(ROOT_MANIFEST_KEYS.filter(k => rootEntry[k] !== undefined).map(k => [k, rootEntry[k]]));
+  const env = Object.fromEntries(Object.entries(runtimeEnv).filter(([k]) => !k.toLowerCase().startsWith("npm_")));
+  const runNpm = args => new Promise((done, fail) => {
+    const child = spawn("npm", [...args, "--offline", "--cache", cacheDir, "--userconfig", userRc, "--globalconfig", globalRc], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", chunk => { if (stderr.length < 65536) stderr += chunk; });
+    child.on("error", () => fail(new Error("npm could not be started.")));
+    child.on("close", code => code === 0 ? done()
+      : code !== null && NPM_ERROR_LINE.test(stderr) && !NPM_OPERATIONAL_ERROR.test(stderr) ? fail(new ReleaseVerificationError(`The release lockfile for OpenLup ${release} failed consistency verification.`))
+        : (stderr && process.stderr.write(stderr), fail(new Error(`npm ${args[0]} ended with ${code}.`))));
+  });
   try {
     await Promise.all([fs.mkdir(cacheDir), fs.writeFile(userRc, ""), fs.writeFile(globalRc, ""), fs.writeFile(join(dir, "package.json"), JSON.stringify(manifest)), fs.writeFile(join(dir, "package-lock.json"), rawLockBytes)]);
-    await new Promise((done, fail) => {
-      const env = Object.fromEntries(Object.entries(runtimeEnv).filter(([k]) => !k.toLowerCase().startsWith("npm_")));
-      const child = spawn("npm", ["ci", "--dry-run", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--legacy-peer-deps=false", "--force=false", "--cache", cacheDir, "--userconfig", userRc, "--globalconfig", globalRc], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
-      let stderr = "";
-      child.stderr.on("data", chunk => { if (stderr.length < 65536) stderr += chunk; });
-      child.on("error", () => fail(new Error("npm could not be started.")));
-      child.on("close", code => code === 0 ? done()
-        : code !== null && NPM_ERROR_LINE.test(stderr) && !NPM_OPERATIONAL_ERROR.test(stderr) ? fail(new ReleaseVerificationError(`The release lockfile for OpenLup ${release} failed consistency verification.`))
-          : (stderr && process.stderr.write(stderr), fail(new Error(`npm ci dry-run ended with ${code}.`))));
-    });
+    await runNpm(["ci", "--dry-run", "--ignore-scripts", "--no-audit", "--no-fund", "--legacy-peer-deps=false", "--force=false"]);
+    await runNpm(["ls", "--all", "--package-lock-only"]);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 
@@ -208,16 +210,14 @@ function normBin(bin, pkgName) {
   const map = typeof bin === "string" ? { [pkgName.includes("/") ? pkgName.slice(pkgName.indexOf("/") + 1) : pkgName]: bin } : bin;
   if (!isPlainObject(map)) return map;
   const out = {};
-  for (const [k, v] of Object.entries(map)) {
-    if (typeof v !== "string" || !v || v.startsWith("/") || v.includes("\\") || v.split("/").includes("..")) return null;
-    out[k] = v.replace(/^\.\//u, "");
-  }
+  for (const [k, v] of Object.entries(map)) { if (typeof v !== "string" || !v || v.startsWith("/") || v.includes("\\") || v.split("/").includes("..")) return null; out[k] = v.replace(/^\.\//u, ""); }
   return out;
 }
 
 function matchesRegistryMeta(entry, meta, pkgName) {
   const norm = v => (v === undefined || (isPlainObject(v) && Object.keys(v).length === 0) ? undefined : v);
   const isStrArr = v => Array.isArray(v) && v.every(x => typeof x === "string" && x.length > 0);
+  const normFund = f => (typeof f === "string" ? { url: f } : Array.isArray(f) ? f.map(normFund) : f);
   const metaOpt = isPlainObject(meta.optionalDependencies) ? meta.optionalDependencies : undefined;
   const metaDeps = isPlainObject(meta.dependencies) ? Object.fromEntries(Object.entries(meta.dependencies).filter(([k, v]) => !metaOpt || metaOpt[k] !== v)) : meta.dependencies;
   const metaInstall = Boolean(meta.hasInstallScript || (isPlainObject(meta.scripts) && (meta.scripts.preinstall || meta.scripts.install || meta.scripts.postinstall)));
@@ -226,6 +226,7 @@ function matchesRegistryMeta(entry, meta, pkgName) {
   return canon(norm(entry.dependencies)) === canon(norm(metaDeps))
     && (entry.hasInstallScript === undefined || typeof entry.hasInstallScript === "boolean") && Boolean(entry.hasInstallScript) === metaInstall
     && canon(entry.bundleDependencies ?? entry.bundledDependencies) === canon(meta.bundleDependencies ?? meta.bundledDependencies)
+    && canon(entry.license) === canon(meta.license) && canon(normFund(entry.funding)) === canon(normFund(meta.funding))
     && ["cpu", "os", "libc"].every(k => (entry[k] === undefined || isStrArr(entry[k])) && canon(entry[k]) === canon(meta[k]))
     && ["optionalDependencies", "peerDependencies", "peerDependenciesMeta", "engines"].every(k => canon(norm(entry[k])) === canon(norm(meta[k])));
 }
@@ -345,13 +346,14 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath, 
       if (drop === head.length) queue.shift(); else queue[0] = head.subarray(drop);
     }
   };
-  let paxPath, gnuLongName;
+  let paxPath, gnuLongName, sawEnd = false;
   const collected = new Map();
   try {
     for (;;) {
       const header = await readExact(512, true);
       if (!header) break;
-      if (header.every(byte => byte === 0)) { paxPath = gnuLongName = undefined; continue; }
+      if (header.every(byte => byte === 0)) { paxPath = gnuLongName = undefined; sawEnd = true; continue; }
+      if (sawEnd) failVerify("The downloaded source archive header is malformed.");
       verifyTarChecksum(header);
       const size = parseTarSize(header), padded = Math.ceil(size / 512) * 512, typeflag = String.fromCharCode(header[156]);
       if (typeflag === "g") { await skipExact(padded); paxPath = gnuLongName = undefined; continue; }
