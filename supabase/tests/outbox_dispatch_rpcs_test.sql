@@ -13,7 +13,7 @@
 -- Run via: supabase db reset && supabase test db
 
 BEGIN;
-SELECT plan(143);
+SELECT plan(146);
 
 -- ===========================================================================
 -- claim: allowlist validation
@@ -160,6 +160,30 @@ SELECT is((SELECT id::text FROM _v3_dormant), 'a2000000-0000-0000-0000-000000000
   'claim v3 skips an older approved dormant event and claims the later registered sibling');
 SELECT is((SELECT status FROM public.outbox_events WHERE id = 'a2000000-0000-0000-0000-000000000001'),
   'pending', 'claim v3 leaves approved dormant rows pending and unclaimed');
+
+SELECT ok(
+  EXISTS (
+    SELECT 1
+      FROM public.outbox_dormant_event_types
+     WHERE event_type = 'channel.order.ingested'
+  ),
+  'claim v3 dormant registry seeds channel.order.ingested');
+
+INSERT INTO public.outbox_events (id, created_at, aggregate_type, aggregate_id, event_type, idempotency_key, payload) VALUES
+  ('a2000000-0000-0000-0000-000000000031', now() - interval '2 minutes', 'commerce_order', 'bb200000-0000-0000-0000-000000000031', 'channel.order.ingested', 'v3-channel-dormant-1', '{}'::jsonb),
+  ('a2000000-0000-0000-0000-000000000032', now() - interval '1 minute',  'commerce_order', 'bb200000-0000-0000-0000-000000000031', 'commerce.order.paid',    'v3-channel-paid-1',    '{}'::jsonb);
+
+CREATE TEMP TABLE _v3_channel_dormant AS
+SELECT * FROM public.outbox_claim_batch_v3(
+  p_event_types := ARRAY['commerce.order.paid'],
+  p_known_event_types := ARRAY['commerce.order.paid'],
+  p_batch_size := 10,
+  p_visibility_seconds := 300,
+  p_max_attempts := 8);
+SELECT is((SELECT id::text FROM _v3_channel_dormant WHERE aggregate_id = 'bb200000-0000-0000-0000-000000000031'), 'a2000000-0000-0000-0000-000000000032',
+  'claim v3 skips an older dormant channel.order.ingested event and claims the later commerce.order.paid sibling');
+SELECT is((SELECT status FROM public.outbox_events WHERE id = 'a2000000-0000-0000-0000-000000000031'),
+  'pending', 'claim v3 leaves dormant channel.order.ingested rows pending and unclaimed');
 
 INSERT INTO public.outbox_events (id, created_at, aggregate_type, aggregate_id, event_type, idempotency_key, payload) VALUES
   ('a2000000-0000-0000-0000-000000000007', now() - interval '2 minutes', 'subscription', 'bb200000-0000-0000-0000-000000000004', 'commerce.order.review_request', 'v3-known-disabled-1', '{}'::jsonb),
