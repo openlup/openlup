@@ -81,12 +81,14 @@ jobs:
         run: |
           export SHA="$(git rev-parse HEAD)"
           cd "$GITHUB_WORKSPACE"
-          /usr/bin/time -f 'elapsed=%e user=%U system=%S peak=%M' node --input-type=module - "$TAG" "$SHA" "$RUNNER_TEMP" "$VARIANT" > "$RUNNER_TEMP/proof.log" <<'JS'
-          import { qualifyReleasedSet } from './scripts/packages/exact-set-qualification.mjs';
+          cat > "$RUNNER_TEMP/trial.mjs" <<'JS'
+          import { resolve } from 'node:path';
+          const { qualifyReleasedSet } = await import(resolve('scripts/packages/exact-set-qualification.mjs'));
           const [TAG, SHA, RUNNER_TEMP, VARIANT] = process.argv.slice(2);
           await qualifyReleasedSet(TAG, SHA, RUNNER_TEMP + '/result.json', true, false, false, false,
             RUNNER_TEMP + '/packs/packages-manifest.json', { parallelStarterTests: VARIANT === 'paired' });
           JS
+          /usr/bin/time -f 'elapsed=%e user=%U system=%S peak=%M' node "$RUNNER_TEMP/trial.mjs" "$TAG" "$SHA" "$RUNNER_TEMP" "$VARIANT" > "$RUNNER_TEMP/proof.log"
           cd "$RUNNER_TEMP"
           grep -E '^Starter timing|^ℹ (tests|pass|fail|skipped|duration_ms)' proof.log
           python3 - <<'PY'
