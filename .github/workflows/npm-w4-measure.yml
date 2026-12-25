@@ -1,0 +1,212 @@
+name: Published starter paired comparison
+on:
+  push:
+    branches: [codex/npm-w4-measure]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4, 5]
+    env:
+      RELEASE_TAG: openlup-core-v1.18.0
+      TAG_COMMIT: 8a315eaf7c9102f156b9d421d7428d01fd3e7e53
+      SAMPLE: ${{ matrix.sample }}
+      OPENLUP_REGISTRY_READY: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: dd770d24732c24d2309616c44b661c38ed47acb3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Read the validated release tag
+        run: |
+          git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          test "$(git rev-list -n 1 "refs/tags/$RELEASE_TAG")" = "$TAG_COMMIT"
+      - name: Authenticate GitHub Container Registry pulls
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+      - name: Enable OCI export with the bundled Docker builder
+        run: |
+          sudo mkdir -p /etc/docker
+          sudo sh -c 'test -f /etc/docker/daemon.json || echo "{}" > /etc/docker/daemon.json'
+          sudo cat /etc/docker/daemon.json | jq '.features["containerd-snapshotter"] = true' > "$RUNNER_TEMP/docker.json"
+          sudo cp "$RUNNER_TEMP/docker.json" /etc/docker/daemon.json
+          sudo systemctl restart docker
+      - name: Start mirror-only qualification PostgreSQL
+        id: postgres
+        run: |
+          image="$(node --input-type=module -e 'import { readCiImage, pullWithRetry } from "./scripts/ci-image-pull.mjs"; const image = readCiImage("install-proof-postgres"); image.sources = image.sources.slice(0, 1); console.log(await pullWithRetry(image));')"
+          container="$(docker run --pull=never --detach --name exact-set-postgres --env POSTGRES_HOST_AUTH_METHOD=trust --publish 127.0.0.1::5432 "$image")"
+          echo "container=$container" >> "$GITHUB_OUTPUT"
+          echo "port=$(docker port "$container" 5432/tcp | cut -d: -f2)" >> "$GITHUB_OUTPUT"
+      - name: Check published inputs
+        run: |
+          node -v
+          npm -v
+          for package in $(node -p "require('./config/openlup-packages.json').packages.filter(p=>p.publish).map(p=>p.name).join(' ')"); do
+            test "$(npm view "$package@1.18.0" version)" = 1.18.0
+          done
+          if (( SAMPLE % 2 )); then echo 'FIRST=control'; else echo 'FIRST=shared'; fi >> "$GITHUB_ENV"
+      - name: Measure route 1
+        timeout-minutes: 39
+        env:
+          PG_PORT: ${{ steps.postgres.outputs.port }}
+        run: |
+          variant=$FIRST
+          if (( 1 == 2 )); then
+            if [[ "$FIRST" == control ]]; then variant=shared; else variant=control; fi
+          fi
+          echo "W4 sample=$SAMPLE route=$variant"
+          receipt="$RUNNER_TEMP/$variant.json"
+          qualifier=(node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$receipt")
+          url="postgresql://postgres@127.0.0.1:$PG_PORT/postgres"
+          started=$(date +%s%3N)
+          if [[ "$variant" == shared ]]; then
+            OPENLUP_QUALIFICATION_DATABASE_URL="$url" timeout 38m "${qualifier[@]}" --published-upgrade >"$receipt.log"
+          else
+            OPENLUP_QUALIFICATION_DATABASE_URL="$url" timeout 11m "${qualifier[@]}" >"$receipt.log"
+            timeout 27m "${qualifier[@]}" --upgrade >>"$receipt.log"
+          fi
+          elapsed=$(( $(date +%s%3N) - started ))
+          echo "W4 $variant elapsed_ms=$elapsed"
+          grep -E '^Starter timing |^Fresh target npm test |^ℹ (tests|pass|fail|skipped) ' "$receipt.log"
+          df -h "$RUNNER_TEMP"
+      - name: Measure route 2
+        timeout-minutes: 39
+        env:
+          PG_PORT: ${{ steps.postgres.outputs.port }}
+        run: |
+          variant=$FIRST
+          if (( 2 == 2 )); then
+            if [[ "$FIRST" == control ]]; then variant=shared; else variant=control; fi
+          fi
+          echo "W4 sample=$SAMPLE route=$variant"
+          receipt="$RUNNER_TEMP/$variant.json"
+          qualifier=(node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$receipt")
+          url="postgresql://postgres@127.0.0.1:$PG_PORT/postgres"
+          started=$(date +%s%3N)
+          if [[ "$variant" == shared ]]; then
+            OPENLUP_QUALIFICATION_DATABASE_URL="$url" timeout 38m "${qualifier[@]}" --published-upgrade >"$receipt.log"
+          else
+            OPENLUP_QUALIFICATION_DATABASE_URL="$url" timeout 11m "${qualifier[@]}" >"$receipt.log"
+            timeout 27m "${qualifier[@]}" --upgrade >>"$receipt.log"
+          fi
+          elapsed=$(( $(date +%s%3N) - started ))
+          echo "W4 $variant elapsed_ms=$elapsed"
+          grep -E '^Starter timing |^Fresh target npm test |^ℹ (tests|pass|fail|skipped) ' "$receipt.log"
+          df -h "$RUNNER_TEMP"
+      - name: control Qualify released-pair schema compatibility and code rollback
+        id: schema_control
+        # Local 0.39.0→0.40.0: 32.951s; 0.40.0→0.41.0: 32.884s; 1.5.1→1.6.0: 28s; 4x rounded up. Remeasure first hosted run.
+        timeout-minutes: 3
+        run: |
+          node --input-type=module -e 'import { env } from "node:process"; import { readFileSync, writeFileSync } from "node:fs"; const p = env.RUNNER_TEMP + "/control.json"; const r = JSON.parse(readFileSync(p)); r.result = "FAIL"; r.endedAt = null; r.schemaUpgrade = { result: "FAIL", startedAt: new Date().toISOString() }; writeFileSync(p, JSON.stringify(r, null, 2));'
+          image="$(node --input-type=module -e 'import { readCiImage, pullWithRetry } from "./scripts/ci-image-pull.mjs"; const image = readCiImage("test-postgres"); image.sources = image.sources.slice(0, 1); console.log(await pullWithRetry(image));')"
+          container="$(docker run --pull=never --detach --name exact-set-schema-postgres --env POSTGRES_HOST_AUTH_METHOD=trust --publish 127.0.0.1::5432 "$image")"
+          trap 'docker rm -fv "$container"' EXIT
+          OPENLUP_QUALIFICATION_DATABASE_URL="postgresql://postgres@127.0.0.1:$(docker port "$container" 5432/tcp | cut -d: -f2)/postgres"
+          export OPENLUP_QUALIFICATION_DATABASE_URL
+          node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$RUNNER_TEMP/control.json" --schema-upgrade
+      - name: control Bind the exact-set release BOM
+        run: node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$RUNNER_TEMP/control.json" --bom
+      - name: control Exercise the BOM-bound archive before publication
+        id: canary_control
+        # Local 0.41.0: 38.480s including cleanup; 4x rounded up. Remeasure first hosted run.
+        timeout-minutes: 3
+        run: node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$RUNNER_TEMP/control.json" --canary
+      - name: Free validated archive space control
+        run: |
+          rm "$RUNNER_TEMP/control.json.image.tar"
+          rm -rf "$RUNNER_TEMP/control.json.applications"
+      - name: shared Qualify released-pair schema compatibility and code rollback
+        id: schema_shared
+        # Local 0.39.0→0.40.0: 32.951s; 0.40.0→0.41.0: 32.884s; 1.5.1→1.6.0: 28s; 4x rounded up. Remeasure first hosted run.
+        timeout-minutes: 3
+        run: |
+          node --input-type=module -e 'import { env } from "node:process"; import { readFileSync, writeFileSync } from "node:fs"; const p = env.RUNNER_TEMP + "/shared.json"; const r = JSON.parse(readFileSync(p)); r.result = "FAIL"; r.endedAt = null; r.schemaUpgrade = { result: "FAIL", startedAt: new Date().toISOString() }; writeFileSync(p, JSON.stringify(r, null, 2));'
+          image="$(node --input-type=module -e 'import { readCiImage, pullWithRetry } from "./scripts/ci-image-pull.mjs"; const image = readCiImage("test-postgres"); image.sources = image.sources.slice(0, 1); console.log(await pullWithRetry(image));')"
+          container="$(docker run --pull=never --detach --name exact-set-schema-postgres --env POSTGRES_HOST_AUTH_METHOD=trust --publish 127.0.0.1::5432 "$image")"
+          trap 'docker rm -fv "$container"' EXIT
+          OPENLUP_QUALIFICATION_DATABASE_URL="postgresql://postgres@127.0.0.1:$(docker port "$container" 5432/tcp | cut -d: -f2)/postgres"
+          export OPENLUP_QUALIFICATION_DATABASE_URL
+          node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$RUNNER_TEMP/shared.json" --schema-upgrade
+      - name: shared Bind the exact-set release BOM
+        run: node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$RUNNER_TEMP/shared.json" --bom
+      - name: shared Exercise the BOM-bound archive before publication
+        id: canary_shared
+        # Local 0.41.0: 38.480s including cleanup; 4x rounded up. Remeasure first hosted run.
+        timeout-minutes: 3
+        run: node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$RUNNER_TEMP/shared.json" --canary
+      - name: Free validated archive space shared
+        run: |
+          rm "$RUNNER_TEMP/shared.json.image.tar"
+          rm -rf "$RUNNER_TEMP/shared.json.applications"
+      - name: Compare both proofs
+        run: |
+          cd "$RUNNER_TEMP"
+          diff -qr control.json.starter-carrier shared.json.starter-carrier
+          python3 - <<'PYTHON'
+          import re, json, hashlib, pathlib
+          def digest(value):
+              return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
+          def tests(log):
+              suites=[]
+              names=[]
+              for line in log.splitlines():
+                  x=line.strip()
+                  if x.startswith(('✔','✖','﹣','▶')):
+                      names.append(re.sub(r' \([.0-9]+ms\)','',re.sub(r'((?:Host|Origin) refuses .+):[0-9]{5}',r'\1:PORT',x)))
+                  if x.startswith('ℹ tests '):
+                      suites.append((x,sorted(names)))
+                      names=[]
+              return suites
+          def read(route):
+              path=route+'.json'
+              r=json.load(open(path))
+              u=r['upgrade']
+              schema=r['schemaUpgrade']
+              assert all(obj['result']=='PASS' for obj in [r,u,u['from'],u['to'],schema,r['canary']])
+              assert u['from']['setVersion']=='1.17.1' and u['to']['setVersion']=='1.18.0'
+              assert schema['compatibleCodeRollback'] and schema['postgresMajor']==16 and schema['replayApplied']==0
+              assert (u['to'].get('npmTestSource')=='published')==(route=='shared')
+              bom=json.load(open(path+'.bom.json'))
+              assert bom['image']['manifestDigest']==bom['sbom']['image']['subjectDigest']==r['image']['manifestDigest']
+              del bom['image']['manifestDigest'],bom['sbom']['image']['subjectDigest']
+              for part in ('image','packages'):
+                  del bom['sbom'][part]['sha256']
+              def pkg(i):
+                  return [i['tagCommit'],i['extraction'],i['packages']]
+              assert pkg(r)==pkg(u['to'])
+              checks=[c['command'][:2] for c in r['checks']+u['checks'] if c['result']=='PASS' and c['command'][0]=='npm']
+              log=open(path+'.log').read()
+              t=tests(log)
+              print(route,[(n,len(lines),digest(lines)) for n,lines in t])
+              if route=='control':
+                  assert len(t)==8 and t[0]==t[4] and len(t[0][1])>=2609
+                  del t[4]
+                  del checks[[i for i,c in enumerate(checks) if c==['npm','test']][2]]
+              assert len(t)==7 and all(lines for n,lines in t)
+              evidence=dict(tests=t,checks=checks,previous=pkg(u['from']),target=pkg(r),bom=bom,
+                  rollback={k:schema[k] for k in ['profile','codeSequence','catalogueSha256','operations','forwardUnits','insideUnitInterruption','incompleteRefusal','resume','replayApplied','compatibleCodeRollback','subscriptionInvariant']},
+                  canary=[r['canary']['result'],r['canary']['upgradeEvidence']])
+              return {k:digest(v) for k,v in evidence.items()}
+          a,b=read('control'),read('shared')
+          print('W4 evidence',a,b)
+          assert a==b
+          print('W4 parity PASS')
+          PYTHON
+      - name: Remove qualification PostgreSQL
+        if: always()
+        run: docker rm -fv exact-set-postgres
