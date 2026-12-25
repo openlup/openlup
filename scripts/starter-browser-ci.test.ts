@@ -1052,7 +1052,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
   it('runs fixture proof on its own runner and authenticates the database journeys', () => {
     const workflow = readFileSync('.github/workflows/published-tree-ci.yml', 'utf8');
     const install = workflow.split('  install-browser:')[1]!.split('  install-fixture:')[0]!;
-    const fixture = workflow.split('  install-fixture:')[1]!.split('  lookup-matrix:')[0]!;
+    const fixture = workflow.split('  install-fixture:')[1]!.split('  install-fresh-store:')[0]!;
     expect(install).toContain('packages: read');
     expect(install).toContain(`timeout-minutes: \${{ matrix.groups == '${storefrontProofGroupIndex}' && 22 || 12 }}`);
     // Reserve a minute and charge all elapsed time from the first job step.

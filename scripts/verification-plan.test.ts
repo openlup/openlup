@@ -110,7 +110,7 @@ describe('local obligation contract', () => {
     expect(job('install-pack')).toContain('npm run packages:check -- --cold --out "$RUNNER_TEMP/package-gates"');
     expect(job('install-packages')).toContain('scripts/packages/required-package-gates.ts --packages "$RUNNER_TEMP/package-gates" --expected-commit "$(git rev-parse HEAD)"');
     expect(job('install-starter')).toContain('scripts/packages/cold-consumer/harness.ts --starter-only --part "$STARTER_PART"');
-    expect(job('install-proof')).toContain('needs: [reuse-gate, install-pack, install-packages, install-starter, install-browser, install-fixture]');
+    expect(job('install-proof')).toContain('needs: [reuse-gate, install-pack, install-packages, install-starter, install-browser, install-fixture, install-fresh-store]');
     expect(job('test-prep')).toContain('node scripts/ci-vitest-shard.mjs --total 10 --plan-out .context/scratch/ci-vitest-shard-plan.json');
     expect(job('test-full-shard')).toContain('node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 10 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest');
     expect(job('test')).toContain('test "$SHARD_RESULT" = "success"');

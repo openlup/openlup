@@ -9,7 +9,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const head = "a".repeat(40);
 const previous = "b".repeat(40);
 const NAMES = ["dco", "typecheck", "install-pack", "install-packages", "install-starter (extract)", "install-starter (stores)", "install-starter (application)", ...["0", "10", "1", "2,4", "3,5", "6", "7,8", "9"].map((groups) => `install-browser (${groups})`),
-  "install-fixture", "install-proof", ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((shard) => `test-full-shard (${shard}/10)`),
+  "install-fixture", "install-fresh-store", "install-proof", ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((shard) => `test-full-shard (${shard}/10)`),
   "test", "self-check", "gitleaks", "pgtap", "native-review"];
 const source = { branch: "feature", repositoryId: 77 };
 type Run = { id: number; run_attempt: number; head_sha: string; head_branch: string; head_repository: { id: number } | null;
@@ -71,6 +71,7 @@ describe("rerun selection", () => {
     [{ "native-review": "failure", "test-full-shard (10/10)": "failure", test: "failure" }],
     [{ "native-review": "failure", "install-proof": "failure" }],
     [{ "native-review": "failure", "install-fixture": "timed_out" }],
+    [{ "native-review": "failure", "install-fresh-store": "timed_out" }],
     [{ "native-review": "failure", "self-check": "cancelled" }],
     [{ "native-review": "failure", pgtap: "timed_out" }],
     [{ "test-full-shard (1/10)": "failure", test: "failure" }],
@@ -506,11 +507,12 @@ describe("native-review aggregation", () => {
     const graph = jobNeeds(ci);
     expect(graph.get(RERUN_JOB)).toEqual(["dco", "typecheck", "self-check", "gitleaks"]);
     expect(graph.get("test")).toEqual(["reuse-gate", "scope-gate", "test-full-shard", "pgtap"]);
-    expect(graph.get("install-proof")).toEqual(["reuse-gate", "install-pack", "install-packages", "install-starter", "install-browser", "install-fixture"]);
+    expect(graph.get("install-proof")).toEqual(["reuse-gate", "install-pack", "install-packages", "install-starter", "install-browser", "install-fixture", "install-fresh-store"]);
     expect(graph.get("install-packages")).toEqual(["install-pack"]);
     expect(graph.get("install-starter")).toEqual(["install-pack"]);
     expect(graph.get("install-browser")).toEqual(["install-pack"]);
     expect(graph.get("install-fixture")).toEqual(["install-pack"]);
+    expect(graph.get("install-fresh-store")).toEqual(["install-pack"]);
     expect(graph.get("dco")).toEqual([]);
     expect(jobNeeds(readFileSync(join(ROOT, ".github/workflows/native-review-receipt-rerun.yml"), "utf8"))).toEqual(new Map([["rerun", []]]));
     expect(workflows().length).toBeGreaterThan(1);
