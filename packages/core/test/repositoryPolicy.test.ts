@@ -49,7 +49,7 @@ describe("package policy", () => {
         },
         dependabot: { required: true, ecosystems: ["npm", "github-actions"] },
       },
-      localProofToolchain: { node: "24.20.0", npm: "11.19.0" },
+      localProofToolchain: { node: "24.24.0", npm: "11.21.3" },
     });
     expect(JSON.stringify(policy)).not.toContain("releasePolicyReadCredential");
     expect(JSON.stringify(policy)).not.toContain("immutableReleases");

@@ -340,6 +340,49 @@ it("enforces exact Node and unified CLI + PATH npm admission before creating a r
   expect(rawStdout.stdout + rawStdout.stderr).not.toContain("invalid-version-stdout-marker");
   expect(() => readFileSync(receipt)).toThrow();
 
+  const dockerStubBin = join(f.root, "docker-stub-bin");
+  mkdirSync(dockerStubBin);
+  const dockerMarker = join(f.root, "docker-invoked.marker");
+  writeFileSync(join(dockerStubBin, "docker"), `#!/bin/sh\ntouch ${JSON.stringify(dockerMarker)}\nexit 1\n`, { mode: 0o700 });
+
+  for (const [label, secondBody, leakMarkers] of [
+    [
+      "second-fail",
+      'console.error("second-probe-stderr-marker"); console.log("second-probe-stdout-marker"); process.exit(1);',
+      ["second-probe-stderr-marker", "second-probe-stdout-marker"],
+    ],
+    [
+      "second-invalid",
+      'console.log("second-probe-invalid-stdout-marker");',
+      ["second-probe-invalid-stdout-marker"],
+    ],
+  ] as const) {
+    const markerFile = join(f.root, `${label}.calls`);
+    const secondProbeCli = join(f.root, `${label}-npm.cjs`);
+    const caseReceipt = join(f.root, `${label}-receipt.json`);
+    writeFileSync(
+      secondProbeCli,
+      `const fs = require("node:fs");\nif (!fs.existsSync(${JSON.stringify(markerFile)})) { fs.writeFileSync(${JSON.stringify(markerFile)}, "1"); console.log("11.21.3"); process.exit(0); }\n${secondBody}\n`,
+    );
+    const result = spawnSync(process.execPath, [
+      "tests/postgres/runM14RecipeConformance.mjs", "--target", "hosted-oidc", "--credentials", oidcPath, "--receipt", caseReceipt,
+    ], {
+      encoding: "utf8",
+      env: { ...processEnvironment, npm_execpath: secondProbeCli, PATH: `${okPathBin}:${dockerStubBin}:${processEnvironment.PATH}` },
+      timeout: 30000,
+    });
+    expect(result.status).toBe(1);
+    const receiptRaw = readFileSync(caseReceipt, "utf8");
+    const persisted = JSON.parse(receiptRaw);
+    expect(persisted.status).toBe("FAIL");
+    expect(persisted.identity.status).toBe("PENDING");
+    expect(persisted.activePhase).not.toBe("oidc");
+    expect(() => readFileSync(dockerMarker)).toThrow();
+    for (const marker of leakMarkers) {
+      expect(result.stdout + result.stderr + receiptRaw).not.toContain(marker);
+    }
+  }
+
   expect(() => assertRecipeToolchainAdmission("self-host", { node: "24.24.0", npm: "11.21.3", pathNpm: "11.21.3" })).not.toThrow();
   expect(() => assertRecipeToolchainAdmission("hosted-oidc", { node: "24.24.0", npm: "11.21.3", pathNpm: "11.21.3" })).not.toThrow();
 });

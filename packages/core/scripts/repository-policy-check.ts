@@ -83,8 +83,8 @@ export function verifyRepositoryPolicy(input: {
     );
   }
   assert(
-    policy.localProofToolchain?.node === "24.20.0" &&
-      policy.localProofToolchain.npm === "11.19.0",
+    policy.localProofToolchain?.node === "24.24.0" &&
+      policy.localProofToolchain.npm === "11.21.3",
     "local package proof toolchain drifted",
   );
   console.log("package policy and local security automation ok");

@@ -2,7 +2,7 @@
 
 Requires starter 1.3.0 or later; check `.starter-origin.json`.
 
-Use matching installed `@openlup/*` versions and Node >=24.22.1. Check an application-owned
+Use matching installed `@openlup/*` versions and Node >=24.22.1 <25. Check an application-owned
 pack with `catalogue project --trusted-packs`. The module exports
 `catalogueConformance`, whose `packs` list pairs each authoring pack with its
 fixtures. Keep its imports and fixture setup silent and offline. Build the

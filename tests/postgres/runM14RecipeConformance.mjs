@@ -26,13 +26,15 @@ const sanitizeVersion = raw => {
   const value = String(raw ?? "").trim();
   return SANITIZED_VERSION.test(value) ? value : "unavailable";
 };
-const npmVersion = () => {
+const probeNpmVersion = () => {
   try {
-    return sanitizeVersion(execFileSync(process.execPath, [resolveNpmCli(), "--version"], {
+    const value = execFileSync(process.execPath, [resolveNpmCli(), "--version"], {
       cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-    }));
-  } catch { return "unavailable"; }
+    }).trim();
+    return SANITIZED_VERSION.test(value) ? value : null;
+  } catch { return null; }
 };
+const npmVersion = () => probeNpmVersion() ?? refuse("npm_version_unavailable");
 const pathNpmVersion = () => {
   try {
     return sanitizeVersion(execFileSync("npm", ["--version"], {
@@ -43,7 +45,7 @@ const pathNpmVersion = () => {
 
 export function assertRecipeToolchainAdmission(
   target,
-  { pins = readToolchainPins(root), node = process.versions.node, npm = npmVersion(), pathNpm } = {},
+  { pins = readToolchainPins(root), node = process.versions.node, npm = probeNpmVersion() ?? "unavailable", pathNpm } = {},
 ) {
   const safeNode = sanitizeVersion(node);
   const safeNpm = sanitizeVersion(npm);
@@ -338,7 +340,7 @@ export async function main(args = process.argv.slice(2), runtime = {}) {
   const [, target, , credentials, , destination] = args;
   const pins = readToolchainPins(root);
   const node = runtime.node ?? process.versions.node;
-  const observedNpm = runtime.npm ?? npmVersion();
+  const observedNpm = runtime.npm ?? probeNpmVersion() ?? "unavailable";
   const toolchainError = toolchainVersionError("Node", pins.node, node)
     ?? toolchainVersionError("npm", pins.npm, observedNpm);
   if (toolchainError) throw new RecipeToolchainError(toolchainError);
