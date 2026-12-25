@@ -106,7 +106,8 @@ description: Use when writing, checking, or handing off a repository contributio
    Count distinct failed heads. Pause edits at the second and on material
    failure after regroup. Resolve missing evidence autonomously.
    Before assigning panels or escalating, check [bounded continuation](../../../docs/platform/contributing/delivery.md#bounded-continuation)
-   for full review and duplicate findings. Use progress only when offered and authorized.
+   for full review and duplicate findings. When offered and authorized,
+   use progress without asking. Recheck each successor. Never extend a one-shot ruling.
    Keep the same worktree and review history across [writer handoffs](../../../docs/platform/contributing/delivery.md#agent-coordination-harness).
 8. Follow the [landing merge rule](../../../docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).
    Use the verified receipt and queue steps within merge authority.

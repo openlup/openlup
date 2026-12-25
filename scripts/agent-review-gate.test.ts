@@ -769,7 +769,7 @@ describe('six real Git witnesses', () => {
     await expect(f.cli('verify')).rejects.toThrow('exact delta');
   });
 
-  it.each(['continue', 'late report', 'owner', 'full review'] as const)('bounds a progress regroup (%s)', async scenario => {
+  it.each(['continue', 'late report', 'owner', 'full review', 'shrinking chain'] as const)('bounds a progress regroup (%s)', async scenario => {
     const { f, request, writeReport, reportPath } = await campaignFixture();
     const advance = async (label: string) => {
       await writeFile(join(f.cwd, 'source.txt'), label);
@@ -784,11 +784,14 @@ describe('six real Git witnesses', () => {
     await advance('second');
     await f.cli('prepare', request);
     await fail('second');
+    const repeat = scenario === 'shrinking chain';
+    if (repeat) await fail('third');
     await expect(progress()).rejects.toThrow('progress');
     await f.cli('regroup', '--summary', 'Address both findings');
     await advance('successor');
     await f.cli('prepare', request);
-    await fail('new-gap', ['F1', 'second']);
+    await fail('new-gap', repeat ? ['F1', 'second', 'third'] : ['F1', 'second']);
+    if (repeat) await fail('other-gap');
     await writeFile(join(f.cwd, 'source.txt'), 'dirty');
     await expect(progress()).rejects.toThrow('progress');
     await writeFile(join(f.cwd, 'source.txt'), 'successor');
@@ -828,6 +831,17 @@ describe('six real Git witnesses', () => {
       await f.cli('record', reportPath);
       await expect(f.cli('verify')).rejects.toThrow('independent PASS');
       await writeReport({ reviewer: 'full', tree: candidate.tree, closes: ['new-gap'] });
+      await f.cli('record', reportPath);
+      await expect(f.cli('verify')).resolves.toBe(0);
+      return;
+    }
+    if (repeat) {
+      await fail('last-gap', ['new-gap', 'other-gap']);
+      await progress();
+      await expect(progress()).rejects.toThrow('progress');
+      await advance('final');
+      await f.cli('prepare', request);
+      await writeReport({ reviewer: 'final', tree: f.git('rev-parse', 'HEAD^{tree}'), closes: ['last-gap'] });
       await f.cli('record', reportPath);
       await expect(f.cli('verify')).resolves.toBe(0);
       return;

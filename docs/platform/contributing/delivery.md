@@ -561,8 +561,10 @@ denial blocks that action even when local evidence qualifies. Continue
 independent work and escalate only the unresolved decision.
 
 On a clean matching candidate, `status --explain` may offer
-`--progress` once after the first plain regroup or the latest explicitly
-conditional ruling. An intervening regroup cannot renew that budget. This requires full independent
+`--progress` for one repair. After the first plain regroup, recheck each
+successor on the same base. Continue autonomously while every step qualifies.
+A conditional owner ruling allows only one such continuation. A changed
+base cannot start a repeatable chain. Each step requires full independent
 reviews on both heads, explicit closure of every carried finding, fewer open
 material findings and only new IDs and summaries. Deferrals cannot earn progress.
 
@@ -580,7 +582,8 @@ Keep the same task, author identity and base. Prepare one
 distinct descendant without `--new`. Require full review, starting with the
 carried findings. Intervening evidence cancels the option. A fresh owner
 ruling can supersede an unused continuation if the base or task must change.
-After spending the option another material failure requires a fresh ruling. For that or any ineligible material failure after regroup,
+If progress is unavailable
+after completing the evidence, including after a spent conditional ruling,
 present options and use `--decision "<fresh ruling reference>"` only after
 the ruling. An old summary or merge grant cannot substitute. Keep summaries
 and references public-safe. Neither route supplies PASS, waives checks or
