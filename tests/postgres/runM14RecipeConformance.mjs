@@ -21,31 +21,47 @@ const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const refuse = code => { throw new Error(code); };
 export class RecipeToolchainError extends Error {}
 const git = args => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-const npmVersion = () => execFileSync(process.execPath,
-  [resolveNpmCli(), "--version"], { encoding: "utf8" }).trim();
+const SANITIZED_VERSION = /^\d+\.\d+\.\d+$/u;
+const sanitizeVersion = raw => {
+  const value = String(raw ?? "").trim();
+  return SANITIZED_VERSION.test(value) ? value : "unavailable";
+};
+const npmVersion = () => {
+  try {
+    return sanitizeVersion(execFileSync(process.execPath, [resolveNpmCli(), "--version"], {
+      cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    }));
+  } catch { return "unavailable"; }
+};
 const pathNpmVersion = () => {
-  try { return execFileSync("npm", ["--version"], { encoding: "utf8" }).trim(); }
-  catch { return "unavailable"; }
+  try {
+    return sanitizeVersion(execFileSync("npm", ["--version"], {
+      cwd: root, env: { PATH: env.PATH ?? "" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    }));
+  } catch { return "unavailable"; }
 };
 
 export function assertRecipeToolchainAdmission(
   target,
   { pins = readToolchainPins(root), node = process.versions.node, npm = npmVersion(), pathNpm } = {},
 ) {
-  const majorError = toolchainVersionError("Node", pins.node, node)
-    ?? toolchainVersionError("npm", pins.npm, npm);
+  const safeNode = sanitizeVersion(node);
+  const safeNpm = sanitizeVersion(npm);
+  const majorError = toolchainVersionError("Node", pins.node, safeNode)
+    ?? toolchainVersionError("npm", pins.npm, safeNpm);
   if (majorError) throw new RecipeToolchainError(majorError);
   if (target === "self-host" && node !== pins.node) {
-    throw new RecipeToolchainError(`Node requires exact ${pins.node} for self-host; found ${node}. Run nvm install && nvm use.`);
+    throw new RecipeToolchainError(`Node requires exact ${pins.node} for self-host; found ${safeNode}. Run nvm install && nvm use.`);
   }
   if (target === "self-host" || target === "hosted-oidc") {
     const expectedNpm = pins.npm.replace(/^npm@/u, "");
     if (npm !== expectedNpm) {
-      throw new RecipeToolchainError(`npm requires exact ${expectedNpm} (${pins.npm}); found ${npm}. Run npm install --global ${pins.npm} under the selected Node version.`);
+      throw new RecipeToolchainError(`npm requires exact ${expectedNpm} (${pins.npm}); found ${safeNpm}. Run npm install --global ${pins.npm} under the selected Node version.`);
     }
     const resolvedPathNpm = pathNpm ?? pathNpmVersion();
+    const safePathNpm = sanitizeVersion(resolvedPathNpm);
     if (resolvedPathNpm !== expectedNpm) {
-      throw new RecipeToolchainError(`PATH npm requires exact ${expectedNpm} (${pins.npm}); found ${resolvedPathNpm}. Ensure npm on PATH matches ${pins.npm}.`);
+      throw new RecipeToolchainError(`PATH npm requires exact ${expectedNpm} (${pins.npm}); found ${safePathNpm}. Ensure npm on PATH matches ${pins.npm}.`);
     }
   }
 }
