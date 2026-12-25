@@ -63,6 +63,10 @@ cancel on their own, and invoices and fulfilment follow the same cycle.
 
 ## What is in the box
 
+- **Starter store:** one command creates a store with shop, customer and
+  operator panels; one brief file can set its brand and products. A background
+  worker runs its recurring jobs, and the bundled database has checked backup and
+  restore. It takes test payments only.
 - **Subscriptions:** activation, cadence, automatic renewal from frozen terms,
   payment retries, dunning and recovery links, pause, skip, resume and save
   offers, and delivery alignment.
@@ -96,8 +100,8 @@ payments and captured email. It is not ready to sell. A live store needs your ow
 hosting, database, payment, email and legal setup. Read the
 [current limits](packages/core/docs/guide/reference/limits.md) and the
 [production checklist](packages/core/docs/guide/how-to/operate/production-checklist.md) first.
-Do not assemble the store from the packages. In a release after 1.17.1, one
-command creates it:
+Do not assemble the store from the packages. From 1.18.0, one command creates
+it:
 
 ```sh
 npx @openlup/platform create my-store
@@ -106,8 +110,8 @@ npx @openlup/platform create my-store
 It prints how to start the store and the addresses of the shop, the customer
 panel and the operator panel. Then
 [make it yours](packages/core/docs/guide/how-to/build/customize-the-starter.md).
-Up to 1.17.1, use the script below. The demo store has its own lock and release
-schedule.
+For 1.17.1 and earlier, use the script below. The demo store has its own lock and
+release schedule.
 
 <details>
 <summary>Create a store without the command</summary>
@@ -240,8 +244,8 @@ Install every package you use at the same exact version, and upgrade them togeth
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.17.1
-([upgrade notes](packages/core/docs/guide/upgrade/v1-17-1.md),
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.18.0
+([upgrade notes](packages/core/docs/guide/upgrade/v1-18-0.md),
 [all releases](https://github.com/openlup/openlup/releases)). Earlier notes are in the
 [upgrade index](packages/core/docs/guide/upgrade/README.md).
 
