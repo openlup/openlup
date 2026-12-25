@@ -1,0 +1,177 @@
+name: Compare release checkout paths
+on:
+  push:
+    branches: [codex/npm-w3-measure]
+permissions:
+  contents: read
+  checks: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4, 5, 6]
+    env:
+      TARGET_COMMIT: 8a315eaf7c9102f156b9d421d7428d01fd3e7e53
+      SAMPLE: ${{ matrix.sample }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 236ac5fb635aa81b4678d6e0a666d3c4d99f8755
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Check release inputs without dispatching
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" != "$TARGET_COMMIT"
+          test "$(git rev-parse --is-shallow-repository)" = false
+          test "$(npm --version)" = 11.19.0
+          node scripts/packages/release-gate.ts in-flight "$GITHUB_RUN_ID"
+          node scripts/packages/release-gate.ts commit "$TARGET_COMMIT"
+          cat > "$RUNNER_TEMP/measure" <<'SCRIPT'
+          set -eu
+          now=$(date +%s%N)
+          net=$(awk 'NR>2 && $1!="lo:" {n+=$2} END {printf "%.0f",n}' /proc/net/dev)
+          if [ "$1" = start ]; then
+            echo "$now $net" > "$RUNNER_TEMP/start"
+            exit
+          fi
+          read -r start rx < "$RUNNER_TEMP/start"
+          echo "RESULT $SAMPLE $1 $2 $(( (now-start)/1000000 )) $((net-rx))"
+          test "$(git -C target rev-parse HEAD)" = "$TARGET_COMMIT"
+          test "$(git -C target rev-parse --is-shallow-repository)" = false
+          test "$(git -C target remote get-url origin)" = https://github.com/openlup/openlup
+          test ! -e target/.git/objects/info/alternates
+          test -z "$(git -C target status --porcelain)"
+          test -z "$(find target/.git/objects -type f -links +1 -print -quit)"
+          if [ "$2" = seeded ]; then test -f target/.git/seed-witness; fi
+          git -C target rev-parse HEAD^{tree} > "$RUNNER_TEMP/$2.refs"
+          git -C target for-each-ref --format='%(refname) %(objectname)' refs/tags refs/remotes/origin >> "$RUNNER_TEMP/$2.refs"
+          git -C target rev-list --count HEAD >> "$RUNNER_TEMP/$2.refs"
+          SCRIPT
+      - name: Begin comparison 1
+        run: bash "$RUNNER_TEMP/measure" start
+      - name: Seed the independent target checkout from reviewed main
+        if: matrix.sample == 1 || matrix.sample == 3 || matrix.sample == 5
+        run: |
+          # The pinned checkout still refreshes branches and tags from GitHub.
+          # An incomplete source must use the ordinary remote checkout.
+          if [ "$(git rev-parse --is-shallow-repository)" = false ] &&
+             [ ! -e .git/objects/info/alternates ] && [ ! -e target ] &&
+             GIT_NO_LAZY_FETCH=1 git cat-file -e "$TARGET_COMMIT^{commit}"; then
+            seed=$(mktemp -d "$RUNNER_TEMP/target.XXXXXX")
+            if git clone --quiet --no-checkout --no-hardlinks . "$seed" &&
+               [ ! -e "$seed/.git/objects/info/alternates" ] &&
+               git -C "$seed" remote set-url origin https://github.com/openlup/openlup; then
+              mv "$seed" target
+            fi
+          fi
+          test -d target/.git
+          touch target/.git/seed-witness
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8a315eaf7c9102f156b9d421d7428d01fd3e7e53
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Measure and verify checkout 1
+        env:
+          MODE: ${{ (matrix.sample == 1 || matrix.sample == 3 || matrix.sample == 5) && 'seeded' || 'remote' }}
+        run: |
+          bash "$RUNNER_TEMP/measure" 1 "$MODE"
+          mv target "$RUNNER_TEMP/first"
+      - name: Begin comparison 2
+        run: bash "$RUNNER_TEMP/measure" start
+      - name: Seed the independent target checkout from reviewed main
+        if: matrix.sample == 2 || matrix.sample == 4 || matrix.sample == 6
+        run: |
+          # The pinned checkout still refreshes branches and tags from GitHub.
+          # An incomplete source must use the ordinary remote checkout.
+          if [ "$(git rev-parse --is-shallow-repository)" = false ] &&
+             [ ! -e .git/objects/info/alternates ] && [ ! -e target ] &&
+             GIT_NO_LAZY_FETCH=1 git cat-file -e "$TARGET_COMMIT^{commit}"; then
+            seed=$(mktemp -d "$RUNNER_TEMP/target.XXXXXX")
+            if git clone --quiet --no-checkout --no-hardlinks . "$seed" &&
+               [ ! -e "$seed/.git/objects/info/alternates" ] &&
+               git -C "$seed" remote set-url origin https://github.com/openlup/openlup; then
+              mv "$seed" target
+            fi
+          fi
+          test -d target/.git
+          touch target/.git/seed-witness
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8a315eaf7c9102f156b9d421d7428d01fd3e7e53
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Measure and verify checkout 2
+        env:
+          MODE: ${{ (matrix.sample == 2 || matrix.sample == 4 || matrix.sample == 6) && 'seeded' || 'remote' }}
+        run: |
+          bash "$RUNNER_TEMP/measure" 2 "$MODE"
+      - name: Compare references and cold set packs
+        run: |
+          diff "$RUNNER_TEMP/seeded.refs" "$RUNNER_TEMP/remote.refs"
+          for entry in "$RUNNER_TEMP/first" target; do
+            (
+              cd "$entry"
+              npm ci --ignore-scripts --no-audit --fund=false
+              npm run packages:check -- --cold --out "$RUNNER_TEMP/$(basename "$entry")-packs" --release-set 1.18.0
+            )
+          done
+          diff -qr "$RUNNER_TEMP/first-packs" "$RUNNER_TEMP/target-packs"
+          mv "$RUNNER_TEMP/target-packs" "$RUNNER_TEMP/packs"
+      - name: Install checksum-verified gitleaks 8.30.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="$RUNNER_TEMP/gitleaks_8.30.1_linux_x64.tar.gz"
+          install_dir="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$install_dir"
+          gh api -H "Accept: application/octet-stream" \
+            repos/gitleaks/gitleaks/releases/assets/378332058 > "$archive"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$install_dir" gitleaks
+          echo "$install_dir" >> "$GITHUB_PATH"
+          "$install_dir/gitleaks" version
+      - name: Scan the unpacked tarball before creating a tag
+        id: scan
+        run: |
+          hashes=$(cd "$RUNNER_TEMP/packs" && sha256sum packages-manifest.json *.tgz)
+          printf '%s\n' "$hashes"
+          echo "fingerprint=$(printf '%s\n' "$hashes" | sha256sum)" >> "$GITHUB_OUTPUT"
+          for tarball in "$RUNNER_TEMP"/packs/*.tgz; do
+            test -f "$tarball"
+            target="$RUNNER_TEMP/scan/$(basename "$tarball" .tgz)"
+            mkdir -p "$target"
+            tar -xzf "$tarball" -C "$target"
+          done
+          gitleaks dir "$RUNNER_TEMP/scan" --config config/gitleaks.toml --redact --no-banner
+      - name: Require the scanned manifest and tarballs before planning
+        env:
+          SCANNED: ${{ steps.scan.outputs.fingerprint }}
+        run: |
+          hashes=$(cd "$RUNNER_TEMP/packs" && sha256sum packages-manifest.json *.tgz)
+          test "$(printf '%s\n' "$hashes" | sha256sum)" = "$SCANNED" || {
+            echo "Candidate manifest or tarballs changed after scanning" >&2
+            exit 1
+          }
+      - name: Compare independent single-package packs with the set
+        if: matrix.sample == 1
+        working-directory: target
+        run: |
+          for name in core outbox platform; do
+            tag="openlup-$name-v1.18.0"
+            test "$(git rev-parse "$tag^{commit}")" = "$TARGET_COMMIT"
+            npm run packages:check -- --cold --out "$RUNNER_TEMP/$name" --release-tag "$tag"
+            cmp "$RUNNER_TEMP/$name/openlup-$name-1.18.0.tgz" "$RUNNER_TEMP/packs/openlup-$name-1.18.0.tgz"
+          done

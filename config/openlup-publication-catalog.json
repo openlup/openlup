@@ -114,6 +114,10 @@
       "class": "public-output"
     },
     {
+      "path": ".github/workflows/npm-w3-measure.yml",
+      "class": "public-output"
+    },
+    {
       "path": ".github/workflows/postgres-newest-minor-weekly.yml",
       "class": "public-output"
     },
