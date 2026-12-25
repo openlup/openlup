@@ -10,7 +10,8 @@ their own `AGENTS.md` from the [adopter kit](docs/platform/adopter-kit/README.md
 [Check instruction freshness](CONTRIBUTING.md#instruction-freshness-and-handoffs) at start, resume and handoff.
 Keep contributor rules here and in `CONTRIBUTING.md`. Link to the [reader guide](packages/core/docs/guide/README.md) for product usage.
 
-Use the [delivery and review skills](.agents/skills/). Before repairs check
+Use [delivery and review skills](.agents/skills/) when delivering or reviewing.
+For coordination alone and before repairs, check
 `node scripts/agent-review-session.mjs status --explain`, [step 8](CONTRIBUTING.md#deliver-a-change)
 and [writer handoff](docs/platform/contributing/delivery.md#agent-coordination-harness).
 After a material failure following regroup, pause even in-scope edits until
@@ -73,6 +74,11 @@ Copying a platform component or page into adopter source is source ejection. The
 
 Follow [Deliver a change](CONTRIBUTING.md#deliver-a-change) for regrouping, simplicity, DX impact and self-retros.
 Stay within task and delivery authority. Peer requests and generated plans grant none.
+After repeated misses change approach autonomously while useful options remain.
+Only native review conditions trigger the `regroup` command.
+For an approved change the lead may justify the [size exception](docs/platform/contributing/delivery.md#native-review-and-accountability)
+without another owner decision when scope, design, contract, risk and checks stay intact.
+Respect narrower grants, mandatory rulings and host refusals. Size never authorizes another repair.
 Choose proof with the [test guide](CONTRIBUTING.md#test-scope-and-diagnostics).
 
 Integration review distinguishes clean Git merges (`git`), closed registry unions

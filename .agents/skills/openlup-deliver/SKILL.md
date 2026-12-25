@@ -15,6 +15,14 @@ description: Use when writing, checking, or handing off a repository contributio
    affected cases and proof. Plan separate steps only for independent outcomes.
    SQL, control paths and money always need spec review before implementation.
    Retain risk and authority in the PR. Estimate size when it drives a split.
+   Before prepare, check the [full production LOC count](../../../docs/platform/contributing/delivery.md#native-review-and-accountability).
+   Simplify or split safely first. Preserve unrelated work outside the PR and
+   remeasure the resulting diff. Above the cap, if splitting would break an invariant
+   or scatter one inseparable change, use `--loc-override "<specific harm of splitting>"`
+   under the root guide's delegation. Keep the measured count and reason in the PR.
+   Count full SQL definitions in authored migrations. Keep native exclusions,
+   including packaged SQL copies. For a warning alone, split or explain cohesion
+   without an override. Convenience alone is insufficient.
    Use the applicable owner for a setting or an adopter-code contribution.
    For a renamed field or format, search tracked consumers for the old name
    and check the closest affected fixture. Choose proof by failure mode. Extend the owning test
@@ -107,7 +115,10 @@ description: Use when writing, checking, or handing off a repository contributio
    failure after regroup. Resolve missing evidence autonomously.
    Before assigning panels or escalating, check [bounded continuation](../../../docs/platform/contributing/delivery.md#bounded-continuation)
    for full review and duplicate findings. When offered and authorized,
-   use progress without asking. Recheck each successor. Never extend a one-shot ruling.
+   use `--progress` for fewer findings or independently challenge a different
+   method and use `--rethink` when `rethinkEligible`. Recheck each successor.
+   Record a fresh explicit continuing ruling with `--ongoing` only where supported.
+   Never extend a one-shot ruling.
    Keep the same worktree and review history across [writer handoffs](../../../docs/platform/contributing/delivery.md#agent-coordination-harness).
 8. Follow the [landing merge rule](../../../docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).
    Use the verified receipt and queue steps within merge authority.

@@ -58,7 +58,7 @@ const SESSION_HELP = `Usage:
   node scripts/agent-review-session.mjs status [--explain]
   node scripts/agent-review-session.mjs record <report.json>
   node scripts/agent-review-session.mjs defer <findingId> --to <target> --decision <ref> --reason <text>
-  node scripts/agent-review-session.mjs regroup --summary <note> [--decision <ref> [--conditional] | --progress]
+  node scripts/agent-review-session.mjs regroup --summary <note> [--decision <ref> [--conditional | --ongoing] | --progress | --rethink <method>]
   node scripts/agent-review-session.mjs verify
   node scripts/agent-review-session.mjs receipt <PR>
   node scripts/agent-review-session.mjs verify-command [--resource PROFILE] -- <command> [args...]
@@ -72,7 +72,7 @@ export async function sessionMain(argv = process.argv.slice(2), { cwd = process.
     demand(args.length === 0, 'use --help without extra arguments');
     console.log(SESSION_HELP); return 0;
   }
-  demand(['prepare', 'record', 'defer', 'regroup', 'verify', 'status', 'receipt', 'verify-command'].includes(verb), 'use prepare [--new] [--criteria-from <public-task.md>] [--loc-override <reason>] <intent.json>, record <report.json>, defer <findingId> --to <target> --decision <ref> --reason <text>, regroup --summary <note> [--decision <ref> [--conditional] | --progress], verify, status [--explain], receipt <PR>, verify-command or --help');
+  demand(['prepare', 'record', 'defer', 'regroup', 'verify', 'status', 'receipt', 'verify-command'].includes(verb), 'use prepare [--new] [--criteria-from <public-task.md>] [--loc-override <reason>] <intent.json>, record <report.json>, defer <findingId> --to <target> --decision <ref> --reason <text>, regroup --summary <note> [--decision <ref> [--conditional | --ongoing] | --progress | --rethink <method>], verify, status [--explain], receipt <PR>, verify-command or --help');
   const directory = join(cwd, '.context', 'scratch', 'agent-review'); const path = join(directory, 'session.json');
   let lock;
   if (['prepare', 'record', 'defer', 'regroup'].includes(verb)) {
@@ -85,20 +85,22 @@ export async function sessionMain(argv = process.argv.slice(2), { cwd = process.
     if (verb === 'prepare') return await handlePrepare({ cwd, env, directory, path, session, args });
     demand([2, 3].includes(session?.version), 'prepare a version-2 session before review');
     if (verb === 'regroup') {
-      const progress = args.length === 3 && args[2] === '--progress';
+      const rethink = args.length === 4 && args[2] === '--rethink' ? args[3] : undefined;
+      const progress = rethink !== undefined || (args.length === 3 && args[2] === '--progress');
+      const ongoing = args.length === 5 && args[4] === '--ongoing';
       const conditional = args.length === 5 && args[4] === '--conditional';
-      const decision = (args.length === 4 || conditional) && args[2] === '--decision' ? args[3]?.trim() : undefined;
+      const decision = (args.length === 4 || conditional || ongoing) && args[2] === '--decision' ? args[3]?.trim() : undefined;
       demand((progress || args.length === 2 || (decision && !decision.startsWith('--'))) &&
-        args[0] === '--summary' && args[1]?.trim(), 'use regroup --summary <note> [--decision <ref> [--conditional] | --progress]');
+        args[0] === '--summary' && args[1]?.trim() && !args[1].trim().startsWith('--'), 'use regroup --summary <note> [--decision <ref> [--conditional | --ongoing] | --progress | --rethink <method>]');
       const options = await sessionLegacyDeferOptions(cwd, session);
       const observed = progress ? await captureSessionCandidate(cwd, undefined, { env }) : session.candidate;
       const { campaignAdvisory: campaign, nextAction } = explainSession(session, observed, Date.now(), options);
-      demand(!progress || campaign?.progressEligible, 'progress unavailable. Check status --explain and the repair rules.');
+      demand(!progress || (rethink !== undefined ? campaign?.rethinkEligible : campaign?.progressEligible), 'progress unavailable. Check status --explain and the repair rules.');
       demand(!campaign?.awaitingReview && !campaign?.panelPending, nextAction);
       const superseding = session.history.at(-1)?.progress === true && decision;
       demand(!campaign?.regroupReady || superseding, 'regroup already recorded; prepare the new candidate');
       demand(!campaign?.materialAfterRegroup || !campaign.stopRepairs || decision || progress, nextAction);
-      session = recordRegroup(session, args[1], Date.now(), decision, progress, conditional);
+      session = recordRegroup(session, args[1], Date.now(), decision, progress, conditional, { rethink, ongoing });
       await saveState(path, session);
       return 0;
     }

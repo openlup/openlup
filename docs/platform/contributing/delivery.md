@@ -548,6 +548,11 @@ object only for independently confirmed identical state, repro, cause and
 fix. Preserve both votes and separate reviewer evidence. Never rewrite
 recorded IDs, combine different failures or promote delta reports.
 
+Within approved repair scope use the plain first regroup above. When a
+fresh decision is required, check for one already given. If it explicitly
+delegates continuing repairs to verification, record it once with
+`regroup --summary "<approach>" --decision "<ref>" --ongoing`. This starts
+a repeatable chain on the same base. Never upgrade an earlier limited ruling.
 For a fresh owner ruling explicitly covering the scope and one conditional
 repair, append `--conditional` to `regroup --summary "<approach>" --decision "<ref>"`.
 Finish the panel before recording regroup. An early ruling stays recorded,
@@ -568,6 +573,14 @@ base cannot start a repeatable chain. Each step requires full independent
 reviews on both heads, explicit closure of every carried finding, fewer open
 material findings and only new IDs and summaries. Deferrals cannot earn progress.
 
+A broader review can expose more gaps even after every prior issue closed.
+For a flat or rising count, use `rethinkEligible` on a plain or ongoing chain.
+All other progress checks still apply. Have an independent reviewer challenge
+the alternative, then run `regroup --summary "<cause and verification>" --rethink "<different method>"`.
+Reuse the existing review and summary. The CLI rejects repeated method text.
+The lead must also reject paraphrases and stop when no safe new path remains.
+Recheck after each full panel. Either route releases just one new candidate.
+
 The lead checks assignments and authority. If the base changed before
 the second panel, verify the approved dependency landed and the ruling
 still applies. Rebuild evidence on that base, including SQL approvals.
@@ -582,7 +595,7 @@ Keep the same task, author identity and base. Prepare one
 distinct descendant without `--new`. Require full review, starting with the
 carried findings. Intervening evidence cancels the option. A fresh owner
 ruling can supersede an unused continuation if the base or task must change.
-If progress is unavailable
+If neither route is available
 after completing the evidence, including after a spent conditional ruling,
 present options and use `--decision "<fresh ruling reference>"` only after
 the ruling. An old summary or merge grant cannot substitute. Keep summaries
