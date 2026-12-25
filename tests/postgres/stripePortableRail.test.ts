@@ -665,7 +665,8 @@ describe("exact local-intent search after uncertain dispatch", () => {
     const event = signed("payment_intent.succeeded", { id: "pi_found", amount: 200, amount_received: 200, currency: "xxx",
       metadata: { paymentIntentId: prepared.settlementIntentId } });
     const attempt = (await rail.readAttempt(prepared.settlementIntentId))!;
-    const [webhook, readback] = await Promise.all([
+    const [webhook, duplicate, readback] = await Promise.all([
+      rail.ingress.receive(event),
       rail.ingress.receive(event),
       rail.reconciliation.applyTerminalResult({
         idempotencyKey: `late-readback:${fixture.operation}`, expectedOrderId: prepared.orderId,
@@ -677,6 +678,7 @@ describe("exact local-intent search after uncertain dispatch", () => {
       }),
     ]);
     expect(webhook).toMatchObject({ status: 200 });
+    expect(duplicate).toMatchObject({ status: 200 });
     expect(["corrected", "ignored"]).toContain(readback.correctionStatus);
     expect(await rail.ingress.receive(event)).toMatchObject({ status: 200, data: { replayed: true } });
     expect(await createPostgresRetryStore(env.runtime).read(fixture.operation)).toMatchObject({ state: "recovered", retryAttempt: 1 });
