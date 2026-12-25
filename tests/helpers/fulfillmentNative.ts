@@ -85,7 +85,7 @@ export async function openCase(pool:Pool,f:Awaited<ReturnType<typeof fixture>>,m
  return (await pool.query('SELECT * FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1 ORDER BY created_at,id',[f.order])).rows[0];
 }
 export async function schedule(pool:Pool,subscription:string){return (await pool.query('SELECT next_cycle_at,status FROM public.subscriptions WHERE id=$1',[subscription])).rows[0];}
-export async function replacement(pool:Pool,f:Awaited<ReturnType<typeof fixture>>,previous=f.shipment,sequence=1){
+export async function replacement(pool:Pool | PoolClient,f:Awaited<ReturnType<typeof fixture>>,previous=f.shipment,sequence=1){
  const id=randomUUID();
  await pool.query("INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,sequence_no,replaces_shipment_id,replacement_reason) VALUES($1,$2,'fixture-port','3pl',$3,$4,$5,'lost')",[id,f.order,`create-${id}`,sequence,previous]);
  return id;

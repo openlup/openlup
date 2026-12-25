@@ -327,6 +327,35 @@ it('an operator release admits one renewal for an order that was never sent, and
  const uncorrelated=await unsent('auto_align',null);await arrival(await open(uncorrelated.order));
  expect(await admit(uncorrelated.subscription)).toMatchObject({allowed:false,reason:'missing_renewal_correlation'});
 });
+it.each(['batched','earlier start'])('reads the clamped exchange date independently of transaction time (%s)',async history=>{
+ const f=await fixture(h.pool);
+ await openCase(h.pool,f);
+ const tx=await h.pool.connect();
+ const port=createPostgresDeliveryAlignmentPort(executor(tx));
+ const record=(parcelRef:string,day:string)=>port.recordArrival({
+  requestKey:`arrival-${parcelRef}`,parcelRef,deliveredAt:`2026-09-${day}T12:00:00.000Z`,evidenceRef:`evidence:${parcelRef}`,
+ });
+ const expected={disposition:'aligned',nextCycleAt:'2026-10-06T12:00:00.000Z'};
+ try {
+  await tx.query('BEGIN');
+  const first=history==='batched'?await record(f.shipment,'04'):await arrival(f.shipment);
+  expect(first.nextCycleAt).toBe('2026-10-02T12:00:00.000Z');
+  const parcel=await replacement(tx,f);
+  const result=await record(parcel,'08');
+  await tx.query('COMMIT');
+  expect((await schedule(h.pool,f.subscription)).next_cycle_at.toISOString()).toBe(expected.nextCycleAt);
+  expect(result).toEqual({...expected,replayed:false});
+  expect(await port.read(parcel)).toEqual(expected);
+  expect(await record(parcel,'08')).toEqual({...expected,replayed:true});
+  expect(await record(f.shipment,'04')).toEqual({...expected,replayed:true});
+  expect(await admit(f.subscription,'2026-10-02T12:00:00Z')).toMatchObject({allowed:false,reason:'stale_next_cycle_at'});
+  expect(await admit(f.subscription,expected.nextCycleAt)).toMatchObject({allowed:true});
+ } finally {
+  await tx.query('ROLLBACK');
+  tx.release();
+ }
+});
+
 it('keeps an exchange independent of a released missing parcel case',async()=>{
  const f=await unsent();
  await release((await cases(f.order))[0].id);

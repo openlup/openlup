@@ -12,6 +12,8 @@ export async function readDeliveryAlignment(db: PgExecutor, fulfillmentRef: stri
       WHERE shipment.id = $1::uuid
       ORDER BY a.subscription_id,
         CASE a.state WHEN 'manual_review' THEN 0 WHEN 'protected' THEN 1 WHEN 'aligned' THEN 2 ELSE 3 END,
+        -- Transaction start can tie or invert. Within this predecessor the delivery promise only moves later.
+        CASE WHEN a.state = 'aligned' THEN a.aligned_next_cycle_at END DESC NULLS LAST,
         a.aligned_at DESC NULLS LAST, a.created_at, a.id
     ), current_decisions AS (
       SELECT d.*, d.state = 'aligned' AND EXISTS (
