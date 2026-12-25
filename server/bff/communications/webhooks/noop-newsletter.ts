@@ -9,6 +9,7 @@ import {
 } from "../../../adapters/supabase/dataGatewayClientFactory.js";
 import {
   createNewsletterWebhookHandler,
+  processNewsletterWebhookEvent,
   type NewsletterWebhookPort,
   type NormalizedNewsletterWebhookEvent,
 } from "../../../domains/communications/newsletterWebhookHandler.js";
@@ -115,6 +116,22 @@ function createGatewayNewsletterWebhookPort(gateway: DataGatewayPort): Newslette
   }
 
   return {
+    async processEvent(input) {
+      const target = await getPort();
+      if (target.processEvent) {
+        return target.processEvent(input);
+      }
+      return processNewsletterWebhookEvent({
+        providerKind: input.providerKind,
+        event: input,
+        port: {
+          recordProviderEvent: target.recordProviderEvent.bind(target),
+          recordPermission: target.recordPermission.bind(target),
+          markProviderEvent: target.markProviderEvent.bind(target),
+        },
+        ...(input.state === "granted" ? { grantPurposes: input.purposes } : { withdrawPurposes: input.purposes }),
+      });
+    },
     async recordProviderEvent(input) {
       return (await getPort()).recordProviderEvent(input);
     },

@@ -31410,6 +31410,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261225220000_communication_webhook_permission_atomicity.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -31631,6 +31635,10 @@
     },
     {
       "path": "supabase/tests/communication_email_provider_event_convergence_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/communication_newsletter_webhook_permission_test.sql",
       "class": "public-output"
     },
     {

@@ -61,6 +61,7 @@ function fakeClient(options: { acquired?: boolean; events?: unknown[] } = {}) {
         };
       }
       if (name === "communication_claim_sync_outbox") return { data: options.events ?? [], error: null };
+      if (name === "communication_can_dispatch_marketing_sync") return { data: true, error: null };
       if (name === "communication_mark_sync_outbox_sent") return { data: true, error: null };
       if (name === "platform_finish_job_run_v2") return { data: null, error: null };
       return { data: null, error: new Error(`unexpected rpc ${name}`) };
@@ -115,6 +116,7 @@ describe("runCommunicationSyncDispatchCron DB boundary", () => {
     expect(calls.map((call) => call.name)).toEqual([
       "platform_claim_job_run",
       "communication_claim_sync_outbox",
+      "communication_can_dispatch_marketing_sync",
       "communication_mark_sync_outbox_sent",
       "platform_finish_job_run_v2",
     ]);

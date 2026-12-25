@@ -19,6 +19,7 @@ it.each(["dispatch", "reconcile", "auth", "disabled", "driver", "busy"])("W5 act
     calls.push({ name, args });
     if (name === "platform_claim_job_run") return { data: [{ acquired: !["busy", "driver"].includes(mode), run_id: ["busy", "driver"].includes(mode) ? null : "run:1", reason: mode === "driver" ? "driver_not_allowed" : "already_running" }], error: null };
     if (name === "communication_claim_sync_outbox") return { data: [event], error: null };
+    if (name === "communication_can_dispatch_marketing_sync") return { data: true, error: null };
     if (name === "communication_mark_sync_outbox_sent") { settled = args.p_claim_token === event.claim_token && args.p_provider_kind === "noop_newsletter"; return { data: settled, error: null }; }
     if (name === "platform_finish_job_run_v2") return { data: null, error: null };
     throw Error(`unexpected persistence access: ${name}`);
@@ -26,15 +27,16 @@ it.each(["dispatch", "reconcile", "auth", "disabled", "driver", "busy"])("W5 act
   const factory = (): DataGatewayPort => { gatewaySelections++; return ({ asActor: async () => { throw Error("unexpected actor"); }, asService: async work => work(client as never) }); };
   const result = await (mode === "reconcile" ? runCommunicationSyncReconcileCron : runCommunicationSyncDispatchCron)(mode === "auth" ? { ...request, headers: { authorization: "Bearer invalid" } } as never : request as never, mode === "disabled" ? { ...env, COMMUNICATION_SYNC_DISPATCH_ENABLED: "false" } : env, factory);
   const names = calls.map(call => call.name);
-  expect(names).toEqual(["auth", "disabled"].includes(mode) ? [] : ["busy", "driver"].includes(mode) ? ["platform_claim_job_run"] : mode === "reconcile" ? ["platform_claim_job_run", "platform_finish_job_run_v2"] : ["platform_claim_job_run", "communication_claim_sync_outbox", "communication_mark_sync_outbox_sent", "platform_finish_job_run_v2"]);
+  expect(names).toEqual(["auth", "disabled"].includes(mode) ? [] : ["busy", "driver"].includes(mode) ? ["platform_claim_job_run"] : mode === "reconcile" ? ["platform_claim_job_run", "platform_finish_job_run_v2"] : ["platform_claim_job_run", "communication_claim_sync_outbox", "communication_can_dispatch_marketing_sync", "communication_mark_sync_outbox_sent", "platform_finish_job_run_v2"]);
   expect(result.status).toBe(mode === "auth" ? 401 : 200);
   expect(gatewaySelections).toBe(["auth", "disabled"].includes(mode) ? 0 : 1);
   expect(settled).toBe(mode === "dispatch");
   if (mode === "dispatch") {
     expect(calls[1].args.p_provider_kind).toBe("noop_newsletter");
-    expect(calls[2].args).toMatchObject({ p_outbox_id: "sync:1", p_claim_token: "claim:1", p_provider_kind: "noop_newsletter" });
+    expect(calls[2].args).toMatchObject({ p_outbox_id: "sync:1", p_claim_token: "claim:1" });
+    expect(calls[3].args).toMatchObject({ p_outbox_id: "sync:1", p_claim_token: "claim:1", p_provider_kind: "noop_newsletter" });
     expect(result.body).toMatchObject({ sent: 1, checked: 1, updated: 1 });
-    expect(calls[3].args).toMatchObject({ p_run_id: "run:1", p_status: "success" });
+    expect(calls[4].args).toMatchObject({ p_run_id: "run:1", p_status: "success" });
   }
 });
 
