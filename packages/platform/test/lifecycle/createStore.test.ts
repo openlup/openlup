@@ -44,7 +44,7 @@ afterEach(() => { vi.restoreAllMocks(); rmSync(root, { recursive: true, force: t
 
 const sha256Hex = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const sha512Sri = (bytes: string | Buffer) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
-const sortPairs = (pairs: [string, string][]) => pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+const sortPairs = <T extends string[]>(pairs: T[]) => pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 
 const DEFAULT_REGISTRY_DEPS: Record<string, Record<string, unknown>> = {
   "pg@8.16.3": { dependencies: { "pg-types": "2.2.0" } },
@@ -97,15 +97,16 @@ function sourceArchive(
     ...extraFiles,
     ...helperFiles,
   };
-  const pairs: [string, string][] = [];
+  const pairs: [string, string, string][] = [];
   for (const [relPath, content] of Object.entries(files)) {
     if (omitted.has(relPath)) continue;
     const dest = join(stage, prefix, relPath);
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, content);
-    chmodSync(dest, fileModes[relPath] ?? (relPath === "examples/neutral-store/lifecycle" ? 0o755 : 0o644));
+    const mode = fileModes[relPath] ?? (relPath === "examples/neutral-store/lifecycle" ? 0o755 : 0o644);
+    chmodSync(dest, mode);
     const inStarter = relPath.startsWith("examples/neutral-store/") && !relPath.startsWith("examples/neutral-store/release-inputs/");
-    if (inStarter || ARCHIVE_HELPER_PATHS.has(relPath)) pairs.push([relPath, sha256Hex(content)]);
+    if (inStarter || ARCHIVE_HELPER_PATHS.has(relPath)) pairs.push([relPath, (mode & 0o100) ? "100755" : "100644", sha256Hex(content)]);
   }
   const tgz = join(root, `source-${fixtureSeq}.tar.gz`);
   execFileSync("tar", ["-czf", tgz, "-C", stage, prefix], { env: { COPYFILE_DISABLE: "1" } });
@@ -150,6 +151,7 @@ function buildLockfile(
         version: depVer,
         resolved: `https://registry.npmjs.org/${name}/-/${pkgShort}-${depVer}.tgz`,
         integrity: sha512Sri(`${name}-${depVer}`),
+        ...(section === rootDevDependencies ? { dev: true } : {}),
       };
     }
   }
@@ -698,7 +700,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
 
       // Direct dependency lock record mismatch (node_modules/vite.version 8.1.6 vs root 8.1.7) and missing record refuse pre-tar & pre-download.
       for (const extraLockPackages of [
-        { vite: { version: "8.1.6", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.6.tgz", integrity: sha512Sri("vite-8.1.6") } },
+        { vite: { version: "8.1.6", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.6.tgz", integrity: sha512Sri("vite-8.1.6"), dev: true } },
         null,
       ]) {
         const lockTarget = join(root, extraLockPackages ? "direct-rec-mismatch" : "direct-rec-missing");
@@ -958,22 +960,25 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
           version: "1.62.0",
           resolved: "https://registry.npmjs.org/@playwright/test/-/test-1.62.0.tgz",
           integrity: sha512Sri("@playwright/test-1.62.0"),
+          dev: true,
           dependencies: { playwright: "1.62.0", rolldown: "1.0.0" },
         },
         playwright: {
           version: "1.62.0",
           resolved: "https://registry.npmjs.org/playwright/-/playwright-1.62.0.tgz",
           integrity: sha512Sri("playwright-1.62.0"),
+          dev: true,
         },
         rolldown: {
           version: "1.0.0",
           resolved: "https://registry.npmjs.org/rolldown/-/rolldown-1.0.0.tgz",
           integrity: sha512Sri("rolldown-1.0.0"),
+          dev: true,
           dependencies: { "@oxc-project/types": "=0.139.0", "undici-types": "~7.18.0", "pg-connection-string": "^2.14.0" },
         },
-        "@oxc-project/types": { version: "0.139.0", resolved: "https://registry.npmjs.org/@oxc-project/types/-/types-0.139.0.tgz", integrity: sha512Sri("@oxc-project/types-0.139.0") },
-        "undici-types": { version: "7.18.2", resolved: "https://registry.npmjs.org/undici-types/-/undici-types-7.18.2.tgz", integrity: sha512Sri("undici-types-7.18.2") },
-        "pg-connection-string": { version: "2.15.0", resolved: "https://registry.npmjs.org/pg-connection-string/-/pg-connection-string-2.15.0.tgz", integrity: sha512Sri("pg-connection-string-2.15.0") },
+        "@oxc-project/types": { version: "0.139.0", resolved: "https://registry.npmjs.org/@oxc-project/types/-/types-0.139.0.tgz", integrity: sha512Sri("@oxc-project/types-0.139.0"), dev: true },
+        "undici-types": { version: "7.18.2", resolved: "https://registry.npmjs.org/undici-types/-/undici-types-7.18.2.tgz", integrity: sha512Sri("undici-types-7.18.2"), dev: true },
+        "pg-connection-string": { version: "2.15.0", resolved: "https://registry.npmjs.org/pg-connection-string/-/pg-connection-string-2.15.0.tgz", integrity: sha512Sri("pg-connection-string-2.15.0"), dev: true },
       }, { rootVersion: "0.0.0", rootDevDependencies: { "@playwright/test": "1.62.0" } }));
       if (mutate) mutate(base);
       return JSON.stringify(base);
@@ -1151,7 +1156,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       starterPins: vitePins,
       tamperArchive: vite1160.archive,
       tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, {
-        vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.6.tgz", integrity: sha512Sri("vite-8.1.6") },
+        vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.6.tgz", integrity: sha512Sri("vite-8.1.6"), dev: true },
       }, { rootVersion: "0.0.0", rootDevDependencies: { vite: "8.1.7" } }),
     });
     expect(badViteUrl).toMatchObject({ state: "failed", exitCode: 74 });
@@ -1168,7 +1173,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
         tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
         archiveByRelease: { [commit]: vite1171.archive, [commit1180]: vite1180.archive },
         tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, rel === "1.18.0" ? {
-          vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.6.tgz", integrity: sha512Sri("vite-8.1.6") },
+          vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.6.tgz", integrity: sha512Sri("vite-8.1.6"), dev: true },
         } : {}, { rootVersion: "0.0.0", rootDevDependencies: { vite: "8.1.7" } }),
       },
     );
@@ -1256,7 +1261,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       starterPins: vitePins,
       tamperArchive: vite1160.archive,
       tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, {
-        vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.7.tgz", integrity: sha512Sri("vite-8.1.6") },
+        vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.7.tgz", integrity: sha512Sri("vite-8.1.6"), dev: true },
       }, { rootVersion: "0.0.0", rootDevDependencies: { vite: "8.1.7" } }),
     });
     expect(viteBadInteg).toMatchObject({ state: "failed", exitCode: 74 });
@@ -1274,7 +1279,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
         tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
         archiveByRelease: { [commit]: vite1171.archive, [commit1180]: vite1180.archive },
         tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, rel === "1.18.0" ? {
-          vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.7.tgz", integrity: sha512Sri("vite-8.1.6") },
+          vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.7.tgz", integrity: sha512Sri("vite-8.1.6"), dev: true },
         } : {}, { rootVersion: "0.0.0", rootDevDependencies: { vite: "8.1.7" } }),
       },
     );
@@ -1583,17 +1588,18 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     const commit1180 = "2".repeat(40);
     const pwnMarker = join(root, "launcher-perm-executed");
     const markerExtractor = `${extractor}\nwriteFileSync(${JSON.stringify(pwnMarker)}, "executed");\n`;
+    const goodMode1160 = sourceArchive(markerExtractor);
     const badMode1160 = sourceArchive(markerExtractor, { fileModes: { "examples/neutral-store/lifecycle": 0o644 } });
     const goodMode1171 = sourceArchive(markerExtractor, { releaseVersion: "1.17.1" });
     const badMode1180 = sourceArchive(markerExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, fileModes: { "examples/neutral-store/lifecycle": 0o644 } });
     const goodMode1180 = sourceArchive(markerExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180 });
-    expect(badMode1160.extractorDigest).toBe(sourceArchive(markerExtractor).extractorDigest);
-    expect(badMode1180.extractorDigest).toBe(goodMode1180.extractorDigest);
+    expect(badMode1160.extractorDigest).not.toBe(goodMode1160.extractorDigest);
+    expect(badMode1180.extractorDigest).not.toBe(goodMode1180.extractorDigest);
 
     const modePins = {
-      "1.16.0": { snapshot: sha256Hex("{}"), rules: badMode1160.rulesDigest, extractor: badMode1160.extractorDigest },
+      "1.16.0": { snapshot: sha256Hex("{}"), rules: goodMode1160.rulesDigest, extractor: goodMode1160.extractorDigest },
       "1.17.1": { snapshot: sha256Hex("{}"), rules: goodMode1171.rulesDigest, extractor: goodMode1171.extractorDigest },
-      "1.18.0": { snapshot: sha256Hex("{}"), rules: badMode1180.rulesDigest, extractor: badMode1180.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: goodMode1180.rulesDigest, extractor: goodMode1180.extractorDigest },
     };
     const modeTarget = join(root, "bad-launcher-mode");
     const { result: modeFail } = await create([modeTarget, "--release", "1.16.0"], ["1.16.0"], undefined, markerExtractor, {
@@ -1656,5 +1662,178 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     expect(abortRes.findings![0].fix).toContain(`Leave ${abortTarget} untouched`);
     expect(fetchedMeta.length).toBeLessThanOrEqual(12);
     expect(abortedSignals).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("enforces bin, platform constraints, peerMeta, duplicate-copy deps, reachability flags, partial outages, and writable starter file modes", async () => {
+    const commit1180 = "3".repeat(40);
+    const appPkg = (ver: string) => JSON.stringify({
+      name: "store",
+      version: "0.0.0",
+      dependencies: { "@openlup/core": ver, "@openlup/outbox": ver, "@openlup/platform": ver, pg: "8.22.0", "react-dom": "18.3.1" },
+      devDependencies: { vite: "8.1.7" },
+    });
+    const arch1160 = sourceArchive(extractor, { extraFiles: { "examples/neutral-store/package.json": appPkg("1.16.0"), "examples/neutral-store/.gitignore": "/package-lock.json\n" } });
+    const arch1171 = sourceArchive(extractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/package.json": appPkg("1.17.1"), "examples/neutral-store/.gitignore": "/package-lock.json\n" } });
+    const arch1180 = sourceArchive(extractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/package.json": appPkg("1.18.0"), "examples/neutral-store/.gitignore": "/package-lock.json\n" } });
+    const pins = {
+      "1.16.0": { snapshot: sha256Hex("{}"), rules: arch1160.rulesDigest, extractor: arch1160.extractorDigest },
+      "1.17.1": { snapshot: sha256Hex("{}"), rules: arch1171.rulesDigest, extractor: arch1171.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: arch1180.rulesDigest, extractor: arch1180.extractorDigest },
+    };
+    const buildRichLock = (rel: string, integrities: Record<string, string>, mutate?: (l: Record<string, Record<string, Record<string, unknown>>>) => void) => {
+      const lock = JSON.parse(buildLockfile(rel, integrities, {
+        "@openlup/platform": {
+          version: rel,
+          resolved: `https://registry.npmjs.org/@openlup/platform/-/platform-${rel}.tgz`,
+          integrity: integrities["@openlup/platform"],
+          bin: { openlup: "bin/openlup.mjs" },
+          peerDependencies: { "@openlup/core": rel },
+          peerDependenciesMeta: { "@openlup/core": { optional: false } },
+        },
+        pg: { version: "8.22.0", resolved: "https://registry.npmjs.org/pg/-/pg-8.22.0.tgz", integrity: sha512Sri("pg-8.22.0") },
+        "react-dom": { version: "18.3.1", resolved: "https://registry.npmjs.org/react-dom/-/react-dom-18.3.1.tgz", integrity: sha512Sri("react-dom-18.3.1"), dependencies: { ms: "2.1.3" } },
+        ms: { version: "2.1.3", resolved: "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz", integrity: sha512Sri("ms-2.1.3") },
+        vite: {
+          version: "8.1.7",
+          resolved: "https://registry.npmjs.org/vite/-/vite-8.1.7.tgz",
+          integrity: sha512Sri("vite-8.1.7"),
+          dev: true,
+          bin: { vite: "bin/vite.js" },
+          optionalDependencies: { "@rolldown/binding-darwin-arm64": "1.1.8" },
+        },
+        "@rolldown/binding-darwin-arm64": {
+          version: "1.1.8",
+          resolved: "https://registry.npmjs.org/@rolldown/binding-darwin-arm64/-/binding-darwin-arm64-1.1.8.tgz",
+          integrity: sha512Sri("@rolldown/binding-darwin-arm64-1.1.8"),
+          dev: true,
+          optional: true,
+          cpu: ["arm64"],
+          os: ["darwin"],
+        },
+      }, { rootVersion: "0.0.0", rootDependencies: { pg: "8.22.0", "react-dom": "18.3.1" }, rootDevDependencies: { vite: "8.1.7" } }));
+      if (mutate) mutate(lock);
+      return JSON.stringify(lock);
+    };
+    const richRegistry = (name: string, rel: string, meta: Record<string, unknown>) => {
+      if (name === "@openlup/platform") {
+        return { ...meta, bin: { openlup: "./bin/openlup.mjs" }, peerDependencies: { "@openlup/core": rel }, peerDependenciesMeta: { "@openlup/core": { optional: false } } };
+      }
+      if (name === "vite") return { ...meta, bin: "./bin/vite.js", optionalDependencies: { "@rolldown/binding-darwin-arm64": "1.1.8" } };
+      if (name === "@rolldown/binding-darwin-arm64") return { ...meta, cpu: ["arm64"], os: ["darwin"] };
+      if (name === "react-dom") return { ...meta, dependencies: { ms: "2.1.3" } };
+      return meta;
+    };
+
+    const lockCases: [string, (l: Record<string, Record<string, Record<string, unknown>>>) => void][] = [
+      ["missing-platform-bin", l => { delete l.packages["node_modules/@openlup/platform"].bin; }],
+      ["missing-vite-bin", l => { delete l.packages["node_modules/vite"].bin; }],
+      ["cpu-mismatch", l => { l.packages["node_modules/@rolldown/binding-darwin-arm64"].cpu = ["x64"]; }],
+      ["os-mismatch", l => { l.packages["node_modules/@rolldown/binding-darwin-arm64"].os = ["linux"]; }],
+      ["peer-meta-mismatch", l => { l.packages["node_modules/@openlup/platform"].peerDependenciesMeta = { "@openlup/core": { optional: true } }; }],
+      ["duplicate-copy-mismatch", l => {
+        (l.packages["node_modules/pg"] as Record<string, unknown>).dependencies = { ms: "2.1.3" };
+        l.packages["node_modules/pg/node_modules/ms"] = {
+          version: "2.1.3",
+          resolved: "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+          integrity: sha512Sri("ms-2.1.3"),
+          dependencies: { bogus: "1.0.0" },
+        };
+      }],
+      ["unreached-pkg", l => {
+        l.packages["node_modules/extra-unused"] = { version: "1.0.0", resolved: "https://registry.npmjs.org/extra-unused/-/extra-unused-1.0.0.tgz", integrity: sha512Sri("extra-unused-1.0.0") };
+      }],
+      ["prod-marked-optional", l => { l.packages["node_modules/pg"].optional = true; }],
+      ["prod-marked-dev", l => { l.packages["node_modules/pg"].dev = true; }],
+    ];
+    for (const [slug, mutate] of lockCases) {
+      const target = join(root, `rich-${slug}`);
+      const { result, urls } = await create([target, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+        starterPins: pins,
+        tamperArchive: arch1160.archive,
+        tamperRegistry: richRegistry,
+        tamperLockfile: (rel, integrities) => buildRichLock(rel, integrities, mutate),
+      });
+      expect(result, slug).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(result.findings![0].fix, slug).toContain(`Leave ${target} untouched`);
+      expect(urls.some(u => u.includes("github.com/")), slug).toBe(false);
+
+      const { result: fb } = await create([join(root, `rich-fb-${slug}`), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], extractor, {
+        starterPins: pins,
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: arch1171.archive, [commit1180]: arch1180.archive },
+        tamperRegistry: richRegistry,
+        tamperLockfile: (rel, integrities) => buildRichLock(rel, integrities, rel === "1.18.0" ? mutate : undefined),
+      });
+      expect(fb, `fb-${slug}`).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(fb.findings![0].fix, `fb-${slug}`).toContain("--release 1.17.1");
+      expect(fb.findings![0].fix, `fb-${slug}`).not.toContain("--release 1.18.0");
+    }
+
+    // Positive controls: normalized `./` bin, matching cpu/os, peerDependenciesMeta, and identical duplicate path succeed and restore 1.18.0.
+    const { result: richOk } = await create([join(root, "rich-ok"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: pins,
+      tamperArchive: arch1160.archive,
+      tamperRegistry: richRegistry,
+      tamperLockfile: (rel, integrities) => buildRichLock(rel, integrities),
+    });
+    expect(richOk).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+
+    const { result: richFbOk } = await create([join(root, "rich-fb-ok"), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], extractor, {
+      starterPins: pins,
+      tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+      archiveByRelease: { [commit]: arch1171.archive, [commit1180]: arch1180.archive },
+      tamperRegistry: richRegistry,
+      tamperLockfile: (rel, integrities) => buildRichLock(rel, integrities),
+    });
+    expect(richFbOk).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(richFbOk.findings![0].fix).toContain("--release 1.18.0");
+
+    // Partial outage (503 on newer 1.18.0 while 1.17.1 is valid) surfaces operational failure instead of silent downgrade.
+    const { result: partialOutage } = await create([join(root, "partial-outage"), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], extractor, {
+      starterPins: pins,
+      tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+      archiveByRelease: { [commit]: arch1171.archive, [commit1180]: arch1180.archive },
+      tamperRegistry: (name, rel, meta) => {
+        if (rel === "1.18.0" && name === "@openlup/core") throw new Error("503 Service Unavailable");
+        return richRegistry(name, rel, meta);
+      },
+      tamperLockfile: (rel, integrities) => buildRichLock(rel, integrities),
+    });
+    expect(partialOutage).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(partialOutage.findings![0].observed).toContain("503");
+    expect(partialOutage.findings![0].fix).not.toContain("--release 1.17.1");
+
+    // Read-only starter files rewritten by extract.mjs (package.json or .gitignore at 0444) fail pre-tar / pre-execution and in fallback.
+    const rwMarker = join(root, "rw-extractor-executed");
+    const rwExtractor = `${extractor}\nwriteFileSync(${JSON.stringify(rwMarker)}, "executed");\n`;
+    const rwBase1160 = sourceArchive(rwExtractor, { extraFiles: { "examples/neutral-store/.gitignore": "/package-lock.json\n" } });
+    const rwBase1171 = sourceArchive(rwExtractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/.gitignore": "/package-lock.json\n" } });
+    const rwBase1180 = sourceArchive(rwExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/.gitignore": "/package-lock.json\n" } });
+    const rwPins = {
+      "1.16.0": { snapshot: sha256Hex("{}"), rules: rwBase1160.rulesDigest, extractor: rwBase1160.extractorDigest },
+      "1.17.1": { snapshot: sha256Hex("{}"), rules: rwBase1171.rulesDigest, extractor: rwBase1171.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: rwBase1180.rulesDigest, extractor: rwBase1180.extractorDigest },
+    };
+    for (const roFile of ["examples/neutral-store/package.json", "examples/neutral-store/.gitignore"] as const) {
+      const ro1160 = sourceArchive(rwExtractor, { extraFiles: { "examples/neutral-store/.gitignore": "/package-lock.json\n" }, fileModes: { [roFile]: 0o444 } });
+      const ro1180 = sourceArchive(rwExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/.gitignore": "/package-lock.json\n" }, fileModes: { [roFile]: 0o444 } });
+      const roTarget = join(root, `ro-${roFile.split("/").pop()}`);
+      const { result: roFail } = await create([roTarget, "--release", "1.16.0"], ["1.16.0"], undefined, rwExtractor, { starterPins: rwPins, tamperArchive: ro1160.archive });
+      expect(roFail, roFile).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(roFail.findings![0].fix, roFile).toContain(`Leave ${roTarget} untouched`);
+      expect(existsSync(rwMarker), roFile).toBe(false);
+
+      const { result: roFb } = await create([join(root, `ro-fb-${roFile.split("/").pop()}`), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], rwExtractor, {
+        starterPins: rwPins,
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: rwBase1171.archive, [commit1180]: ro1180.archive },
+      });
+      expect(roFb, `fb-${roFile}`).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(roFb.findings![0].fix, `fb-${roFile}`).toContain("--release 1.17.1");
+      expect(roFb.findings![0].fix, `fb-${roFile}`).not.toContain("--release 1.18.0");
+    }
+    const { result: roFixed } = await create([join(root, "ro-fixed"), "--release", "1.16.0"], ["1.16.0"], undefined, rwExtractor, { starterPins: rwPins, tamperArchive: rwBase1160.archive });
+    expect(roFixed).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+    expect(existsSync(rwMarker)).toBe(true);
   }, 60_000);
 });

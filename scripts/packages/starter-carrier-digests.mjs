@@ -64,13 +64,13 @@ function taggedExtractorDigest(tag) {
     if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
       throw new Error(`${tag} has non-regular starter entry ${path} (${mode} ${type})`);
     }
-    entries.push({ path, oid });
+    entries.push({ path, mode, oid });
   }
   if (!entries.some(entry => entry.path === 'examples/neutral-store/extract.mjs')) {
     throw new Error(`${tag} is missing examples/neutral-store/extract.mjs`);
   }
   const contents = readBlobsBatch(entries.map(entry => entry.oid));
-  const pairs = sortPairs(entries.map((entry, index) => [entry.path, sha256(contents[index])]));
+  const pairs = sortPairs(entries.map((entry, index) => [entry.path, entry.mode, sha256(contents[index])]));
   return sha256(JSON.stringify(pairs));
 }
 
@@ -84,7 +84,7 @@ function workingTreeExtractorDigest() {
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new Error(`Starter entry ${path} must be a regular non-symlink file`);
     }
-    pairs.push([path, sha256(readFileSync(full))]);
+    pairs.push([path, (stat.mode & 0o100) ? '100755' : '100644', sha256(readFileSync(full))]);
   }
   if (!pairs.some(([path]) => path === 'examples/neutral-store/extract.mjs')) {
     throw new Error('Working tree is missing examples/neutral-store/extract.mjs');
