@@ -19349,7 +19349,7 @@
     },
     {
       "path": "db/platform/migrations/20261225095202_replacement_arrival.sql",
-      "sha256": "7e84f0282c696231a524ad56e99be0f163faa0d5faeda9b563d1edffc2421a79",
+      "sha256": "ab66635c4ce197812075426f07f2282280ab27ae591451ed15c2a43b10f0f0af",
       "functions": [
         {
           "signature": "public.subscription_delivery_alignment_on_delivery()",
@@ -19359,7 +19359,7 @@
         {
           "signature": "public.subscription_delivery_alignment_confirm_replacement(uuid,text)",
           "beforeSha256": "843a3658f88359c55eb445d4888446f070b0a10cec6825a47c3b4b8804b32bfb",
-          "afterSha256": "5c8bdf7eb2b06cd1b4a3399f7d8bc84a24254b47ba3460b862b2bb9148c453c6"
+          "afterSha256": "1ef0276f2c9ff1df0f6f6fa307cd70c59e44cc62619fc6c9bdc3949f2d07387f"
         }
       ]
     }

@@ -372,6 +372,7 @@ DECLARE
   v_case public.subscription_delivery_alignment_cases%ROWTYPE;
   v_subscription public.subscriptions%ROWTYPE;
   v_subscription_id uuid;
+  v_order_id uuid;
   v_target timestamptz;
   v_parcel_ids uuid[];
 BEGIN
@@ -381,12 +382,21 @@ BEGIN
 
   -- Identity first, then the aggregate lock, then the case lock: the same order
   -- admission, delivery and resolution use, so this cannot deadlock against them.
-  SELECT subscription_id INTO v_subscription_id
+  SELECT subscription_id, predecessor_order_id INTO v_subscription_id, v_order_id
     FROM public.subscription_delivery_alignment_cases
    WHERE id = p_case_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'subscription_delivery_alignment_case_not_found' USING ERRCODE = '22023';
   END IF;
+
+  -- Match grouped renewal admission and the carrier command. A missing
+  -- sibling case takes a shipment FK lock, so serialize on the order's
+  -- anchor before locking the selected child or its case.
+  PERFORM 1 FROM public.subscriptions s
+    JOIN public.subscription_cycles c ON c.subscription_id = s.id
+    JOIN public.commerce_orders o ON o.subscription_cycle_id = c.id
+   WHERE o.id = v_order_id AND s.id <> v_subscription_id
+   FOR UPDATE OF s;
 
   SELECT * INTO v_subscription
     FROM public.subscriptions

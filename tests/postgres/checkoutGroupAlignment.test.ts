@@ -76,6 +76,52 @@ it("protects the shared parcel once per subscription and aligns the actual repla
   expect(await admit(long, promised)).toMatchObject({ allowed: true, reason: "predecessor_delivered" });
 });
 
+it("serializes a child confirmation before carrier arrival can lock its uncovered replacement", async () => {
+  const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
+  const original = await parcel(order);
+  const anchor = (await env.owner.query(`SELECT c.subscription_id FROM public.commerce_orders o
+    JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id WHERE o.id=$1`, [order])).rows[0].subscription_id;
+  expect([short, long]).toContain(anchor);
+  const child = anchor === short ? long : short;
+  expect(await admit(child, child === short ? first : second)).toMatchObject({ allowed: false, state: "protected" });
+  const held = (await cases(order)).find(row => row.subscription_id === child);
+  const replacement = await parcel(order, original);
+  expect((await cases(order)).some(row => row.shipment_id === replacement)).toBe(false);
+
+  const gate = await env.owner.connect(), operator = await env.owner.connect(), carrier = await env.runtime.connect();
+  const confirm = () => operator.query("SELECT public.subscription_delivery_alignment_confirm_replacement($1,'received') AS answer", [held.id]);
+  const delivered = later(second, 1);
+  try {
+    await gate.query("BEGIN");
+    await gate.query("SELECT id FROM public.subscription_delivery_alignment_cases WHERE id=$1 FOR UPDATE", [held.id]);
+    const pid = async (client: typeof gate) => (await client.query("SELECT pg_backend_pid() AS id")).rows[0].id;
+    const wait = (id: number, blocker: number) => expect.poll(async () => (await gate.query(
+      "SELECT $2=ANY(pg_blocking_pids($1)) AS waiting", [id, blocker])).rows[0].waiting).toBe(true);
+    const operatorId = await pid(operator), carrierId = await pid(carrier), gateId = await pid(gate);
+    const confirmation = confirm();
+    await wait(operatorId, gateId);
+    const arrival = createPostgresDeliveryAlignmentPort(carrier).recordArrival({
+      requestKey: `arrival-${replacement}`, parcelRef: replacement, deliveredAt: delivered.toISOString(), evidenceRef: `evidence:${replacement}`,
+    });
+    const results = Promise.all([confirmation, arrival]);
+    await wait(carrierId, operatorId);
+    await gate.query("COMMIT");
+    const [receipt] = await results;
+    expect(receipt.rows[0].answer).toMatchObject({ confirmed: true, state: "aligned" });
+    const settled = await dates(order);
+    expect((await confirm()).rows[0].answer).toEqual(receipt.rows[0].answer);
+    expect(await arrive(replacement, delivered)).toMatchObject({ replayed: true });
+    expect(await dates(order)).toEqual(settled);
+    expect((await cases(order)).find(row => row.shipment_id === replacement && row.subscription_id === child))
+      .toMatchObject({ state: "aligned" });
+  } finally {
+    await gate.query("ROLLBACK");
+    gate.release();
+    operator.release();
+    carrier.release();
+  }
+});
+
 it("keeps dates private when a shared exchange arrives after both groups aligned", async () => {
   const { order, second } = await activate(await paidGroupOrder(env));
   const original = await parcel(order);
