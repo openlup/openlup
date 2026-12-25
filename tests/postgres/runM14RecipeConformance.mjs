@@ -19,10 +19,54 @@ const targets = ["self-host", "neon", "rds", "s3", "hosted-oidc", "hosted-node"]
 export const hostedS3WorkerEnvironment = Object.freeze({ AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null" });
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const refuse = code => { throw new Error(code); };
-class RecipeToolchainError extends Error {}
+export class RecipeToolchainError extends Error {}
 const git = args => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-const npmVersion = () => execFileSync(process.execPath,
-  [resolveNpmCli(), "--version"], { encoding: "utf8" }).trim();
+const SANITIZED_VERSION = /^\d+\.\d+\.\d+$/u;
+const sanitizeVersion = raw => {
+  const value = String(raw ?? "").trim();
+  return SANITIZED_VERSION.test(value) ? value : "unavailable";
+};
+const probeNpmVersion = () => {
+  try {
+    const value = execFileSync(process.execPath, [resolveNpmCli(), "--version"], {
+      cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    return SANITIZED_VERSION.test(value) ? value : null;
+  } catch { return null; }
+};
+const npmVersion = () => probeNpmVersion() ?? refuse("npm_version_unavailable");
+const pathNpmVersion = () => {
+  try {
+    return sanitizeVersion(execFileSync("npm", ["--version"], {
+      cwd: root, env: { PATH: env.PATH ?? "" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    }));
+  } catch { return "unavailable"; }
+};
+
+export function assertRecipeToolchainAdmission(
+  target,
+  { pins = readToolchainPins(root), node = process.versions.node, npm = probeNpmVersion() ?? "unavailable", pathNpm } = {},
+) {
+  const safeNode = sanitizeVersion(node);
+  const safeNpm = sanitizeVersion(npm);
+  const majorError = toolchainVersionError("Node", pins.node, safeNode)
+    ?? toolchainVersionError("npm", pins.npm, safeNpm);
+  if (majorError) throw new RecipeToolchainError(majorError);
+  if (target === "self-host" && node !== pins.node) {
+    throw new RecipeToolchainError(`Node requires exact ${pins.node} for self-host; found ${safeNode}. Run nvm install && nvm use.`);
+  }
+  if (target === "self-host" || target === "hosted-oidc") {
+    const expectedNpm = pins.npm.replace(/^npm@/u, "");
+    if (npm !== expectedNpm) {
+      throw new RecipeToolchainError(`npm requires exact ${expectedNpm} (${pins.npm}); found ${safeNpm}. Run npm install --global ${pins.npm} under the selected Node version.`);
+    }
+    const resolvedPathNpm = pathNpm ?? pathNpmVersion();
+    const safePathNpm = sanitizeVersion(resolvedPathNpm);
+    if (resolvedPathNpm !== expectedNpm) {
+      throw new RecipeToolchainError(`PATH npm requires exact ${expectedNpm} (${pins.npm}); found ${safePathNpm}. Ensure npm on PATH matches ${pins.npm}.`);
+    }
+  }
+}
 const pending = owner => ({ status: "PENDING", owner });
 function directoryDigest(directory) {
   const files = [];
@@ -291,14 +335,17 @@ async function executeHostedNode(config, receipt) {
   delete receipt.activePhase;
 }
 
-export async function main(args = process.argv.slice(2)) {
+export async function main(args = process.argv.slice(2), runtime = {}) {
   if (args.length !== 6 || args[0] !== "--target" || args[2] !== "--credentials" || args[4] !== "--receipt" || !targets.includes(args[1])) refuse("usage: --target self-host|neon|rds|s3|hosted-oidc|hosted-node --credentials /external/file.json --receipt /new/receipt.json");
   const [, target, , credentials, , destination] = args;
   const pins = readToolchainPins(root);
-  const toolchainError = toolchainVersionError("Node", pins.node, process.versions.node)
-    ?? toolchainVersionError("npm", pins.npm, npmVersion());
+  const node = runtime.node ?? process.versions.node;
+  const observedNpm = runtime.npm ?? probeNpmVersion() ?? "unavailable";
+  const toolchainError = toolchainVersionError("Node", pins.node, node)
+    ?? toolchainVersionError("npm", pins.npm, observedNpm);
   if (toolchainError) throw new RecipeToolchainError(toolchainError);
   const config = loadCredentials(credentials, target); // Refuse bad declarations before spawning or connecting.
+  assertRecipeToolchainAdmission(target, { pins, node, npm: observedNpm, pathNpm: runtime.pathNpm });
   const workerTmp = resolve(root, ".context/scratch/m14-10r-tmp");
   if (target === "rds") mkdirSync(workerTmp, { recursive: true, mode: 0o700 });
   const fd = openSync(destination, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);

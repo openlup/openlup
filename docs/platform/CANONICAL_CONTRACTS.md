@@ -675,7 +675,7 @@ service access. The opt-in
 [`runM14ManagedSourceWitness.mjs`](../../tests/postgres/runM14ManagedSourceWitness.mjs)
 runs the same assertions and the managed catch-up first-leg suite on fresh
 owned CLI 2.122.0 stacks, then the complete local three-installation journey.
-It requires an already-local immutable Node 24.21.0 image argument for H1/H2.
+It requires an already-local immutable Node 24.24.0 image argument for H1/H2.
 [CI image mirror guidance](../../CONTRIBUTING.md#ci-image-mirror) owns retry
 budgets, refusal boundaries, mirror execution and the owner's GHCR setup.
 

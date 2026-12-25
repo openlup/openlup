@@ -36,7 +36,7 @@ function code(error: unknown) {
   return error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "fixture_error";
 }
 
-assert.equal(process.version, "v24.21.0");
+assert.equal(process.version, "v24.24.0");
 assert.match(input.runtimeLogin, /^[a-z_][a-z0-9_]{0,62}$/);
 assert.match(input.control, /^[0-9a-f-]{36}$/);
 const selected = new URL(input.connectionString);

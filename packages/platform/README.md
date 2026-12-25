@@ -8,9 +8,9 @@ The server runtime of OpenLup, the commerce engine agents build on. `@openlup/pl
 npx @openlup/platform create my-store
 ```
 
-It creates a working store with shop, guest checkout, subscriptions, customer panel and operator panel, then prints the command that starts it. Payments and email are simulated until you connect providers. Needs Node 24, npm, Git, tar and, to run the store, Docker. See [Customize the starter store](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/packages/core/docs/guide/how-to/build/customize-the-starter.md).
+It creates a working store with shop, guest checkout, subscriptions, customer panel and operator panel, then prints the command that starts it. Payments and email are simulated until you connect providers. Needs Node >=24.22.1 <25, npm, Git, tar and, to run the store, Docker. See [Customize the starter store](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/packages/core/docs/guide/how-to/build/customize-the-starter.md).
 
-[![Node >=24](https://img.shields.io/badge/node-%3E%3D24-339933)](https://nodejs.org)
+[![Node >=24.22.1](https://img.shields.io/badge/node-%3E%3D24.22.1-339933)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](https://www.typescriptlang.org)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/packages/platform/LICENSE)
 [![npm provenance](https://img.shields.io/badge/npm-provenance-CB3837)](https://www.npmjs.com/package/@openlup/platform)
@@ -84,7 +84,7 @@ Read [Upgrading to 1.16.0](https://github.com/openlup/openlup/blob/openlup-core-
 
 ## Install & Quickstart
 
-Pin exact versions and install `@openlup/core` at the matching version. Node 24 or newer is required.
+Pin exact versions and install `@openlup/core` at the matching version. Node 24.22.1 or newer is required.
 
 ```sh
 npm install --save-exact @openlup/core @openlup/platform

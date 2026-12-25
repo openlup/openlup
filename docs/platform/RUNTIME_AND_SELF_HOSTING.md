@@ -29,12 +29,12 @@ node tests/postgres/runM14RecipeConformance.mjs --target self-host --credentials
 ```
 
 Build the workspace packages first with `npm run pretest`. The runner requires
-Node 24, npm 11.19.0 and an absolute credential-file path outside Git checkouts,
+Node 24.24.0 (exact pin for self-host), npm 11.21.3 (on both the Node toolchain CLI and PATH) and an absolute credential-file path outside Git checkouts,
 owned by the invoking user with mode 600. It never prints credentials, that path
 or raw child output. Receipt destinations must be new files. The credential
 JSON has `schemaVersion: 1`, `target: "self-host"`, `region: "local"`,
 `disposable: true`, `localNodeImage` naming an already cached immutable image ID
-(`sha256:<64 lowercase hex>`) with Node 24.21.0, and `previousApplicationPath` pointing to the installed
+(`sha256:<64 lowercase hex>`) with Node 24.24.0, and `previousApplicationPath` pointing to the installed
 `@openlup/platform@0.23.0` `dist/payments/index.js` entry. Its `installations`
 object has exactly `installer-managed`, `operator-provisioned` and `schema`.
 Each contains `disposable: true`, the expected PostgreSQL `systemIdentifier`,

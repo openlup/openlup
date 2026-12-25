@@ -142,7 +142,7 @@ export async function main(args = process.argv.slice(2)) {
     return;
   }
   const bundle = acceptanceBundle(args);
-  if (process.versions.node.split(".")[0] !== "24" || must("npm", ["--version"]) !== "11.19.0") throw new Error("Identity acceptance requires Node 24 and npm 11.19.0");
+  if (process.versions.node.split(".")[0] !== "24" || must("npm", ["--version"]) !== "11.21.3") throw new Error("Identity acceptance requires Node 24 and npm 11.21.3");
   // Refuse before provisioning if the other part of the reference composition is absent.
   if (!existsSync("server/runtime/auth/referenceIdentity.ts")) throw new Error("Identity acceptance requires the identity reference composition, route bindings and readiness admission");
   if (bundle === "node-supabase" && !existsSync("supabase/migrations/20261018160000_identity_service_role_capabilities.sql")) throw new Error("Identity acceptance requires the reviewed managed identity service-role forward; fixture-only grants cannot satisfy shipped-install acceptance");

@@ -1,7 +1,7 @@
 # Verify the starter
 
 Status: current starter verification recipe for stable 1.x. Run from the independent application
-root with its exact selected artifacts, Node 24 and npm 11.19.0. The full recipe
+root with its exact selected artifacts, Node >=24.22.1 <25 (pinned 24.24.0) and npm 11.21.3. The full recipe
 uses Docker with Compose. Install the selected package set using the application's README first;
 for a candidate import, `./lifecycle candidate` must finish before `npm ci`.
 

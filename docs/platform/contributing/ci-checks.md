@@ -224,11 +224,11 @@ The root application and tooling use `strict` in `tsconfig.app.json` and
 TypeScript inference and JSDoc. The separate `tsconfig.tests.json` project keeps
 its own integration-test compiler settings, including strict null checks.
 
-Use the Node version recorded in [.nvmrc](../../../.nvmrc), npm 11.19.0 (the
+Use the Node version recorded in [.nvmrc](../../../.nvmrc), npm 11.21.3 (the
 `packageManager` field of `package.json`), and the committed npm lockfile. CI and
-release workflows pin Node 24.21.0, which bundles npm 11.19.0, so newer Node 24
+release workflows pin Node 24.24.0, which bundles npm 11.21.3, so newer Node 24
 releases cannot change npm beneath the existing assertions. `.nvmrc` pins the same
-24.21.0 runtime locally; the npm contract is unchanged. From
+24.24.0 runtime locally; the npm contract is aligned across workflows. From
 the root of a materialized public source tree, these are the commands the
 mechanical/diagnostic jobs of [Published Tree CI](../../../.github/workflows/published-tree-ci.yml)
 run; each comment names its job. The inherited `native-review` job additionally

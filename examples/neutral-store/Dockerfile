@@ -1,4 +1,4 @@
-FROM node:24.21.0-bookworm-slim AS application
+FROM node:24.24.0-bookworm-slim AS application
 WORKDIR /application
 COPY package.json package-lock.json ./
 COPY artifacts/ ./artifacts/

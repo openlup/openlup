@@ -92,14 +92,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       # Same main ancestry and required-context check as publish-packages.yml.
       - name: The target commit is on main and passed the required contexts
         env:

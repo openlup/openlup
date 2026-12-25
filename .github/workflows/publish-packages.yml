@@ -100,15 +100,15 @@ jobs:
           echo "package=$package" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       - name: Assert Node and npm contract
         id: node
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
           echo "version=$(node -p 'process.versions.node')" >> "$GITHUB_OUTPUT"
       # The release gate of publish-package.yml, at this release commit.
       - name: The release commit is on main and passed the required contexts
@@ -197,7 +197,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           # shellcheck disable=SC2016 # the single-quoted script is JavaScript, not shell
           node -e '
             const { createHash } = require("node:crypto");

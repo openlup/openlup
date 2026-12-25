@@ -34,7 +34,7 @@ async function freePort() {
 }
 export async function main(args = process.argv.slice(2), hosted = null) {
   if (args.length) throw new Error("Usage: node tests/postgres/runOidcIdentityConformance.mjs");
-  if (process.versions.node.split(".")[0] !== "24" || must("npm", ["--version"]) !== "11.19.0") throw new Error("OIDC conformance requires Node 24 and npm 11.19.0");
+  if (process.versions.node.split(".")[0] !== "24" || must("npm", ["--version"]) !== "11.21.3") throw new Error("OIDC conformance requires Node 24 and npm 11.21.3");
   must("docker", ["info"]); must("docker", ["compose", "version"]);
   const issuerImage = hosted ? null : JSON.parse(must("docker", ["image", "inspect", OIDC_IMAGE]))[0];
   if (issuerImage) assertOidcImage(issuerImage);

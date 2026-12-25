@@ -50,7 +50,7 @@ export function createSourceReleaseContract(input: SourceReleaseContractInput, i
   const fixture = identity.evidenceClass === SOURCE_RELEASE_EVIDENCE_CLASS;
   const contents = `${JSON.stringify({
     schemaVersion: 1,
-    runtime: { node: "24.x", npm: "11.19.0" },
+    runtime: { node: "24.x", npm: "11.21.3" },
     inventory: { digest: input.inventoryDigest, classDigest: input.classDigest },
     packages: { manifestDigest: input.packageDigest, rootLockDigest: input.rootLockDigest, coreLockDigest: input.coreLockDigest },
     platformMigrationManifest: { path: "config/platform-migration-manifest.json", digest: input.migrationManifestDigest },
@@ -74,7 +74,7 @@ export function validateSourceReleaseContract(source: string): void {
   const runtime = raw.runtime;
   const release = raw.release;
   const repository = raw.repository;
-  if (!object(runtime) || runtime.node !== "24.x" || runtime.npm !== "11.19.0" || !object(release) || !object(repository)) throw new Error(`${SOURCE_RELEASE_CONTRACT_PATH}: invalid release posture`);
+  if (!object(runtime) || runtime.node !== "24.x" || runtime.npm !== "11.21.3" || !object(release) || !object(repository)) throw new Error(`${SOURCE_RELEASE_CONTRACT_PATH}: invalid release posture`);
   if (release.evidenceClass === SOURCE_RELEASE_EVIDENCE_CLASS) {
     if (release.posture !== "development-preview" || release.stability !== "unstable" || repository.coordinate !== RESERVED_FIXTURE_COORDINATE || repository.securityRoute !== RESERVED_FIXTURE_SECURITY_ROUTE) throw new Error(`${SOURCE_RELEASE_CONTRACT_PATH}: local fixtures require development-preview/unstable posture and the exact reserved .invalid coordinates`);
   } else if (release.evidenceClass === "activation-candidate") {

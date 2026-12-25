@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "runtime": {
     "node": "24.x",
-    "npm": "11.19.0"
+    "npm": "11.21.3"
   },
   "inventory": {
     "digest": "sha256-f12276faeade00e48e578c89226b40fd9d1546e1e2c569d4b44cb8a3e3815645",

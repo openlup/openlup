@@ -3463,7 +3463,7 @@ This fixture establishes no hosted qualification, restricted managed source
 capture login or adopter writer inventory. The required Vitest journey suite
 exercises this managed first leg. The separate real-source runner repeats its
 assertions on an owned pinned managed stack and runs the complete three-installation
-journey once; the H1/H2 portable leg needs an already-local Node 24.21.0 image.
+journey once; the H1/H2 portable leg needs an already-local Node 24.24.0 image.
 Hosted provider receipts are separate.
 No CDC, generic upsert/delete engine or production activation coordinator is
 introduced; this journey leaves capture/restore's finite table regions unchanged.

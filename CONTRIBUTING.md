@@ -19,8 +19,8 @@ alone does not establish that an install or feature works.
 
 ## Use a package or contribute source
 
-For an application task, start from your application's root with Node 24 and
-npm 11.19.0: `npm install --save-exact @openlup/core@<version>`, where `<version>`
+For an application task, start from your application's root with Node >=24.22.1 and
+npm 11.21.3: `npm install --save-exact @openlup/core@<version>`, where `<version>`
 is the current set on npm (`npm view @openlup/core version`); install every
 `@openlup/*` package you use at that same version. Read the installed
 `AGENTS.md` and its [typed wiring example](packages/core/AGENTS.md#wiring-example),
@@ -291,7 +291,7 @@ arbitrary payload values, or classify legacy application schemas.
 
 ### Test scope and diagnostics
 
-Use the pinned Node version in [.nvmrc](.nvmrc), npm 11.19.0 and the committed lockfile in your task worktree. **Local verification** owns fast structural checks (`npm run lint`, `ast-grep`, published-tree `typecheck`, neutrality, publication policy, DCO), the repository-wide invariant tests, and targeted behavior witnesses for every changed behavior, refusal and replay boundary (`npm run test:hosted -- <files>`, plus owning package runners such as `npm --workspace @openlup/core run test:smoke` when `packages/core/src/` changed). Changes touching money/payments, subscriptions, authorization/permissions, durable state, or SQL/migrations **must** pass their owning real-PostgreSQL witness(es) locally. **Required hosted 10-shard CI** (and Merge Queue) owns broad cross-repo regression across transitive consumers, full `pgtap`, and the full package/coverage matrix. See [required and raw checks](docs/platform/contributing/ci-checks.md#required-and-raw-checks) for hosted CI and optional full local verification.
+Use the pinned Node version in [.nvmrc](.nvmrc), npm 11.21.3 and the committed lockfile in your task worktree. **Local verification** owns fast structural checks (`npm run lint`, `ast-grep`, published-tree `typecheck`, neutrality, publication policy, DCO), the repository-wide invariant tests, and targeted behavior witnesses for every changed behavior, refusal and replay boundary (`npm run test:hosted -- <files>`, plus owning package runners such as `npm --workspace @openlup/core run test:smoke` when `packages/core/src/` changed). Changes touching money/payments, subscriptions, authorization/permissions, durable state, or SQL/migrations **must** pass their owning real-PostgreSQL witness(es) locally. **Required hosted 10-shard CI** (and Merge Queue) owns broad cross-repo regression across transitive consumers, full `pgtap`, and the full package/coverage matrix. See [required and raw checks](docs/platform/contributing/ci-checks.md#required-and-raw-checks) for hosted CI and optional full local verification.
 
 - [Run and inspect tests](docs/platform/contributing/testing.md#run-and-inspect).
 - [Check sufficient evidence and material test gaps](docs/platform/contributing/testing.md#sufficient-evidence-and-material-test-gaps).

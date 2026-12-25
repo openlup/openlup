@@ -1,7 +1,7 @@
 import installationInventory from "./current-installation-inventory.json" with { type: "json" };
 // Explicit, one-shot local conformance witness, not a serving runtime or a new
 // required job. Run only in its authorized resource slot with an existing local
-// immutable Node24.21.0 image and this worktree's built dependencies.
+// immutable Node24.24.0 image and this worktree's built dependencies.
 // Source preparation: requires landed canonical91 plus the separately integrated
 // connected capture/restore APIs. No physical clone or owner runtime fallback.
 import assert from "node:assert/strict";
@@ -54,8 +54,8 @@ assert(expectedTail, "Selected canonical manifest must contain its baseline");
 if (!catchup) assert.equal(selected.objectInventorySha256, installationInventory.current.profiles.separate.objectInventorySha256);
 const connectedTableCount = connectedNativeStoreTables.length;
 assert.equal(connectedTableCount, installationInventory.current.connectedTableCount, "Keep the complete finite connected graph in sync");
-if (!image || !/^sha256:[0-9a-f]{64}$/.test(image)) throw new Error("Supply one already-local immutable Node24.21.0 image ID; this witness never pulls/builds images");
-if (process.version !== "v24.21.0") throw new Error("M14 witness requires Node24.21.0");
+if (!image || !/^sha256:[0-9a-f]{64}$/.test(image)) throw new Error("Supply one already-local immutable Node24.24.0 image ID; this witness never pulls/builds images");
+if (process.version !== "v24.24.0") throw new Error("M14 witness requires Node24.24.0");
 const modules = join(root, "node_modules");
 if (!existsSync(modules) || realpathSync(modules) !== modules) throw new Error("Own worktree node_modules required");
 for (const name of ["core", "outbox", "platform"]) {
@@ -261,7 +261,7 @@ try {
   const binding = inspect(providerId).NetworkSettings.Ports["8080/tcp"][0];
   assert.equal(binding.HostIp, "127.0.0.1"); providerUrl = `http://127.0.0.1:${binding.HostPort}`;
   await until(async () => { try { return await state(); } catch { return null; } }, value => value !== null);
-  assert.equal((await state()).node, "v24.21.0", "actual OCI Node version must match the selected tool pin");
+  assert.equal((await state()).node, "v24.24.0", "actual OCI Node version must match the selected tool pin");
 
   const source = await installation("source"), target = await installation("target");
   const sourceId = inspect(source.name).Id, targetId = inspect(target.name).Id;

@@ -46,7 +46,7 @@ the default database-less UI host cannot satisfy it. See [proof](docs/proof.md).
 ## Qualify a provider test account
 
 The qualification command requires a candidate extraction with the optional
-provider profile, Node 24.21.0, npm 11.19.0, and the 1Password CLI (`op` on your
+provider profile, Node 24.24.0, npm 11.21.3, and the 1Password CLI (`op` on your
 PATH). If you already have that extraction, open its directory and run `npm ci`.
 To create one, install the source checkout's dependencies with `npm ci`, then
 run the following commands from the root of the clean candidate checkout.
@@ -144,7 +144,7 @@ are source-only inputs, omitted from extracted applications. See the
 for their producer and identity limits. Preserve historical pairs unchanged.
 Do not silently replace this released pair with candidate archives.
 
-`extract.mjs` requires Node 24 and Git, copies only owned/managed inventory and
+`extract.mjs` requires Node >=24.22.1 <25 and Git, copies only owned/managed inventory and
 materializes `AGENTS.md` and `README.md` through `sourceMappings`. It creates an
 independent repository. Released extraction pins the npm set and commits the
 supplied lock and `.starter-origin.json`; `npm ci` installs that exact closure.
@@ -204,7 +204,7 @@ and checks their paths and SHA-512 identities before running client proof.
 If resolution fails, review npm diagnostics and the store pins, then retry with
 the complete extraction. The source store stays unchanged.
 
-From this checkout's root, using Node.js 24 and npm 11.19.0 after installing the
+From this checkout's root, using Node.js >=24.22.1 <25 (pinned 24.24.0) and npm 11.21.3 after installing the
 root dependencies and building the packages, run:
 
 ```sh
@@ -1196,7 +1196,7 @@ with one worker. The command
 creates both the UI-origin file and the private
 `.context/care-browser/fixtures.json` required only by the database subscription
 care group. The default preview browser command excludes that group. It tears down
-only its own hosts and containers; database storage is temporary. Docker, Node 24,
+only its own hosts and containers; database storage is temporary. Docker, Node >=24.22.1 <25,
 Chromium and the application dependencies are prerequisites. Captures and fixture
 connections stay in private `.context/care-browser` files. Traces, screenshots and
 video are off. Fixture clocks adjust timestamps in these synthetic databases;

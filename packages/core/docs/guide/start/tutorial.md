@@ -8,7 +8,7 @@ run `npx @openlup/platform create my-store`.
 
 ## Prerequisites
 
-Use Node.js 24, npm 11.19.0, Bash, and an empty directory. Supply a reachable,
+Use Node.js >=24.22.1 (pinned 24.24.0), npm 11.21.3, Bash, and an empty directory. Supply a reachable,
 empty, disposable PostgreSQL database through `OPENLUP_TUTORIAL_DATABASE_URL`.
 Its login must be able to create tables and functions in `public`; the database
 must provide `pg_catalog.pg_input_is_valid(text,text)`. These commands create

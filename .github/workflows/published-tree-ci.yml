@@ -65,7 +65,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       # No install: the check reads git and nothing else, so it runs on the bare runtime.
       - name: Sign-off on every pull-request commit
@@ -132,7 +132,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       - name: Check completed reuse evidence for this main push or merge group
         id: reused
@@ -162,7 +162,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       - name: Compute fail-closed workflow scope from the event diff
         id: scope
@@ -194,15 +194,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: needs.reuse-gate.outputs.reuse != 'true'
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - name: Assert Node and npm contract
         if: needs.reuse-gate.outputs.reuse != 'true'
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
         if: needs.reuse-gate.outputs.reuse != 'true'
       # Verification caches are saved only on trusted main pushes; pull_request and
@@ -267,7 +267,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
       - name: Restore and save incremental TypeScript and ESLint syntax caches (main only)
@@ -314,14 +314,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
         if: needs.scope-gate.outputs.run_install_pack != 'false'
       # Cold-pack the publishable set once so package proofs and browser shards run in parallel.
@@ -358,16 +358,16 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       # The public root build is the complete build truth. Its bounded chain is projected into
       # package.json and catalogued; CI does not call a source-only prebuild or deployment guard.
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - name: Refuse newly introduced vulnerable dependencies
         env:
           GH_TOKEN: ${{ github.token }}
@@ -440,14 +440,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
       - name: Download verified candidate packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -486,14 +486,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
       - name: Download verified candidate packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -532,14 +532,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
       - name: Download verified candidate packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -566,14 +566,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
       - name: Download verified candidate packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -620,14 +620,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       # The maturity row reads declaration tags with the repository's TypeScript compiler.
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
       - name: Download verified candidate packages
@@ -708,14 +708,14 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
       - name: Select tooling fixtures from the event diff
         env:
@@ -765,14 +765,14 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
       - name: Download test scope and built workspace packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -844,7 +844,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       # No install: the check reads the tracked inventory, the surface catalog and the root
       # manifest, and imports nothing outside this tree. It fails when a path appears that no
@@ -994,14 +994,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - name: Authenticate GitHub Container Registry pulls
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1039,14 +1039,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - name: Authenticate GitHub Container Registry pulls
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1086,14 +1086,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           cache: npm
       - name: Assert Node and npm contract
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'require("./package.json").engines.node')" = "24.x"
-          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.21.3"
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
       - name: Authenticate GitHub Container Registry pulls
         env:
@@ -1124,7 +1124,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       - name: Check whether trusted review toolchain is needed
         id: toolchain

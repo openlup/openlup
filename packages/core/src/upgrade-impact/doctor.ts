@@ -12,6 +12,7 @@ import {
 } from "../agent-context-cli/packages.js";
 import { scanApplicationImports } from "./importScanner.js";
 import { resolveSubpathTypesEntrypoint } from "./releaseIndex.js";
+import { compareSemver, SEMVER_PATTERN } from "./semver.js";
 import {
   asciiCompare,
   isRecord,
@@ -22,25 +23,33 @@ import {
   type RunDoctorOptions,
 } from "./types.js";
 
-function parseNodeMajor(version: string): number {
-  const cleaned = version.replace(/^v/u, "");
-  const match = /^(\d+)\./u.exec(cleaned);
-  return match ? Number(match[1]) : 0;
+function parseNodeSemver(version: string): string | null {
+  const cleaned = version.trim().replace(/^v/u, "");
+  if (SEMVER_PATTERN.test(cleaned)) return cleaned;
+  const short = /^(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?$/u.exec(cleaned);
+  return short ? `${short[1]}.${short[2] ?? "0"}.0` : null;
 }
 
-function requiredNodeMajor(packages: readonly InstalledPackage[]): number {
-  let minMajor = 24;
+function formatNodeFloor(floor: string): string {
+  const match = /^(0|[1-9]\d*)\.0\.0$/u.exec(floor);
+  return match ? `>=${match[1]}` : `>=${floor}`;
+}
+
+function requiredNodeFloor(packages: readonly InstalledPackage[]): string {
+  let floor = "24.0.0";
   for (const pkg of packages) {
     try {
       const parsed = JSON.parse(pkg.manifest) as { engines?: { node?: unknown } };
       const spec = parsed.engines?.node;
       if (typeof spec === "string") {
-        const match = />=\s*(\d+)/u.exec(spec);
-        if (match) minMajor = Math.max(minMajor, Number(match[1]));
+        for (const match of spec.matchAll(/>=\s*(\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?)/gu)) {
+          const candidate = parseNodeSemver(match[1]!);
+          if (candidate && compareSemver(candidate, floor) > 0) floor = candidate;
+        }
       }
     } catch { /* ignore malformed engines */ }
   }
-  return minMajor;
+  return floor;
 }
 
 function detectOptionalChecks(root: string, appManifest: Record<string, unknown> | undefined): {
@@ -195,16 +204,17 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
 
   const versionParityStatus: "passed" | "failed" = parityIssues.length === 0 ? "passed" : "failed";
 
-  // Node engine compatibility (>=24)
+  // Node engine compatibility (full SemVer >= floor from installed packages)
   const runtimeVersion = options.nodeVersion ?? process.versions.node;
-  const minMajor = requiredNodeMajor(installed);
-  const actualMajor = parseNodeMajor(runtimeVersion);
-  const nodeOk = actualMajor >= minMajor;
+  const minFloor = requiredNodeFloor(installed);
+  const actualSemver = parseNodeSemver(runtimeVersion);
+  const nodeOk = actualSemver !== null && compareSemver(actualSemver, minFloor) >= 0;
+  const requiredFloor = formatNodeFloor(minFloor);
   const nodeEngine = {
     status: (nodeOk ? "passed" : "failed") as "passed" | "failed",
     runtimeVersion,
-    required: `>=${minMajor}`,
-    ...(nodeOk ? {} : { issue: `Node.js ${runtimeVersion} does not satisfy required >=${minMajor}.` }),
+    required: requiredFloor,
+    ...(nodeOk ? {} : { issue: `Node.js ${runtimeVersion} does not satisfy required ${requiredFloor}.` }),
   };
 
   // Source scan: forbidden deep imports + deprecations in use

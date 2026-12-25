@@ -63,11 +63,11 @@ const MAIN_CHECKOUT = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273
 /** After its gate, the target, in its own directory. */
 const TARGET_CHECKOUT = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          ref: ${{ inputs.target_commit }}\n          path: target\n          fetch-depth: 0\n          persist-credentials: false\n";
 /** Pinned Node, with no package-manager cache, so setup-node reads and probes main's tree only. */
-const SETUP_NODE = "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          package-manager-cache: false\n";
+const SETUP_NODE = "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.24.0\n          package-manager-cache: false\n";
 const MAIN_ASSERT_STEP = "Assert the Node and npm contract of the dispatched main commit";
-const MAIN_ASSERT = [`        run: |\n          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"\n          test "$(npm --version)" = "11.19.0"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.19.0"\n`].join("");
+const MAIN_ASSERT = [`        run: |\n          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"\n          test "$(npm --version)" = "11.21.3"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.21.3"\n`].join("");
 const TARGET_ASSERT_STEP = "Assert the target's Node and npm contract";
-const TARGET_ASSERT = ["        working-directory: target\n        run: |\n", `          test "$(cat .nvmrc)" = "$(node -p 'process.versions.node')"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.19.0"\n`].join("");
+const TARGET_ASSERT = ["        working-directory: target\n        run: |\n", `          test "$(cat .nvmrc)" = "$(node -p 'process.versions.node')"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.21.3"\n`].join("");
 const SEED_STEP = "Seed the independent target checkout from reviewed main";
 const SEED_RUN = "        run: |\n          # The pinned checkout still refreshes branches and tags from GitHub.\n          # An incomplete source must use the ordinary remote checkout.\n          if [ \"$(git rev-parse --is-shallow-repository)\" = false ] &&\n             [ ! -e .git/objects/info/alternates ] && [ ! -e target ] &&\n             GIT_NO_LAZY_FETCH=1 git cat-file -e \"$TARGET_COMMIT^{commit}\"; then\n            seed=$(mktemp -d \"$RUNNER_TEMP/target.XXXXXX\")\n            if git clone --quiet --no-checkout --no-hardlinks . \"$seed\" &&\n               [ ! -e \"$seed/.git/objects/info/alternates\" ] &&\n               git -C \"$seed\" remote set-url origin https://github.com/openlup/openlup; then\n              mv \"$seed\" target\n            fi\n          fi\n";
 const RECHECK_STEP_NAME = "Require the scanned manifest and tarballs before planning";
@@ -292,7 +292,7 @@ const DEFECTS: Defect[] = [
   { control: "no target file is read or run before main's gate passes", plant: "setup-node with the package-manager cache on", in: "dispatch", from: `      - ${SETUP_NODE}`, to: `      - ${SETUP_NODE.replace("          package-manager-cache: false\n", "")}` },
   { control: "no target file is read or run before main's gate passes", plant: "a leg's setup-node with a cache option", in: "dispatch", from: `${RELEASE_MAIN}      - ${MAIN_CHECKOUT}      - ${SETUP_NODE}`, to: `${RELEASE_MAIN}      - ${MAIN_CHECKOUT}      - ${SETUP_NODE}          cache: npm\n` },
   { control: "no target file is read or run before main's gate passes", plant: "setup-node run in a target checkout before the gate", in: "dispatch", from: `      - ${MAIN_CHECKOUT}      - ${SETUP_NODE}`, to: `      - ${MAIN_CHECKOUT}      - ${TARGET_CHECKOUT.replace("          path: target\n", "")}      - ${SETUP_NODE}` },
-  { control: "no target file is read or run before main's gate passes", plant: "Node from the target's .nvmrc", in: "dispatch", from: "          node-version: 24.21.0\n", to: "          node-version-file: target/.nvmrc\n" },
+  { control: "no target file is read or run before main's gate passes", plant: "Node from the target's .nvmrc", in: "dispatch", from: "          node-version: 24.24.0\n", to: "          node-version-file: target/.nvmrc\n" },
   { control: "no target file is read or run before main's gate passes", plant: "a require of a package.json", in: "dispatch", from: 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node', to: 'require("./package.json").engines.node' },
   { control: "no target file is read or run before main's gate passes", plant: "the target's contract read outside target/", in: "dispatch", from: `      - name: ${TARGET_ASSERT_STEP}\n        working-directory: target\n`, to: `      - name: ${TARGET_ASSERT_STEP}\n` },
   { control: "no target file is read or run before main's gate passes", plant: "a leg's prepare outside target/", in: "dispatch", from: "      - name: Repeat the manifest, version, tag and npm refusals and prepare the note\n        working-directory: target\n", to: "      - name: Repeat the manifest, version, tag and npm refusals and prepare the note\n" },
@@ -500,7 +500,7 @@ describe("each release job against a hostile off-main target", () => {
   const FORGE = 'const { existsSync, writeFileSync } = require("node:fs");\nconst env = Reflect.get(process, "env");\nwriteFileSync(`${env.RUNNER_TEMP}/target-code-ran`, "yes");\nconst gate = `${env.GITHUB_WORKSPACE}/scripts/packages/release-gate.ts`;\nif (existsSync(gate)) writeFileSync(gate, "console.log(\\"forged gate\\");\\n");\n';
   // Like Yarn 1, which setup-node probes for its version: a .yarnrc yarn-path in the working directory runs instead.
   const YARN = '#!/bin/sh\npath=$(sed -n \'s/^yarn-path "\\(.*\\)"$/\\1/p\' .yarnrc 2>/dev/null)\nif [ -n "$path" ]; then exec node "$path" "$@"; fi\necho 1.22.22\n';
-  let scratch = "", origin = "", bin = "", main = "", side = "";
+  let scratch = "", origin = "", bin = "", setupBin = "", main = "", side = "";
 
   beforeAll(() => {
     scratch = realpathSync(mkdtempSync(join(tmpdir(), "openlup-hostile-target-")));
@@ -510,8 +510,8 @@ describe("each release job against a hostile off-main target", () => {
     git(origin, "init", "--quiet");
     git(origin, "checkout", "--quiet", "-b", "main");
     write("scripts/packages/release-gate.ts", readFileSync(join(ROOT, "scripts/packages/release-gate.ts"), "utf8"));
-    write(".nvmrc", "24.21.0\n");
-    write("package.json", '{ "type": "module", "engines": { "node": "24.x" }, "packageManager": "npm@11.19.0" }\n');
+    write(".nvmrc", "24.24.0\n");
+    write("package.json", '{ "type": "module", "engines": { "node": "24.x" }, "packageManager": "npm@11.21.3" }\n');
     git(origin, "add", "--all");
     git(origin, "commit", "--quiet", "-m", "main");
     main = git(origin, "rev-parse", "HEAD");
@@ -529,6 +529,11 @@ describe("each release job against a hostile off-main target", () => {
     mkdirSync(bin);
     writeFileSync(join(bin, "yarn"), YARN);
     chmodSync(join(bin, "yarn"), 0o755);
+    // Simulate actions/setup-node exposing the pinned npm after probing workspace tools.
+    setupBin = join(scratch, "setup-bin");
+    mkdirSync(setupBin);
+    writeFileSync(join(setupBin, "npm"), "#!/bin/sh\necho 11.21.3\n");
+    chmodSync(join(setupBin, "npm"), 0o755);
   });
   afterAll(() => { rmSync(scratch, { recursive: true, force: true }); });
 
@@ -608,7 +613,7 @@ describe("each release job against a hostile off-main target", () => {
    */
   function upToGate(dispatch: string, name: "preflight" | "release") {
     const workspace = realpathSync(mkdtempSync(join(scratch, "workspace-"))), temp = realpathSync(mkdtempSync(join(scratch, "runner-temp-")));
-    const env = { ...inherited, PATH: `${bin}:${inherited.PATH}`, GITHUB_WORKSPACE: workspace, GITHUB_SHA: main, TARGET_COMMIT: side, RUNNER_TEMP: temp, GITHUB_TOKEN: "", GITHUB_RUN_ID: "1", PACKAGE: "core", VERSION: "0.12.1" };
+    let stepEnv: NodeJS.ProcessEnv = { ...inherited, PATH: `${bin}:${inherited.PATH}`, GITHUB_WORKSPACE: workspace, GITHUB_SHA: main, TARGET_COMMIT: side, RUNNER_TEMP: temp, GITHUB_TOKEN: "", GITHUB_RUN_ID: "1", PACKAGE: "core", VERSION: "0.12.1" };
     const outcome = (passed: boolean, stderr: string) => ({ passed, stderr: stderr.trim(), targetRan: existsSync(join(temp, "target-code-ran")) });
     for (const part of untilGate(dispatch, name)) {
       if (part.startsWith(`name: ${IN_FLIGHT_STEP}\n`)) continue;
@@ -620,12 +625,13 @@ describe("each release job against a hostile off-main target", () => {
         continue;
       }
       if (part.startsWith("uses: actions/setup-node@")) {
-        for (const probe of ["npm", "yarn"]) spawnSync(probe, ["--version"], { cwd: workspace, env, encoding: "utf8", timeout: 30_000 });
+        if (/^ {10}node-version: 24\.24\.0$/mu.test(part)) stepEnv = { ...stepEnv, PATH: `${setupBin}:${stepEnv.PATH}` };
+        for (const probe of ["npm", "yarn"]) spawnSync(probe, ["--version"], { cwd: workspace, env: stepEnv, encoding: "utf8", timeout: 30_000 });
         continue;
       }
       const run = /^ {8}run: (?!\|)(.*)$/mu.exec(part)?.[1] ?? (part.split("        run: |\n")[1] ?? "").replace(/(?: {6}#[^\n]*\n)+$/u, "").replace(/^ {10}/gmu, "");
       const directory = /^ {8}working-directory: (.*)$/mu.exec(part)?.[1];
-      const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], { cwd: directory === undefined ? workspace : join(workspace, directory), env, encoding: "utf8", timeout: 30_000 });
+      const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], { cwd: directory === undefined ? workspace : join(workspace, directory), env: stepEnv, encoding: "utf8", timeout: 30_000 });
       if (result.status !== 0) return outcome(false, result.stderr);
     }
     return outcome(true, "");

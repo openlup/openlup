@@ -257,7 +257,7 @@ describe("CI image mirror workflow controls", () => {
     const writer = workflowJob("mirror", source);
     expect(writer).toContain("    if: github.repository == 'openlup/openlup' && github.ref == 'refs/heads/main'\n");
     expect(writer).toContain('with: {ref: "${{ github.sha }}", persist-credentials: false}');
-    expect(writer).toContain("with: {node-version: 24.21.0, package-manager-cache: false}");
+    expect(writer).toContain("with: {node-version: 24.24.0, package-manager-cache: false}");
     const actions = [...writer.matchAll(/uses: ([^@\n]+)@([^\s#]+)/gu)].map((match) => [match[1], match[2]]);
     expect(actions).toEqual(firstPartyActions);
     // The writer reads only the committed owned inventory; no derived plan or CLI.
@@ -612,7 +612,7 @@ describe("complete public CI", () => {
   it("runs the pgTAP command on Node 24 without a workspace install or the Supabase CLI", () => {
     const job = workflowJob("pgtap");
     expect(job).not.toMatch(/npm ci|install-supabase|setup-cli|supabase /u);
-    expect(job).toContain("node-version: 24.21.0");
+    expect(job).toContain("node-version: 24.24.0");
   });
   it("runs the non-required managed-services matrix legs on Node 24 with registry login and a fail-closed aggregator", () => {
     const legJob = workflowJob("managed-services-leg");
@@ -945,7 +945,7 @@ describe("complete public CI", () => {
       const job = workflowJob(name);
       expect(job).toContain(`    runs-on: ubuntu-24.04-arm\n    timeout-minutes: ${timeoutMinutes}\n`);
       expect(job).toContain("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n");
-      expect(job).toContain("      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          cache: npm\n");
+      expect(job).toContain("      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.24.0\n          cache: npm\n");
       // Only the public recipe catalogue is checked out at another ref: one exact commit in its own path, without credentials.
       const recipes = [...job.matchAll(/^ {6}- name: Check out recipes with \.(ts|js) imports\n {8}uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n {8}with:\n {10}repository: openlup\/recipes\n {10}ref: [a-f0-9]{40}\n {10}path: \.context\/recipes-\1\n {10}persist-credentials: false\n/gmu)];
       expect(recipes.map(([, imports]) => imports)).toEqual(name === "install-fresh-store" ? ["ts", "js"] : []);
@@ -1310,7 +1310,7 @@ describe("the workflow stays in step with what it claims to run", () => {
       for (const setup of setups) {
         const step = setup.split(/^ {6}- /mu)[0]!;
         const relayed = name === "publish-packages" && step.includes("node-version: ${{ needs.pack.outputs.node-version }}");
-        expect(step).toContain(relayed ? "node-version: ${{ needs.pack.outputs.node-version }}" : "node-version: 24.21.0");
+        expect(step).toContain(relayed ? "node-version: ${{ needs.pack.outputs.node-version }}" : "node-version: 24.24.0");
         expect(step).not.toContain("node-version-file:");
       }
     }
@@ -1319,7 +1319,7 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(workflowJob("pack", packages)).toContain('echo "version=$(node -p \'process.versions.node\')" >> "$GITHUB_OUTPUT"');
     expect(workflowJob("publish", packages)).toContain("node-version: ${{ needs.pack.outputs.node-version }}");
     const tutorial = readFileSync(join(ROOT, ".github/workflows/registry-tutorial.yml"), "utf8");
-    expect(workflowJob("registry-tutorial", tutorial)).toContain("node-version: 24.21.0");
+    expect(workflowJob("registry-tutorial", tutorial)).toContain("node-version: 24.24.0");
     expect(packages).not.toContain("registry-tutorial");
     expect(REQUIRED_CONTEXTS).not.toContain("registry-tutorial");
     expect(REQUIRED_CONTEXTS).not.toContain("Guide tutorial against the npm registry");
@@ -1330,14 +1330,14 @@ describe("the workflow stays in step with what it claims to run", () => {
     const uses = [...workflow.matchAll(/uses: [^@\n]+@([^\s#]+)(?:\s+#\s+v\d+)?/g)].map((match) => match[1]);
     expect(uses.length).toBeGreaterThan(0);
     expect(uses.every((sha) => /^[a-f0-9]{40}$/u.test(sha))).toBe(true);
-    expect(readFileSync(join(ROOT, ".nvmrc"), "utf8").trim()).toBe("24.21.0");
+    expect(readFileSync(join(ROOT, ".nvmrc"), "utf8").trim()).toBe("24.24.0");
     for (const name of ["typecheck", "install-pack", "install-packages", "install-starter", "install-browser", "install-fixture", "install-fresh-store", "lookup-matrix", "test-prep", "test-full-shard", "pgtap", "managed-services-leg", "blob-s3"]) {
       const job = workflowJob(name);
       expect(job).toContain('test "$(node -p \'process.versions.node.split(".")[0]\')" = "24"');
-      expect(job).toContain('test "$(npm --version)" = "11.19.0"');
+      expect(job).toContain('test "$(npm --version)" = "11.21.3"');
       expect(job).toContain('test "$(node -p \'require("./package.json").engines.node\')" = "24.x"');
-      expect(job).toContain('test "$(node -p \'require("./package.json").packageManager\')" = "npm@11.19.0"');
-      expect(job).toContain("node-version: 24.21.0");
+      expect(job).toContain('test "$(node -p \'require("./package.json").packageManager\')" = "npm@11.21.3"');
+      expect(job).toContain("node-version: 24.24.0");
     }
     expect(workflow).toContain("gitleaks_8.30.1_linux_x64.tar.gz");
     expect(workflow).toContain("551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb");

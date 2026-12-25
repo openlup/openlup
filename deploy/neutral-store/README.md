@@ -10,7 +10,7 @@ The binder remains application-owned at
 
 The post-publication [qualification workflow](../../.github/workflows/registry-tutorial.yml)
 builds one Linux amd64 OCI archive from the verified target extraction and its
-unchanged registry lock. It substitutes the digest-pinned Node 24.21.0 base from
+unchanged registry lock. It substitutes the digest-pinned Node 24.24.0 base from
 the organization mirror into the released Dockerfile without editing the extraction.
 The source tag's commit time fixes `SOURCE_DATE_EPOCH`; implicit provenance and
 SBOM generation are disabled. The BOM records the application manifest digest,
@@ -34,7 +34,7 @@ for the permission boundary, retention and activation limits.
 
 ## Prepare a local source proof
 
-Prerequisites: Node 24.21.0, npm 11.19.0, local Docker with Compose supporting
+Prerequisites: Node 24.24.0, npm 11.21.3, local Docker with Compose supporting
 scratch list replacement, and an exact source checkout with matching locally
 packed three-package candidates. These are not published release pins. Follow
 the starter’s [candidate artifact instructions](../../examples/neutral-store/artifacts/README.md).

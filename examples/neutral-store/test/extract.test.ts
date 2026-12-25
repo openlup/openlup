@@ -414,7 +414,7 @@ test('settings show reports the selected declarations from the selected file', a
 const managedHint = 'Managed by OpenLup. Use AGENTS.md to find the owned extension point.';
 const catalogueHint = 'Managed by OpenLup. Use owned/catalogue.ts and owned/catalogue-rules.cjs for catalogue definitions and rules.';
 const managedHeaderFixtures = [
-  ['Dockerfile', 'FROM node:24.21.0-bookworm-slim AS application\n', `# ${managedHint}`, '# syntax=docker/dockerfile:1\nFROM scratch\n'],
+  ['Dockerfile', 'FROM node:24.24.0-bookworm-slim AS application\n', `# ${managedHint}`, '# syntax=docker/dockerfile:1\nFROM scratch\n'],
   ['index.html', '<!doctype html>\n', `<!-- ${managedHint} -->`, '<!doctype html><html></html>\n'],
   ['client/style.css', '', `/* ${managedHint} */`, '@charset "UTF-8";\n:root {}\n'],
 ] as const;

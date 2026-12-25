@@ -625,7 +625,7 @@ For the managed starter's own checkout page, see
 ## Supported platforms
 
 The controller runs in any browser that runs your bindings: storage, requests
-and identifiers come from them. The packages require Node 24 or later for your
+and identifiers come from them. The packages require Node 24.22.1 or later for your
 server and build. The storefront proof the platform runs drives Chromium
 through Playwright on Node 24; it proves no other browser.
 
