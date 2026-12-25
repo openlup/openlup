@@ -1,6 +1,6 @@
 {
   "name": "@openlup/platform",
-  "version": "1.17.1",
+  "version": "1.18.0",
   "private": false,
   "description": "Start a store: npx @openlup/platform create my-store. Node.js and PostgreSQL runtime of OpenLup, the commerce engine agents build on: checkout, subscriptions, renewals, dunning, payments, fulfilment, invoicing, catalogue, tax and migrations.",
   "keywords": [
@@ -67,7 +67,7 @@
     "api:update": "npm run build && node --experimental-strip-types ../core/scripts/api-contract.ts --package . --update"
   },
   "peerDependencies": {
-    "@openlup/core": "1.17.1",
+    "@openlup/core": "1.18.0",
     "pg": "^8.22.0",
     "@aws-sdk/client-s3": "^3.1144.0",
     "@aws-sdk/s3-request-presigner": "^3.1144.0",

@@ -148,9 +148,10 @@ Each finding includes an observation, cause, fix and recheck instruction.
 ## Per-release notes
 
 Each release's notes are the packages' changelogs, linked at the release tag:
-[core](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/core/CHANGELOG.md),
-[outbox](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/outbox/CHANGELOG.md)
-and [platform](https://github.com/openlup/openlup/blob/openlup-core-v1.17.1/packages/platform/CHANGELOG.md).
+[core](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/packages/core/CHANGELOG.md),
+[outbox](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/packages/outbox/CHANGELOG.md)
+and [platform](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/packages/platform/CHANGELOG.md).
+[Upgrading to 1.18.0](v1-18-0.md),
 [Upgrading to 1.17.1](v1-17-1.md),
 [Upgrading to 1.17.0](v1-17-0.md),
 [Upgrading to 1.16.0](v1-16-0.md),

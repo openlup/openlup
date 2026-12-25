@@ -2619,7 +2619,7 @@ test('account cart invalidation in another tab preserves an unrelated guest chec
   const other = await context.newPage();
   await other.route('**/api/actions/auth.verify', route => route.fulfill({ status: 400, json: { ok: false, code: 'starter_input_invalid' } }));
   await other.goto(origin + '/auth/sign-in');
-  await other.getByLabel('Sign-in token').fill('invalid');
+  await other.getByLabel(copy.en.otp).fill('invalid');
   await page.evaluate(() => window.addEventListener('openlup:cart-session-changed', () => { document.body.dataset.invalidated = 'yes'; }));
   await other.getByRole('button', { name: 'Verify code' }).click();
   await expect(page.locator('body')).toHaveAttribute('data-invalidated', 'yes');
