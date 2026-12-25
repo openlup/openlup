@@ -1,0 +1,106 @@
+name: Starter qualification measurements
+on:
+  push:
+    branches: [codex/npm-w02-measure]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4, 5]
+        variant: [control, serial, paired]
+    env:
+      SAMPLE: ${{ matrix.sample }}
+      VARIANT: ${{ matrix.variant }}
+      SOURCE: 8288f94acd7fb3e9da30f6466e7baeb8f5497707
+      ORIGINAL: 8a315eaf7c9102f156b9d421d7428d01fd3e7e53
+      TAG: openlup-core-v1.18.0
+      GIT_AUTHOR_DATE: '2026-12-25T00:00:00Z'
+      GIT_COMMITTER_DATE: '2026-12-25T00:00:00Z'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8288f94acd7fb3e9da30f6466e7baeb8f5497707
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Prepare disposable replay fixture
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(npm --version)" = 11.19.0
+          test "$(git rev-parse "$TAG^{commit}")" = "$ORIGINAL"
+          echo "$ImageVersion"
+          node -p 'require("node:os").availableParallelism()'
+          cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max || true
+          df -h .
+          git switch --detach "$ORIGINAL"
+          git config user.name Fixture
+          git config user.email fixture@localhost
+          q=scripts/packages/exact-set-qualification.mjs
+          git restore --source="$SOURCE" -- "$q"
+          if [[ "$VARIANT" != control ]]; then
+            git diff "$SOURCE^" "$SOURCE" -- examples/neutral-store | git apply
+          fi
+          # Identical instrumented launcher on all fixtures. Only the paired job requests overlap.
+          sed -i 's/slots < 16/slots < 4/;s/test-concurrency=4/test-concurrency=2/' "$q"
+          grep -q 'slots < 4' "$q"
+          grep -q 'test-concurrency=2' "$q"
+          git add "$q" examples/neutral-store
+          git commit -s -m 'Local replay fixture'
+          export npm_config_cache="$RUNNER_TEMP/seed-cache"
+          npm ci --ignore-scripts --no-audit --fund=false
+          npm run packages:check -- --cold --out "$RUNNER_TEMP/seed" --release-set 1.18.0
+          if [[ "$VARIANT" != control ]]; then
+            if node "$q" "$TAG" "$(git rev-parse HEAD)" "$RUNNER_TEMP/seed.json" --candidate "$RUNNER_TEMP/seed/packages-manifest.json" > "$RUNNER_TEMP/prepare.log" 2>&1; then
+              exit 1
+            fi
+            grep -q starter_snapshot_differs "$RUNNER_TEMP/prepare.log" || { tail -20 "$RUNNER_TEMP/prepare.log"; exit 1; }
+            snapshot="examples/neutral-store/release-inputs/$TAG/snapshot.json"
+            cp "$RUNNER_TEMP/seed.json.snapshot.json" "$snapshot"
+            git add "$snapshot"
+            git commit -s -m 'Bind the disposable replay to its extraction'
+          fi
+          git diff --cached --exit-code
+          git diff --exit-code
+          git rev-parse HEAD
+      - name: Install and cold pack
+        run: |
+          npm ci --ignore-scripts --no-audit --fund=false
+          npm run packages:check -- --cold --out "$RUNNER_TEMP/packs" --release-set 1.18.0
+          find "$RUNNER_TEMP/packs" -name "*.tgz" -exec sha256sum {} +
+      - name: Qualify and compare
+        shell: bash
+        run: |
+          export SHA="$(git rev-parse HEAD)"
+          cd "$GITHUB_WORKSPACE"
+          /usr/bin/time -f 'elapsed=%e user=%U system=%S peak=%M' node --input-type=module > "$RUNNER_TEMP/proof.log" <<'JS'
+          import { qualifyReleasedSet } from './scripts/packages/exact-set-qualification.mjs';
+          const { TAG, SHA, RUNNER_TEMP, VARIANT } = process.env;
+          await qualifyReleasedSet(TAG, SHA, RUNNER_TEMP + '/result.json', true, false, false, false,
+            RUNNER_TEMP + '/packs/packages-manifest.json', { parallelStarterTests: VARIANT === 'paired' });
+          JS
+          cd "$RUNNER_TEMP"
+          grep -E '^Starter timing|^ℹ (tests|pass|fail|skipped|duration_ms)' proof.log
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          data=json.load(open('result.json'))
+          pair=data['upgrade']
+          assert data['result']==pair['result']=='PASS'
+          assert pair['from']['setVersion']=='1.17.1' and pair['from']['tagCommit']=='77f533437eec454ac92db3c3a3e26c3fcfb89f2d'
+          assert pair['to']['tagCommit']==os.environ['SHA']
+          assert all(x['result']=='PASS' for x in pair['checks']+pair['phases'])
+          log=open('proof.log').read()
+          assert ('Starter timing pair wall' in log)==(os.environ['VARIANT']=='paired')
+          cases=sorted(re.sub(r' \([.0-9]+ms\)','',re.sub(r'((?:Host|Origin) refuses .+):[0-9]{5}',r'\1:PORT',x.strip())) for x in log.splitlines() if x.strip().startswith(('✔','✖','﹣')))
+          assert cases
+          print('SKIPS',hashlib.sha256('\n'.join(x for x in cases if x.startswith('﹣')).encode()).hexdigest())
+          print('OUTCOME',len(cases),hashlib.sha256('\n'.join(cases).encode()).hexdigest(),len(pair['checks']),len(pair['phases']),pair['from']['tagCommit'],pair['to']['tagCommit'])
+          PY
