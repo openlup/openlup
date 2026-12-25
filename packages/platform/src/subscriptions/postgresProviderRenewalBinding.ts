@@ -520,8 +520,10 @@ export function createPostgresProviderRenewalBinding(input: {
     } catch (error) {
       if (error !== unusable && !referenceInUse(error)) throw error;
     }
-    const saved = found.attempts.find(({ id }) => id === found.attemptId)?.names ?? [];
-    if (!saved.includes(reference) || (!found.payable && found.intentStatus !== "settled")) await reportSecondPayment(db, found, { provider: payments.provider, reference, at: nativeInstant(input.now()) });
+    // A run that still lives can save this reference after the first read, so only the row of now can show another payment.
+    const current = (await readRenewalPayment(db, { intentId: intent }))!;
+    const saved = current.attempts.find(({ id }) => id === current.attemptId)?.names ?? [];
+    if (!saved.includes(reference) || (!current.payable && current.intentStatus !== "settled")) await reportSecondPayment(db, current, { provider: payments.provider, reference, at: nativeInstant(input.now()) });
     return null;
   }
   function composeWebhook<C extends ProviderRenewalWebhookControl>(event: ProviderRenewalWebhook, control: C): Omit<C, "applyPaymentResult"> & { applyPaymentResult: NonNullable<ProviderRenewalWebhookControl["applyPaymentResult"]> } {

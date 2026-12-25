@@ -1566,6 +1566,26 @@ describe("reviewed native execution boundaries", () => {
       expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
       expect(await state()).toEqual(settled); expect(requests).toHaveLength(calls); expect(namedRefusals).toEqual([]);
     });
+    it("keeps no second payment when the run saves the same reference after the event's first read", async () => {
+      await leaseLives();
+      let saved = false;
+      // The run's two commits, after the event read the renewal without a reference and before the event's transaction.
+      selected = compose(local, async work => {
+        if (!saved) {
+          saved = true;
+          await local.control.finalizeProviderAttempt({ idempotencyKey: `early-finalize:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
+            paymentAttemptId: attemptId, providerIdempotencyKey: `early-provider:${f.operation}`, providerRequestFingerprint: f.fingerprint,
+            providerAttemptId: `pi_early_${f.operation}`, providerSessionId: `pi_early_${f.operation}`, attemptStatus: "sent_to_provider",
+            nextActionKind: null, requestPayload: {}, responsePayload: { providerStatus: "processing" } });
+          await call(env.runtime, "commerce_acknowledge_subscription_renewal_attempt", [f.operation, f.fingerprint, `pi_early_${f.operation}`, time]);
+        }
+        return transaction(work);
+      });
+      expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
+      expect({ saved, settled: (await state())[0].status }).toEqual({ saved: true, settled: "settled" });
+      expect((await env.owner.query(`SELECT payload->>'providerPaymentRef' AS reference FROM public.subscription_events
+        WHERE subscription_id=$1 AND event_type='subscription.renewal_payment_review'`, [f.subscription])).rows).toEqual([]);
+    });
     it.each([true, false])("takes nothing from a late refusal, and a later success still settles (asking run ended: %s)", async ended => {
       await (ended ? leaseEnds : leaseLives)();
       const before = await state();
