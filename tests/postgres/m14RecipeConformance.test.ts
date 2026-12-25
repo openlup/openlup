@@ -6,7 +6,7 @@ import { env as processEnvironment } from "node:process";
 import { Pool } from "pg";
 import { afterEach, expect, it, vi } from "vitest";
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, runPostgresContainer, waitForPostgresTcpReady } from "../helpers/postgresContainer.js";
-import { assertFreshClusterCatalogue, hostedS3WorkerEnvironment, initialReceipt, loadCredentials, main } from "./runM14RecipeConformance.mjs";
+import { assertFreshClusterCatalogue, assertRecipeToolchainAdmission, hostedS3WorkerEnvironment, initialReceipt, loadCredentials, main, RecipeToolchainError } from "./runM14RecipeConformance.mjs";
 import { journeyReceipt } from "./m14RecipeJourneys.mjs";
 import { cleanupRdsPhase, rdsControlRoles } from "./m14RdsRecipe.mjs";
 import { OIDC_IMAGE } from "./runOidcIdentityConformance.mjs";
@@ -215,11 +215,17 @@ it("refuses a reused cluster catalogue before the proof can create global roles"
 it("keeps credentials, paths and raw worker errors out of process output and failed receipts", () => {
   const f = fixture();
   const receipt = join(f.root, "receipt.json");
-  const fakeNpmOk = join(f.root, "fake-npm-ok.cjs");
-  writeFileSync(fakeNpmOk, 'console.log("11.21.3");\n');
-  const childEnv = { ...processEnvironment, npm_execpath: fakeNpmOk };
-  const result = spawnSync(process.execPath, ["tests/postgres/runM14RecipeConformance.mjs", "--target", "self-host",
-    "--credentials", f.path, "--receipt", receipt], { encoding: "utf8", env: childEnv, timeout: 30000 });
+  const invokeSelfHost = () => spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      'import { main, RecipeToolchainError } from "./tests/postgres/runM14RecipeConformance.mjs"; main(process.argv.slice(1), { node: "24.24.0", npm: "11.21.3", pathNpm: "11.21.3" }).catch(error => { console.error(error instanceof RecipeToolchainError ? error.message : "Recipe conformance refused or failed; credential-bearing details suppressed."); process.exitCode = 1; });',
+      "--", "--target", "self-host", "--credentials", f.path, "--receipt", receipt,
+    ],
+    { encoding: "utf8", timeout: 30000 },
+  );
+  const result = invokeSelfHost();
   expect(result.status).toBe(1);
   const bytes = readFileSync(receipt, "utf8");
   const allOutput = result.stdout + result.stderr + bytes;
@@ -228,22 +234,68 @@ it("keeps credentials, paths and raw worker errors out of process output and fai
   expect(JSON.parse(bytes)).toMatchObject({ status: "FAIL", install: { status: "PENDING" }, transfer: { status: "PENDING", owner: "8D/10P" } });
   expect(() => loadCredentials(f.path, "self-host")).not.toThrow();
   // Receipts never overwrite an earlier result or a caller-selected link.
-  const again = spawnSync(process.execPath, ["tests/postgres/runM14RecipeConformance.mjs", "--target", "self-host",
-    "--credentials", f.path, "--receipt", receipt], { encoding: "utf8", env: childEnv, timeout: 30000 });
+  const again = invokeSelfHost();
   expect(again.status).toBe(1);
   expect(readFileSync(receipt, "utf8")).toBe(bytes);
 }, 35000);
 
-it("refuses self-host when npm differs from the exact repository pin before creating a receipt or spawning work", () => {
+it("enforces exact Node and unified CLI + PATH npm admission before creating a receipt or spawning work", async () => {
   const f = fixture();
   const receipt = join(f.root, "receipt.json");
+  for (const wrongNode of ["24.21.0", "24.22.2"]) {
+    await expect(
+      main(["--target", "self-host", "--credentials", f.path, "--receipt", receipt], { node: wrongNode, npm: "11.21.3", pathNpm: "11.21.3" }),
+    ).rejects.toThrow("Node requires exact 24.24.0");
+    expect(() => readFileSync(receipt)).toThrow();
+  }
+  await expect(
+    main(["--target", "self-host", "--credentials", f.path, "--receipt", receipt], { node: "24.24.0", npm: "11.21.3", pathNpm: "11.19.0" }),
+  ).rejects.toThrow("PATH npm requires exact 11.21.3");
+  await expect(
+    main(["--target", "self-host", "--credentials", f.path, "--receipt", receipt], { node: "24.24.0", npm: "11.19.0", pathNpm: "11.21.3" }),
+  ).rejects.toThrow("npm requires exact 11.21.3");
+  expect(() => readFileSync(receipt)).toThrow();
+
+  const oidcPath = join(f.root, "hosted-oidc.json");
+  writeFileSync(oidcPath, JSON.stringify({
+    schemaVersion: 1, target: "hosted-oidc", disposable: true, region: "test-region",
+    issuerOrigin: "https://issuer.example.org", issuerImage: OIDC_IMAGE, adminPassword: f.secret,
+  }), { mode: 0o600 });
+  const fakeNpmOk = join(f.root, "fake-npm-ok.cjs");
+  writeFileSync(fakeNpmOk, 'console.log("11.21.3");\n');
   const fakeNpmStale = join(f.root, "fake-npm-stale.cjs");
   writeFileSync(fakeNpmStale, 'console.log("11.19.0");\n');
-  const result = spawnSync(process.execPath, ["tests/postgres/runM14RecipeConformance.mjs", "--target", "self-host",
-    "--credentials", f.path, "--receipt", receipt], { encoding: "utf8", env: { ...processEnvironment, npm_execpath: fakeNpmStale }, timeout: 30000 });
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain("npm requires exact 11.21.3");
+  const stalePathBin = join(f.root, "stale-path-bin");
+  mkdirSync(stalePathBin);
+  writeFileSync(join(stalePathBin, "npm"), "#!/bin/sh\necho 11.19.0\n", { mode: 0o700 });
+  const okPathBin = join(f.root, "ok-path-bin");
+  mkdirSync(okPathBin);
+  writeFileSync(join(okPathBin, "npm"), "#!/bin/sh\necho 11.21.3\n", { mode: 0o700 });
+
+  const divergent = spawnSync(process.execPath, [
+    "tests/postgres/runM14RecipeConformance.mjs", "--target", "hosted-oidc", "--credentials", oidcPath, "--receipt", receipt,
+  ], {
+    encoding: "utf8",
+    env: { ...processEnvironment, npm_execpath: fakeNpmOk, PATH: `${stalePathBin}:${processEnvironment.PATH}` },
+    timeout: 30000,
+  });
+  expect(divergent.status).toBe(1);
+  expect(divergent.stderr).toContain("PATH npm requires exact 11.21.3");
   expect(() => readFileSync(receipt)).toThrow();
+
+  const staleCli = spawnSync(process.execPath, [
+    "tests/postgres/runM14RecipeConformance.mjs", "--target", "hosted-oidc", "--credentials", oidcPath, "--receipt", receipt,
+  ], {
+    encoding: "utf8",
+    env: { ...processEnvironment, npm_execpath: fakeNpmStale, PATH: `${okPathBin}:${processEnvironment.PATH}` },
+    timeout: 30000,
+  });
+  expect(staleCli.status).toBe(1);
+  expect(staleCli.stderr).toContain("npm requires exact 11.21.3");
+  expect(() => readFileSync(receipt)).toThrow();
+
+  expect(() => assertRecipeToolchainAdmission("self-host", { node: "24.24.0", npm: "11.21.3", pathNpm: "11.21.3" })).not.toThrow();
+  expect(() => assertRecipeToolchainAdmission("hosted-oidc", { node: "24.24.0", npm: "11.21.3", pathNpm: "11.21.3" })).not.toThrow();
 });
 
 it("drops the owned phase database before application groups and their restricted grantors", async () => {
