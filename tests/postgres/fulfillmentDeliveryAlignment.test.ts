@@ -133,6 +133,11 @@ it.each(['arrival','overdue','dunning'])('tracks a new exchange after an aligned
  for(let i=0;i<2;i++) expect(await admission(due)).toMatchObject({allowed:true});
  expect((await h.pool.query('SELECT scheduled_at FROM public.subscription_delivery_alignment_admission_receipts WHERE subscription_id=$1',[f.subscription])).rows)
   .toEqual([{scheduled_at:new Date(due)}]);
+ await insertCycle(f.subscription,due);
+ const settled={disposition:'aligned',nextCycleAt:due};
+ expect(await createPostgresDeliveryAlignmentPort(executor(h.pool)).read(parcel)).toEqual(settled);
+ expect(await deliver()).toMatchObject({...settled,replayed:true});
+ await expect(insertCycle(f.subscription,due)).rejects.toThrow('admission_required');
 });
 
 const deliveryModes=['off','shadow','protect','auto_align'];
@@ -430,7 +435,7 @@ it('keeps an exchange independent of a released missing parcel case',async()=>{
  expect((await cases(f.order)).map(row=>row.state)).toEqual(['released','aligned','aligned']);
 });
 
-it.each(['snapshot','legacy'])('limits a confirmed exchange to its split parcels even when two decisions have the same date (%s)',async history=>{
+it.each(['snapshot','legacy','consumed'])('limits a confirmed exchange to its split parcels even when two decisions have the same date (%s)',async history=>{
  const f=await fixture(h.pool);
  await h.pool.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
  expect(await admit(f.subscription)).toMatchObject({allowed:false});
@@ -448,9 +453,18 @@ it.each(['snapshot','legacy'])('limits a confirmed exchange to its split parcels
   .toEqual([f.shipment,first,sibling].sort());
  if(history==='legacy') await h.pool.query(
   "UPDATE public.subscription_delivery_alignment_cases SET metadata=metadata #- '{replacementConfirmation,parcelIds}' WHERE predecessor_order_id=$1",[f.order]);
+ if(history==='consumed'){
+  const admission=await h.pool.query('SELECT public.subscription_delivery_alignment_admit_renewal($1,$2,$2) AS answer',[f.subscription,promised]);
+  expect(admission.rows[0].answer).toMatchObject({allowed:true});
+  await insertCycle(f.subscription,promised);
+ }
  expect(await port.read(first)).toEqual({disposition:'aligned',nextCycleAt:promised});
  expect(await port.read(sibling)).toEqual({disposition:'aligned',nextCycleAt:promised});
  const next=await replacement(h.pool,f,first,3);
+ if(history==='consumed'){
+  expect(await port.read(next)).toEqual({disposition:'outstanding',nextCycleAt:null});
+  return;
+ }
  // A transaction timestamp cannot distinguish this parcel from the confirmed generation.
  await h.pool.query('UPDATE public.fulfillment_shipments SET created_at=(SELECT aligned_at FROM public.subscription_delivery_alignment_cases WHERE id=$1) WHERE id=$2',[held.id,next]);
  await confirm();

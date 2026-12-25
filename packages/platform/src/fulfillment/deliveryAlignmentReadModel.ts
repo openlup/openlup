@@ -5,15 +5,22 @@ import type { PgExecutor } from './postgresDispatchStore.js';
 export async function readDeliveryAlignment(db: PgExecutor, fulfillmentRef: string): ReturnType<DeliveryAlignmentPort['read']> {
   // Resolve each agreement before combining a shared order. A historical
   // release for a missing parcel cannot hide a later actual delivery.
-  const result = await db.query(`WITH decisions AS (
-      SELECT DISTINCT ON (a.subscription_id) a.subscription_id, a.predecessor_order_id, a.state, a.aligned_next_cycle_at
+  const result = await db.query(`WITH evidence AS (
+      -- Consuming admission releases the case, not its delivery evidence.
+      -- A missing-parcel release has no alignment and must remain distinct.
+      SELECT a.*,
+        CASE WHEN a.state = 'released' AND a.aligned_next_cycle_at IS NOT NULL AND a.aligned_at IS NOT NULL
+             THEN 'aligned' ELSE a.state END AS delivery_state
       FROM public.fulfillment_shipments shipment
       JOIN public.subscription_delivery_alignment_cases a ON a.predecessor_order_id = shipment.order_id
       WHERE shipment.id = $1::uuid
+    ), decisions AS (
+      SELECT DISTINCT ON (a.subscription_id) a.subscription_id, a.predecessor_order_id, a.delivery_state AS state, a.aligned_next_cycle_at
+      FROM evidence a
       ORDER BY a.subscription_id,
-        CASE a.state WHEN 'manual_review' THEN 0 WHEN 'protected' THEN 1 WHEN 'aligned' THEN 2 ELSE 3 END,
+        CASE a.delivery_state WHEN 'manual_review' THEN 0 WHEN 'protected' THEN 1 WHEN 'aligned' THEN 2 ELSE 3 END,
         -- Transaction start can tie or invert. Within this predecessor the delivery promise only moves later.
-        CASE WHEN a.state = 'aligned' THEN a.aligned_next_cycle_at END DESC NULLS LAST,
+        CASE WHEN a.delivery_state = 'aligned' THEN a.aligned_next_cycle_at END DESC NULLS LAST,
         a.aligned_at DESC NULLS LAST, a.created_at, a.id
     ), current_decisions AS (
       SELECT d.*, d.state = 'aligned' AND EXISTS (
@@ -23,9 +30,9 @@ export async function readDeliveryAlignment(db: PgExecutor, fulfillmentRef: stri
           AND NOT EXISTS (SELECT 1 FROM public.fulfillment_shipments successor
                           WHERE successor.replaces_shipment_id = parcel.id)
           AND NOT EXISTS (
-            SELECT 1 FROM public.subscription_delivery_alignment_cases confirmed
+            SELECT 1 FROM evidence confirmed
             WHERE confirmed.predecessor_order_id = d.predecessor_order_id
-              AND confirmed.subscription_id = d.subscription_id AND confirmed.state = 'aligned'
+              AND confirmed.subscription_id = d.subscription_id AND confirmed.delivery_state = 'aligned'
               AND confirmed.metadata ? 'replacementConfirmation'
               AND COALESCE((confirmed.metadata #> '{replacementConfirmation,parcelIds}') ? parcel.id::text,
                            confirmed.shipment_id = parcel.id)
