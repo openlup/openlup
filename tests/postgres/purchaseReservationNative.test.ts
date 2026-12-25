@@ -90,7 +90,7 @@ async function stock(available = 10) {
   await admin.query("INSERT INTO public.catalog_skus(id,product_id,sku,title) VALUES($1,$1,$2,'Synthetic')", [id, sku]);
   await admin.query(`INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,reserved_unavailable_quantity,
     inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
-    VALUES($1,$2,$3,$3,0,'sellable',$4,'2027-12-01','g4',$1,$5)`, [source, sku, available, AT, "a".repeat(64)]);
+    VALUES($1,$2,$3,$3,0,'sellable',$4,greatest($4::timestamptz,now())+interval '2 years','g4',$1,$5)`, [source, sku, available, AT, "a".repeat(64)]);
   return { id, source, sku };
 }
 type Stock = Awaited<ReturnType<typeof stock>>;
@@ -1110,6 +1110,60 @@ async function providerBackedOrder(f: Stock, quantities = [2, 3], expiresAt = la
   ]);
   return { input, intentId, attemptId, totalMinor, held };
 }
+
+it("serializes late settlement against a competing purchase and counts repeated SKU lines together", async () => {
+  const f = await stock(2);
+  const a = await pricedOrder(f, [1, 1], later(1));
+  const b = { ...await purchase(f, [1]), now: later(1), expiresAt: new Date(Math.max(Date.now(), Date.parse(later(1))) + 3_600_000).toISOString() };
+  const writer = await runtime.connect(), payer = await runtime.connect();
+  const key = randomUUID();
+  const args = [key, a.intent, "succeeded", "late", {}, later(1)];
+  try {
+    await writer.query("BEGIN");
+    await createPostgresPurchaseReservationPort(writer).reserveOrderItems(b);
+    await payer.query("BEGIN");
+    await payer.query("SET LOCAL lock_timeout='100ms'");
+    await expect(call(payer, "commerce_record_settlement", args)).rejects.toMatchObject({ code: "55P03" });
+    await payer.query("ROLLBACK");
+    await writer.query("COMMIT");
+  } finally {
+    await payer.query("ROLLBACK"); payer.release();
+    await writer.query("ROLLBACK"); writer.release();
+  }
+  await expect(call(runtime, "commerce_record_settlement", args))
+    .rejects.toMatchObject({ code: "OL001", message: "commerce_settlement_purchase_stock_review" });
+  expect((await rows(a.input.orderId)).map(r => r.header.status)).toEqual(["held", "held"]);
+  expect((await admin.query("SELECT status FROM public.commerce_orders WHERE id=$1", [a.input.orderId])).rows)
+    .toEqual([{ status: "pending_payment" }]);
+  expect((await admin.query("SELECT id FROM public.commerce_settlement_transitions WHERE intent_id=$1", [a.intent])).rows).toEqual([]);
+});
+
+it("checks actual commitments when reservation and capture timestamps disagree", async () => {
+  const f = await stock(1);
+  const ahead = (hours: number) => new Date(Math.max(Date.now(), Date.parse(AT)) + 3_600_000 * hours).toISOString();
+  const a = await pricedOrder(f, [1], ahead(1));
+  const b = { ...await purchase(f, [1]), now: a.input.expiresAt, expiresAt: ahead(2) };
+  await port().reserveOrderItems(b);
+  // One event predates expiry. The other is dated after both deadlines.
+  // Neither can erase the competing live reservation at the database clock.
+  for (const observed of [AT, ahead(3)]) {
+    await expect(call(runtime, "commerce_record_settlement", [randomUUID(), a.intent, "succeeded", "skew", {}, observed]))
+      .rejects.toMatchObject({ code: "OL001" });
+  }
+  expect((await rows(a.input.orderId))[0].header.status).toBe("held");
+  expect((await rows(b.orderId))[0].header.status).toBe("held");
+});
+
+it("refuses a partly released purchase even with spare stock", async () => {
+  const f = await stock(10);
+  const a = await pricedOrder(f, [1, 1]);
+  await release(a.held.reservations[0]!.reservationId);
+  const before = await rows(a.input.orderId);
+  expect(before.map(r => r.header.status).sort()).toEqual(["held", "released"]);
+  await expect(call(runtime, "commerce_record_settlement", [randomUUID(), a.intent, "succeeded", "released", {}, AT]))
+    .rejects.toMatchObject({ code: "OL001" });
+  expect(await rows(a.input.orderId)).toEqual(before);
+});
 
 it("commits paid purchase reservations on native settlement and preserves ATP, stock preview, stock sync, and oversell protection past original expires_at", async () => {
   const f = await stock(10);

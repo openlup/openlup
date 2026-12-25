@@ -484,8 +484,8 @@ it("escalates a crashed prepared retry past preparedTimeoutMs out of the 30s loo
   expect(await b.binding.services.run()).toMatchObject({ renewals: [{ status: "refused" }] });
 
   const preparedAt = later(26);
-  const beforeTimeoutAt = new Date(Date.parse(preparedAt) + 5 * 60_000).toISOString();
-  const afterTimeoutAt = new Date(Date.parse(preparedAt) + 20 * 60_000).toISOString();
+  const beforeTimeoutAt = new Date(Date.parse(preparedAt) + 19 * 60_000).toISOString();
+  const timeoutAt = new Date(Date.parse(preparedAt) + 20 * 60_000).toISOString();
   const afterEscalationAt = new Date(Date.parse(preparedAt) + 25 * 60_000).toISOString();
 
   const alerts: Array<{ operationId: string; attemptSequence: number; reason: string }> = [];
@@ -494,7 +494,7 @@ it("escalates a crashed prepared retry past preparedTimeoutMs out of the 30s loo
   const driver = createNativeRetryDriver({
     ...b.retryOptions,
     population: `fault:${randomUUID()}`,
-    preparedTimeoutMs: 15 * 60_000,
+    preparedTimeoutMs: 20 * 60_000,
     onPreparedEscalation: alert => { alerts.push(alert); },
     payments: { execute, readOutcome },
   });
@@ -513,8 +513,8 @@ it("escalates a crashed prepared retry past preparedTimeoutMs out of the 30s loo
   expect(readOutcome).toHaveBeenCalledTimes(1);
   expect(alerts).toEqual([]);
 
-  // 3. Past preparedTimeoutMs, escalates into an explicit actionable state (even without diagnostics flag) and emits alert.
-  expect(await driver.run(afterTimeoutAt, 1)).toEqual([
+  // 3. Exactly at the configured deadline, escalates into an explicit actionable state (even without diagnostics flag) and emits alert.
+  expect(await driver.run(timeoutAt, 1)).toEqual([
     { operationId: f.operation, status: "prepared_timeout_escalated" },
   ]);
   expect(execute).toHaveBeenCalledTimes(1);
@@ -522,19 +522,20 @@ it("escalates a crashed prepared retry past preparedTimeoutMs out of the 30s loo
   expect(alerts).toEqual([expect.objectContaining({
     operationId: f.operation,
     attemptSequence: 1,
+    preparedAt, escalatedAt: timeoutAt,
     reason: "provider_attempt_missing",
   })]);
 
   // 4. Financial dispatch fence remains prepared, lease records escalation, and subsequent polls never re-select the row.
   expect(await createPostgresRetryStore(h.pool).read(f.operation)).toMatchObject({ state: "prepared", externalAttemptSequence: 1 });
   const lease = (await h.pool.query(
-    `SELECT e.escalated_at IS NOT NULL AS escalated, e.escalation_reason
+    `SELECT e.escalated_at, e.escalation_reason
      FROM public.subscription_retry_prepared_escalations e
      JOIN public.subscription_retry_obligations o ON o.id = e.obligation_id
      WHERE o.renewal_operation_id = $1`,
     [f.operation],
   )).rows[0];
-  expect(lease).toEqual({ escalated: true, escalation_reason: "provider_attempt_missing" });
+  expect(lease).toEqual({ escalated_at: new Date(timeoutAt), escalation_reason: "provider_attempt_missing" });
 
   expect(await driver.run(afterEscalationAt, 1, { diagnostics: true })).toEqual([]);
   expect(readOutcome).toHaveBeenCalledTimes(2);

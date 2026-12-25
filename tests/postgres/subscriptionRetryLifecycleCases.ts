@@ -30,10 +30,28 @@ it('selects a fresh eligible retry before the limit and fences unconfirmed custo
   await expect(call(h.pool, 'subscription_retry_prepare', [f.operation, randomUUID(), request(f), later(25)]))
    .rejects.toThrow('subscription_retry_recovery_not_authorized');
  }
+ // A missing failure receipt cannot consume the only slot, even with an earlier due date.
+ const gap = await declined();
+ stopped.push(gap);
+ await h.pool.query("UPDATE public.subscription_retry_receipts SET attempt_sequence=7 WHERE kind='failure' AND obligation_id=$1", [gap.row.id]);
+ await h.pool.query('UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE id=$1', [gap.row.id, later(1)]);
+ expect(await call(h.pool, 'subscription_retry_decision', [gap.row.id, later(25)])).toMatchObject({
+  route: 'reconcile', reconcileReason: 'attempt_history_gap',
+ });
  const due = await declined('soft_retry_delayed');
  expect((await h.pool.query('SELECT id FROM public.subscription_retry_job_candidates($1,1,$2)', [later(25),'native'])).rows)
   .toEqual([{id:due.row.id}]);
  expect(await call(h.pool, 'subscription_retry_candidates', [1,later(25)])).toMatchObject([{id:due.row.id}]);
+ // Exercise locked admission without leaving a prepared attempt for the next worker test.
+ const db = await h.pool.connect();
+ try {
+  await db.query('BEGIN');
+  await call(db, 'subscription_retry_prepare', [due.operation, randomUUID(), request(due), later(25)]);
+  expect(await call(db, 'subscription_retry_read', [due.operation])).toMatchObject({ state: 'prepared', attempt_sequence: 1 });
+ } finally {
+  await db.query('ROLLBACK');
+  db.release();
+ }
  for (const row of stopped) expect((await call(h.pool, 'subscription_retry_read', [row.operation])).attempt_sequence).toBe(0);
  await h.pool.query('UPDATE public.subscription_retry_obligations SET next_retry_at=NULL WHERE id=ANY($1::uuid[])',
   [[...stopped, due].map(f => f.row.id)]);
@@ -96,6 +114,39 @@ it('checks an unrecorded fallback reference against earlier refusals under the p
  await fail(2, later(25), 'soft_retryable');
  await expect(prepare('refused', later(194))).rejects.toThrow('subscription_retry_recovery_not_authorized');
  expect(await prepare('different', later(194))).toMatchObject({ execute: true, attemptSequence: 3 });
+});
+it('settles matching late evidence once after escalation parks the prepared retry', async () => {
+ const f = await declined(), key = randomUUID(), input = request(f);
+ const prepare = (at: string) => call(h.pool, 'subscription_retry_prepare', [f.operation, key, input, at]);
+ const prepared = await prepare(later(24));
+ expect(prepared.execute).toBe(true);
+ const candidates = async () => (await h.pool.query(
+  'SELECT id FROM public.subscription_retry_job_candidates($1,500,$2) WHERE id=$3',
+  [later(24.25), 'native', f.row.id])).rows;
+ expect(await candidates()).toEqual([{ id: f.row.id }]);
+ expect(await call(h.pool, 'subscription_retry_job_escalate_prepared',
+  [prepared.obligationId, prepared.attemptSequence, later(24.25), 'provider_attempt_missing'])).toEqual(new Date(later(24.25)));
+ expect(await candidates()).toEqual([]);
+ expect(await prepare(later(25))).toMatchObject({ execute: false, replayed: true });
+
+ const evidence = await sandboxPositive(f, key);
+ const settle = () => call(h.pool, 'subscription_retry_record_recovery', [f.operation, `paid-${f.operation}`, evidence]);
+ const effects = async () => (await h.pool.query(`
+  SELECT c.status, t.next_cycle_number, s.next_cycle_at, r.status AS stock,
+    (SELECT count(*)::int FROM public.subscription_retry_receipts WHERE obligation_id=$1 AND kind='recovery') AS receipts,
+    (SELECT count(*)::int FROM public.commerce_settlement_transitions WHERE intent_id=$2 AND outcome='succeeded') AS settlements
+  FROM public.subscription_dunning_cases c
+  JOIN public.subscriptions s ON s.id=c.subscription_id
+  JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id
+  JOIN public.fulfillment_inventory_reservations r ON r.renewal_operation_id=$3
+  WHERE c.subscription_id=$4`, [f.row.id, f.original.settlementIntentId, f.operation, f.subscription])).rows;
+ const paid = await settle();
+ expect(paid).toMatchObject({ state: 'recovered', next_retry_at: null });
+ const after = await effects();
+ expect(after).toEqual([{ status: 'recovered', next_cycle_number: 3, next_cycle_at: new Date(later(24+28*24)),
+  stock: 'consumed', receipts: 1, settlements: 1 }]);
+ expect(await settle()).toEqual(paid);
+ expect(await effects()).toEqual(after);
 });
 it('F16 settles the original declined cycle, advances atomically, preserves keys and replays without another charge',async()=>{
  const f=await declined();

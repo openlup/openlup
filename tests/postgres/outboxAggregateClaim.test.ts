@@ -289,6 +289,48 @@ for (const generation of ["legacy", "qualified-v2"] as const) {
       expect(byId.get(spacedOrderId)).toMatchObject({ aggregate_type: " order ", status: "processed", attempts: 1 });
     });
 
+    it("reclaims a lost acknowledgement without duplicating a consumer effect or overtaking the first event", async () => {
+      const order = randomUUID();
+      const first = await seedEvent({ aggregateId: order, eventType: "order.email", key: "first", createdOffsetSeconds: -30 });
+      const follower = await seedEvent({ aggregateId: order, eventType: "order.email", key: "next", createdOffsetSeconds: -20 });
+      const other = await seedEvent({ aggregateId: randomUUID(), eventType: "order.email", key: "other", createdOffsetSeconds: -10 });
+      const immediate = createPostgresAggregateOutboxStore(runtime);
+      const worker = createPostgresOutboxStore(concurrentWorkerPool);
+      const batch = { ...BASE_CONFIG, eventTypes: ["order.email"] };
+      const scope = { ...batch, aggregateType: "order", aggregateId: order };
+      const original = await immediate.claimAggregateBatch(scope);
+      expect(original).toMatchObject([{ id: first, attempts: 1 }]);
+
+      // The consumer commits its own enqueue before the dispatcher can acknowledge delivery.
+      const consume = async (row: typeof original[number]) => {
+        const insert = buildOutboxEnqueue({
+          aggregateType: "message", aggregateId: row.aggregate_id, eventType: "message.queued",
+          idempotencyKey: row.idempotency_key, payload: { source: row.id },
+        });
+        return (await admin.query(insert.text, [...insert.values])).rowCount;
+      };
+      expect(await consume(original[0]!)).toBe(1);
+      const independent = await worker.claimBatch(batch);
+      expect(independent).toMatchObject([{ id: other, attempts: 1 }]);
+      expect(await worker.markProcessed({ eventId: other, claimToken: String(independent[0]!.metadata.claimToken) }))
+        .toEqual({ applied: true });
+
+      await admin.query("UPDATE public.outbox_events SET available_at=now()-interval '1 second' WHERE id=$1", [first]);
+      const reclaimed = await worker.claimBatch(batch);
+      expect(reclaimed).toMatchObject([{ id: first, attempts: 2, idempotency_key: "first" }]);
+      expect(original[0]!.metadata.claimToken).toEqual(expect.any(String));
+      expect(reclaimed[0]!.metadata.claimToken).not.toEqual(original[0]!.metadata.claimToken);
+      expect(await immediate.markProcessed({ eventId: first, claimToken: String(original[0]!.metadata.claimToken) }))
+        .toEqual({ applied: false });
+      expect(await immediate.claimAggregateBatch(scope)).toEqual([]);
+      expect(await consume(reclaimed[0]!)).toBe(0);
+      expect(await worker.markProcessed({ eventId: first, claimToken: String(reclaimed[0]!.metadata.claimToken) }))
+        .toEqual({ applied: true });
+      expect(await immediate.claimAggregateBatch(scope)).toMatchObject([{ id: follower, attempts: 1 }]);
+      expect((await admin.query("SELECT payload FROM public.outbox_events WHERE event_type='message.queued'")).rows)
+        .toEqual([{ payload: { source: first } }]);
+    });
+
     it("produces strictly disjoint claims alongside a concurrent global dispatch worker", async () => {
       const aggA = randomUUID();
       const aggB = randomUUID();

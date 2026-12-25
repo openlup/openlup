@@ -502,8 +502,22 @@ it("a stale method selection is refused before dispatch rather than stranded as 
 
 it("ambiguous dispatch survives a fresh process, never redispatches, and only matching late evidence can settle", async () => {
   const f = await active(), d = await deps(f.subscriptionId, "ambiguous");
-  const first = await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, now);
-  expect(first.status).toBe("awaiting_provider"); expect(d.execute).toHaveBeenCalledTimes(1);
+  const sibling = await deps((await active()).subscriptionId, "succeeded");
+  const rival = await deps(f.subscriptionId, "ambiguous");
+  let contender: Awaited<ReturnType<typeof api.runOneAutomaticSubscriptionRenewal>> | undefined;
+  // Enter the second worker after dispatch but before the first worker sees the result.
+  const first = await api.runOneAutomaticSubscriptionRenewal({ ...d.input, paymentRails: { resolve: () => ({
+    ...d.rail,
+    async execute(input) {
+      const result = await d.rail.execute(input);
+      contender = await api.runOneAutomaticSubscriptionRenewal({ ...rival.input, workerId: "g2-rival" }, rival.due, now);
+      return result;
+    },
+  }) } }, d.due, now);
+  expect(first.status).toBe("awaiting_provider");
+  expect(contender).toMatchObject({ status: "lease_active", operationId: first.operationId, identityKey: first.identityKey });
+  expect(d.execute).toHaveBeenCalledTimes(1);
+  expect(rival.execute).not.toHaveBeenCalled();
   const op = (await d.input.store.readRenewal(first.identityKey))!;
   const child = `import {argv} from 'node:process';import {createNativeRenewalCodec,createPostgresRenewalStore,createPostgresSandboxRenewalRail,createSandboxRenewalPolicy,runOneAutomaticSubscriptionRenewal} from '@openlup/platform/subscriptions';import pg from 'pg';
     const p=new pg.Pool({connectionString:argv[1]});const store=createPostgresRenewalStore(p,createNativeRenewalCodec());
@@ -512,7 +526,12 @@ it("ambiguous dispatch survives a fresh process, never redispatches, and only ma
     const result=await runOneAutomaticSubscriptionRenewal({store,settlement:{prepareRenewal:forbidden,acknowledgeExternalAttempt:forbidden,recordTerminalOutcome:forbidden},failureHandoff:{handoffFailure:forbidden},
       inventory:{expireReservations:forbidden,reserve:forbidden},paymentRails:{resolve:()=>rail},workerId:'g2-new-process',policy:createSandboxRenewalPolicy('sandbox-method')},due,'${later}');
     console.log(JSON.stringify({result,executions}));await p.end();`;
-  const { stdout } = await exec(process.execPath, ["--input-type=module", "-e", child, runtimeUrl, f.subscriptionId], { cwd: scratch });
+  const [{ stdout }, other] = await Promise.all([
+    exec(process.execPath, ["--input-type=module", "-e", child, runtimeUrl, f.subscriptionId], { cwd: scratch }),
+    api.runOneAutomaticSubscriptionRenewal({ ...sibling.input, workerId: "g2-sibling" }, sibling.due, later),
+  ]);
+  expect(other.status).toBe("succeeded");
+  expect(sibling.execute).toHaveBeenCalledTimes(1);
   expect(JSON.parse(stdout)).toMatchObject({ result: { status: "awaiting_provider" }, executions: 0 });
   const resumed = await deps(f.subscriptionId, "ambiguous", "2026-09-29T12:15:00.000Z");
   expect(resumed.execute).not.toHaveBeenCalled();

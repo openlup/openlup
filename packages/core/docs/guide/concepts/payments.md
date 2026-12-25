@@ -137,6 +137,15 @@ The review leaves the order closed and prevents payment-success hooks from
 running. Read the attempt through the native PostgreSQL rail to inspect its
 `captureReviewRequired` flag.
 
+A native purchase can also need review while the order still says
+`pending_payment`. When a capture arrives after a stock hold expires,
+PostgreSQL checks every affected SKU again. A hold awaiting expiry cleanup
+can still commit if enough units remain. A released or expired record, or
+insufficient stock, leaves the capture under review and blocks shipment.
+Check `captureReviewRequired` before offering another payment. Match the
+provider transaction to the order and reconcile the stock or refund with the
+provider before proceeding. Replaying the event does not clear the review.
+
 Invoice comparison distinguishes an observed zero from a missing captured
 amount. A configured amount can identify a mismatch when a capture readback is
 missing. An equal configured amount leaves the capture readback unavailable.
