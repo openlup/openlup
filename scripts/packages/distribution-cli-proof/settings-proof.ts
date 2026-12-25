@@ -14,6 +14,11 @@ export function proveSettingsDiscovery(app: string, execute = (command: string, 
   const settingsHostPath = join(app, starterSettingsHost);
   assert(existsSync(settingsHostPath), "extracted starter settings host missing");
   const settingsHostSource = readFileSync(settingsHostPath, "utf8");
+  // A customized host may keep the previous help text. Never require a mode change on upgrade.
+  if (settingsHostSource.includes("./lifecycle delivery --configuration")) {
+    assert(existsSync(join(app, "installation/delivery-settings.ts")), "delivery settings installer missing");
+    assert.match(readFileSync(join(app, "lifecycle.mjs"), "utf8"), /installation\/delivery-settings\.ts/u);
+  }
   // Run the script's own command line through the installed binary's absolute path.
   const [binary, ...scriptArgs] = String(manifest.scripts.settings).split(" ");
   const executable = join(app, "node_modules/.bin", binary!);

@@ -861,15 +861,19 @@ if (command === 'refusals') {
       process.exitCode = 2;
     }
   }
-} else if (command === 'jobs') {
+} else if (command === 'jobs' || command === 'delivery') {
   let handoff, unlock;
   try {
-    const release = args[0] === 'release', rest = release ? args.slice(2) : args;
+    const delivery = command === 'delivery';
+    const release = delivery ? args[0] === 'apply' : args[0] === 'release';
+    const rest = delivery && release ? args.slice(3) : release || (delivery && args[0] === 'preview') ? args.slice(2) : args;
+    if (delivery && (!rest.includes('--configuration') || (release && !/^[0-9a-f]{64}$/u.test(args[2] ?? ''))))
+      throw starterDiagnostic('starter_argument_value_required');
     if (release && (!args[1] || args[1].startsWith('--'))) throw starterDiagnostic('starter_argument_value_required');
     const selected = lifecycleOptions(rest);
     if (runtimeMounted()) {
       // Internal entry inside the installation container. Only its socket reaches the databases as the installer.
-      const { selectConfiguration } = await import('./owned/store.config.ts');
+      const { configurations, selectConfiguration } = await import('./owned/store.config.ts');
       const { assertStoreDatabase } = await import('./host/demonstration-marker.ts');
       const { connectInstaller, readHeldJobs, releaseStoreJobs } = await import('./installation/held-jobs.ts');
       const config = selectConfiguration(selected);
@@ -878,7 +882,13 @@ if (command === 'refusals') {
       });
       try {
         await assertStoreDatabase(db, config);
-        const result = release ? await releaseStoreJobs(db, config, args[1]) : await readHeldJobs(db, config);
+        let result;
+        if (delivery) {
+          const { configureDelivery, deliveryRequest } = await import('./installation/delivery-settings.ts');
+          const request = deliveryRequest(args);
+          if (!request) throw starterDiagnostic('starter_argument_unknown');
+          result = await configureDelivery(db, Object.values(configurations), request);
+        } else result = release ? await releaseStoreJobs(db, config, args[1]) : await readHeldJobs(db, config);
         await new Promise((done, fail) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', error => error ? fail(error) : done()));
         if (result.kind === 'refused') process.exitCode = 1;
       } finally { await db.end(); }
@@ -890,14 +900,19 @@ if (command === 'refusals') {
       assertProjectFolder(project, true);
       handoff = prepareRuntimeHandoff(project, [root]);
       const { status, error } = spawnSync('docker', ['compose', '--project-name', project, 'run', '--rm', '--no-deps', '-T', 'installation',
-        'node', 'lifecycle.mjs', 'jobs', ...args], { cwd: root, env: { ...env, ...handoff.environment }, stdio: ['ignore', 'inherit', 'inherit'] });
+        'node', 'lifecycle.mjs', command, ...args], { cwd: root, env: { ...env, ...handoff.environment }, stdio: ['ignore', 'inherit', 'inherit'] });
       if (error) throw error;
       process.exitCode = status ?? 1;
     }
   } catch (error) {
-    const finding = commandRefusal(error, '/jobs', true);
-    process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
-    process.exitCode = 2;
+    if (command === 'delivery') {
+      process.stderr.write('Check the running store, installed control and configuration. Use ./lifecycle delivery [preview <mode> | apply <mode> <revision>] --configuration <id>. Modes: off, shadow, protect, auto_align.\n');
+      process.exitCode = 2;
+    } else {
+      const finding = commandRefusal(error, '/jobs', true);
+      process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+      process.exitCode = 2;
+    }
   } finally { try { handoff?.cleanup(); } finally { await unlock?.(); } }
 } else if (command === 'operator' && runtimeMounted()) {
   // Internal entry inside the application container. The host command below adds the rosters as the database owner.
@@ -1059,7 +1074,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | jobs [release <held-since>] [--configuration <id>] | backup [--stop] | restore <file> [--from <store>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | delivery [preview <mode> | apply <mode> <revision>] --configuration <id> | jobs [release <held-since>] [--configuration <id>] | backup [--stop] | restore <file> [--from <store>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 

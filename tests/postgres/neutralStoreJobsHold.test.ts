@@ -1,3 +1,4 @@
+import { configureDelivery, deliveryRequest } from '../../examples/neutral-store/installation/delivery-settings.ts';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -105,6 +106,51 @@ const heldAt = async () => JSON.parse((await record())!).heldAt as string;
 const release = async () => releaseStoreJobs(client, config, await heldAt(), connect);
 const recurring = () => admitStoreJobs(runtime, 'recurring');
 const mails = async (event: string, order: string) => (await owner.query('SELECT status FROM public.outbox_events WHERE event_type=$1 AND aggregate_id=$2', [event, order])).rows.map(row => row.status);
+
+it('previews database-wide delivery control, records applied transitions and refuses stale or unready changes', async () => {
+  const request = (...args: string[]) => deliveryRequest([...args, '--configuration', config.id])!;
+  const run = (...args: string[]) => configureDelivery(client, [config], request(...args));
+  expect(deliveryRequest(['apply', 'off', '--configuration', config.id])).toBeUndefined();
+  expect(request('preview', 'invalid')).toBeUndefined();
+  expect(request('apply', 'off', '0'.repeat(64), '--extra')).toBeUndefined();
+  const current = await run();
+  expect(current).toMatchObject({ kind: 'current', effective: 'off', history: [] });
+  const active = await owner.query('SELECT port_key FROM public.fulfillment_ports WHERE routable');
+  try {
+    await owner.query('UPDATE public.fulfillment_ports SET routable=false');
+    expect(await run('preview', 'protect')).toMatchObject({ kind: 'refused', readiness: { routable: false } });
+    await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES('delivery-test','manual')");
+    await owner.query('ALTER TABLE public.subscription_cycles DISABLE TRIGGER trg_subscription_delivery_alignment_guard_cycle_insert');
+    try {
+      expect(await run('preview', 'auto_align')).toMatchObject({ kind: 'refused', readiness: { admission: false } });
+    } finally {
+      await owner.query('ALTER TABLE public.subscription_cycles ENABLE TRIGGER trg_subscription_delivery_alignment_guard_cycle_insert');
+    }
+    const unchanged = await run('preview', 'off');
+    if (!('revision' in unchanged) || !unchanged.revision) throw new Error('Missing off preview');
+    expect(await run('apply', 'off', unchanged.revision)).toMatchObject({ kind: 'unchanged', history: [] });
+    const stale = await run('preview', 'auto_align');
+    expect(stale).toMatchObject({ kind: 'preview', effective: 'off', readiness: { admission: true, arrival: true } });
+    const peer = structuredClone(config);
+    peer.id = 'shared';
+    peer.purchase.deliveryAlignment = 'auto_align';
+    expect(await configureDelivery(client,[config,peer],request('preview','off'))).toMatchObject({ kind:'refused', requiredBy:['shared'] });
+    for (const target of ['shadow', 'protect', 'auto_align', 'off']) {
+      const preview = await run('preview', target);
+      if (!('revision' in preview) || !preview.revision) throw new Error('Missing delivery preview');
+      expect(await run('apply', target, preview.revision)).toMatchObject({ kind: 'updated', effective: target });
+      expect(await run('apply', target, preview.revision)).toMatchObject({ kind: 'refused' });
+    }
+    if (!('revision' in stale) || !stale.revision) throw new Error('Missing stale preview');
+    expect(await run('apply', 'auto_align', stale.revision)).toMatchObject({ kind: 'refused' });
+    expect((await run()).history.map(change => change.to)).toEqual(['off', 'auto_align', 'protect', 'shadow']);
+  } finally {
+    await owner.query("SELECT public.subscription_delivery_alignment_set_mode('off')");
+    await owner.query("DELETE FROM public.commerce_settings WHERE key='starter_delivery_mode_changes'");
+    await owner.query("DELETE FROM public.fulfillment_ports WHERE port_key='delivery-test'");
+    await owner.query('UPDATE public.fulfillment_ports SET routable=true WHERE port_key=ANY($1)',[active.rows.map(row => row.port_key)]);
+  }
+});
 
 beforeAll(async () => {
   container = await runPostgresContainer({ name: `starter-jobs-hold-${process.pid}`, database: name, password: 'synthetic-conformance' });

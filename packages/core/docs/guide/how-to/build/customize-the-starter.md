@@ -848,6 +848,41 @@ binding and review paid history and outstanding deliveries as described
 under [Control modes](../../concepts/subscriptions.md#control-modes).
 Removing the configuration field leaves the database mode unchanged.
 
+### Configure delivery protection on an installed starter
+
+Use the local installer command with the configuration ID of the running
+store. The first command shows the effective mode, configurations requiring
+automatic alignment, open cases, readiness and up to 50 recent changes made
+through this command. Direct SQL changes and initial installation do not
+generate history entries.
+
+```sh
+./lifecycle delivery --configuration supplements
+./lifecycle delivery preview auto_align --configuration supplements
+```
+
+Choose `off` to stop opening new cases, `shadow` to observe only,
+`protect` to hold renewals for outstanding deliveries or `auto_align`
+to also extend the cycle after eligible delivery. Review paid history and
+outstanding parcels first. A routable port and enabled database triggers
+do not establish that the carrier provides reliable evidence.
+
+Preview writes nothing. To accept the effect, run the exact `apply` command
+it prints. A stale revision requires a fresh preview. Read the mode again
+after any interruption. To reverse a change, preview and apply the former
+mode. Existing cases retain their captured mode. No command changes an
+existing renewal date or records arrival.
+
+The setting affects the entire database, including both shared demos.
+A configuration requiring automatic alignment blocks other modes. Enforcing
+modes require a routable port, the renewal admission routine and enabled
+arrival and cycle guards. Restore missing prerequisites before retrying.
+This uses the installed configuration in the installation container. Run
+`./lifecycle up` after changing local files. Other hosts use the
+[database controls](../../concepts/subscriptions.md#control-modes).
+
+### Check parcel routing
+
 Automatic alignment holds a renewal until the last paid order has a
 delivered parcel. The store must therefore be able to record parcels. The
 local installer adds a manual port, `starter-manual`, to

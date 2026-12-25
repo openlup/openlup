@@ -291,6 +291,13 @@ it.each(["offer.savedCartDays", "purchase.deliveryAlignment"])("checks %s only w
     ...baselineRows,
     { key, validation: { state: "valid" } },
   ]))).not.toThrow();
+  if (key === "purchase.deliveryAlignment") {
+    const run = () => proveSettingsDiscovery(upgraded.directory, makeExecute([...baselineRows, { key, validation: { state: "valid" } }]));
+    upgraded.write(starterSettingsHost, readFileSync(join(starter, starterSettingsHost), "utf8").replace("'offer.savedCartDays'", "'local.cart'"));
+    expect(run).toThrow("delivery settings installer missing");
+    for (const path of ["installation/delivery-settings.ts", "lifecycle.mjs"]) upgraded.write(path, readFileSync(join(starter, path), "utf8"));
+    expect(run).not.toThrow();
+  }
 });
 
 it.each([
