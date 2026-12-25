@@ -4,7 +4,7 @@ import { PgGatewayClient } from "@openlup/platform/data";
 import { createBundleAdminWriteStore, resolveCheckoutBundles } from "@openlup/platform/catalog";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresStockAvailability, createPostgresPurchaseReservationPort, createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
-import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
+import { createPostgresSandboxPaymentSimulator, refundSimulatedOrder } from "@openlup/platform/payments";
 import {
   activateNativePurchaseWithRenewal, createPostgresRenewalSettlementPort, createPostgresRenewalStore,
   createPostgresSandboxRenewalRail, createSandboxRenewalPolicy, runOneAutomaticSubscriptionRenewal,
@@ -392,6 +392,36 @@ async function installServicingMinimum(units: number) {
   await env.owner.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('subscription_minimum_base_units',$1)
     ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text`, [String(units)]);
 }
+
+it("keeps the active renewal date when competing refunds split a rounded bundle", async () => {
+  const f = await bundleFixture(env);
+  const sku = await f.component();
+  const code = await f.offer({ [sku]: 2 }, 7799, "subscription");
+  const purchase = await f.purchase([{ lineKey: "pair", mode: "subscription", quantity: 1, bundle: { code } }]);
+  const { orderId, subscriptionId } = await activate(f, purchase);
+  const schedule = async () => (await env.owner.query(
+    "SELECT status, cadence_days, next_cycle_at::text FROM public.subscriptions WHERE id=$1", [subscriptionId])).rows[0];
+  const before = await schedule();
+  expect(before).toMatchObject({ status: "active", cadence_days: 28, next_cycle_at: expect.any(String) });
+  const commands = [3900, 3899].map((amountMinor, index) => ({
+    orderId, idempotencyKey: randomUUID(), confirmed: { amountMinor, refundedMinor: 0 },
+    target: { kind: "lines" as const, lines: [{ sourceOrdinal: index + 1, quantity: 1 }] },
+  }));
+  const results = await Promise.allSettled(commands.map(command => refundSimulatedOrder(env.runtime, command)));
+  const winner = results.findIndex(result => result.status === "fulfilled");
+  expect(winner).toBeGreaterThanOrEqual(0);
+  expect(results[1 - winner]).toMatchObject({ status: "rejected", reason: { message: "payment_refund_amount_changed" } });
+  const refundedMinor = commands[winner]!.confirmed.amountMinor;
+  expect(results[winner]).toMatchObject({ value: { status: "settled", amountMinor: refundedMinor,
+    positions: [{ sourceOrdinal: winner + 1, amountMinor: refundedMinor }] } });
+  expect(await schedule()).toEqual(before);
+  const amountMinor = 7799 - refundedMinor;
+  const rest = { orderId, idempotencyKey: randomUUID(), target: { kind: "remaining" }, confirmed: { amountMinor, refundedMinor } } as const;
+  const receipt = await refundSimulatedOrder(env.runtime, rest);
+  expect(receipt).toMatchObject({ status: "settled", amountMinor, positions: [{ sourceOrdinal: 2 - winner, amountMinor }] });
+  expect(await refundSimulatedOrder(env.runtime, rest)).toEqual({ ...receipt, replayed: true });
+  expect(await schedule()).toEqual(before);
+});
 
 it("retains a paid unedited choice and both allocations through withdrawal and two renewals", async () => {
   const f = await bundleFixture(env);

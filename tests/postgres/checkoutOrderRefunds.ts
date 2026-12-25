@@ -320,6 +320,63 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     expect(calls).toEqual([]);
   });
 
+  it("refuses a competing partial refund during dispatch and after tax recovery", async () => {
+    await taxedPurchase(getEnv(), {}, async ({ orderId, total, refunds, sends, provider, tax, deliver, posting, record, sale }) => {
+      await record();
+      const line = (sourceOrdinal: number, amountMinor: number) => ({
+        orderId, target: { kind: "lines" as const, lines: [{ sourceOrdinal, quantity: 1 }] },
+        confirmed: { amountMinor, refundedMinor: 0 }, commandKey: randomUUID(),
+      });
+      const first = line(2, 537), competing = line(1, 5363);
+      for (const command of [first, competing]) {
+        expect(await refunds.preview(command)).toMatchObject({ value: { offer: command.confirmed } });
+      }
+      const amounts: number[] = [];
+      let release = () => {};
+      const hold = new Promise<void>(done => { release = done; });
+      provider.onSend = async amount => {
+        amounts.push(amount);
+        if (amounts.length === 1) await hold;
+      };
+      const pending = refunds.refund(first);
+      try {
+        await vi.waitFor(() => expect(amounts).toEqual([537]));
+        expect(await refunds.refund(competing)).toEqual({ ok: false, code: "order_refund_review_required" });
+        expect(sends).toHaveLength(1);
+      } finally {
+        release();
+      }
+      expect(await pending).toMatchObject({ ok: true, value: { status: "pending", amountMinor: 537 } });
+      tax.reply = "lost";
+      expect(await deliver()).toMatchObject({ status: 503 });
+      expect(await refunds.preview({ orderId })).toMatchObject({ value: { blocked: "tax_correction", refundedMinor: 537 } });
+      tax.reply = "ok";
+      expect(await posting.postUnposted()).toMatchObject({ corrected: 1, uncorrected: [] });
+      expect(tax.calls[1]).toEqual({ ...tax.calls[0], intent: "recover" });
+      // The line still costs the same. Only the previously confirmed balance changed.
+      expect(await refunds.preview(competing)).toMatchObject({ value: { offer: { amountMinor: 5363, refundedMinor: 537 } } });
+      expect(await refunds.refund(competing)).toEqual({ ok: false, code: "order_refund_amount_changed" });
+      const rest = { orderId, target: { kind: "remaining" }, confirmed: { amountMinor: 6435, refundedMinor: 537 }, commandKey: randomUUID() } as const;
+      expect(await refunds.preview(rest)).toMatchObject({ value: { offer: rest.confirmed } });
+      expect(await refunds.refund(rest)).toMatchObject({ ok: true, value: { status: "pending" } });
+      expect(await deliver()).toMatchObject({ status: 200 });
+      expect(await refunds.refund(first)).toMatchObject({ ok: true, replayed: true, value: { status: "settled" } });
+      expect(await posting.postUnposted()).toMatchObject({ corrected: 0, uncorrected: [] });
+      expect(amounts).toEqual([537, 6435]);
+      expect(new Set(sends).size).toBe(2);
+      expect(tax.calls.map(r => [r.intent, r.fromMinor, r.toMinor])).toEqual([
+        ["apply", 0, 537], ["recover", 0, 537], ["apply", 537, total],
+      ]);
+      expect(total).toBe(6972);
+      for (const request of tax.calls) {
+        expect(request.positions!.reduce((sum, p) => sum - p.netDeltaMinor - p.taxDeltaMinor, 0)).toBe(request.toMinor - request.fromMinor);
+      }
+      expect(tax.reversed.size).toBe(2);
+      expect(await sale()).toMatchObject({ status: "reversed" });
+      expect(await refundBalance(getEnv(), orderId)).toMatchObject({ remainingMinor: 0, taxCorrectionMinor: 472 });
+    });
+  });
+
   it("refunds mixed items with their tax, and repeats only a tax reversal that failed", async () => {
     await taxedPurchase(getEnv(), {}, async ({ orderId, total, refunds, untaxed, olderHost, sends, tax, deliver, posting, record, sale }) => {
       const units = { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] } as const;
@@ -1199,7 +1256,7 @@ try {
 
 /** A paid US order over an in-memory card and tax provider. The tax reference decides whether a repeat has a second effect. */
 async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolean; live?: boolean }, work: (shop: {
-  orderId: string; total: number; sends: string[]; provider: { early: boolean };
+  orderId: string; total: number; sends: string[]; provider: { early: boolean; onSend?: (amount: number) => Promise<void> };
   tax: { /** Whether the provider takes the sale. */ sale: "refused" | "ok"; reply: "ok" | "lost" | "refused" | "down"; /** Each reversal waits for this before it is applied. */ hold?: Promise<void>; calls: TaxReverseRequestV1[]; reversed: Map<string, string> };
   refunds: ReturnType<typeof composeOrderRefunds>; /** The same store without its tax connection. */ untaxed: ReturnType<typeof composeOrderRefunds>; posting: ReturnType<typeof createTaxPosting>;
   /** The same tax connection in the background worker. */ worker: ReturnType<typeof createTaxPosting>;
@@ -1213,12 +1270,13 @@ async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolea
   receivedReturn: (mode: "live" | "test") => Promise<(taxPosting?: ReturnType<typeof createTaxPosting>) => Promise<unknown>>;
 }) => Promise<void>) {
   const provider = stripePaymentCapabilities.providerKind;
-  const sends: string[] = [], state = { early: false }, tax: Parameters<typeof work>[0]["tax"] = { sale: "refused", reply: "ok", calls: [], reversed: new Map() };
+  const sends: string[] = [], state: Parameters<typeof work>[0]["provider"] = { early: false }, tax: Parameters<typeof work>[0]["tax"] = { sale: "refused", reply: "ok", calls: [], reversed: new Map() };
   let refunded = 0, event = randomUUID();
   const adapter = {
     capabilities: { ...stripePaymentCapabilities, supportedCurrencies: ["USD"], refundCreate: "supported" as const },
     async createRefund({ providerIdempotencyKey, money }: PaymentRefundCreateRequest) {
       sends.push(providerIdempotencyKey);
+      await state.onSend?.(money.amountMinor);
       refunded += money.amountMinor;
       event = randomUUID();
       if (state.early) expect(await deliver()).toMatchObject({ status: 200 });
