@@ -98,14 +98,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       - name: Assert the Node and npm contract of the dispatched main commit
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"
-          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.19.0"
+          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.21.3"
       # GitHub keeps one pending run per concurrency group and cancels the older one, so a dispatch
       # that waited behind another could cancel a queued publication. It refuses instead.
       - name: Refuse while any package release or publication is in flight
@@ -146,7 +146,7 @@ jobs:
           test "$(git remote get-url origin)" = https://github.com/openlup/openlup
           test "$(cat .nvmrc)" = "$(node -p 'process.versions.node')"
           test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"
-          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.19.0"
+          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.21.3"
       - run: npm ci --ignore-scripts --no-audit --fund=false
         working-directory: target
       - name: Refuse a mismatched version, an existing tag and a version npm holds or passed
@@ -254,14 +254,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.21.0
+          node-version: 24.24.0
           package-manager-cache: false
       - name: Assert the Node and npm contract of the dispatched main commit
         run: |
           test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          test "$(npm --version)" = "11.19.0"
+          test "$(npm --version)" = "11.21.3"
           test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"
-          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.19.0"
+          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.21.3"
       # The same release gate as the preflight and publish-packages.yml.
       - name: The target commit is on main and passed the required contexts
         env:
@@ -279,7 +279,7 @@ jobs:
         run: |
           test "$(cat .nvmrc)" = "$(node -p 'process.versions.node')"
           test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"
-          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.19.0"
+          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.21.3"
       # No install, build or pack here: the pack and the scan ran in the unprivileged preflight.
       - name: Repeat the manifest, version, tag and npm refusals and prepare the note
         working-directory: target

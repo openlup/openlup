@@ -19,7 +19,7 @@ To start your own store instead of the demonstration, write a brief first and ru
 `./lifecycle up --brief brief.json`. See
 `node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md`.
 
-Use Node 24, npm 11.19.0 and Docker with Compose and Buildx. The lifecycle installs the
+Use Node 24, npm 11.21.3 and Docker with Compose and Buildx. The lifecycle installs the
 packaged PostgreSQL history and fictional catalogue, then serves
 `http://127.0.0.1:4319`. Run `./lifecycle operator <e-mail>` once to create the
 operator for `/admin`. `./lifecycle sign-in-code <e-mail>` shows the code that

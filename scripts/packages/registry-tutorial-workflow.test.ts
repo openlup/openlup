@@ -21,7 +21,7 @@ const stepTexts = (jobText: string) => jobText.split(/^ {6}- /mu).slice(1).map((
 const permissionBlocks = (source: string) => [...source.matchAll(/^( *)permissions:(.*)\n((?:\1 {2}\S.*\n)*)/gmu)].map((match) => `${match[1]}permissions:${match[2]}\n${match[3]}`);
 const conditions = (source: string) => [...source.matchAll(/^ *if:.*$/gmu)].map((match) => match[0]);
 const CHECKOUT = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n          fetch-depth: 1\n";
-const SETUP_NODE = "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          package-manager-cache: false\n";
+const SETUP_NODE = "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.24.0\n          package-manager-cache: false\n";
 // Only this repository's successful release runs, with this repository as the head repository.
 // A release has no pull-request context; checkout keeps the trusted default branch.
 const REGISTRY_GATE = "if: ${{ github.repository == 'openlup/openlup' && ((github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'workflow_run' && github.event.workflow_run.repository.full_name == 'openlup/openlup' && github.event.workflow_run.head_repository.full_name == 'openlup/openlup' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release' && startsWith(github.event.workflow_run.head_branch, 'openlup-core-v'))) }}";
@@ -585,7 +585,7 @@ describe("qualified image publication", () => {
     expect(publish).toContain("github.event_name == 'workflow_run' || inputs.publish_image == true");
     expect(body).toContain('skopeo copy --preserve-digests');
   });
-  it.each(["FROM node:latest\n", "FROM node:24.21.0-bookworm-slim AS application\nFROM alpine:latest\n"])("refuses unqualified bases before building", dockerfile => {
+  it.each(["FROM node:latest\n", "FROM node:24.24.0-bookworm-slim AS application\nFROM alpine:latest\n"])("refuses unqualified bases before building", dockerfile => {
     const application = mkdtempSync(join(tmpdir(), "qualified-base-"));
     try { writeFileSync(join(application, "Dockerfile"), dockerfile); expect(() => buildQualifiedImage(application, "unused", "unused")).toThrow("qualified_image_base_unexpected"); }
     finally { rmSync(application, { recursive: true, force: true }); }

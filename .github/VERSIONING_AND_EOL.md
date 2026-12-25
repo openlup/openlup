@@ -860,7 +860,7 @@ A release takes three steps:
    note body, which every package's release carries. The unprivileged
    `preflight` job of [`publish-package.yml`](workflows/publish-package.yml)
    checks out the dispatched `main` commit, sets up the workflow-pinned Node
-   24.21.0 (bundling npm 11.19.0) with no package-manager cache, asserts its Node
+   24.24.0 (bundling npm 11.21.3) with no package-manager cache, asserts its Node
    and npm contract and runs its release gate;
    only after the gate passes does it check out the target, into `target/`, and
    run anything of it there. It refuses while a run of

@@ -34,7 +34,7 @@
   "engines": {
     "node": "24.x"
   },
-  "packageManager": "npm@11.19.0",
+  "packageManager": "npm@11.21.3",
   "scripts": {
     "build": "npm run build:public-reference",
     "build:public-reference": "node scripts/build-packages-incremental.mjs && npm run guard:client-secret-boundary && npm run guard:public-reference-site-routes && node scripts/build-public-reference-bundles.mjs && npm run build:public-reference:prerender",

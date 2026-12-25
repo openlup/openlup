@@ -46,7 +46,7 @@ the default database-less UI host cannot satisfy it. See [proof](docs/proof.md).
 ## Qualify a provider test account
 
 The qualification command requires a candidate extraction with the optional
-provider profile, Node 24.21.0, npm 11.19.0, and the 1Password CLI (`op` on your
+provider profile, Node 24.24.0, npm 11.21.3, and the 1Password CLI (`op` on your
 PATH). If you already have that extraction, open its directory and run `npm ci`.
 To create one, install the source checkout's dependencies with `npm ci`, then
 run the following commands from the root of the clean candidate checkout.
@@ -174,7 +174,7 @@ npm ci
 ./lifecycle up
 ```
 
-Use Node 24, npm 11.19.0, Git, curl, tar and Docker with Compose and Buildx. Run from a
+Use Node 24, npm 11.21.3, Git, curl, tar and Docker with Compose and Buildx. Run from a
 parent with no `my-store` application; a nonempty target refuses. The lifecycle
 installs the packaged PostgreSQL history and fictional catalogue, then serves
 `http://127.0.0.1:4319`. It changes only this local demonstration's database.
@@ -204,7 +204,7 @@ and checks their paths and SHA-512 identities before running client proof.
 If resolution fails, review npm diagnostics and the store pins, then retry with
 the complete extraction. The source store stays unchanged.
 
-From this checkout's root, using Node.js 24 and npm 11.19.0 after installing the
+From this checkout's root, using Node.js 24 and npm 11.21.3 after installing the
 root dependencies and building the packages, run:
 
 ```sh

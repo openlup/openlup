@@ -31,8 +31,8 @@
     {
       "name": "starter-node",
       "repository": "library/node",
-      "tag": "24.21.0-bookworm-slim",
-      "digest": "sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20",
+      "tag": "24.24.0-bookworm-slim",
+      "digest": "sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202",
       "sources": ["docker.io/library/node", "public.ecr.aws/docker/library/node"]
     },
     {

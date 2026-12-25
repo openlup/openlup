@@ -7,7 +7,7 @@ open a recovery link to see how the client restores the checkout.
 
 ## Set up the starter host
 
-Use macOS or Linux with Node 24, npm 11.19.0, Git and tar. You need access to
+Use macOS or Linux with Node 24, npm 11.21.3, Git and tar. You need access to
 the npm registry and Playwright's Chromium download. The fixture uses no
 database or payment account.
 

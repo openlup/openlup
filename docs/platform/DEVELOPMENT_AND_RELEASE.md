@@ -11,8 +11,8 @@ release’s commitments. A successful contributor check alone does not qualify a
 ## Start with the right route
 
 Run contributor commands from the repository root of a dedicated task worktree,
-using Node 24.21.0 and npm 11.19.0. CI, release workflows and local `.nvmrc`
-pin the same runtime (the bundled npm is 11.19.0). Package commands below
+using Node 24.24.0 and npm 11.21.3. CI, release workflows and local `.nvmrc`
+pin the same runtime (the bundled npm is 11.21.3). Package commands below
 explicitly select their workspace. A maintainer's installed local helper may create that worktree and
 mirror the required CI commands; it is not a public npm dependency. Other
 contributors use the public commands in [CONTRIBUTING](../../CONTRIBUTING.md#required-and-raw-checks).
@@ -627,7 +627,7 @@ owns its permissions, setup, refusals and recovery.
 ## Qualify a provider test account from source
 
 The qualification command requires a candidate extraction with the optional
-provider profile, Node 24.21.0, npm 11.19.0, and the 1Password CLI (`op` on your
+provider profile, Node 24.24.0, npm 11.21.3, and the 1Password CLI (`op` on your
 PATH). Install the source checkout's dependencies with `npm ci`, then create and
 install the candidate extraction:
 

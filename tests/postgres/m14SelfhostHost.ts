@@ -107,7 +107,7 @@ export async function runSelfhostHost(input: { image: string; database: { connec
       events.push(id); return id;
     };
     const readUi = async (host: Awaited<ReturnType<typeof launch>>, release: string, processed: number) => {
-      const value = await host.state(); assert.equal(value.release, release); assert.equal(value.node, "v24.21.0");
+      const value = await host.state(); assert.equal(value.release, release); assert.equal(value.node, "v24.24.0");
       assert.equal(value.login, login); assert.equal(value.storage, "durable local recipe bytes");
       assert.equal(value.events.filter((row: { status: string }) => row.status === "processed").length, processed);
       assert.equal(value.mail, processed);

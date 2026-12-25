@@ -54,7 +54,7 @@ async function until<T>(read: () => T | Promise<T>, ready: (value: T) => boolean
 
 /** Call only with an actually qualified, owned source R binding; never owner. */
 export async function prepareM14ApplicationCohort(input: OwnedSourceInput) {
-  assert.equal(process.version, "v24.21.0");
+  assert.equal(process.version, "v24.24.0");
   assert.match(input.owner, /^[0-9a-f-]{36}$/);
   assert.match(input.image, /^sha256:[0-9a-f]{64}$/);
   assert.match(input.sourceContainerId, /^[0-9a-f]{64}$/);
@@ -239,7 +239,7 @@ export async function prepareM14ApplicationCohort(input: OwnedSourceInput) {
       assert(!value?.observations.some(event => event.kind === "startup-failed"), "actual R startup refused; no fallback");
       return !!value?.observations.some(event => event.kind === "http-listening");
     });
-    assert.equal(status()!.node, "v24.21.0"); assert.equal(status()!.uid, uid); assert.equal(status()!.gid, gid);
+    assert.equal(status()!.node, "v24.24.0"); assert.equal(status()!.uid, uid); assert.equal(status()!.gid, gid);
     await until(status, value => !!value?.observations.some(event => event.kind === "reconcile-complete" && event.outcome === "returned"));
     assert.equal((await runtime.query("SELECT state FROM public.commerce_order_review_media WHERE media_reference=$1", [startup.media.mediaRef])).rows[0].state, "deleted");
     assert.equal((await store.inspect(admission.reservation.objectKey)).exists, false);
