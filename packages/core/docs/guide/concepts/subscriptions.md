@@ -538,6 +538,9 @@ select the contents of a replacement parcel.
 
 When a parcel arrives after an earlier delivery already aligned the same
 order, a linked exchange in `auto_align` can extend the next cycle again.
+An earlier shadow observation does not stop that extension. A case that
+already captured protection keeps its original mode. Explicit confirmation
+of receipt also settles observed parcels covered by that confirmation.
 The earlier decision remains in the history. Only current parcels count
 toward the last arrival. For example, with a 28-day cadence an exchange
 delivered on September 8 can move October 2 to October 6. Replaying either

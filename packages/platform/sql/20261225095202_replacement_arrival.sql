@@ -94,20 +94,19 @@ BEGIN
      WHERE shipment_id = NEW.id AND subscription_id = v_subscription.id
      FOR UPDATE;
 
-    -- A replacement parcel is created after the case was already open, so it never
-    -- carries a case of its own. It is the arrival the customer is actually
-    -- waiting for, so it settles the case its predecessor opened on the same
-    -- order. An open case is preferred because that is the one holding the
-    -- renewal. An ordinary parcel replaces nothing: it settles only the case
-    -- that was opened while its order had no parcel, unless its own case is open.
+    -- A replacement may have an observation but no enforceable decision.
+    -- Prefer an open obligation or a prior alignment over that observation.
+    -- Preserve the parcel's own captured protection or review. Ordinary
+    -- parcels inherit only a hold opened while the order had no shipment.
     IF v_missing_case_id IS NOT NULL AND (v_case.id IS NULL OR v_case.state NOT IN ('protected', 'manual_review')) THEN
       SELECT * INTO v_case
         FROM public.subscription_delivery_alignment_cases
        WHERE id = v_missing_case_id;
-    ELSIF v_case.id IS NULL AND NEW.replaces_shipment_id IS NOT NULL THEN
+    ELSIF (v_case.id IS NULL OR v_case.state = 'shadow') AND NEW.replaces_shipment_id IS NOT NULL THEN
       SELECT id INTO v_inherited_case_id
         FROM public.subscription_delivery_alignment_cases
        WHERE predecessor_order_id = NEW.order_id AND subscription_id = v_subscription.id
+         AND (v_case.id IS NULL OR state IN ('protected', 'manual_review', 'aligned'))
        ORDER BY CASE state WHEN 'manual_review' THEN 0 WHEN 'protected' THEN 1 WHEN 'aligned' THEN 2 ELSE 3 END,
                 aligned_at DESC NULLS LAST, created_at ASC, id ASC
        LIMIT 1;
@@ -477,7 +476,7 @@ BEGIN
            jsonb_build_object('note', p_note, 'confirmedAt', now(), 'nextCycleAt', v_target, 'parcelIds', v_parcel_ids)
          )
    WHERE predecessor_order_id = v_case.predecessor_order_id AND subscription_id = v_subscription.id
-     AND state IN ('protected', 'manual_review');
+     AND state IN ('protected', 'manual_review', 'shadow');
 
   SELECT * INTO v_case
     FROM public.subscription_delivery_alignment_cases

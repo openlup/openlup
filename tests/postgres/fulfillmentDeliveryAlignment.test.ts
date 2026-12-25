@@ -135,6 +135,65 @@ it.each(['arrival','overdue','dunning'])('tracks a new exchange after an aligned
   .toEqual([{scheduled_at:new Date(due)}]);
 });
 
+const deliveryModes=['off','shadow','protect','auto_align'];
+const changeDeliveryMode=(mode:string)=>h.pool.query('SELECT public.subscription_delivery_alignment_set_mode($1)',[mode]);
+it.each(deliveryModes.flatMap(observed=>deliveryModes.map(active=>[observed,active])))(
+ 'settles a linked exchange observed under %s and delivered under %s',async(observed,active)=>{
+  const f=await fixture(h.pool);
+  await openCase(h.pool,f);
+  const old='2026-10-02T12:00:00.000Z';
+  const moved='2026-11-02T12:00:00.000Z';
+  expect(await arrival(f.shipment)).toMatchObject({nextCycleAt:old});
+  const parcel=await replacement(h.pool,f);
+  const port=createPostgresDeliveryAlignmentPort(executor(h.pool));
+  await changeDeliveryMode(observed);
+  const enforcing=observed==='protect'||observed==='auto_align';
+  expect(await admit(f.subscription,old)).toMatchObject({allowed:!enforcing});
+  await changeDeliveryMode(active);
+  expect(await port.read(parcel)).toMatchObject({disposition:'outstanding',nextCycleAt:null});
+  const expected=(enforcing?observed:active)==='auto_align'?moved:old;
+  const deliver=()=>arrival(parcel,'2026-10-05T12:00:00Z');
+  expect(await deliver()).toMatchObject({replayed:false});
+  expect((await schedule(h.pool,f.subscription)).next_cycle_at.toISOString()).toBe(expected);
+  const read=await port.read(parcel);
+  expect(read).toEqual({disposition:'aligned',nextCycleAt:expected});
+  expect(await deliver()).toEqual({...read,replayed:true});
+  if(expected!==old && (active==='auto_align'||active==='protect'))
+   expect(await admit(f.subscription,old)).toMatchObject({allowed:false,reason:'stale_next_cycle_at'});
+  expect(await admit(f.subscription,expected)).toMatchObject({allowed:true});
+  expect((await schedule(h.pool,f.subscription)).next_cycle_at.toISOString()).toBe(expected);
+ });
+
+it.each(deliveryModes)('settles an explicitly confirmed shadow sibling after switching to %s',async active=>{
+ const f=await fixture(h.pool);
+ await changeDeliveryMode('auto_align');
+ expect(await admit(f.subscription)).toMatchObject({allowed:false,state:'protected'});
+ const parcel=await replacement(h.pool,f);
+ await openCase(h.pool,f,'shadow');
+ const before=await cases(f.order);
+ const held=before.find(row=>row.shipment_id===f.shipment);
+ expect(held.state).toBe('protected');
+ expect(before.find(row=>row.shipment_id===parcel).state).toBe('shadow');
+ await changeDeliveryMode(active);
+ // The operator has verified arrival of the substitute without a carrier scan.
+ const confirm=async()=> (await h.pool.query("SELECT public.subscription_delivery_alignment_confirm_replacement($1,'received') AS answer",[held.id])).rows[0].answer;
+ const answer=await confirm();
+ expect(answer).toMatchObject({confirmed:true,state:'aligned'});
+ const due=async()=> (await h.pool.query('SELECT public.subscription_delivery_alignment_admit_renewal(id,next_cycle_at,next_cycle_at) AS answer FROM public.subscriptions WHERE id=$1',[f.subscription])).rows[0].answer;
+ expect(await due()).toMatchObject({allowed:true});
+ expect(await confirm()).toEqual(answer);
+ expect((await cases(f.order)).find(row=>row.shipment_id===parcel)).toMatchObject({state:'aligned'});
+ expect(await createPostgresDeliveryAlignmentPort(executor(h.pool)).read(parcel)).toEqual({
+  disposition:'aligned',nextCycleAt:new Date(answer.nextCycleAt).toISOString(),
+ });
+ await changeDeliveryMode('auto_align');
+ expect(await due()).toMatchObject({allowed:true,state:'aligned'});
+ const next=await replacement(h.pool,f,parcel,2);
+ expect(await confirm()).toEqual(answer);
+ expect(await due()).toMatchObject({allowed:false,state:'protected'});
+ expect((await cases(f.order)).find(row=>row.shipment_id===next).state).toBe('protected');
+});
+
 it.each(['off','shadow','protect'])('leaves a later exchange date unchanged when the new mode is %s',async mode=>{
  const f=await fixture(h.pool);
  await openCase(h.pool,f);
