@@ -4,7 +4,7 @@
 // the dispatch preflight up to its gate, against a target whose package.json runs code.
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -68,7 +68,14 @@ const MAIN_ASSERT_STEP = "Assert the Node and npm contract of the dispatched mai
 const MAIN_ASSERT = [`        run: |\n          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"\n          test "$(npm --version)" = "11.19.0"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.19.0"\n`].join("");
 const TARGET_ASSERT_STEP = "Assert the target's Node and npm contract";
 const TARGET_ASSERT = ["        working-directory: target\n        run: |\n", `          test "$(cat .nvmrc)" = "$(node -p 'process.versions.node')"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.19.0"\n`].join("");
-const TARGET_BLOCK = `      # After the gate the target is reviewed main code, checked out into its own directory.\n      - ${TARGET_CHECKOUT}      - name: ${TARGET_ASSERT_STEP}\n${TARGET_ASSERT}`;
+const SEED_STEP = "Seed the independent target checkout from reviewed main";
+const SEED_RUN = "        run: |\n          # The pinned checkout still refreshes branches and tags from GitHub.\n          # An incomplete source must use the ordinary remote checkout.\n          if [ \"$(git rev-parse --is-shallow-repository)\" = false ] &&\n             [ ! -e .git/objects/info/alternates ] && [ ! -e target ] &&\n             GIT_NO_LAZY_FETCH=1 git cat-file -e \"$TARGET_COMMIT^{commit}\"; then\n            seed=$(mktemp -d \"$RUNNER_TEMP/target.XXXXXX\")\n            if git clone --quiet --no-checkout --no-hardlinks . \"$seed\" &&\n               [ ! -e \"$seed/.git/objects/info/alternates\" ] &&\n               git -C \"$seed\" remote set-url origin https://github.com/openlup/openlup; then\n              mv \"$seed\" target\n            fi\n          fi\n";
+const RECHECK_STEP_NAME = "Require the scanned manifest and tarballs before planning";
+const RECHECK_RUN = "        env:\n          SCANNED: ${{ steps.scan.outputs.fingerprint }}\n        run: |\n          hashes=$(cd \"$RUNNER_TEMP/packs\" && sha256sum packages-manifest.json *.tgz)\n          test \"$(printf '%s\\n' \"$hashes\" | sha256sum)\" = \"$SCANNED\" || {\n            echo \"Candidate manifest or tarballs changed after scanning\" >&2\n            exit 1\n          }\n";
+const SCAN_STEP = "Scan the unpacked tarball before creating a tag";
+const SCAN_RUN = "        id: scan\n        run: |\n          hashes=$(cd \"$RUNNER_TEMP/packs\" && sha256sum packages-manifest.json *.tgz)\n          printf '%s\\n' \"$hashes\"\n          echo \"fingerprint=$(printf '%s\\n' \"$hashes\" | sha256sum)\" >> \"$GITHUB_OUTPUT\"\n          for tarball in \"$RUNNER_TEMP\"/packs/*.tgz; do\n            test -f \"$tarball\"\n            target=\"$RUNNER_TEMP/scan/$(basename \"$tarball\" .tgz)\"\n            mkdir -p \"$target\"\n            tar -xzf \"$tarball\" -C \"$target\"\n          done\n          gitleaks dir \"$RUNNER_TEMP/scan\" --config config/gitleaks.toml --redact --no-banner\n";
+const PREFLIGHT_ASSERT = TARGET_ASSERT.replace("          test", "          test \"$(git rev-parse HEAD)\" = \"$TARGET_COMMIT\"\n          test \"$(git rev-parse --is-shallow-repository)\" = false\n          test ! -e .git/objects/info/alternates\n          test \"$(git remote get-url origin)\" = https://github.com/openlup/openlup\n          test");
+const TARGET_BLOCK = `      - name: ${SEED_STEP}\n${SEED_RUN}      # After the gate the target is reviewed main code, checked out into its own directory.\n      - ${TARGET_CHECKOUT}      - name: ${TARGET_ASSERT_STEP}\n${PREFLIGHT_ASSERT}`;
 const RELEASE_MAIN = "      # As in the preflight: main's commit, its Node and its gate before anything of the target.\n";
 const PREFLIGHT_IN_FLIGHT = "      # GitHub keeps one pending run per concurrency group and cancels the older one, so a dispatch\n";
 const RELEASE_GATE_COMMENT = "      # The same release gate as the preflight and publish-packages.yml.\n";
@@ -81,7 +88,7 @@ const ADJACENT_RUN = '        if: inputs.package == \'all\'\n        working-dir
 const PLAN_STEP = "Decide each package's release from its tag, release and npm state";
 /** Until its gate passes a job runs in main's checkout only; then it checks the target out into target/. */
 const GATE_FIRST = {
-  preflight: ["Validate dispatch coordinates before checkout", MAIN_CHECKOUT.split("\n")[0]!, SETUP_NODE.split("\n")[0]!, MAIN_ASSERT_STEP, "Refuse while any package release or publication is in flight", "Check main ancestry and required contexts before running target code", TARGET_CHECKOUT.split("\n")[0]!, TARGET_ASSERT_STEP, "run: npm ci --ignore-scripts --no-audit --fund=false"],
+  preflight: ["Validate dispatch coordinates before checkout", MAIN_CHECKOUT.split("\n")[0]!, SETUP_NODE.split("\n")[0]!, MAIN_ASSERT_STEP, "Refuse while any package release or publication is in flight", "Check main ancestry and required contexts before running target code", SEED_STEP, TARGET_CHECKOUT.split("\n")[0]!, TARGET_ASSERT_STEP, "run: npm ci --ignore-scripts --no-audit --fund=false"],
   release: ["Validate dispatch coordinates before checkout", MAIN_CHECKOUT.split("\n")[0]!, SETUP_NODE.split("\n")[0]!, MAIN_ASSERT_STEP, "The target commit is on main and passed the required contexts", TARGET_CHECKOUT.split("\n")[0]!, TARGET_ASSERT_STEP, "Repeat the manifest, version, tag and npm refusals and prepare the note"],
 } as const;
 /** The steps that read the target or run its code: each runs in target/. */
@@ -155,8 +162,9 @@ const CONTROLS: Record<string, (workflows: Workflows) => boolean> = {
   "no target file is read or run before main's gate passes": ({ dispatch }) => (["preflight", "release"] as const).every((name) => {
     const text = job(dispatch, name), names = stepList(text), texts = stepTexts(text), gate = names.indexOf(GATE_STEPS[name]);
     return JSON.stringify(names.slice(0, GATE_FIRST[name].length)) === JSON.stringify(GATE_FIRST[name])
-      && texts[1] === MAIN_CHECKOUT && texts[2] === SETUP_NODE && texts[gate + 1] === TARGET_CHECKOUT
-      && stepBody(text, MAIN_ASSERT_STEP) === MAIN_ASSERT && stepBody(text, TARGET_ASSERT_STEP) === TARGET_ASSERT
+      && texts[1] === MAIN_CHECKOUT && texts[2] === SETUP_NODE && texts[gate + (name === "preflight" ? 2 : 1)] === TARGET_CHECKOUT
+      && (name !== "preflight" || stepBody(text, SEED_STEP) === SEED_RUN)
+      && stepBody(text, MAIN_ASSERT_STEP) === MAIN_ASSERT && stepBody(text, TARGET_ASSERT_STEP) === (name === "preflight" ? PREFLIGHT_ASSERT : TARGET_ASSERT)
       && texts.slice(0, gate + 1).every((step) => !step.includes("working-directory") && !step.includes("inputs.target_commit"))
       && IN_TARGET[name].every((step) => texts[names.indexOf(step)]?.includes("        working-directory: target\n") === true);
   }) && count(dispatch, "actions/checkout@") === 4 && count(dispatch, "ref: ${{ inputs.target_commit }}") === 2 && count(dispatch, "actions/setup-node@") === 2
@@ -185,7 +193,8 @@ const CONTROLS: Record<string, (workflows: Workflows) => boolean> = {
     && inOrder(job(producer, "pack"), ["package-release.ts registry", "npm run packages:check"]),
   "npm re-read immediately before publishing, past the cache": ({ producer }) => inOrder(job(producer, "publish"), ["if (actual !== sha256)", RECHECK_STEP, "npm publish"])
     && ["?cache-bypass=${randomUUID()}", "await read(`https://registry.npmjs.org/-/package/${path}/dist-tags`)", "if (held.has(version)) throw", "if (!above(other)) throw", `' "$RELEASE_TAG"`].every((clause) => step(producer, RECHECK_STEP).includes(clause)),
-  "the adjacent candidate proof blocks set releases before planning": ({ dispatch }) => stepBody(job(dispatch, "preflight"), ADJACENT_STEP) === ADJACENT_RUN && inOrder(job(dispatch, "preflight"), [PACK_RUN, ADJACENT_RUN, PLAN_RUN]),
+  "the adjacent candidate proof blocks set releases before planning": ({ dispatch }) => stepBody(job(dispatch, "preflight"), ADJACENT_STEP) === ADJACENT_RUN && inOrder(job(dispatch, "preflight"), [PACK_RUN, SCAN_RUN, ADJACENT_RUN, RECHECK_RUN, PLAN_RUN])
+    && stepBody(job(dispatch, "preflight"), SCAN_STEP) === SCAN_RUN && stepBody(job(dispatch, "preflight"), RECHECK_STEP_NAME) === RECHECK_RUN,
   "the preflight plans each package after packing and scanning every tarball": ({ dispatch }) => stepBody(job(dispatch, "preflight"), "Pack and check the packages of this release") === PACK_RUN
     && job(dispatch, "preflight").endsWith(`      - name: ${PLAN_STEP}\n${PLAN_RUN}\n`) && count(dispatch, "package-release.ts plan") === 1
     && inOrder(job(dispatch, "preflight"), [PACK_RUN, GITLEAKS_SCAN, `      - name: ${PLAN_STEP}\n`])
@@ -239,6 +248,10 @@ type Defect = { control: string; plant: string; in: keyof Workflows; from: strin
 
 /** One or more planted defects per control. Each replaces committed text, so a stale anchor fails too. */
 const DEFECTS: Defect[] = [
+  { control: "no target file is read or run before main's gate passes", plant: "seed with hardlinks", in: "dispatch", from: " --no-hardlinks", to: "" },
+  { control: "no target file is read or run before main's gate passes", plant: "seed before admission", in: "dispatch", from: PREFLIGHT_IN_FLIGHT, to: `      - name: ${SEED_STEP}\n${SEED_RUN}${PREFLIGHT_IN_FLIGHT}` },
+  { control: "the adjacent candidate proof blocks set releases before planning", plant: "scan after upgrade", in: "dispatch", from: `      - name: ${SCAN_STEP}\n${SCAN_RUN}      - name: ${ADJACENT_STEP}\n${ADJACENT_RUN}`, to: `      - name: ${ADJACENT_STEP}\n${ADJACENT_RUN}      - name: ${SCAN_STEP}\n${SCAN_RUN}` },
+  { control: "the adjacent candidate proof blocks set releases before planning", plant: "omit post-upgrade fingerprint", in: "dispatch", from: RECHECK_RUN, to: "        run: true\n" },
   { control: "the adjacent candidate proof blocks set releases before planning", plant: "missing proof", in: "dispatch", from: `      - name: ${ADJACENT_STEP}\n${ADJACENT_RUN}`, to: "" },
   { control: "the adjacent candidate proof blocks set releases before planning", plant: "ignored failure", in: "dispatch", from: ADJACENT_RUN, to: ADJACENT_RUN.replace('\n        run:', '\n        continue-on-error: true\n        run:') },
   { control: "publication requires the audit from the same attempt", plant: "accept an old audit", in: "producer", from: '"$AUDIT_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"', to: '"$AUDIT_ATTEMPT" = "$AUDIT_ATTEMPT"' },
@@ -518,6 +531,70 @@ describe("each release job against a hostile off-main target", () => {
     chmodSync(join(bin, "yarn"), 0o755);
   });
   afterAll(() => { rmSync(scratch, { recursive: true, force: true }); });
+
+  it("seeds an independent full repository and lets the checkout refresh moved and deleted tags", () => {
+    const source = mkdtempSync(join(scratch, "source-")), target = join(source, "target");
+    git(source, "clone", "--quiet", "--no-hardlinks", origin, ".");
+    git(source, "checkout", "--detach", main);
+    git(source, "commit", "--allow-empty", "-m", "newer main");
+    git(source, "branch", "-D", "main");
+    git(source, "repack", "-ad");
+    git(source, "tag", "moved", side);
+    git(source, "tag", "deleted", side);
+    const seed = (cwd: string, commit: string) => execFileSync("bash", ["-e", "-c", script(stepBody(committed.dispatch, SEED_STEP))], {
+      cwd, env: { ...inherited, RUNNER_TEMP: scratch, TARGET_COMMIT: commit }, stdio: "pipe",
+    });
+    seed(source, "0".repeat(40));
+    expect(existsSync(target)).toBe(false);
+    seed(source, main);
+    expect(git(target, "remote", "get-url", "origin")).toBe("https://github.com/openlup/openlup");
+    expect(git(target, "rev-parse", "--is-shallow-repository")).toBe("false");
+    expect(existsSync(join(target, ".git/objects/info/alternates"))).toBe(false);
+    const pack = ".git/objects/pack";
+    const object = join(pack, readdirSync(join(source, pack)).find(path => path.endsWith(".pack"))!);
+    expect(statSync(join(target, object)).ino).not.toEqual(statSync(join(source, object)).ino);
+    expect(existsSync(join(target, "package.json"))).toBe(false);
+    // Stand in for checkout's full, forced refresh, without contacting GitHub.
+    git(origin, "tag", "moved", main);
+    git(origin, "tag", "added", main);
+    git(target, "fetch", "--prune", "--no-tags", origin, "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*");
+    git(target, "checkout", "--detach", main);
+    expect(git(target, "rev-parse", "HEAD")).toBe(main);
+    expect(git(source, "rev-parse", "HEAD")).not.toBe(main);
+    expect(git(target, "tag", "--list")).toBe("added\nmoved");
+    expect(git(target, "rev-parse", "moved")).toBe(main);
+    const shallow = mkdtempSync(join(scratch, "shallow-"));
+    git(shallow, "clone", "--depth=1", pathToFileURL(origin).href, ".");
+    seed(shallow, main);
+    expect(existsSync(join(shallow, "target"))).toBe(false);
+  });
+
+  it("blocks a failed scan and rejects a changed manifest, altered bytes or a different tarball set", () => {
+    const root = mkdtempSync(join(scratch, "scan-")), packs = join(root, "packs"), output = join(root, "output");
+    mkdirSync(packs);
+    const archive = join(packs, "example.tgz"), manifest = join(packs, "packages-manifest.json");
+    writeFileSync(manifest, "{}");
+    execFileSync("tar", ["-czf", archive, "-C", packs, "packages-manifest.json"]);
+    const run = (name: string, scanned = "", refusal = "0") => spawnSync("bash",
+      ["-e", "-c", 'gitleaks() { return "$REFUSAL"; }\n' + script(stepBody(committed.dispatch, name))], {
+        cwd: root, encoding: "utf8", env: { ...inherited, RUNNER_TEMP: root, GITHUB_OUTPUT: output, SCANNED: scanned, REFUSAL: refusal },
+      });
+    expect(run(SCAN_STEP, "", "7").status).toBe(7);
+    writeFileSync(output, "");
+    expect(run(SCAN_STEP).status).toBe(0);
+    const scanned = readFileSync(output, "utf8").trim().split("=")[1]!;
+    expect(run(RECHECK_STEP_NAME, scanned).status).toBe(0);
+    writeFileSync(join(packs, "extra.tgz"), "extra");
+    expect(run(RECHECK_STEP_NAME, scanned).status).toBe(1);
+    rmSync(join(packs, "extra.tgz"));
+    writeFileSync(manifest, "changed");
+    expect(run(RECHECK_STEP_NAME, scanned).status).toBe(1);
+    writeFileSync(manifest, "{}");
+    writeFileSync(archive, "changed");
+    expect(run(RECHECK_STEP_NAME, scanned).status).toBe(1);
+    writeFileSync(manifest, "changed");
+    expect(run(RECHECK_STEP_NAME, scanned).status).toBe(1);
+  });
 
   /** A job's steps after its input validation, up to and including its gate. */
   function untilGate(dispatch: string, name: "preflight" | "release") {

@@ -495,11 +495,14 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    up to it that holds the page's files, as a core-only dispatch does, and a
    published starter that such a line reaches but whose carrier was never
    committed. It cold-packs every package through
-   the shared inventory-based prerequisite route. Before release planning, a set
+   the shared inventory-based prerequisite route. It scans the unpacked tarballs
+   before the upgrade and logs their SHA-256 values for comparison with the
+   tag builds. Before release planning, a set
    dispatch runs the adjacent starter upgrade against the retained, manifest-verified
    local tarballs and refuses a target whose committed starter snapshot is
-   missing or differs from its candidate extraction, then scans every tarball and
-   decides each package by its tag, release and npm state, before protected
+   missing or differs from its candidate extraction. For both single packages and
+   sets, preflight checks that the scanned manifest and tarballs are unchanged.
+   It decides each package by its tag, release and npm state before protected
    `release` approval; dispatch itself is not approval. The release gate that
    decides ancestry, contexts and the tag's commit runs as it is at the dispatched
    main commit, never as the target's copy. A single package name still releases
