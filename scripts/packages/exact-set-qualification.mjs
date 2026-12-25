@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { env } from 'node:process';
@@ -150,7 +150,7 @@ export function proveNeutralStarterConsumer(checkout, input, packInstalled = und
   runStarterConsumer(checkout, input, packInstalled, part);
 }
 
-function runStarterConsumer(checkout, input, packInstalled, part, pendingTests) {
+function runStarterConsumer(checkout, input, packInstalled, part, pendingTests, targetTest) {
   const started = performance.now();
   const released = "mode" in input ? input : undefined, starter = join(checkout, "examples/neutral-store");
   const temporary = mkdtempSync(join(tmpdir(), "openlup-neutral-starter-"));
@@ -244,7 +244,9 @@ function runStarterConsumer(checkout, input, packInstalled, part, pendingTests) 
       pendingTests.push({ application: extracted, finish });
       return;
     }
-    run("npm", ["test"]);
+    const test = () => run("npm", ["test"]);
+    if (targetTest) targetTest(test);
+    else test();
     finish();
   } finally {
     rmSync(temporary, { recursive: true, force: true });
@@ -487,7 +489,71 @@ export async function testStarterPair(applications, environment, cacheRoot, chec
   if (failures.length) throw new AggregateError(failures, 'Starter pair test failed');
 }
 
-function proveReleasedStarter(receipt, input, run, environment, pendingTests = undefined) {
+const publishedPair = Symbol('published pair');
+
+// Compare both installations before npm test can change either. Keep environment
+// values in memory only. Each installation has its own generated npm cache.
+function targetIdentity(receipt, application, environment, postgresImages) {
+  try {
+    const { extraction, tag, tagCommit, runnerImage, packages } = receipt;
+    if (receipt.mode || extraction?.mode !== 'released' || extraction.sourceRevision !== tagCommit ||
+        !extraction.contentSha256 || !packages.length || 'OPENLUP_QUALIFICATION_DATABASE_URL' in environment ||
+        packages.some(p => !p.integrity || !p.provenanceSha256 || !p.verificationSource)) return;
+    const git = (...args) => execFileSync('/usr/bin/git', args, { cwd: application, env: environment, encoding: 'utf8', stdio: 'pipe' }).trim();
+    if (git('status', '--porcelain', '--untracked-files=all')) return;
+    if (sha256(readFileSync(join(application, 'package-lock.json'))) !== extraction.lockfileSha256) return;
+    const profile = Object.keys(environment).sort().filter(key => key !== 'npm_config_cache').map(key => [key, environment[key]]);
+    const hash = createHash('sha256');
+    hash.update(JSON.stringify([tag, tagCommit, extraction, packages, runnerImage, profile, postgresImages(), git('rev-parse', 'HEAD^{tree}')]));
+    const base = realpathSync(application);
+    function walk(directory) {
+      for (const name of readdirSync(join(base, directory)).sort()) {
+        const path = join(directory, name);
+        if (path === '.git') continue;
+        const file = join(base, path), stat = lstatSync(file);
+        hash.update(JSON.stringify([path, stat.mode]));
+        if (stat.isDirectory()) walk(path);
+        else if (stat.isFile()) hash.update(sha256(readFileSync(file)));
+        else {
+          assert(stat.isSymbolicLink() && realpathSync(file).startsWith(base + '/'));
+          hash.update(JSON.stringify(readlinkSync(file)));
+        }
+      }
+    }
+    walk('');
+    return hash.digest('hex');
+  } catch {
+    // An unavailable or unsupported comparison always runs the independent test.
+    return undefined;
+  }
+}
+
+// The lifecycle suite conditionally exercises the locally available PG16 image.
+function localPostgresImages() {
+  return execFileSync('/usr/bin/docker', ['image', 'ls', '--digests', '--no-trunc', '--format', '{{.Digest}} {{.ID}}', 'postgres'],
+    { encoding: 'utf8', stdio: 'pipe', timeout: 5000 }).split('\n').sort();
+}
+
+export function publishedTargetTests(postgresImages = localPostgresImages) {
+  let passed;
+  return {
+    published(receipt, application, environment, test) {
+      passed = undefined;
+      const identity = targetIdentity(receipt, application, environment, postgresImages);
+      test();
+      passed = identity;
+    },
+    fresh(receipt, application, environment, test) {
+      const expected = passed;
+      passed = undefined;
+      if (!expected || expected !== targetIdentity(receipt, application, environment, postgresImages)) return test();
+      receipt.npmTestSource = 'published';
+      console.log('Fresh target npm test PASS using the identical published installation proof');
+    }
+  };
+}
+
+function proveReleasedStarter(receipt, input, run, environment, pendingTests = undefined, proof = undefined) {
   const { application, packages } = input;
   runStarterConsumer(root, { mode: receipt.mode ?? 'released', application, environment, run,
     lockfileSha256: receipt.extraction.lockfileSha256, packages: packages.map(({ name }) => name),
@@ -497,7 +563,7 @@ function proveReleasedStarter(receipt, input, run, environment, pendingTests = u
       const audit = auditInstalledRelease(application, run);
       receipt.packages = verifiedReleasePackages(audit, packages, receipt.setVersion, receipt.tagCommit);
     }
-  }, undefined, undefined, pendingTests);
+  }, undefined, undefined, pendingTests, proof && (test => proof(receipt, application, environment, test)));
 }
 
 export function proveInstalledCareUpgrade(run, application, previous, customized) {
@@ -658,15 +724,16 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
   const temporary = mkdtempSync(join(tmpdir(), 'openlup-exact-set-'));
   const environment = { ...env, npm_config_cache: join(temporary, 'cache'), npm_config_registry: 'https://registry.npmjs.org', npm_config_fetch_retries: '0' };
   for (const name of ['NODE_PATH', 'NODE_OPTIONS', 'npm_config_node_options', 'NPM_CONFIG_NODE_OPTIONS', 'NODE_TEST_CONTEXT']) delete environment[name];
+  const shared = options[publishedPair];
   // Keep command timings out of qualification receipts. Never log arguments or environment values.
   const started = performance.now();
   const timings = new Map();
   let role = upgrade && candidateManifest ? 'snapshot' : 'published';
-  const run = (command, args, cwd = root) => {
+  const run = (command, args, cwd = root, commandEnv = environment) => {
     const check = { command: [command, ...args], result: 'FAIL' }; (upgrade ? receipt.upgrade.checks : receipt.checks).push(check);
     const start = performance.now();
     try {
-      const output = execFileSync(command, args, { cwd, env: environment, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+      const output = execFileSync(command, args, { cwd, env: commandEnv, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
       check.result = 'PASS'; return output;
     } finally {
       const task = command === 'npm' ? (args[0] === 'run' ? args[1] : args[0]) : args.includes('browser/dev-loop.proof.ts') ? 'dev-loop' : 'other';
@@ -704,7 +771,7 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
         role = index === 0 ? 'previous' : 'fresh';
         const directory = join(temporary, String(index)); mkdirSync(directory);
         const input = prepareReleasedStarter(release, directory, run, index === 1 ? candidateManifest : undefined);
-        if (!trial) proveReleasedStarter(release, input, run, environment);
+        if (!trial) proveReleasedStarter(release, input, run, environment, undefined, index === 1 && !candidateManifest ? shared?.fresh : undefined);
         return input;
       });
       const applications = inputs.map(input => input.application);
@@ -760,11 +827,12 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
       const input = prepareReleasedStarter(receipt, temporary, run);
       // Snapshot the managed files before the consumer proof runs in the application.
       if (receipt.extraction?.mode === 'released') retainStarterCarrier(receipt, { ...input, input: join(temporary, 'input') }, resolve(receiptPath + '.starter-carrier'));
-      proveReleasedStarter(receipt, input, run, environment);
+      proveReleasedStarter(receipt, input, run, environment, undefined, shared?.published);
       const extracted = input.application;
       receipt.postgresImage = imageReference(readCiImage('install-proof-postgres'));
-      if (!env.OPENLUP_QUALIFICATION_DATABASE_URL) refuse('qualification PostgreSQL connection required');
-      run(process.execPath, ['--input-type=module', '-e', "import pg from 'pg'; import { env } from 'node:process'; const pool = new pg.Pool({ connectionString: env.OPENLUP_QUALIFICATION_DATABASE_URL }); try { const {rows} = await pool.query('show server_version_num'); if (Math.floor(Number(rows[0].server_version_num) / 10000) !== 17) throw new Error('qualification requires PostgreSQL 17'); } finally { await pool.end(); }"], extracted);
+      const databaseUrl = shared?.databaseUrl ?? env.OPENLUP_QUALIFICATION_DATABASE_URL;
+      if (!databaseUrl) refuse('qualification PostgreSQL connection required');
+      run(process.execPath, ['--input-type=module', '-e', "import pg from 'pg'; import { env } from 'node:process'; const pool = new pg.Pool({ connectionString: env.OPENLUP_QUALIFICATION_DATABASE_URL }); try { const {rows} = await pool.query('show server_version_num'); if (Math.floor(Number(rows[0].server_version_num) / 10000) !== 17) throw new Error('qualification requires PostgreSQL 17'); } finally { await pool.end(); }"], extracted, { ...environment, OPENLUP_QUALIFICATION_DATABASE_URL: databaseUrl });
     }
   }
 
@@ -916,6 +984,7 @@ export function parseQualificationCliArgs(args) {
   if (args.length === 3) {
     return { kind: 'qualify', tag, commit, receipt, upgrade: false, schema: false, bom: false, canary: false, candidateManifest: undefined };
   }
+  if (args.length === 4 && mode === '--published-upgrade') return { kind: 'published-upgrade', tag, commit, receipt };
   if (args.length === 4 && ['--upgrade', '--schema-upgrade', '--bom', '--canary'].includes(mode)) {
     return { kind: 'qualify', tag, commit, receipt, upgrade: mode === '--upgrade', schema: mode === '--schema-upgrade', bom: mode === '--bom', canary: mode === '--canary', candidateManifest: undefined };
   }
@@ -933,7 +1002,14 @@ export function parseQualificationCliArgs(args) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const parsed = parseQualificationCliArgs(process.argv.slice(2));
-  if (parsed.kind === 'candidate-canary') {
+  if (parsed.kind === 'published-upgrade') {
+    const databaseUrl = env.OPENLUP_QUALIFICATION_DATABASE_URL;
+    delete env.OPENLUP_QUALIFICATION_DATABASE_URL;
+    const options = { [publishedPair]: { databaseUrl, ...publishedTargetTests() } };
+    for (const upgrade of [false, true]) {
+      await qualifyReleasedSet(parsed.tag, parsed.commit, parsed.receipt, upgrade, false, false, false, undefined, options);
+    }
+  } else if (parsed.kind === 'candidate-canary') {
     await qualifyCandidateCanary(parsed.commit, parsed.manifest, parsed.receipt);
   } else if (parsed.kind === 'candidate-occupied') {
     try {
