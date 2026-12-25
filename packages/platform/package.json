@@ -606,6 +606,10 @@
       "snapshot": "a8dff5957e9d1b4c426a43a53e053ec7aff42b4eb6c9bac3b13a795f6fe4b2a1",
       "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a"
     },
+    "1.18.0": {
+      "snapshot": "aacd70cabc651c5868d538fda5f34b5ef362b3e92095259e5ca9ac31bd433caf",
+      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a"
+    },
     "1.2.0": {
       "snapshot": "701e5ceb7a0f98a23c1ed7fe60d90d206ea215cc5e39230164a39e0f9475a152",
       "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b"
