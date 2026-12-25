@@ -41,7 +41,7 @@ npx --no -- openlup-context doctor --receipt upgrade-receipt.json
 
 Confirm `verdict: "ready"`:
 - **`versionParity`**: `package.json`, `package-lock.json`, and `node_modules/@openlup/*` agree on one exact version.
-- **`nodeEngine`**: runtime satisfies Node `>=24`.
+- **`nodeEngine`**: runtime satisfies the installed packages' declared Node.js engine floor (currently `>=24.22.1`).
 - **`forbiddenDeepImports`**: zero imports targeting `@openlup/*/src/*` or `@openlup/*/dist/*`.
 - **`deprecationsInUse`**: inspect any `@deprecated` symbols reported against installed `.d.ts` files and schedule replacements before the next major release.
 - Optional checks (`verify`, `settings`, `recipes`) report `skipped (not_configured)` when your application does not configure them; when `configured`, run the named command explicitly.

@@ -267,7 +267,7 @@ async function main() {
   if (process.argv.length !== 3 || !/^sha256:[a-f0-9]{64}$/u.test(journeyImage ?? ""))
     throw new Error("Usage: node tests/postgres/runM14ManagedSourceWitness.mjs sha256:<already-local-Node24.24.0-image>");
   if (process.versions.node !== "24.24.0") throw new Error("Real managed witness requires Node 24.24.0");
-  if ((await command("npm", ["--version"])).trim() !== "11.19.0") throw new Error("Real managed witness requires npm 11.19.0");
+  if ((await command("npm", ["--version"])).trim() !== "11.21.3") throw new Error("Real managed witness requires npm 11.21.3");
   if ((await command("docker", ["image", "inspect", journeyImage, "--format", "{{.Id}}"])).trim() !== journeyImage)
     throw new Error("Managed journey requires the exact already-local Node image");
   if ((await command("docker", ["run", "--rm", "--network", "none", "--entrypoint", "node", journeyImage, "--version"])).trim() !== "v24.24.0")

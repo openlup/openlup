@@ -625,8 +625,8 @@ describe("each release job against a hostile off-main target", () => {
         continue;
       }
       if (part.startsWith("uses: actions/setup-node@")) {
-        for (const probe of ["npm", "yarn"]) spawnSync(probe, ["--version"], { cwd: workspace, env: stepEnv, encoding: "utf8", timeout: 30_000 });
         if (/^ {10}node-version: 24\.24\.0$/mu.test(part)) stepEnv = { ...stepEnv, PATH: `${setupBin}:${stepEnv.PATH}` };
+        for (const probe of ["npm", "yarn"]) spawnSync(probe, ["--version"], { cwd: workspace, env: stepEnv, encoding: "utf8", timeout: 30_000 });
         continue;
       }
       const run = /^ {8}run: (?!\|)(.*)$/mu.exec(part)?.[1] ?? (part.split("        run: |\n")[1] ?? "").replace(/(?: {6}#[^\n]*\n)+$/u, "").replace(/^ {10}/gmu, "");

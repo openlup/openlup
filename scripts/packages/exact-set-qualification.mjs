@@ -509,12 +509,26 @@ export function proveInstalledCareUpgrade(run, application, previous, customized
   finally { rmSync(fixture); }
 }
 
+const APPROVED_QUALIFIED_IMAGE_BASES = [
+  'FROM node:24.21.0-bookworm-slim AS application\n',
+  'FROM node:24.24.0-bookworm-slim AS application\n',
+];
+
+/** Assert that a starter Dockerfile starts with an approved single-stage Node base header. */
+export function assertQualifiedImageBase(dockerfile) {
+  assert(
+    APPROVED_QUALIFIED_IMAGE_BASES.some(header => dockerfile.startsWith(header))
+    && (dockerfile.match(/^FROM /gmu)?.length ?? 0) === 1,
+    'qualified_image_base_unexpected',
+  );
+}
+
 /** Build only the verified extraction; the original Dockerfile remains in its content identity. */
 export function buildQualifiedImage(application, commit, archive, reference = imageReference(readCiImage('starter-node'))) {
   const base = readCiImage('starter-node'), name = 'ghcr.io/openlup/neutral-store-starter';
   assert(base.sources.some(source => imageReference(base, source) === reference), 'qualified_image_base_pin_mismatch');
   const original = readFileSync(join(application, 'Dockerfile'), 'utf8');
-  assert(original.startsWith('FROM node:24.24.0-bookworm-slim AS application\n') && original.match(/^FROM /gmu).length === 1, 'qualified_image_base_unexpected');
+  assertQualifiedImageBase(original);
   const epoch = execFileSync('git', ['show', '-s', '--format=%ct', commit], { cwd: root, encoding: 'utf8' }).trim();
   execFileSync('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--provenance=false', '--sbom=false',
     '--build-arg', `SOURCE_DATE_EPOCH=${epoch}`, '--output', `type=oci,dest=${archive},rewrite-timestamp=true`, '--file', '-', application],

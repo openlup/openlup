@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { assertReleaseProvenance, assertSbomPackages, auditInstalledRelease, buildQualifiedImage, prepareReleasedStarter, prepareStarterCandidate, proveNeutralStarterConsumer, qualificationReceipt, qualifyReleasedSet, verifiedReleasePackages } from "./exact-set-qualification.mjs";
+import { assertQualifiedImageBase, assertReleaseProvenance, assertSbomPackages, auditInstalledRelease, buildQualifiedImage, prepareReleasedStarter, prepareStarterCandidate, proveNeutralStarterConsumer, qualificationReceipt, qualifyReleasedSet, verifiedReleasePackages } from "./exact-set-qualification.mjs";
 import { parsePackagesConfig } from "./package-manifest-policy.ts";
 import * as browserRunner from "../starter-browser-ci.mjs";
 
@@ -585,10 +585,13 @@ describe("qualified image publication", () => {
     expect(publish).toContain("github.event_name == 'workflow_run' || inputs.publish_image == true");
     expect(body).toContain('skopeo copy --preserve-digests');
   });
-  it.each(["FROM node:latest\n", "FROM node:24.24.0-bookworm-slim AS application\nFROM alpine:latest\n"])("refuses unqualified bases before building", dockerfile => {
+  it.each(["FROM node:latest\n", "FROM node:24.24.0-bookworm-slim AS application\nFROM alpine:latest\n", "FROM node:24.21.0-bookworm-slim AS application\nFROM alpine:latest\n"])("refuses unqualified bases before building", dockerfile => {
     const application = mkdtempSync(join(tmpdir(), "qualified-base-"));
     try { writeFileSync(join(application, "Dockerfile"), dockerfile); expect(() => buildQualifiedImage(application, "unused", "unused")).toThrow("qualified_image_base_unexpected"); }
     finally { rmSync(application, { recursive: true, force: true }); }
+  });
+  it.each(["FROM node:24.21.0-bookworm-slim AS application\n", "FROM node:24.24.0-bookworm-slim AS application\n"])("accepts approved historical and current single-stage image headers", header => {
+    expect(() => assertQualifiedImageBase(`${header}WORKDIR /app\n`)).not.toThrow();
   });
   it("pins the canonical set-version rule and refuses zero minors and leading zeros", () => {
     const rule = "^(0\\.[1-9][0-9]*|[1-9][0-9]*\\.(0|[1-9][0-9]*))\\.(0|[1-9][0-9]*)$";

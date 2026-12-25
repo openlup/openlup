@@ -33,12 +33,14 @@ function createAppFixture(options: {
   outboxVersion?: string;
   lockCoreVersion?: string;
   declaredCoreSpec?: string;
+  nodeEngine?: string;
   releaseIndex?: ReleaseIndex;
   portableAdvisories?: unknown;
 } = {}): string {
   const root = mkdtempSync(join(tmpdir(), "openlup-upgrade-impact-"));
   roots.push(root);
   const coreVersion = options.coreVersion ?? "1.4.0";
+  const nodeEngine = options.nodeEngine ?? ">=24";
   const declaredDeps: Record<string, string> = {
     "@openlup/core": options.declaredCoreSpec ?? coreVersion,
   };
@@ -54,7 +56,7 @@ function createAppFixture(options: {
   writeFileSync(join(coreDir, "package.json"), JSON.stringify({
     name: "@openlup/core",
     version: coreVersion,
-    engines: { node: ">=24" },
+    engines: { node: nodeEngine },
     exports: {
       "./subscription": { types: "./dist/subscription/index.d.ts", import: "./dist/subscription/index.js" },
       "./pricing": { types: "./dist/pricing/index.d.ts", import: "./dist/pricing/index.js" },
@@ -85,7 +87,7 @@ function createAppFixture(options: {
     writeFileSync(join(platformDir, "package.json"), JSON.stringify({
       name: "@openlup/platform",
       version: options.platformVersion,
-      engines: { node: ">=24" },
+      engines: { node: nodeEngine },
       exports: {
         "./shipping": { types: "./dist/shipping/index.d.ts", import: "./dist/shipping/index.js" },
       },
@@ -110,7 +112,7 @@ function createAppFixture(options: {
     writeFileSync(join(outboxDir, "package.json"), JSON.stringify({
       name: "@openlup/outbox",
       version: options.outboxVersion,
-      engines: { node: ">=24" },
+      engines: { node: nodeEngine },
       exports: { ".": "./dist/index.js" },
     }, null, 2));
   }
@@ -647,6 +649,31 @@ describe("capability-aware runDoctor", () => {
       { file: "src/bad.ts", line: 1, specifier: "@openlup/core/src/subscription/index.ts" },
       { file: "src/bad.ts", line: 2, specifier: "@openlup/platform/dist/shipping/index.js" },
     ]);
+  });
+
+  it("enforces full major.minor.patch Node.js floors declared by installed packages", () => {
+    const root = createAppFixture({
+      coreVersion: "1.4.0",
+      outboxVersion: "1.4.0",
+      platformVersion: "1.4.0",
+      nodeEngine: ">=24.22.1",
+    });
+
+    for (const blockedVersion of ["24.21.0", "24.22.0"]) {
+      const report = runDoctor({ root, nodeVersion: blockedVersion });
+      expect(report.verdict).toBe("blocked");
+      expect(report.checks.nodeEngine.status).toBe("failed");
+      expect(report.checks.nodeEngine.required).toBe(">=24.22.1");
+      expect(report.checks.nodeEngine.issue).toContain(">=24.22.1");
+    }
+
+    for (const readyVersion of ["24.22.1", "24.24.0"]) {
+      const report = runDoctor({ root, nodeVersion: readyVersion });
+      expect(report.verdict).toBe("ready");
+      expect(report.checks.nodeEngine.status).toBe("passed");
+      expect(report.checks.nodeEngine.required).toBe(">=24.22.1");
+      expect(report.checks.nodeEngine.issue).toBeUndefined();
+    }
   });
 });
 
