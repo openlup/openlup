@@ -43,7 +43,7 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION pg_temp.fixture_failed_attempt(uuid,uuid,integer) TO service_role;
 
-SELECT plan(85);
+SELECT plan(100);
 
 -- ---- Shared catalog fixture -----------------------------------------------
 INSERT INTO public.clients (id, email)
@@ -1048,6 +1048,210 @@ SELECT is(
   (SELECT failure_class FROM public.commerce_payment_attempts WHERE id = (SELECT attempt_id FROM _w1b)),
   NULL::text,
   'W1-3: the rejected write leaves the column untouched');
+
+-- ===========================================================================
+-- Terminalized cycles (skipped / cancelled) & cancelled intents absorb late
+-- failed / expired results without throwing 55000 or advancing dunning.
+-- ===========================================================================
+INSERT INTO public.subscriptions (id, client_id, cadence_days, currency, status, started_at, next_cycle_at)
+VALUES ('7b000000-0000-4000-8000-00000000f001', '7a000000-0000-4000-8000-00000000e001', 30, 'XTS', 'active',
+        '2026-05-01T00:00:00Z', '2026-07-01T00:00:00Z');
+
+-- Case 2A/2B: skipped cycle receiving late failed and late expired results.
+INSERT INTO public.subscription_cycles (id, subscription_id, cycle_number, scheduled_at, status, engine_idempotency_key, retry_attempt, next_retry_at)
+VALUES ('7c000000-0000-4000-8000-00000000f001', '7b000000-0000-4000-8000-00000000f001', 2, '2026-06-01T00:00:00Z',
+        'skipped', 'term-guard-skipped-cycle', 1, NULL);
+
+INSERT INTO public.commerce_orders (id, client_id, currency, region_code, size_constraint, status, total_cents, subtotal_cents, mode, subscription_id, subscription_cycle_id)
+VALUES ('7d000000-0000-4000-8000-00000000f001', '7a000000-0000-4000-8000-00000000e001', 'XTS', 'ZZ',
+        '{"kind":"unit_count","value":1}'::jsonb, 'pending_payment', 2680, 2680, 'subscription_cycle',
+        '7b000000-0000-4000-8000-00000000f001', '7c000000-0000-4000-8000-00000000f001');
+
+CREATE TEMP TABLE _f2a_i AS
+SELECT (public.commerce_payment_control_create_intent(
+  'f2a-intent-key-0001', 'subscription_cycle', '7d000000-0000-4000-8000-00000000f001',
+  '7b000000-0000-4000-8000-00000000f001', '7c000000-0000-4000-8000-00000000f001', 2680, 'XTS', '{}'::jsonb
+) -> 'paymentIntent' ->> 'id')::uuid AS intent_id;
+
+CREATE TEMP TABLE _f2a_a1 AS
+SELECT (public.commerce_payment_control_record_attempt(
+  'f2a-attempt-key-0001', (SELECT intent_id FROM _f2a_i), 'simulator', 'pa_f2a_1', 'ps_f2a_1',
+  'processing', NULL, '{}'::jsonb, '{}'::jsonb
+) -> 'paymentAttempt' ->> 'id')::uuid AS attempt_id;
+
+INSERT INTO public.inbound_provider_events (
+  id, provider, provider_event_id, event_type, payload, payment_intent_id, payment_attempt_id, provider_payment_id, signature_verified
+) VALUES (
+  '7e000000-0000-4000-8000-00000000f001', 'simulator', 'evt-f2a-failed-0001', 'payment.failed', '{}'::jsonb,
+  (SELECT intent_id FROM _f2a_i), (SELECT attempt_id FROM _f2a_a1), 'ps_f2a_1', true
+);
+
+CREATE TEMP TABLE _f2a_res1 AS
+SELECT public.commerce_payment_control_apply_result(
+  'f2a-apply-failed-0001', (SELECT intent_id FROM _f2a_i), '7e000000-0000-4000-8000-00000000f001',
+  'failed', '2026-06-10T12:00:00Z'::timestamptz, 'provider_declined'
+) AS r;
+
+SELECT is((SELECT r -> 'paymentResult' ->> 'kind' FROM _f2a_res1),
+  'ignored_failure_terminalized_cycle',
+  'F2A: late failed on skipped cycle returns ignored_failure_terminalized_cycle');
+SELECT is((SELECT a.status || '|' || p.status
+             FROM public.commerce_payment_attempts a
+             JOIN public.commerce_payment_intents i ON i.id = a.payment_intent_id
+             JOIN public.commerce_payments p ON p.id = i.payment_id
+            WHERE a.id = (SELECT attempt_id FROM _f2a_a1)),
+  'failed|failed',
+  'F2A: late failed updates the attempt and payment record truthfully');
+SELECT is((SELECT status FROM public.commerce_payment_intents WHERE id = (SELECT intent_id FROM _f2a_i)),
+  'processing',
+  'F2A: late failed on skipped cycle leaves the payment intent status unchanged');
+SELECT ok(EXISTS (
+    SELECT 1 FROM public.subscription_cycles
+     WHERE id = '7c000000-0000-4000-8000-00000000f001'
+       AND status = 'skipped'
+       AND retry_attempt = 1
+       AND next_retry_at IS NULL
+  ),
+  'F2A: late failed leaves skipped cycle status, retry_attempt, and next_retry_at unchanged');
+SELECT ok((SELECT processing_status FROM public.inbound_provider_events WHERE id = '7e000000-0000-4000-8000-00000000f001') = 'ignored'
+  AND NOT EXISTS (SELECT 1 FROM public.subscription_events WHERE cycle_id = '7c000000-0000-4000-8000-00000000f001')
+  AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases WHERE cycle_id = '7c000000-0000-4000-8000-00000000f001'),
+  'F2A: late failed marks inbound event ignored and emits zero subscription events or dunning cases');
+
+CREATE TEMP TABLE _f2a_replay AS
+SELECT public.commerce_payment_control_apply_result(
+  'f2a-apply-failed-0001', (SELECT intent_id FROM _f2a_i), '7e000000-0000-4000-8000-00000000f001',
+  'failed', '2026-06-10T12:00:00Z'::timestamptz, 'provider_declined'
+) AS r;
+SELECT is((SELECT (r -> 'paymentResult' ->> 'replayed') || '|' || (r -> 'paymentResult' ->> 'kind') FROM _f2a_replay),
+  'true|ignored_failure_terminalized_cycle',
+  'F2A: replay under the same idempotency key returns replayed=true cleanly');
+
+-- Case 2B: late expired on skipped cycle.
+CREATE TEMP TABLE _f2a_a2 AS
+SELECT (public.commerce_payment_control_record_attempt(
+  'f2a-attempt-key-0002', (SELECT intent_id FROM _f2a_i), 'simulator', 'pa_f2a_2', 'ps_f2a_2',
+  'processing', NULL, '{}'::jsonb, '{}'::jsonb
+) -> 'paymentAttempt' ->> 'id')::uuid AS attempt_id;
+
+CREATE TEMP TABLE _f2b_res AS
+SELECT public.commerce_payment_control_apply_result(
+  'f2a-apply-expired-0001', (SELECT intent_id FROM _f2a_i), NULL,
+  'expired', '2026-06-11T12:00:00Z'::timestamptz, 'window_expired'
+) AS r;
+
+SELECT is((SELECT r -> 'paymentResult' ->> 'kind' FROM _f2b_res),
+  'ignored_failure_terminalized_cycle',
+  'F2B: late expired on skipped cycle returns ignored_failure_terminalized_cycle');
+SELECT is((SELECT a.status || '|' || p.status
+             FROM public.commerce_payment_attempts a
+             JOIN public.commerce_payment_intents i ON i.id = a.payment_intent_id
+             JOIN public.commerce_payments p ON p.id = i.payment_id
+            WHERE a.id = (SELECT attempt_id FROM _f2a_a2)),
+  'expired|expired',
+  'F2B: late expired updates the attempt and payment record to expired');
+SELECT ok(EXISTS (
+    SELECT 1 FROM public.subscription_cycles
+     WHERE id = '7c000000-0000-4000-8000-00000000f001'
+       AND status = 'skipped'
+       AND retry_attempt = 1
+  ),
+  'F2B: late expired leaves skipped cycle unchanged');
+
+-- Case 2C: late failed on cancelled cycle.
+INSERT INTO public.subscription_cycles (id, subscription_id, cycle_number, scheduled_at, status, engine_idempotency_key, retry_attempt)
+VALUES ('7c000000-0000-4000-8000-00000000f002', '7b000000-0000-4000-8000-00000000f001', 3, '2026-07-01T00:00:00Z',
+        'cancelled', 'term-guard-cancelled-cycle', 0);
+
+INSERT INTO public.commerce_orders (id, client_id, currency, region_code, size_constraint, status, total_cents, subtotal_cents, mode, subscription_id, subscription_cycle_id)
+VALUES ('7d000000-0000-4000-8000-00000000f002', '7a000000-0000-4000-8000-00000000e001', 'XTS', 'ZZ',
+        '{"kind":"unit_count","value":1}'::jsonb, 'pending_payment', 2680, 2680, 'subscription_cycle',
+        '7b000000-0000-4000-8000-00000000f001', '7c000000-0000-4000-8000-00000000f002');
+
+CREATE TEMP TABLE _f2c_i AS
+SELECT (public.commerce_payment_control_create_intent(
+  'f2c-intent-key-0001', 'subscription_cycle', '7d000000-0000-4000-8000-00000000f002',
+  '7b000000-0000-4000-8000-00000000f001', '7c000000-0000-4000-8000-00000000f002', 2680, 'XTS', '{}'::jsonb
+) -> 'paymentIntent' ->> 'id')::uuid AS intent_id;
+
+CREATE TEMP TABLE _f2c_a1 AS
+SELECT (public.commerce_payment_control_record_attempt(
+  'f2c-attempt-key-0001', (SELECT intent_id FROM _f2c_i), 'simulator', 'pa_f2c_1', 'ps_f2c_1',
+  'processing', NULL, '{}'::jsonb, '{}'::jsonb
+) -> 'paymentAttempt' ->> 'id')::uuid AS attempt_id;
+
+INSERT INTO public.inbound_provider_events (
+  id, provider, provider_event_id, event_type, payload, payment_intent_id, payment_attempt_id, provider_payment_id, signature_verified
+) VALUES (
+  '7e000000-0000-4000-8000-00000000f002', 'simulator', 'evt-f2c-failed-0001', 'payment.failed', '{}'::jsonb,
+  (SELECT intent_id FROM _f2c_i), (SELECT attempt_id FROM _f2c_a1), 'ps_f2c_1', true
+);
+
+CREATE TEMP TABLE _f2c_res AS
+SELECT public.commerce_payment_control_apply_result(
+  'f2c-apply-failed-0001', (SELECT intent_id FROM _f2c_i), '7e000000-0000-4000-8000-00000000f002',
+  'failed', '2026-06-12T12:00:00Z'::timestamptz, 'card_declined'
+) AS r;
+
+SELECT is((SELECT r -> 'paymentResult' ->> 'kind' FROM _f2c_res),
+  'ignored_failure_terminalized_cycle',
+  'F2C: late failed on cancelled cycle returns ignored_failure_terminalized_cycle');
+SELECT is((SELECT c.status || '|' || i.status
+             FROM public.subscription_cycles c, public.commerce_payment_intents i
+            WHERE c.id = '7c000000-0000-4000-8000-00000000f002'
+              AND i.id = (SELECT intent_id FROM _f2c_i)),
+  'cancelled|processing',
+  'F2C: cancelled cycle and intent status remain unchanged');
+SELECT ok((SELECT processing_status FROM public.inbound_provider_events WHERE id = '7e000000-0000-4000-8000-00000000f002') = 'ignored'
+  AND NOT EXISTS (SELECT 1 FROM public.subscription_events WHERE cycle_id = '7c000000-0000-4000-8000-00000000f002')
+  AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases WHERE cycle_id = '7c000000-0000-4000-8000-00000000f002'),
+  'F2C: cancelled cycle marks inbound event ignored with zero events or dunning cases');
+
+-- Case 3: cancelled intent on a non-terminalized (planned) cycle absorbs late failed without mutating intent or cycle.
+INSERT INTO public.subscription_cycles (id, subscription_id, cycle_number, scheduled_at, status, engine_idempotency_key, retry_attempt)
+VALUES ('7c000000-0000-4000-8000-00000000f003', '7b000000-0000-4000-8000-00000000f001', 4, '2026-08-01T00:00:00Z',
+        'planned', 'term-guard-planned-cycle', 0);
+
+INSERT INTO public.commerce_orders (id, client_id, currency, region_code, size_constraint, status, total_cents, subtotal_cents, mode, subscription_id, subscription_cycle_id)
+VALUES ('7d000000-0000-4000-8000-00000000f003', '7a000000-0000-4000-8000-00000000e001', 'XTS', 'ZZ',
+        '{"kind":"unit_count","value":1}'::jsonb, 'pending_payment', 2680, 2680, 'subscription_cycle',
+        '7b000000-0000-4000-8000-00000000f001', '7c000000-0000-4000-8000-00000000f003');
+
+CREATE TEMP TABLE _f3_i AS
+SELECT (public.commerce_payment_control_create_intent(
+  'f3-intent-key-0001', 'subscription_cycle', '7d000000-0000-4000-8000-00000000f003',
+  '7b000000-0000-4000-8000-00000000f001', '7c000000-0000-4000-8000-00000000f003', 2680, 'XTS', '{}'::jsonb
+) -> 'paymentIntent' ->> 'id')::uuid AS intent_id;
+
+CREATE TEMP TABLE _f3_a1 AS
+SELECT (public.commerce_payment_control_record_attempt(
+  'f3-attempt-key-0001', (SELECT intent_id FROM _f3_i), 'simulator', 'pa_f3_1', 'ps_f3_1',
+  'processing', NULL, '{}'::jsonb, '{}'::jsonb
+) -> 'paymentAttempt' ->> 'id')::uuid AS attempt_id;
+
+UPDATE public.commerce_payment_intents
+   SET status = 'cancelled'
+ WHERE id = (SELECT intent_id FROM _f3_i);
+
+CREATE TEMP TABLE _f3_res AS
+SELECT public.commerce_payment_control_apply_result(
+  'f3-apply-failed-0001', (SELECT intent_id FROM _f3_i), NULL,
+  'failed', '2026-06-13T12:00:00Z'::timestamptz, 'provider_declined'
+) AS r;
+
+SELECT is((SELECT r -> 'paymentResult' ->> 'kind' FROM _f3_res),
+  'ignored_failure_after_success_or_terminal',
+  'F3: late failed on cancelled intent returns ignored_failure_after_success_or_terminal');
+SELECT is((SELECT i.status || '|' || a.status
+             FROM public.commerce_payment_intents i
+             JOIN public.commerce_payment_attempts a ON a.id = (SELECT attempt_id FROM _f3_a1)
+            WHERE i.id = (SELECT intent_id FROM _f3_i)),
+  'cancelled|processing',
+  'F3: cancelled intent guard leaves intent and attempt untouched');
+SELECT is((SELECT status || '|' || retry_attempt::text
+             FROM public.subscription_cycles WHERE id = '7c000000-0000-4000-8000-00000000f003'),
+  'planned|0',
+  'F3: cancelled intent leaves planned cycle and retry_attempt untouched');
 
 SELECT * FROM finish();
 ROLLBACK;
