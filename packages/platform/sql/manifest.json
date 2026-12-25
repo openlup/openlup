@@ -1262,9 +1262,13 @@
       {
         "file": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
         "sha256": "174db595a71848ff2a9c225f52667421664ed97b9d668dee83543c96acc8d6ad"
+      },
+      {
+        "file": "db/platform/migrations/20261225095201_purchase_capture_stock.sql",
+        "sha256": "b5c4f30adadaaf438dbc625fcc3229a3c8029040757c1838f3042d7c4cd52a81"
       }
     ],
-    "objectInventorySha256": "0c3c785e6eea820409e13b03a89aef97405727512d0ffb0f743be693843b3ace",
+    "objectInventorySha256": "d697159c1cffb8f9570ecf07288a36b01117813433eca03b95824993233e39c7",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2550,14 +2554,18 @@
         {
           "file": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
           "sha256": "174db595a71848ff2a9c225f52667421664ed97b9d668dee83543c96acc8d6ad"
+        },
+        {
+          "file": "db/platform/migrations/20261225095201_purchase_capture_stock.sql",
+          "sha256": "b5c4f30adadaaf438dbc625fcc3229a3c8029040757c1838f3042d7c4cd52a81"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "06d44927f02cb9577114cf52560c9c78eb26e550b561a5f76dfdc6feedfc06f4"
+          "withRestore": "511cdd81ebf7af50ee435767e373a9bacc6077c230ad61f8cef292509b73934f"
         },
         "separateMigrator": {
-          "withRestore": "ffc573cde210b8db11a137c89be0d5161b2157bfdd7e084e6e28c5792a066d93"
+          "withRestore": "28d74bb55f2f0caa56d8cab8b35ea4694c97246780ecb8b8e1befc8f37e2579b"
         }
       }
     },
@@ -3838,11 +3846,15 @@
         {
           "file": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
           "sha256": "174db595a71848ff2a9c225f52667421664ed97b9d668dee83543c96acc8d6ad"
+        },
+        {
+          "file": "db/platform/migrations/20261225095201_purchase_capture_stock.sql",
+          "sha256": "b5c4f30adadaaf438dbc625fcc3229a3c8029040757c1838f3042d7c4cd52a81"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "28753f1bd24ba9a2f01469be264010b5a005f16bfc504d42486f6b5fe55106d2",
-        "operatorProvisioned": "925f63e627c2907c552e272bc8333492f4f92b35b727f8b82a7bf88bcf940293"
+        "installerManaged": "6488851e494efcae5fbb206a8b8728cf08f86ddb5a4d7a5cdc8c4751503fee79",
+        "operatorProvisioned": "341203fd22c149930b715e68760341665d4c125eec1338f8fc2d566a7202a489"
       }
     }
   },
@@ -5421,6 +5433,11 @@
       "file": "20261219231840_renewal_payment_settles.sql",
       "source": "db/platform/migrations/20261219231840_renewal_payment_settles.sql",
       "sha256": "174db595a71848ff2a9c225f52667421664ed97b9d668dee83543c96acc8d6ad"
+    },
+    {
+      "file": "20261225095201_purchase_capture_stock.sql",
+      "source": "db/platform/migrations/20261225095201_purchase_capture_stock.sql",
+      "sha256": "b5c4f30adadaaf438dbc625fcc3229a3c8029040757c1838f3042d7c4cd52a81"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",
