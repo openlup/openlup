@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gzipSync } from "node:zlib";
 import { inspectTarGz, runCreate, verifyExtractedArchive } from "../../src/lifecycle/openlup-cli/create.mjs";
@@ -66,13 +67,34 @@ function sourceArchive(
   };
 }
 
-function buildLockfile(release: string, integrities: Record<string, string>, overrides: Record<string, Record<string, unknown>> = {}) {
+function buildLockfile(
+  release: string,
+  integrities: Record<string, string>,
+  overrides: Record<string, Record<string, unknown>> = {},
+  {
+    rootDependencies,
+    rootDevDependencies,
+    omitRootDependencies = false,
+  }: {
+    rootDependencies?: Record<string, string>;
+    rootDevDependencies?: Record<string, string>;
+    omitRootDependencies?: boolean;
+  } = {},
+) {
+  const rootPackage: Record<string, unknown> = { name: "store" };
+  if (!omitRootDependencies) {
+    rootPackage.dependencies = {
+      ...Object.fromEntries(Object.keys(integrities).map(name => [name, release])),
+      ...(rootDependencies ?? {}),
+    };
+  }
+  if (rootDevDependencies) rootPackage.devDependencies = rootDevDependencies;
   return JSON.stringify({
     name: "store",
     lockfileVersion: 3,
     requires: true,
     packages: {
-      "": { name: "store" },
+      "": rootPackage,
       ...Object.fromEntries(Object.entries(integrities).map(([name, integrity]) => [
         `node_modules/${name}`,
         {
@@ -145,7 +167,7 @@ async function create(
     tamperArchive?: Buffer;
     tamperManifest?: (release: string, integrities: Record<string, string>) => string;
     tamperLockfile?: (release: string, integrities: Record<string, string>) => string;
-    tamperRegistry?: (name: string, release: string, defaultMeta: Record<string, unknown>) => Record<string, unknown>;
+    tamperRegistry?: (name: string, release: string, defaultMeta: Record<string, unknown>) => Record<string, unknown> | null;
     tamperPlatformTarball?: Buffer;
     platformTarballBody?: (pins: Record<string, unknown>) => Buffer;
   } = {},
@@ -203,7 +225,8 @@ async function create(
             integrity: data.integrities[pkgName as keyof typeof data.integrities],
           },
         };
-        return Response.json(tamperRegistry ? tamperRegistry(pkgName, rel, baseMeta) : baseMeta);
+        const body = tamperRegistry ? tamperRegistry(pkgName, rel, baseMeta) : baseMeta;
+        return body === null ? new Response(null, { status: 404 }) : Response.json(body);
       }
       const platformTgzMatch = /^https:\/\/registry\.npmjs\.org\/@openlup\/platform\/-\/platform-([^/]+)\.tgz$/u.exec(url);
       if (platformTgzMatch) {
@@ -358,7 +381,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     expect(regUrls).not.toContain(archiveUrl);
   });
 
-  it("refuses lockfile integrity mismatch and non-registry tarballs before downloading the source archive", async () => {
+  it("refuses lockfile integrity mismatch, root pin mismatch, and non-registry tarballs before downloading the source archive", async () => {
     const archiveUrl = `https://github.com/openlup/openlup/archive/${commit}.tar.gz`;
     for (const tamperLockfile of [
       (rel: string, integrities: Record<string, string>) => buildLockfile(rel, integrities, {
@@ -367,40 +390,131 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       (rel: string, integrities: Record<string, string>) => buildLockfile(rel, integrities, {
         "@openlup/platform": { resolved: "https://evil.example.invalid/platform.tgz" },
       }),
+      (rel: string, integrities: Record<string, string>) => buildLockfile(rel, integrities, {}, {
+        rootDependencies: { "@openlup/core": "1.15.0" },
+      }),
+      (rel: string, integrities: Record<string, string>) => buildLockfile(rel, integrities, {}, {
+        omitRootDependencies: true,
+      }),
+      (rel: string, integrities: Record<string, string>) => buildLockfile(rel, integrities, {}, {
+        rootDevDependencies: { "@openlup/unexpected": rel },
+      }),
     ]) {
-      const { result, urls } = await create([join(root, "bad-lock"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, { tamperLockfile });
+      const target = join(root, "bad-lock");
+      const { result, urls } = await create([target, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, { tamperLockfile });
       expect(result).toMatchObject({ state: "failed", exitCode: 74 });
       expect(urls).not.toContain(archiveUrl);
+      expect(result.findings![0].fix).toContain(`Leave ${target} untouched`);
+      expect(result.findings![0].fix).not.toContain("Remove");
+      expect(result.findings![0].fix).not.toContain("Check network access");
     }
   });
 
   it("refuses missing extractor pins before downloading the source archive", async () => {
     const archiveUrl = `https://github.com/openlup/openlup/archive/${commit}.tar.gz`;
-    const { result, urls } = await create([join(root, "missing-pin"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+    const target = join(root, "missing-pin");
+    const { result, urls } = await create([target, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
       starterPins: { "1.16.0": { snapshot: sha256Hex("{}"), rules: sha256Hex("rules") } },
     });
     expect(result).toMatchObject({ state: "failed", exitCode: 74 });
     expect(result.findings![0].observed).toContain("No trusted starter digest is pinned");
+    expect(result.findings![0].fix).toContain(`Leave ${target} untouched`);
+    expect(result.findings![0].fix).not.toContain("Remove");
     expect(urls).not.toContain(archiveUrl);
   });
 
-  it("refuses tampered extractor, helper, starter tree, or agent rules before executing extract.mjs", async () => {
-    const pwnMarker = join(root, "executed-by-tampered-extractor");
-    const maliciousSource = `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(pwnMarker)}, "pwned");\n${extractor}`;
-    const scenarios = [
-      sourceArchive(maliciousSource).archive,
-      sourceArchive(maliciousSource, { helperFiles: { "scripts/packages/pack-manifest-input.ts": "// tampered helper\n" } }).archive,
-      sourceArchive(maliciousSource, { extraFiles: { "examples/neutral-store/unexpected.mjs": "// injected file\n" } }).archive,
-      sourceArchive(maliciousSource, { rulesBlock: "<!-- BEGIN:openlup-agent-rules -->\n# Tampered\n<!-- END:openlup-agent-rules -->\n" }).archive,
+  it("skips incomplete fallback candidates and recommends only a verified older release", async () => {
+    const target = join(root, "fallback-store");
+    const { result } = await create(
+      [target, "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        tamperRegistry: (name, rel, meta) => name === "@openlup/platform" && rel === "1.18.0" ? null : meta,
+      },
+    );
+    expect(result).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(result.findings![0].fix).toContain(`create ${target} --release 1.17.1`);
+    expect(result.findings![0].fix).not.toContain("--release 1.18.0");
+
+    const { result: accepted } = await create(
+      [target, "--release", "1.17.1"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        tamperRegistry: (name, rel, meta) => name === "@openlup/platform" && rel === "1.18.0" ? null : meta,
+      },
+    );
+    expect(accepted).toMatchObject({ state: "complete", exitCode: 0, release: "1.17.1" });
+  });
+
+  it("independently refuses tampered extractor, helper, starter tree, agent rules, and snapshot before executing extract.mjs", async () => {
+    const pwnMarker = join(root, "executed-by-marker-extractor");
+    const markerExtractor = `${extractor}\nwriteFileSync(${JSON.stringify(pwnMarker)}, "executed");\n`;
+    const snapshotJson = JSON.stringify({ version: "1.16.0" });
+    const extraSnapshot = { "examples/neutral-store/release-inputs/openlup-core-v1.16.0/snapshot.json": snapshotJson };
+    const trustedBuilt = sourceArchive(markerExtractor, { extraFiles: extraSnapshot });
+    const trustedPin = {
+      extractor: trustedBuilt.extractorDigest,
+      rules: trustedBuilt.rulesDigest,
+      snapshot: sha256Hex(snapshotJson),
+    };
+
+    const markerOnlyTampered = sourceArchive(markerExtractor, { extraFiles: extraSnapshot }).archive;
+    const { result: extractorMismatch } = await create(
+      [join(root, "tampered-extractor"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor,
+      { tamperArchive: markerOnlyTampered },
+    );
+    expect(extractorMismatch).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(extractorMismatch.findings![0].observed).toContain("failed integrity verification");
+    expect(existsSync(pwnMarker)).toBe(false);
+
+    const independentCases = [
+      {
+        name: "helper-only",
+        archive: sourceArchive(markerExtractor, {
+          helperFiles: { "scripts/packages/pack-manifest-input.ts": "// tampered helper\n" },
+          extraFiles: extraSnapshot,
+        }).archive,
+        pin: trustedPin,
+      },
+      {
+        name: "starter-tree-only",
+        archive: sourceArchive(markerExtractor, {
+          extraFiles: { ...extraSnapshot, "examples/neutral-store/unexpected.mjs": "// injected\n" },
+        }).archive,
+        pin: trustedPin,
+      },
+      {
+        name: "rules-only",
+        archive: trustedBuilt.archive,
+        pin: { ...trustedPin, rules: sha256Hex("mismatched-rules") },
+      },
+      {
+        name: "snapshot-only",
+        archive: trustedBuilt.archive,
+        pin: { ...trustedPin, snapshot: sha256Hex("mismatched-snapshot") },
+      },
     ];
-    for (let i = 0; i < scenarios.length; i += 1) {
-      const { result } = await create([join(root, `tampered-${i}`), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
-        tamperArchive: scenarios[i],
-      });
-      expect(result).toMatchObject({ state: "failed", exitCode: 74 });
-      expect(result.findings![0].observed).toContain("failed integrity verification");
-      expect(existsSync(pwnMarker)).toBe(false);
+    for (const item of independentCases) {
+      const { result } = await create(
+        [join(root, `ind-${item.name}`), "--release", "1.16.0"], ["1.16.0"], undefined, markerExtractor,
+        { starterPins: { "1.16.0": item.pin }, tamperArchive: item.archive },
+      );
+      expect(result, item.name).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(result.findings![0].observed, item.name).toContain("failed integrity verification");
+      expect(existsSync(pwnMarker), item.name).toBe(false);
     }
+
+    // Positive control: the exact same marker extractor runs and writes the marker once all layers match.
+    const { result: admitted } = await create(
+      [join(root, "admitted-marker"), "--release", "1.16.0"], ["1.16.0"], undefined, markerExtractor,
+      { starterPins: { "1.16.0": trustedPin }, tamperArchive: trustedBuilt.archive },
+    );
+    expect(admitted).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+    expect(existsSync(pwnMarker)).toBe(true);
   });
 
   it("refuses tar symlinks and path traversal entries before disk extraction", async () => {
@@ -439,7 +553,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
   });
 
   it("verifies openlup-core-v1.18.0 platform digest pins match real git archive extraction", async () => {
-    const repoRoot = join(dirname(new URL("../../package.json", import.meta.url).pathname), "../..");
+    const repoRoot = join(dirname(fileURLToPath(new URL("../../package.json", import.meta.url))), "../..");
     const platformPkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
       openlupStarterSnapshots: Record<string, { snapshot: string; rules: string; extractor: string }>;
     };

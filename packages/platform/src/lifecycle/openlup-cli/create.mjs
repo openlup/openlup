@@ -28,6 +28,8 @@ const MAX_UNCOMPRESSED_ARCHIVE_BYTES = 1024 * 1024 * 1024;
 const MAX_TAR_META_BYTES = 1024 * 1024;
 const ALLOWED_TAR_TYPES = new Set(["\0", "0", "5"]);
 
+class ReleaseVerificationError extends Error {}
+
 const isPlainObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const sha256Hex = bytes => createHash("sha256").update(bytes).digest("hex");
 const sha512Sri = bytes => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
@@ -55,11 +57,18 @@ function compareReleases(left, right) {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 
-async function newestCreatable(release, fetchImpl) {
+async function newestCreatable(release, installedPins, fetchImpl) {
   const { versions = {} } = JSON.parse(String(await download(REGISTRY, fetchImpl) ?? "{}"));
   const older = Object.keys(versions).filter(value => RELEASE.test(value) && compareReleases(value, release) < 0)
     .sort(compareReleases).reverse().slice(0, OLDER_RELEASES_TO_TRY);
-  for (const candidate of older) if (await releaseInputs(candidate, fetchImpl)) return candidate;
+  for (const candidate of older) {
+    const inputs = await releaseInputs(candidate, fetchImpl);
+    if (!inputs) continue;
+    try {
+      await admitReleaseInputs(candidate, inputs, installedPins, fetchImpl);
+      return candidate;
+    } catch { continue; }
+  }
   return undefined;
 }
 
@@ -68,13 +77,13 @@ function validateReleaseManifest(rawBytes, release) {
   try {
     manifest = JSON.parse(String(rawBytes));
   } catch {
-    throw new Error(`The release manifest for OpenLup ${release} is not valid JSON.`);
+    throw new ReleaseVerificationError(`The release manifest for OpenLup ${release} is not valid JSON.`);
   }
   if (!isPlainObject(manifest) || manifest.schemaVersion !== 2
     || typeof manifest.commit !== "string" || !COMMIT_SHA.test(manifest.commit)
     || !Array.isArray(manifest.packages)
     || Object.keys(manifest).some(key => !["schemaVersion", "commit", "packages"].includes(key))) {
-    throw new Error(`The release manifest is invalid or does not match OpenLup ${release}.`);
+    throw new ReleaseVerificationError(`The release manifest is invalid or does not match OpenLup ${release}.`);
   }
   const expected = new Set(REQUIRED_PACKAGES);
   const integrities = new Map();
@@ -82,12 +91,12 @@ function validateReleaseManifest(rawBytes, release) {
     if (!isPlainObject(entry) || typeof entry.name !== "string" || !expected.has(entry.name)
       || integrities.has(entry.name) || entry.version !== release
       || typeof entry.integrity !== "string" || !SHA512_SRI.test(entry.integrity)) {
-      throw new Error(`The release manifest is invalid or does not match OpenLup ${release}.`);
+      throw new ReleaseVerificationError(`The release manifest is invalid or does not match OpenLup ${release}.`);
     }
     integrities.set(entry.name, entry.integrity);
   }
   if (integrities.size !== REQUIRED_PACKAGES.length) {
-    throw new Error(`The release manifest is invalid or does not match OpenLup ${release}.`);
+    throw new ReleaseVerificationError(`The release manifest is invalid or does not match OpenLup ${release}.`);
   }
   return { commit: manifest.commit, integrities };
 }
@@ -97,16 +106,37 @@ function validateReleaseLockfile(rawBytes, release, integrities) {
   try {
     lock = JSON.parse(String(rawBytes));
   } catch {
-    throw new Error(`The release lockfile for OpenLup ${release} is not valid JSON.`);
+    throw new ReleaseVerificationError(`The release lockfile for OpenLup ${release} is not valid JSON.`);
   }
   if (!isPlainObject(lock) || lock.lockfileVersion !== 3 || !isPlainObject(lock.packages)) {
-    throw new Error(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
+    throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
+  }
+  const rootEntry = lock.packages[""];
+  if (!isPlainObject(rootEntry) || !isPlainObject(rootEntry.dependencies)) {
+    throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
+  }
+  for (const name of REQUIRED_PACKAGES) {
+    if (rootEntry.dependencies[name] !== release) {
+      throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
+    }
+  }
+  for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+    const deps = rootEntry[section];
+    if (deps === undefined) continue;
+    if (!isPlainObject(deps)) {
+      throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
+    }
+    for (const [name, version] of Object.entries(deps)) {
+      if (name.startsWith("@openlup/") && (!integrities.has(name) || version !== release)) {
+        throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
+      }
+    }
   }
   for (const [name, integrity] of integrities) {
     const entry = lock.packages[`node_modules/${name}`];
     if (!isPlainObject(entry) || entry.link || entry.version !== release
       || entry.integrity !== integrity || entry.resolved !== expectedTarballUrl(name, release)) {
-      throw new Error(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
+      throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
     }
   }
 }
@@ -115,19 +145,27 @@ async function verifyRegistryPackages(release, integrities, fetchImpl) {
   await Promise.all([...integrities].map(async ([name, integrity]) => {
     const url = `${REGISTRY_ORIGIN}/${encodeURIComponent(name)}/${release}`;
     const raw = await download(url, fetchImpl);
-    if (!raw) throw new Error(`Registry metadata for ${name}@${release} was not found.`);
+    if (!raw) throw new ReleaseVerificationError(`Registry metadata for ${name}@${release} was not found.`);
     let meta;
     try {
       meta = JSON.parse(String(raw));
     } catch {
-      throw new Error(`Registry integrity check failed for ${name}@${release}.`);
+      throw new ReleaseVerificationError(`Registry integrity check failed for ${name}@${release}.`);
     }
     if (!isPlainObject(meta) || meta.name !== name || meta.version !== release
       || !isPlainObject(meta.dist) || meta.dist.integrity !== integrity
       || meta.dist.tarball !== expectedTarballUrl(name, release)) {
-      throw new Error(`Registry integrity check failed for ${name}@${release}.`);
+      throw new ReleaseVerificationError(`Registry integrity check failed for ${name}@${release}.`);
     }
   }));
+}
+
+async function admitReleaseInputs(release, inputs, installedPins, fetchImpl) {
+  const { commit, integrities } = validateReleaseManifest(inputs.manifest, release);
+  validateReleaseLockfile(inputs.lockfile, release, integrities);
+  await verifyRegistryPackages(release, integrities, fetchImpl);
+  const pin = await resolveTrustedPin(release, installedPins, integrities.get("@openlup/platform"), fetchImpl);
+  return { commit, pin };
 }
 
 function readCString(buffer, start, end) {
@@ -137,15 +175,15 @@ function readCString(buffer, start, end) {
 
 function parseTarSize(header) {
   if ((header[124] & 0x80) !== 0) {
-    if (header[124] === 0xff) throw new Error("The downloaded source archive header is malformed.");
+    if (header[124] === 0xff) throw new ReleaseVerificationError("The downloaded source archive header is malformed.");
     let value = BigInt(header[124] & 0x7f);
     for (let i = 125; i < 136; i += 1) value = (value << 8n) | BigInt(header[i]);
-    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("The downloaded source archive header is malformed.");
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new ReleaseVerificationError("The downloaded source archive header is malformed.");
     return Number(value);
   }
   const raw = header.toString("utf8", 124, 136).replace(/\0.*$/u, "").trim();
   if (!raw) return 0;
-  if (!/^[0-7]+$/u.test(raw)) throw new Error("The downloaded source archive header is malformed.");
+  if (!/^[0-7]+$/u.test(raw)) throw new ReleaseVerificationError("The downloaded source archive header is malformed.");
   return Number.parseInt(raw, 8);
 }
 
@@ -154,10 +192,10 @@ function parsePaxPath(payload) {
   let paxPath;
   while (pos < payload.length) {
     const space = payload.indexOf(0x20, pos);
-    if (space === -1) throw new Error("The downloaded source archive header is malformed.");
+    if (space === -1) throw new ReleaseVerificationError("The downloaded source archive header is malformed.");
     const length = Number(payload.toString("utf8", pos, space));
     if (!Number.isSafeInteger(length) || length <= 0 || pos + length > payload.length) {
-      throw new Error("The downloaded source archive header is malformed.");
+      throw new ReleaseVerificationError("The downloaded source archive header is malformed.");
     }
     const record = payload.toString("utf8", space + 1, pos + length).replace(/\n$/u, "");
     const eq = record.indexOf("=");
@@ -169,7 +207,7 @@ function parsePaxPath(payload) {
 
 /** Streams and validates every tar.gz entry before disk extraction, returning file payloads when requested. */
 export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath } = {}) {
-  if (archiveBytes.length > MAX_ARCHIVE_BYTES) throw new Error("The downloaded source archive exceeds the size limit.");
+  if (archiveBytes.length > MAX_ARCHIVE_BYTES) throw new ReleaseVerificationError("The downloaded source archive exceeds the size limit.");
   const gunzip = createGunzip();
   gunzip.end(archiveBytes);
   const iter = gunzip[Symbol.asyncIterator]();
@@ -184,7 +222,7 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath }
     if (next.done) { done = true; return false; }
     totalUncompressed += next.value.length;
     if (totalUncompressed > MAX_UNCOMPRESSED_ARCHIVE_BYTES) {
-      throw new Error("The downloaded source archive exceeds the size limit.");
+      throw new ReleaseVerificationError("The downloaded source archive exceeds the size limit.");
     }
     if (next.value.length > 0) {
       queue.push(next.value);
@@ -198,7 +236,7 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath }
     while (available < bytes) {
       if (!await pull()) {
         if (allowEof && available === 0) return null;
-        throw new Error("The downloaded source archive is truncated.");
+        throw new ReleaseVerificationError("The downloaded source archive is truncated.");
       }
     }
     const out = Buffer.allocUnsafe(bytes);
@@ -219,7 +257,7 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath }
     let remaining = bytes;
     while (remaining > 0) {
       while (available === 0) {
-        if (!await pull()) throw new Error("The downloaded source archive is truncated.");
+        if (!await pull()) throw new ReleaseVerificationError("The downloaded source archive is truncated.");
       }
       const head = queue[0];
       const drop = Math.min(head.length, remaining);
@@ -252,7 +290,7 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath }
         continue;
       }
       if (typeflag === "x") {
-        if (size > MAX_TAR_META_BYTES) throw new Error("The downloaded source archive header is malformed.");
+        if (size > MAX_TAR_META_BYTES) throw new ReleaseVerificationError("The downloaded source archive header is malformed.");
         const payload = await readExact(size);
         await skipExact(padded - size);
         const nextPath = parsePaxPath(payload);
@@ -260,7 +298,7 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath }
         continue;
       }
       if (typeflag === "L") {
-        if (size > MAX_TAR_META_BYTES) throw new Error("The downloaded source archive header is malformed.");
+        if (size > MAX_TAR_META_BYTES) throw new ReleaseVerificationError("The downloaded source archive header is malformed.");
         const payload = await readExact(size);
         await skipExact(padded - size);
         gnuLongName = readCString(payload, 0, payload.length);
@@ -275,18 +313,18 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath }
       gnuLongName = undefined;
       const linkname = readCString(header, 157, 257);
       if (!ALLOWED_TAR_TYPES.has(typeflag) || linkname.length > 0) {
-        throw new Error("The downloaded source archive contains an unsafe entry.");
+        throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
       }
       if (!rawName || rawName.startsWith("/") || rawName.includes("\\") || rawName.includes("\0")) {
-        throw new Error("The downloaded source archive contains an unsafe path.");
+        throw new ReleaseVerificationError("The downloaded source archive contains an unsafe path.");
       }
       const normalized = rawName.replace(/\/+$/u, "");
       const parts = normalized.split("/");
       if (!normalized || parts.some(part => part === "" || part === "." || part === "..") || parts[0] !== expectedPrefix) {
-        throw new Error("The downloaded source archive contains an unsafe path.");
+        throw new ReleaseVerificationError("The downloaded source archive contains an unsafe path.");
       }
       if (collectPath && normalized === collectPath && (typeflag === "0" || typeflag === "\0")) {
-        if (size > 16 * 1024 * 1024) throw new Error("The downloaded package manifest exceeds the size limit.");
+        if (size > 16 * 1024 * 1024) throw new ReleaseVerificationError("The downloaded package manifest exceeds the size limit.");
         collected = await readExact(size);
         await skipExact(padded - size);
       } else {
@@ -305,26 +343,26 @@ async function resolveTrustedPin(release, installedPins, platformIntegrity, fetc
     const tarballUrl = expectedTarballUrl("@openlup/platform", release);
     const tgzBytes = await download(tarballUrl, fetchImpl);
     if (!tgzBytes || sha512Sri(tgzBytes) !== platformIntegrity) {
-      throw new Error(`No trusted starter digest is pinned for OpenLup ${release}.`);
+      throw new ReleaseVerificationError(`No trusted starter digest is pinned for OpenLup ${release}.`);
     }
     const manifestBytes = await inspectTarGz(tgzBytes, "package", { collectPath: "package/package.json" });
-    if (!manifestBytes) throw new Error(`No trusted starter digest is pinned for OpenLup ${release}.`);
+    if (!manifestBytes) throw new ReleaseVerificationError(`No trusted starter digest is pinned for OpenLup ${release}.`);
     let pkg;
     try {
       pkg = JSON.parse(String(manifestBytes));
     } catch {
-      throw new Error(`No trusted starter digest is pinned for OpenLup ${release}.`);
+      throw new ReleaseVerificationError(`No trusted starter digest is pinned for OpenLup ${release}.`);
     }
     if (!isPlainObject(pkg) || pkg.name !== "@openlup/platform" || pkg.version !== release
       || !isPlainObject(pkg.openlupStarterSnapshots)) {
-      throw new Error(`No trusted starter digest is pinned for OpenLup ${release}.`);
+      throw new ReleaseVerificationError(`No trusted starter digest is pinned for OpenLup ${release}.`);
     }
     pin = Object.hasOwn(pkg.openlupStarterSnapshots, release) ? pkg.openlupStarterSnapshots[release] : undefined;
   }
   if (!isPlainObject(pin) || typeof pin.extractor !== "string" || !SHA256_HEX.test(pin.extractor)
     || typeof pin.rules !== "string" || !SHA256_HEX.test(pin.rules)
     || (pin.snapshot !== undefined && (typeof pin.snapshot !== "string" || !SHA256_HEX.test(pin.snapshot)))) {
-    throw new Error(`No trusted starter digest is pinned for OpenLup ${release}.`);
+    throw new ReleaseVerificationError(`No trusted starter digest is pinned for OpenLup ${release}.`);
   }
   return pin;
 }
@@ -335,10 +373,10 @@ async function lstatNoSymlinkPath(root, relPath) {
   for (let i = 0; i < parts.length; i += 1) {
     current = join(current, parts[i]);
     const stat = await fs.lstat(current);
-    if (stat.isSymbolicLink()) throw new Error("The downloaded source archive contains an unsafe entry.");
+    if (stat.isSymbolicLink()) throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
     const isLast = i === parts.length - 1;
     if (isLast ? !stat.isFile() : !stat.isDirectory()) {
-      throw new Error("The downloaded source archive contains an unsafe entry.");
+      throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
     }
   }
   return current;
@@ -347,7 +385,7 @@ async function lstatNoSymlinkPath(root, relPath) {
 async function assertOrdinaryDirectory(dir) {
   const stat = await fs.lstat(dir);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    throw new Error("The downloaded source archive contains an unsafe entry.");
+    throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
   }
 }
 
@@ -360,10 +398,10 @@ async function collectStarterTree(extractedRoot, relDir, pairs) {
     if (relPath === "examples/neutral-store/release-inputs") continue;
     const absPath = join(absDir, name);
     const stat = await fs.lstat(absPath);
-    if (stat.isSymbolicLink()) throw new Error("The downloaded source archive contains an unsafe entry.");
+    if (stat.isSymbolicLink()) throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
     if (stat.isDirectory()) await collectStarterTree(extractedRoot, relPath, pairs);
     else if (stat.isFile()) pairs.push([relPath, sha256Hex(await fs.readFile(absPath))]);
-    else throw new Error("The downloaded source archive contains an unsafe entry.");
+    else throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
   }
 }
 
@@ -382,19 +420,19 @@ export async function verifyExtractedArchive(extractedRoot, release, pin) {
   }
   if (!pairs.some(([path]) => path === "examples/neutral-store/extract.mjs")
     || sha256Hex(JSON.stringify(sortPairs(pairs))) !== pin.extractor) {
-    throw new Error(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
+    throw new ReleaseVerificationError(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
   }
   const guidePath = await lstatNoSymlinkPath(extractedRoot, "examples/neutral-store/AGENTS.template.md");
   const guide = await fs.readFile(guidePath, "utf8");
   const rules = AGENT_RULES_BLOCK.exec(guide)?.[0];
   if (!rules || sha256Hex(rules) !== pin.rules) {
-    throw new Error(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
+    throw new ReleaseVerificationError(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
   }
   const snapshotRel = `examples/neutral-store/release-inputs/openlup-core-v${release}/snapshot.json`;
   try {
     const snapshotPath = await lstatNoSymlinkPath(extractedRoot, snapshotRel);
     if (!pin.snapshot || sha256Hex(await fs.readFile(snapshotPath)) !== pin.snapshot) {
-      throw new Error(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
+      throw new ReleaseVerificationError(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
     }
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
@@ -451,6 +489,7 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     return fail(`${target} is not an empty directory.`, "create never writes over existing files.", "Name a new or empty directory.");
   }
 
+  const installedPins = starterPins ?? installedPkg.openlupStarterSnapshots;
   // The random part keeps a store apart from another directory of this name and from the data of a removed store.
   const composeProject = [...(basename(target).toLowerCase().slice(0, 30).match(/[a-z0-9]+/gu) ?? ["store"]), randomBytes(4).toString("hex")].join("-");
   const progress = text => process.stderr.write(`${text}\n`);
@@ -459,19 +498,16 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     progress(`Downloading the starter store of OpenLup ${release}.`);
     const inputs = await releaseInputs(release, fetchImpl);
     if (!inputs) {
-      const older = await newestCreatable(release, fetchImpl);
+      const older = await newestCreatable(release, installedPins, fetchImpl);
       return fail(`The starter store of ${release} is not available yet.`,
         "Its manifest and lockfile are published after the npm packages, once the release is qualified.",
         older ? `Create the newest available store, ${older}: ${command(older)}` : "Name an earlier stable release with --release.",
         older ? command(older) : undefined);
     }
-    const { commit, integrities } = validateReleaseManifest(inputs.manifest, release);
-    validateReleaseLockfile(inputs.lockfile, release, integrities);
-    await verifyRegistryPackages(release, integrities, fetchImpl);
-    const pin = await resolveTrustedPin(release, starterPins ?? installedPkg.openlupStarterSnapshots, integrities.get("@openlup/platform"), fetchImpl);
+    const { commit, pin } = await admitReleaseInputs(release, inputs, installedPins, fetchImpl);
     const archive = await download(`https://github.com/${REPOSITORY}/archive/${commit}.tar.gz`, fetchImpl);
     if (!archive) throw new Error(`The source archive of ${commit} was not found.`);
-    if (archive.length > MAX_ARCHIVE_BYTES) throw new Error("The downloaded source archive exceeds the size limit.");
+    if (archive.length > MAX_ARCHIVE_BYTES) throw new ReleaseVerificationError("The downloaded source archive exceeds the size limit.");
     await inspectTarGz(archive, `openlup-${commit}`);
     const [manifest, lockfile, source] = ["manifest.json", "package-lock.json", "source.tar.gz"].map(name => join(work, name));
     await Promise.all([fs.writeFile(manifest, inputs.manifest), fs.writeFile(lockfile, inputs.lockfile), fs.writeFile(source, archive)]);
@@ -486,6 +522,11 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     progress("Installing the packages from the release lockfile.");
     await run("npm", ["ci"], target);
   } catch (error) {
+    if (error instanceof ReleaseVerificationError) {
+      return fail(`The store was not created: ${error.message}`,
+        "Release verification stopped before writing or running the starter; the target directory was left untouched.",
+        `Leave ${target} untouched, wait for corrected release inputs or verified npm metadata, or retry with --release <X.Y.Z> for another verified release.`);
+    }
     return fail(`The store was not created: ${error.message}`,
       "A download, the extraction or the package installation stopped. Its own message is above.",
       `Check network access, Node 24, npm, Git and tar. Remove ${target} if it now holds files, then repeat the command.`);
