@@ -116,6 +116,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node --experimental-strip-types scripts/packages/release-gate.ts commit "$TARGET_COMMIT"
+      - name: Seed the independent target checkout from reviewed main
+        run: |
+          # The pinned checkout still refreshes branches and tags from GitHub.
+          # An incomplete source must use the ordinary remote checkout.
+          if [ "$(git rev-parse --is-shallow-repository)" = false ] &&
+             [ ! -e .git/objects/info/alternates ] && [ ! -e target ] &&
+             GIT_NO_LAZY_FETCH=1 git cat-file -e "$TARGET_COMMIT^{commit}"; then
+            seed=$(mktemp -d "$RUNNER_TEMP/target.XXXXXX")
+            if git clone --quiet --no-checkout --no-hardlinks . "$seed" &&
+               [ ! -e "$seed/.git/objects/info/alternates" ] &&
+               git -C "$seed" remote set-url origin https://github.com/openlup/openlup; then
+              mv "$seed" target
+            fi
+          fi
       # After the gate the target is reviewed main code, checked out into its own directory.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -126,6 +140,10 @@ jobs:
       - name: Assert the target's Node and npm contract
         working-directory: target
         run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_COMMIT"
+          test "$(git rev-parse --is-shallow-repository)" = false
+          test ! -e .git/objects/info/alternates
+          test "$(git remote get-url origin)" = https://github.com/openlup/openlup
           test "$(cat .nvmrc)" = "$(node -p 'process.versions.node')"
           test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"
           test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.19.0"
@@ -144,10 +162,6 @@ jobs:
           else
             npm run packages:check -- --cold --out "$RUNNER_TEMP/packs" --release-tag "openlup-$PACKAGE-v$VERSION"
           fi
-      - name: Prove the adjacent starter upgrade against retained candidate packs
-        if: inputs.package == 'all'
-        working-directory: target
-        run: node --experimental-strip-types scripts/packages/exact-set-qualification.mjs "openlup-core-v$VERSION" "$TARGET_COMMIT" "$RUNNER_TEMP/candidate-upgrade.json" --candidate "$RUNNER_TEMP/packs/packages-manifest.json"
       - name: Install checksum-verified gitleaks 8.30.1
         env:
           GH_TOKEN: ${{ github.token }}
@@ -162,7 +176,11 @@ jobs:
           echo "$install_dir" >> "$GITHUB_PATH"
           "$install_dir/gitleaks" version
       - name: Scan the unpacked tarball before creating a tag
+        id: scan
         run: |
+          hashes=$(cd "$RUNNER_TEMP/packs" && sha256sum packages-manifest.json *.tgz)
+          printf '%s\n' "$hashes"
+          echo "fingerprint=$(printf '%s\n' "$hashes" | sha256sum)" >> "$GITHUB_OUTPUT"
           for tarball in "$RUNNER_TEMP"/packs/*.tgz; do
             test -f "$tarball"
             target="$RUNNER_TEMP/scan/$(basename "$tarball" .tgz)"
@@ -170,6 +188,19 @@ jobs:
             tar -xzf "$tarball" -C "$target"
           done
           gitleaks dir "$RUNNER_TEMP/scan" --config config/gitleaks.toml --redact --no-banner
+      - name: Prove the adjacent starter upgrade against retained candidate packs
+        if: inputs.package == 'all'
+        working-directory: target
+        run: node --experimental-strip-types scripts/packages/exact-set-qualification.mjs "openlup-core-v$VERSION" "$TARGET_COMMIT" "$RUNNER_TEMP/candidate-upgrade.json" --candidate "$RUNNER_TEMP/packs/packages-manifest.json"
+      - name: Require the scanned manifest and tarballs before planning
+        env:
+          SCANNED: ${{ steps.scan.outputs.fingerprint }}
+        run: |
+          hashes=$(cd "$RUNNER_TEMP/packs" && sha256sum packages-manifest.json *.tgz)
+          test "$(printf '%s\n' "$hashes" | sha256sum)" = "$SCANNED" || {
+            echo "Candidate manifest or tarballs changed after scanning" >&2
+            exit 1
+          }
       # Each package by its tag, release and npm state, against the tarballs packed above.
       - name: Decide each package's release from its tag, release and npm state
         id: plan

@@ -878,10 +878,12 @@ A release takes three steps:
    lightweight or hand-made tag is ignored, but a tagger line proves nothing on
    its own. It then packs every publishable package with
    `npm run packages:check -- --cold --out <dir> --release-set <version>`.
-   Before release planning, it runs the [adjacent starter upgrade proof](../docs/platform/DISTRIBUTION_EVIDENCE.md#interrupted-adjacent-set-starter-upgrade)
+   It scans the unpacked tarballs with checksum-verified gitleaks 8.30.1
+   and logs their SHA-256 values for comparison with the independent tag builds.
+   It then runs the [adjacent starter upgrade proof](../docs/platform/DISTRIBUTION_EVIDENCE.md#interrupted-adjacent-set-starter-upgrade)
    from the previous published set to the retained digest-verified candidate
-   packs; failure stops the dispatch before tags or npm publication. It scans
-   the unpacked tarballs with checksum-verified gitleaks 8.30.1. Cold preparation
+   packs. Before planning, the scanned manifest and tarballs must still match.
+   A failed check stops the dispatch before tags or npm publication. Cold preparation
    removes only untracked generated `dist` output in inventory packages before
    each selected pack; tracked output, symlinks and unsupported output layouts
    refuse rather than reuse warm output. The checker builds exact internal
@@ -898,7 +900,10 @@ A release takes three steps:
    [`release-gate.ts`](../scripts/packages/release-gate.ts) as it is at the
    dispatched `main` commit, never by the target's own copy: `in-flight` and
    `commit` run in place in each job's checkout of that commit, before the target
-   is checked out, and only the tag step runs a fresh copy of it. A dispatch naming one package checks that package the same
+   is checked out, and only the tag step runs a fresh copy of it. After admission,
+   preflight can seed the independent target repository from the full local
+   checkout. The pinned checkout still fetches branches and tags from GitHub
+   and checks out the exact target. A dispatch naming one package checks that package the same
    way and releases it only when its tag and release are absent and npm never
    held its version.
 3. **Approval.** The `release` job runs once per package to release in full.
