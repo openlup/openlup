@@ -459,10 +459,16 @@ is outside those grants, continue independent checks and raise only the gap.
    A material finding states the changed behaviour, the broken criterion and a
    reproducing input or failing test. Findings without that evidence are advice.
    Advice alone means PASS.
-   By default, counted reviews use a fresh local CLI
-   reviewer (for example Codex) through the [qualified route](#native-review-and-accountability); the lead
-   coordinates, checks results and decides. The lead chooses reasoning effort by
-   task complexity. This assignment is a default, not a fixed rule.
+
+   The lead assigns the required reviewers directly within existing authority.
+   Use native subagents or observed local CLI sessions through the
+   [qualified route](#native-review-and-accountability). Both reviewers may
+   use the same tool and model. Each needs a distinct, fresh, read-only context
+   independent of all authors and other reviewers. Do not ask the user to
+   choose a provider or arrange a second review when a qualified route is
+   available. The lead chooses reasoning effort by task complexity, checks
+   the complete reports and decides. If capacity falls short, keep the required
+   reviewer count and report the missing coverage.
 7. **PASS: receipt, auto-merge, queue.** Once `verify` reports `reviewed`, post the
    receipt as a PR comment, then request auto-merge once within merge authority.
    Pending checks may finish afterwards; required source and group checks must
