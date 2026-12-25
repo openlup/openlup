@@ -135,9 +135,10 @@ function buildLockfile(
   for (const section of [rootDependencies, rootDevDependencies]) {
     for (const [name, depVer] of Object.entries(section ?? {})) {
       if (name.startsWith("@openlup/") || `node_modules/${name}` in overrides) continue;
+      const pkgShort = name.includes("/") ? name.slice(name.indexOf("/") + 1) : name;
       extraDeps[`node_modules/${name}`] = {
         version: depVer,
-        resolved: `https://registry.npmjs.org/${name}/-/${name}-${depVer}.tgz`,
+        resolved: `https://registry.npmjs.org/${name}/-/${pkgShort}-${depVer}.tgz`,
         integrity: sha512Sri(`${name}-${depVer}`),
       };
     }
@@ -957,7 +958,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
         },
         "@oxc-project/types": { version: "0.139.0", resolved: "https://registry.npmjs.org/@oxc-project/types/-/types-0.139.0.tgz", integrity: sha512Sri("oxc") },
         "undici-types": { version: "7.18.2", resolved: "https://registry.npmjs.org/undici-types/-/undici-types-7.18.2.tgz", integrity: sha512Sri("undici") },
-        "pg-connection-string": { version: "2.15.0", resolved: "https://registry.npmjs.org/pg-connection-string/-/pg-cs-2.15.0.tgz", integrity: sha512Sri("pgcs") },
+        "pg-connection-string": { version: "2.15.0", resolved: "https://registry.npmjs.org/pg-connection-string/-/pg-connection-string-2.15.0.tgz", integrity: sha512Sri("pgcs") },
       }, { rootVersion: "0.0.0", rootDevDependencies: { "@playwright/test": "1.62.0" } }));
       if (mutate) mutate(base);
       return JSON.stringify(base);
@@ -1021,12 +1022,12 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     const pgNoOvr1171 = sourceArchive(extractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/package.json": pgAppPkg("1.17.1") } });
     const pgNoOvr1180 = sourceArchive(extractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/package.json": pgAppPkg("1.18.0") } });
     const pgWithOvr1160 = sourceArchive(extractor, {
-      extraFiles: { "examples/neutral-store/package.json": pgAppPkg("1.16.0", { pg: { b: "2.1.0", a: "1.0.0" }, "pg-types": "2.1.0" }) },
+      extraFiles: { "examples/neutral-store/package.json": pgAppPkg("1.16.0", { "pg-types": "2.1.0", pg: { a: "1.0.0", b: "2.1.0" } }) },
     });
     const buildOvrLock = (rel: string, integrities: Record<string, string>, rootOverrides?: Record<string, unknown>, pgTypesVer: unknown = "2.1.0") => {
       const lock = JSON.parse(buildLockfile(rel, integrities, {
         pg: { version: "8.16.3", resolved: "https://registry.npmjs.org/pg/-/pg-8.16.3.tgz", integrity: sha512Sri("pg"), dependencies: { "pg-types": "2.2.0" } },
-        "pg-types": { version: pgTypesVer, resolved: "https://registry.npmjs.org/pg-types/-/pg-types-2.1.0.tgz", integrity: sha512Sri("pg-types") },
+        "pg-types": { version: pgTypesVer, resolved: `https://registry.npmjs.org/pg-types/-/pg-types-${String(pgTypesVer)}.tgz`, integrity: sha512Sri("pg-types") },
       }, { rootVersion: "0.0.0", rootDependencies: { pg: "8.16.3" } }));
       if (rootOverrides) lock.packages[""].overrides = rootOverrides;
       return JSON.stringify(lock);
@@ -1111,6 +1112,125 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     expect(numFallback).toMatchObject({ state: "failed", exitCode: 74 });
     expect(numFallback.findings![0].fix).toContain("--release 1.17.1");
     expect(numFallback.findings![0].fix).not.toContain("--release 1.18.0");
+
+    // Lockfile record whose resolved tarball URL contradicts its declared package/version (e.g. vite@8.1.7 -> vite-8.1.6.tgz) refuses pre-download & in fallback.
+    const viteBadUrlTarget = join(root, "vite-bad-url");
+    const vitePkgJson = (ver: string) => JSON.stringify({
+      name: "store",
+      version: "0.0.0",
+      dependencies: { "@openlup/core": ver, "@openlup/outbox": ver, "@openlup/platform": ver },
+      devDependencies: { vite: "8.1.7" },
+    });
+    const vite1160 = sourceArchive(extractor, { extraFiles: { "examples/neutral-store/package.json": vitePkgJson("1.16.0") } });
+    const vite1171 = sourceArchive(extractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/package.json": vitePkgJson("1.17.1") } });
+    const vite1180 = sourceArchive(extractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/package.json": vitePkgJson("1.18.0") } });
+    const vitePins = {
+      "1.16.0": { snapshot: sha256Hex("{}"), rules: vite1160.rulesDigest, extractor: vite1160.extractorDigest },
+      "1.17.1": { snapshot: sha256Hex("{}"), rules: vite1171.rulesDigest, extractor: vite1171.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: vite1180.rulesDigest, extractor: vite1180.extractorDigest },
+    };
+    const { result: badViteUrl, urls: badViteUrls } = await create([viteBadUrlTarget, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: vitePins,
+      tamperArchive: vite1160.archive,
+      tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, {
+        vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.6.tgz", integrity: sha512Sri("vite-8.1.6") },
+      }, { rootVersion: "0.0.0", rootDevDependencies: { vite: "8.1.7" } }),
+    });
+    expect(badViteUrl).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(badViteUrl.findings![0].fix).toContain(`Leave ${viteBadUrlTarget} untouched`);
+    expect(badViteUrls.some(u => u.includes("github.com/"))).toBe(false);
+
+    const { result: badViteFb } = await create(
+      [join(root, "vite-bad-url-fb"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        starterPins: vitePins,
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: vite1171.archive, [commit1180]: vite1180.archive },
+        tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, rel === "1.18.0" ? {
+          vite: { version: "8.1.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.1.6.tgz", integrity: sha512Sri("vite-8.1.6") },
+        } : {}, { rootVersion: "0.0.0", rootDevDependencies: { vite: "8.1.7" } }),
+      },
+    );
+    expect(badViteFb).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(badViteFb.findings![0].fix).toContain("--release 1.17.1");
+    expect(badViteFb.findings![0].fix).not.toContain("--release 1.18.0");
+
+    // Overlapping overrides in reversed insertion order fail pre-tar and in fallback; identical order passes.
+    const fwdOvr = { "pg-types": "2.2.0", "pg-types@^2": "2.1.0" };
+    const revOvr = { "pg-types@^2": "2.1.0", "pg-types": "2.2.0" };
+    const ovrOrd1160 = sourceArchive(extractor, { extraFiles: { "examples/neutral-store/package.json": pgAppPkg("1.16.0", revOvr) } });
+    const ovrOrd1171 = sourceArchive(extractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/package.json": pgAppPkg("1.17.1", revOvr) } });
+    const ovrOrd1180 = sourceArchive(extractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/package.json": pgAppPkg("1.18.0", revOvr) } });
+    const ovrOrdPins = {
+      "1.16.0": { snapshot: sha256Hex("{}"), rules: ovrOrd1160.rulesDigest, extractor: ovrOrd1160.extractorDigest },
+      "1.17.1": { snapshot: sha256Hex("{}"), rules: ovrOrd1171.rulesDigest, extractor: ovrOrd1171.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: ovrOrd1180.rulesDigest, extractor: ovrOrd1180.extractorDigest },
+    };
+    const revTarget = join(root, "ovr-order-rev");
+    const { result: ovrRev } = await create([revTarget, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: ovrOrdPins,
+      tamperArchive: ovrOrd1160.archive,
+      tamperLockfile: (rel, integrities) => buildOvrLock(rel, integrities, fwdOvr, "2.2.0"),
+    });
+    expect(ovrRev).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(ovrRev.findings![0].observed).toContain("does not match the starter package manifest");
+    expect(ovrRev.findings![0].fix).toContain(`Leave ${revTarget} untouched`);
+
+    const { result: ovrOrdFb } = await create(
+      [join(root, "ovr-order-fb"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        starterPins: ovrOrdPins,
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: ovrOrd1171.archive, [commit1180]: ovrOrd1180.archive },
+        tamperLockfile: (rel, integrities) => rel === "1.18.0"
+          ? buildOvrLock(rel, integrities, fwdOvr, "2.2.0")
+          : buildOvrLock(rel, integrities, revOvr, "2.1.0"),
+      },
+    );
+    expect(ovrOrdFb).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(ovrOrdFb.findings![0].fix).toContain("--release 1.17.1");
+    expect(ovrOrdFb.findings![0].fix).not.toContain("--release 1.18.0");
+
+    const { result: ovrOrdOk } = await create([join(root, "ovr-order-ok"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: ovrOrdPins,
+      tamperArchive: ovrOrd1160.archive,
+      tamperLockfile: (rel, integrities) => buildOvrLock(rel, integrities, revOvr, "2.1.0"),
+    });
+    expect(ovrOrdOk).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+
+    // Unresolved lockfile override reference (`$missing`) classifies as ReleaseVerificationError pre-download and in fallback.
+    const unresTarget = join(root, "ovr-unresolved");
+    const { result: unresOvr, urls: unresUrls } = await create([unresTarget, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: ovrPins,
+      tamperArchive: pgNoOvr1160.archive,
+      tamperLockfile: (rel, integrities) => buildOvrLock(rel, integrities, { "pg-types": "$missing" }, "2.2.0"),
+    });
+    expect(unresOvr).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(unresOvr.findings![0].fix).toContain(`Leave ${unresTarget} untouched`);
+    expect(unresOvr.findings![0].fix).not.toContain("Check network access");
+    expect(unresUrls.some(u => u.includes("github.com/"))).toBe(false);
+
+    const { result: unresFb } = await create(
+      [join(root, "ovr-unresolved-fb"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        starterPins: ovrPins,
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: pgNoOvr1171.archive, [commit1180]: pgNoOvr1180.archive },
+        tamperLockfile: (rel, integrities) => buildOvrLock(rel, integrities, rel === "1.18.0" ? { "pg-types": "$missing" } : undefined, "2.2.0"),
+      },
+    );
+    expect(unresFb).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(unresFb.findings![0].fix).toContain("--release 1.17.1");
+    expect(unresFb.findings![0].fix).not.toContain("--release 1.18.0");
   }, 45_000);
 
   it("independently refuses tampered extractor, helper, starter tree, agent rules, and snapshot before executing extract.mjs", async () => {

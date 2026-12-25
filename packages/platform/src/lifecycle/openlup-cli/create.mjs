@@ -18,7 +18,8 @@ const REQUIRED_PACKAGES = ["@openlup/core", "@openlup/outbox", "@openlup/platfor
 const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 const ROOT_MANIFEST_KEYS = ["name", "version", ...DEP_SECTIONS, "peerDependenciesMeta", "overrides"];
 const LOCK_PATH = /^(?:node_modules\/(?:@[^/@]+\/)?[^/@]+)(?:\/node_modules\/(?:@[^/@]+\/)?[^/@]+)*$/u;
-const NPM_LOCK_ERROR = /npm (?:ERR!|error) (?:code (?:EUSAGE|ERESOLVE|ENOTCACHED|ELOCKVERIFY|EJSONPARSE|EINVALIDPACKAGENAME|EINVALIDTAGNAME|EOVERRIDE|EBADPLATFORM|EUNSUPPORTEDPROTOCOL|ETARGET)\b|Invalid (?:version|comparator|package))/iu;
+const NPM_ERROR_LINE = /npm (?:ERR!|error) /u;
+const NPM_OPERATIONAL_ERROR = /npm (?:ERR!|error) code (?:EACCES|EPERM|ENOSPC|ENOMEM|EMFILE|ENFILE|EROFS|EIO|ENOENT|EBUSY|EAGAIN)\b|Exit prior to config file resolving|FATAL ERROR:/u;
 const TARGET_ARCHIVE_MANIFESTS = [
   "examples/neutral-store/package.json",
   "config/openlup-packages.json",
@@ -47,7 +48,7 @@ const parseJson = (bytes, message) => { try { return JSON.parse(String(bytes)); 
 const isPlainObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const sha256Hex = bytes => createHash("sha256").update(bytes).digest("hex");
 const sha512Sri = bytes => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
-const expectedTarballUrl = (name, release) => `${REGISTRY_ORIGIN}/${name}/-/${name.slice(9)}-${release}.tgz`;
+const expectedTarballUrl = (name, version) => `${REGISTRY_ORIGIN}/${name}/-/${name.includes("/") ? name.slice(name.indexOf("/") + 1) : name}-${version}.tgz`;
 const sortPairs = pairs => pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 
 async function download(url, fetchImpl) {
@@ -144,10 +145,13 @@ function validateReleaseLockfile(rawBytes, release, integrities) {
   }
   for (const [pkgPath, entry] of Object.entries(lock.packages)) {
     if (!pkgPath || allowed.has(pkgPath)) continue;
-    if (!isPlainObject(entry) || entry.link || typeof entry.version !== "string" || !entry.version || typeof entry.resolved !== "string") failVerify(errMsg);
-    let url, decoded;
-    try { url = new URL(entry.resolved); decoded = decodeURIComponent(entry.resolved); } catch { failVerify(errMsg); }
-    if (url.origin !== REGISTRY_ORIGIN || url.username || url.password || url.search || url.hash) failVerify(errMsg);
+    if (!isPlainObject(entry) || entry.link || typeof entry.version !== "string" || !entry.version
+      || typeof entry.resolved !== "string" || typeof entry.integrity !== "string" || !SHA512_SRI.test(entry.integrity)
+      || (entry.name !== undefined && (typeof entry.name !== "string" || !entry.name))) failVerify(errMsg);
+    const pkgName = entry.name ?? pkgPath.slice(pkgPath.lastIndexOf("node_modules/") + 13);
+    if (entry.resolved !== expectedTarballUrl(pkgName, entry.version)) failVerify(errMsg);
+    let decoded;
+    try { decoded = decodeURIComponent(entry.resolved); } catch { failVerify(errMsg); }
     const refs = [pkgPath, entry.name, entry.resolved, decoded, ...DEP_SECTIONS.flatMap(s => Object.entries(entry[s] ?? {}).flat())];
     if (refs.some(v => typeof v === "string" && /@openlup\/|%40openlup/iu.test(v))) failVerify(errMsg);
   }
@@ -172,7 +176,9 @@ async function verifyLockfileGraph(lock, rawLockBytes, release, work) {
       child.on("error", () => fail(new Error("npm could not be started.")));
       child.on("close", code => {
         if (code === 0) return done();
-        if (NPM_LOCK_ERROR.test(stderr)) return fail(new ReleaseVerificationError(`The release lockfile for OpenLup ${release} failed consistency verification.`));
+        if (code !== null && NPM_ERROR_LINE.test(stderr) && !NPM_OPERATIONAL_ERROR.test(stderr)) {
+          return fail(new ReleaseVerificationError(`The release lockfile for OpenLup ${release} failed consistency verification.`));
+        }
         if (stderr) process.stderr.write(stderr);
         return fail(new Error(`npm ci dry-run ended with ${code}.`));
       });
@@ -425,10 +431,11 @@ function verifyArchiveManifests(collected, prefix, release, lock) {
     if (!expected.has(k)) failVerify(`The starter package manifest for OpenLup ${release} references an unexpected package.`);
     app[s][k] = release;
   }
-  const canon = v => isPlainObject(v) ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}`
-    : Array.isArray(v) ? `[${v.map(canon).join(",")}]` : JSON.stringify(v);
+  const canon = (v, sort = true) => isPlainObject(v)
+    ? `{${(sort ? Object.keys(v).sort() : Object.keys(v)).map(k => `${JSON.stringify(k)}:${canon(v[k], sort)}`).join(",")}}`
+    : Array.isArray(v) ? `[${v.map(x => canon(x, sort)).join(",")}]` : JSON.stringify(v);
   const rootPkg = lock?.packages[""];
-  if (rootPkg && ROOT_MANIFEST_KEYS.some(k => canon(rootPkg[k]) !== canon(app[k]))) {
+  if (rootPkg && ROOT_MANIFEST_KEYS.some(k => canon(rootPkg[k], k !== "overrides") !== canon(app[k], k !== "overrides"))) {
     failVerify(`The release lockfile does not match the starter package manifest for OpenLup ${release}.`);
   }
   const invBytes = collected.get(`${prefix}/config/openlup-packages.json`);
