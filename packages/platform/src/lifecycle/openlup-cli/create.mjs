@@ -40,9 +40,13 @@ const sha256Hex = bytes => createHash("sha256").update(bytes).digest("hex");
 const sha512Sri = bytes => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
 const expectedTarballUrl = (name, version) => `${REGISTRY_ORIGIN}/${name}/-/${name.includes("/") ? name.slice(name.indexOf("/") + 1) : name}-${version}.tgz`;
 const sortPairs = pairs => pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+const canon = (v, sort = true) => isPlainObject(v)
+  ? `{${(sort ? Object.keys(v).sort() : Object.keys(v)).map(k => `${JSON.stringify(k)}:${canon(v[k], sort)}`).join(",")}}`
+  : Array.isArray(v) ? `[${v.map(x => canon(x, sort)).join(",")}]` : JSON.stringify(v);
 
-async function download(url, fetchImpl) {
-  const response = await fetchImpl(url, { signal: AbortSignal.timeout(120_000) });
+async function download(url, fetchImpl, signal) {
+  const timeout = AbortSignal.timeout(120_000);
+  const response = await fetchImpl(url, { signal: signal ? AbortSignal.any([timeout, signal]) : timeout });
   if (response.status === 404) return undefined;
   if (!response.ok) throw new Error(`${url} answered ${response.status}.`);
   return Buffer.from(await response.arrayBuffer());
@@ -165,9 +169,7 @@ async function verifyLockfileGraph(lock, rawLockBytes, release, work) {
       child.on("error", () => fail(new Error("npm could not be started.")));
       child.on("close", code => {
         if (code === 0) return done();
-        if (code !== null && NPM_ERROR_LINE.test(stderr) && !NPM_OPERATIONAL_ERROR.test(stderr)) {
-          return fail(new ReleaseVerificationError(`The release lockfile for OpenLup ${release} failed consistency verification.`));
-        }
+        if (code !== null && NPM_ERROR_LINE.test(stderr) && !NPM_OPERATIONAL_ERROR.test(stderr)) return fail(new ReleaseVerificationError(`The release lockfile for OpenLup ${release} failed consistency verification.`));
         if (stderr) process.stderr.write(stderr);
         return fail(new Error(`npm ci dry-run ended with ${code}.`));
       });
@@ -175,25 +177,38 @@ async function verifyLockfileGraph(lock, rawLockBytes, release, work) {
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 
+function matchesMetaDeps(entry, meta) {
+  const norm = v => (v === undefined || (isPlainObject(v) && Object.keys(v).length === 0) ? undefined : v);
+  const metaOpt = isPlainObject(meta.optionalDependencies) ? meta.optionalDependencies : undefined;
+  const metaDeps = isPlainObject(meta.dependencies) ? Object.fromEntries(Object.entries(meta.dependencies).filter(([k, v]) => !metaOpt || metaOpt[k] !== v)) : meta.dependencies;
+  return canon(norm(entry.dependencies)) === canon(norm(metaDeps))
+    && ["optionalDependencies", "peerDependencies", "peerDependenciesMeta"].every(k => canon(norm(entry[k])) === canon(norm(meta[k])));
+}
+
 async function verifyRegistryPackages(lock, release, integrities, fetchImpl) {
-  const items = new Map([...integrities].map(([name, integrity]) => [`${name}@${release}`, { name, version: release, integrity }]));
+  const items = new Map([...integrities].map(([name, integrity]) => [`${name}@${release}`, { name, version: release, integrity, entries: [] }]));
   for (const [pkgPath, entry] of Object.entries(lock.packages)) {
     if (!pkgPath) continue;
-    const name = pkgPath.slice(pkgPath.lastIndexOf("node_modules/") + 13), key = `${name}@${entry.version}`;
-    if (items.has(key) && items.get(key).integrity !== entry.integrity) failVerify(`The release lockfile has conflicting integrity values for ${key}.`);
-    items.set(key, { name, version: entry.version, integrity: entry.integrity });
+    const name = pkgPath.slice(pkgPath.lastIndexOf("node_modules/") + 13), key = `${name}@${entry.version}`, cur = items.get(key);
+    if (cur && cur.integrity !== entry.integrity) failVerify(`The release lockfile has conflicting integrity values for ${key}.`);
+    if (cur) cur.entries.push(entry); else items.set(key, { name, version: entry.version, integrity: entry.integrity, entries: [entry] });
   }
-  const queue = [...items.values()];
-  await Promise.all(Array.from({ length: Math.min(12, queue.length) }, async () => {
-    while (queue.length) {
-      const { name, version, integrity } = queue.shift();
-      const raw = await download(`${REGISTRY_ORIGIN}/${encodeURIComponent(name)}/${version}`, fetchImpl);
-      if (!raw) failVerify(`Registry metadata for ${name}@${version} was not found.`);
-      const meta = parseJson(raw, `Registry integrity check failed for ${name}@${version}.`);
-      if (!isPlainObject(meta) || meta.name !== name || meta.version !== version || !isPlainObject(meta.dist)
-        || meta.dist.integrity !== integrity || meta.dist.tarball !== expectedTarballUrl(name, version)) failVerify(`Registry integrity check failed for ${name}@${version}.`);
+  const queue = [...items.values()], ac = new AbortController();
+  let firstError;
+  await Promise.allSettled(Array.from({ length: Math.min(12, queue.length) }, async () => {
+    while (!ac.signal.aborted && queue.length) {
+      const { name, version, integrity, entries } = queue.shift();
+      try {
+        const raw = await download(`${REGISTRY_ORIGIN}/${encodeURIComponent(name)}/${version}`, fetchImpl, ac.signal);
+        if (!raw) failVerify(`Registry metadata for ${name}@${version} was not found.`);
+        const meta = parseJson(raw, `Registry integrity check failed for ${name}@${version}.`);
+        if (!isPlainObject(meta) || meta.name !== name || meta.version !== version || !isPlainObject(meta.dist)
+          || meta.dist.integrity !== integrity || meta.dist.tarball !== expectedTarballUrl(name, version)
+          || !entries.every(entry => matchesMetaDeps(entry, meta))) failVerify(`Registry integrity check failed for ${name}@${version}.`);
+      } catch (error) { if (!firstError) { firstError = error; ac.abort(); } return; }
     }
   }));
+  if (firstError) throw firstError;
 }
 
 async function admitReleaseInputs(release, inputs, installedPins, work, fetchImpl) {
@@ -258,11 +273,8 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath, 
   const gunzip = createGunzip();
   gunzip.on("error", () => {});
   gunzip.end(archiveBytes);
-  const iter = gunzip[Symbol.asyncIterator]();
-  const queue = [];
-  let available = 0;
-  let totalUncompressed = 0;
-  let done = false;
+  const iter = gunzip[Symbol.asyncIterator](), queue = [];
+  let available = 0, totalUncompressed = 0, done = false;
 
   const pull = async () => {
     if (done) return false;
@@ -271,21 +283,13 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath, 
     if (next.done) { done = true; return false; }
     totalUncompressed += next.value.length;
     if (totalUncompressed > MAX_UNCOMPRESSED_ARCHIVE_BYTES) failVerify("The downloaded source archive exceeds the size limit.");
-    if (next.value.length > 0) {
-      queue.push(next.value);
-      available += next.value.length;
-    }
+    if (next.value.length > 0) { queue.push(next.value); available += next.value.length; }
     return true;
   };
 
   const readExact = async (bytes, allowEof = false) => {
     if (bytes === 0) return Buffer.alloc(0);
-    while (available < bytes) {
-      if (!await pull()) {
-        if (allowEof && available === 0) return null;
-        failVerify("The downloaded source archive is truncated.");
-      }
-    }
+    while (available < bytes) if (!await pull()) { if (allowEof && available === 0) return null; failVerify("The downloaded source archive is truncated."); }
     const out = Buffer.allocUnsafe(bytes);
     let written = 0;
     while (written < bytes) {
@@ -302,8 +306,7 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath, 
     for (let rem = bytes; rem > 0;) {
       while (available === 0) if (!await pull()) failVerify("The downloaded source archive is truncated.");
       const head = queue[0], drop = Math.min(head.length, rem);
-      rem -= drop;
-      available -= drop;
+      rem -= drop; available -= drop;
       if (drop === head.length) queue.shift(); else queue[0] = head.subarray(drop);
     }
   };
@@ -331,17 +334,10 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath, 
         return prefix ? `${prefix}/${name}` : name;
       })();
       paxPath = gnuLongName = undefined;
-      if (!ALLOWED_TAR_TYPES.has(typeflag) || readCString(header, 157, 257).length > 0) {
-        failVerify("The downloaded source archive contains an unsafe entry.");
-      }
-      if (!rawName || rawName.startsWith("/") || rawName.includes("\\") || rawName.includes("\0")) {
-        throw new ReleaseVerificationError("The downloaded source archive contains an unsafe path.");
-      }
-      const normalized = rawName.replace(/\/+$/u, "");
-      const parts = normalized.split("/");
-      if (!normalized || parts.some(part => part === "" || part === "." || part === "..") || parts[0] !== expectedPrefix) {
-        throw new ReleaseVerificationError("The downloaded source archive contains an unsafe path.");
-      }
+      if (!ALLOWED_TAR_TYPES.has(typeflag) || readCString(header, 157, 257).length > 0) failVerify("The downloaded source archive contains an unsafe entry.");
+      if (!rawName || rawName.startsWith("/") || rawName.includes("\\") || rawName.includes("\0")) failVerify("The downloaded source archive contains an unsafe path.");
+      const normalized = rawName.replace(/\/+$/u, ""), parts = normalized.split("/");
+      if (!normalized || parts.some(part => part === "" || part === "." || part === "..") || parts[0] !== expectedPrefix) failVerify("The downloaded source archive contains an unsafe path.");
       if (targets?.has(normalized) && (typeflag === "0" || typeflag === "\0")) {
         if (size > 16 * 1024 * 1024) failVerify("The downloaded package manifest exceeds the size limit.");
         if (collected.has(normalized)) failVerify("The downloaded source archive contains a duplicate entry.");
@@ -352,9 +348,7 @@ export async function inspectTarGz(archiveBytes, expectedPrefix, { collectPath, 
       }
     }
     return collectPaths ? collected : collected.get(collectPath);
-  } finally {
-    gunzip.destroy();
-  }
+  } finally { gunzip.destroy(); }
 }
 
 async function resolveTrustedPin(release, installedPins, platformIntegrity, fetchImpl) {
@@ -391,9 +385,7 @@ async function lstatNoSymlinkPath(root, relPath, { optional = false } = {}) {
   for (let i = 0; i < parts.length; i += 1) {
     const stat = await safeLstat(current = join(current, parts[i]), optional);
     if (!stat) return null;
-    if (stat.isSymbolicLink() || (i === parts.length - 1 ? !stat.isFile() : !stat.isDirectory())) {
-      failVerify("The downloaded source archive contains an unsafe entry.");
-    }
+    if (stat.isSymbolicLink() || (i === parts.length - 1 ? !stat.isFile() : !stat.isDirectory())) failVerify("The downloaded source archive contains an unsafe entry.");
   }
   return current;
 }
@@ -431,13 +423,8 @@ function verifyArchiveManifests(collected, prefix, release, lock) {
     if (!expected.has(k)) failVerify(`The starter package manifest for OpenLup ${release} references an unexpected package.`);
     app[s][k] = release;
   }
-  const canon = (v, sort = true) => isPlainObject(v)
-    ? `{${(sort ? Object.keys(v).sort() : Object.keys(v)).map(k => `${JSON.stringify(k)}:${canon(v[k], sort)}`).join(",")}}`
-    : Array.isArray(v) ? `[${v.map(x => canon(x, sort)).join(",")}]` : JSON.stringify(v);
   const rootPkg = lock?.packages[""];
-  if (rootPkg && ROOT_MANIFEST_KEYS.some(k => canon(rootPkg[k], k !== "overrides") !== canon(app[k], k !== "overrides"))) {
-    failVerify(`The release lockfile does not match the starter package manifest for OpenLup ${release}.`);
-  }
+  if (rootPkg && ROOT_MANIFEST_KEYS.some(k => canon(rootPkg[k], k !== "overrides") !== canon(app[k], k !== "overrides"))) failVerify(`The release lockfile does not match the starter package manifest for OpenLup ${release}.`);
   const invBytes = collected.get(`${prefix}/config/openlup-packages.json`);
   if (!invBytes) failVerify(errMsg);
   const inv = parseJson(invBytes, errMsg);
@@ -455,6 +442,7 @@ function verifyArchiveManifests(collected, prefix, release, lock) {
 }
 
 export async function verifyExtractedArchive(extractedRoot, release, pin, _lock) {
+  const failMsg = `The downloaded source archive for OpenLup ${release} failed integrity verification.`;
   await assertOrdinaryDirectory(extractedRoot);
   await assertOrdinaryDirectory(join(extractedRoot, "examples"));
   const pairs = [];
@@ -463,20 +451,13 @@ export async function verifyExtractedArchive(extractedRoot, release, pin, _lock)
     const full = await lstatNoSymlinkPath(extractedRoot, relPath, { optional: true });
     if (full) pairs.push([relPath, sha256Hex(await fs.readFile(full))]);
   }
-  if (!pairs.some(([path]) => path === "examples/neutral-store/extract.mjs")
-    || sha256Hex(JSON.stringify(sortPairs(pairs))) !== pin.extractor) {
-    failVerify(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
-  }
-  const guidePath = await lstatNoSymlinkPath(extractedRoot, "examples/neutral-store/AGENTS.template.md");
-  const guide = await fs.readFile(guidePath, "utf8");
-  const rules = AGENT_RULES_BLOCK.exec(guide)?.[0];
-  if (!rules || sha256Hex(rules) !== pin.rules) {
-    failVerify(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
-  }
+  if (!pairs.some(([path]) => path === "examples/neutral-store/extract.mjs") || sha256Hex(JSON.stringify(sortPairs(pairs))) !== pin.extractor) failVerify(failMsg);
+  const launcherPath = await lstatNoSymlinkPath(extractedRoot, "examples/neutral-store/lifecycle");
+  if (((await safeLstat(launcherPath)).mode & 0o100) === 0) failVerify(failMsg);
+  const rules = AGENT_RULES_BLOCK.exec(await fs.readFile(await lstatNoSymlinkPath(extractedRoot, "examples/neutral-store/AGENTS.template.md"), "utf8"))?.[0];
+  if (!rules || sha256Hex(rules) !== pin.rules) failVerify(failMsg);
   const snapshotPath = await lstatNoSymlinkPath(extractedRoot, `examples/neutral-store/release-inputs/openlup-core-v${release}/snapshot.json`, { optional: true });
-  if (snapshotPath && (!pin.snapshot || sha256Hex(await fs.readFile(snapshotPath)) !== pin.snapshot)) {
-    failVerify(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
-  }
+  if (snapshotPath && (!pin.snapshot || sha256Hex(await fs.readFile(snapshotPath)) !== pin.snapshot)) failVerify(failMsg);
 }
 
 async function downloadAndVerifyArchive(release, commit, pin, lock, workDir, fetchImpl) {

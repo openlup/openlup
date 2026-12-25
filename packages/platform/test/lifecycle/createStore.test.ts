@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { env as testProcessEnv } from "node:process";
@@ -46,6 +46,12 @@ const sha256Hex = (bytes: string | Buffer) => createHash("sha256").update(bytes)
 const sha512Sri = (bytes: string | Buffer) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
 const sortPairs = (pairs: [string, string][]) => pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 
+const DEFAULT_REGISTRY_DEPS: Record<string, Record<string, unknown>> = {
+  "pg@8.16.3": { dependencies: { "pg-types": "2.2.0" } },
+  "@playwright/test@1.62.0": { dependencies: { playwright: "1.62.0", rolldown: "1.0.0" } },
+  "rolldown@1.0.0": { dependencies: { "@oxc-project/types": "=0.139.0", "undici-types": "~7.18.0", "pg-connection-string": "^2.14.0" } },
+};
+
 function sourceArchive(
   source: string,
   {
@@ -56,6 +62,7 @@ function sourceArchive(
     releaseVersion = "1.16.0",
     omitFiles = [],
     packageVersions = {},
+    fileModes = {},
   }: {
     extraFiles?: Record<string, string>;
     helperFiles?: Record<string, string>;
@@ -64,6 +71,7 @@ function sourceArchive(
     releaseVersion?: string;
     omitFiles?: string[];
     packageVersions?: Record<string, string>;
+    fileModes?: Record<string, number>;
   } = {},
 ): { archive: Buffer; extractorDigest: string; rulesDigest: string } {
   fixtureSeq += 1;
@@ -72,6 +80,7 @@ function sourceArchive(
   const omitted = new Set(omitFiles);
   const files: Record<string, string> = {
     "examples/neutral-store/extract.mjs": source,
+    "examples/neutral-store/lifecycle": "#!/bin/sh\nexec node \"$(dirname \"$0\")/lifecycle.mjs\" \"$@\"\n",
     "examples/neutral-store/AGENTS.template.md": rulesBlock,
     "examples/neutral-store/package.json": JSON.stringify({
       name: "store",
@@ -94,6 +103,7 @@ function sourceArchive(
     const dest = join(stage, prefix, relPath);
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, content);
+    chmodSync(dest, fileModes[relPath] ?? (relPath === "examples/neutral-store/lifecycle" ? 0o755 : 0o644));
     const inStarter = relPath.startsWith("examples/neutral-store/") && !relPath.startsWith("examples/neutral-store/release-inputs/");
     if (inStarter || ARCHIVE_HELPER_PATHS.has(relPath)) pairs.push([relPath, sha256Hex(content)]);
   }
@@ -230,7 +240,7 @@ async function create(
     tamperArchive?: Buffer;
     tamperManifest?: (release: string, integrities: Record<string, string>) => string;
     tamperLockfile?: (release: string, integrities: Record<string, string>) => string;
-    tamperRegistry?: (name: string, release: string, defaultMeta: Record<string, unknown>) => Record<string, unknown> | null;
+    tamperRegistry?: (name: string, release: string, defaultMeta: Record<string, unknown>, init?: { signal?: AbortSignal }) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
     tamperPlatformTarball?: Buffer;
     platformTarballBody?: (pins: Record<string, unknown>) => Buffer;
     extraLockPackages?: Record<string, Record<string, unknown>>;
@@ -284,7 +294,7 @@ async function create(
     cliFinding: (_code: string, observed: string, _cause: string, fix: string) => ({ observed, fix }),
     setJson: () => undefined,
     starterPins: pinsToUse,
-    fetchImpl: async (url: string) => {
+    fetchImpl: async (url: string, init?: { signal?: AbortSignal }) => {
       urls.push(url);
       if (url === "https://registry.npmjs.org/@openlup/core") {
         return Response.json({ versions: Object.fromEntries(published.map(version => [version, {}])) });
@@ -308,12 +318,13 @@ async function create(
         const baseMeta = {
           name: pkgName,
           version: rel,
+          ...(DEFAULT_REGISTRY_DEPS[`${pkgName}@${rel}`] ?? {}),
           dist: {
             tarball: `https://registry.npmjs.org/${pkgName}/-/${shortName}-${rel}.tgz`,
             integrity,
           },
         };
-        const body = tamperRegistry ? tamperRegistry(pkgName, rel, baseMeta) : baseMeta;
+        const body = tamperRegistry ? await tamperRegistry(pkgName, rel, baseMeta, init) : baseMeta;
         return body === null ? new Response(null, { status: 404 }) : Response.json(body);
       }
       const archiveByRel = new RegExp(`^https://github\\.com/openlup/openlup/archive/([0-9a-f]{40})\\.tar\\.gz$`).exec(url);
@@ -1008,6 +1019,9 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     const { result: graphOk } = await create([join(root, "graph-ok"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
       starterPins: pins,
       tamperArchive: built1160.archive,
+      tamperRegistry: (name, _rel, meta) => (name === "@openlup/outbox" || name === "@openlup/platform")
+        ? { ...meta, peerDependencies: { "@openlup/core": "1.16.0" } }
+        : meta,
       tamperLockfile: (rel, integrities) => buildGraphLock(rel, integrities, l => {
         l.packages["node_modules/@openlup/outbox"].peerDependencies = { "@openlup/core": "1.16.0" };
         l.packages["node_modules/@openlup/platform"].peerDependencies = { "@openlup/core": "1.16.0" };
@@ -1461,4 +1475,186 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     const realLock = JSON.parse(readFileSync(join(repoRoot, "examples/neutral-store/release-inputs/openlup-core-v1.18.0/package-lock.json"), "utf8"));
     await expect(verifyExtractedArchive(join(work, prefix), "1.18.0", pin, realLock)).resolves.toBeUndefined();
   });
+
+  it("refuses missing transitive dependency declarations against registry metadata while accepting optional-only lock entries", async () => {
+    const commit1180 = "f".repeat(40);
+    const reactAppPkg = (ver: string) => JSON.stringify({
+      name: "store",
+      version: "0.0.0",
+      dependencies: { "@openlup/core": ver, "@openlup/outbox": ver, "@openlup/platform": ver, pg: "8.22.0", "react-dom": "18.3.1" },
+    });
+    const arch1160 = sourceArchive(extractor, { extraFiles: { "examples/neutral-store/package.json": reactAppPkg("1.16.0") } });
+    const arch1171 = sourceArchive(extractor, { releaseVersion: "1.17.1", extraFiles: { "examples/neutral-store/package.json": reactAppPkg("1.17.1") } });
+    const arch1180 = sourceArchive(extractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, extraFiles: { "examples/neutral-store/package.json": reactAppPkg("1.18.0") } });
+    const pins = {
+      "1.16.0": { snapshot: sha256Hex("{}"), rules: arch1160.rulesDigest, extractor: arch1160.extractorDigest },
+      "1.17.1": { snapshot: sha256Hex("{}"), rules: arch1171.rulesDigest, extractor: arch1171.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: arch1180.rulesDigest, extractor: arch1180.extractorDigest },
+    };
+    const buildDepsLock = (rel: string, integrities: Record<string, string>, { omitPgConn = false, omitScheduler = false } = {}) => buildLockfile(rel, integrities, {
+      pg: {
+        version: "8.22.0",
+        resolved: "https://registry.npmjs.org/pg/-/pg-8.22.0.tgz",
+        integrity: sha512Sri("pg-8.22.0"),
+        dependencies: omitPgConn ? {} : { "pg-connection-string": "^2.14.0" },
+        optionalDependencies: { "pg-cloudflare": "^1.4.0" },
+      },
+      "pg-connection-string": {
+        version: "2.15.0",
+        resolved: "https://registry.npmjs.org/pg-connection-string/-/pg-connection-string-2.15.0.tgz",
+        integrity: sha512Sri("pg-connection-string-2.15.0"),
+      },
+      "pg-cloudflare": {
+        version: "1.4.0",
+        resolved: "https://registry.npmjs.org/pg-cloudflare/-/pg-cloudflare-1.4.0.tgz",
+        integrity: sha512Sri("pg-cloudflare-1.4.0"),
+        optional: true,
+      },
+      "react-dom": {
+        version: "18.3.1",
+        resolved: "https://registry.npmjs.org/react-dom/-/react-dom-18.3.1.tgz",
+        integrity: sha512Sri("react-dom-18.3.1"),
+        dependencies: omitScheduler ? {} : { scheduler: "^0.23.2" },
+      },
+      scheduler: {
+        version: "0.23.2",
+        resolved: "https://registry.npmjs.org/scheduler/-/scheduler-0.23.2.tgz",
+        integrity: sha512Sri("scheduler-0.23.2"),
+      },
+    }, { rootVersion: "0.0.0", rootDependencies: { pg: "8.22.0", "react-dom": "18.3.1" } });
+
+    const metaWithPgCloudflare = (name: string, _rel: string, meta: Record<string, unknown>) => {
+      if (name === "pg") {
+        return {
+          ...meta,
+          dependencies: { "pg-connection-string": "^2.14.0", "pg-cloudflare": "^1.4.0" },
+          optionalDependencies: { "pg-cloudflare": "^1.4.0" },
+        };
+      }
+      if (name === "react-dom") return { ...meta, dependencies: { scheduler: "^0.23.2" } };
+      return meta;
+    };
+
+    for (const [slug, opts] of [["omit-pg-conn", { omitPgConn: true }], ["omit-scheduler", { omitScheduler: true }]] as const) {
+      const target = join(root, slug);
+      const { result, urls } = await create([target, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+        starterPins: pins,
+        tamperArchive: arch1160.archive,
+        tamperRegistry: metaWithPgCloudflare,
+        tamperLockfile: (rel, integrities) => buildDepsLock(rel, integrities, opts),
+      });
+      expect(result, slug).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(result.findings![0].fix, slug).toContain(`Leave ${target} untouched`);
+      expect(urls.some(u => u.includes("github.com/")), slug).toBe(false);
+
+      const { result: fb } = await create([join(root, `fb-${slug}`), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], extractor, {
+        starterPins: pins,
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+        archiveByRelease: { [commit]: arch1171.archive, [commit1180]: arch1180.archive },
+        tamperRegistry: metaWithPgCloudflare,
+        tamperLockfile: (rel, integrities) => buildDepsLock(rel, integrities, rel === "1.18.0" ? opts : {}),
+      });
+      expect(fb, `fb-${slug}`).toMatchObject({ state: "failed", exitCode: 74 });
+      expect(fb.findings![0].fix, `fb-${slug}`).toContain("--release 1.17.1");
+      expect(fb.findings![0].fix, `fb-${slug}`).not.toContain("--release 1.18.0");
+    }
+
+    // Positive control: pg-cloudflare duplicated in registry dependencies+optionalDependencies but emitted only in lock optionalDependencies passes and restores 1.18.0.
+    const { result: okDirect } = await create([join(root, "deps-ok-direct"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      starterPins: pins,
+      tamperArchive: arch1160.archive,
+      tamperRegistry: metaWithPgCloudflare,
+      tamperLockfile: (rel, integrities) => buildDepsLock(rel, integrities),
+    });
+    expect(okDirect).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+
+    const { result: okFallback } = await create([join(root, "deps-ok-fb"), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], extractor, {
+      starterPins: pins,
+      tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+      archiveByRelease: { [commit]: arch1171.archive, [commit1180]: arch1180.archive },
+      tamperRegistry: metaWithPgCloudflare,
+      tamperLockfile: (rel, integrities) => buildDepsLock(rel, integrities),
+    });
+    expect(okFallback).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(okFallback.findings![0].fix).toContain("--release 1.18.0");
+  }, 60_000);
+
+  it("refuses a non-executable starter launcher before execution and in fallback, and aborts remaining registry workers on first refusal", async () => {
+    const commit1180 = "2".repeat(40);
+    const pwnMarker = join(root, "launcher-perm-executed");
+    const markerExtractor = `${extractor}\nwriteFileSync(${JSON.stringify(pwnMarker)}, "executed");\n`;
+    const badMode1160 = sourceArchive(markerExtractor, { fileModes: { "examples/neutral-store/lifecycle": 0o644 } });
+    const goodMode1171 = sourceArchive(markerExtractor, { releaseVersion: "1.17.1" });
+    const badMode1180 = sourceArchive(markerExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180, fileModes: { "examples/neutral-store/lifecycle": 0o644 } });
+    const goodMode1180 = sourceArchive(markerExtractor, { releaseVersion: "1.18.0", archiveCommit: commit1180 });
+    expect(badMode1160.extractorDigest).toBe(sourceArchive(markerExtractor).extractorDigest);
+    expect(badMode1180.extractorDigest).toBe(goodMode1180.extractorDigest);
+
+    const modePins = {
+      "1.16.0": { snapshot: sha256Hex("{}"), rules: badMode1160.rulesDigest, extractor: badMode1160.extractorDigest },
+      "1.17.1": { snapshot: sha256Hex("{}"), rules: goodMode1171.rulesDigest, extractor: goodMode1171.extractorDigest },
+      "1.18.0": { snapshot: sha256Hex("{}"), rules: badMode1180.rulesDigest, extractor: badMode1180.extractorDigest },
+    };
+    const modeTarget = join(root, "bad-launcher-mode");
+    const { result: modeFail } = await create([modeTarget, "--release", "1.16.0"], ["1.16.0"], undefined, markerExtractor, {
+      starterPins: modePins,
+      tamperArchive: badMode1160.archive,
+    });
+    expect(modeFail).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(modeFail.findings![0].observed).toContain("failed integrity verification");
+    expect(modeFail.findings![0].fix).toContain(`Leave ${modeTarget} untouched`);
+    expect(existsSync(pwnMarker)).toBe(false);
+
+    const { result: modeFbBad } = await create([join(root, "mode-fb-bad"), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], markerExtractor, {
+      starterPins: modePins,
+      tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+      archiveByRelease: { [commit]: goodMode1171.archive, [commit1180]: badMode1180.archive },
+    });
+    expect(modeFbBad).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(modeFbBad.findings![0].fix).toContain("--release 1.17.1");
+    expect(modeFbBad.findings![0].fix).not.toContain("--release 1.18.0");
+    expect(existsSync(pwnMarker)).toBe(false);
+
+    const { result: modeFbGood } = await create([join(root, "mode-fb-good"), "--release", "1.19.0"], ["1.17.1", "1.18.0"], ["1.17.1", "1.18.0", "1.19.0"], markerExtractor, {
+      starterPins: modePins,
+      tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? commit1180 : commit),
+      archiveByRelease: { [commit]: goodMode1171.archive, [commit1180]: goodMode1180.archive },
+    });
+    expect(modeFbGood).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(modeFbGood.findings![0].fix).toContain("--release 1.18.0");
+    expect(existsSync(pwnMarker)).toBe(false);
+
+    const { result: modeDirectGood } = await create([join(root, "mode-direct-good"), "--release", "1.16.0"], ["1.16.0"], undefined, markerExtractor, {
+      starterPins: modePins,
+      tamperArchive: sourceArchive(markerExtractor).archive,
+    });
+    expect(modeDirectGood).toMatchObject({ state: "complete", exitCode: 0, release: "1.16.0" });
+    expect(existsSync(pwnMarker)).toBe(true);
+
+    // Registry worker abort stops dequeuing remaining items on first refusal and propagates signal cancellation.
+    const extraDeps = Object.fromEntries(Array.from({ length: 24 }, (_, idx) => [`dep-${String(idx).padStart(2, "0")}`, "1.0.0"]));
+    let abortedSignals = 0;
+    const fetchedMeta: string[] = [];
+    const abortTarget = join(root, "worker-abort");
+    const { result: abortRes } = await create([abortTarget, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, {
+      lockRootOverrides: { rootDevDependencies: extraDeps },
+      tamperRegistry: async (name, _rel, meta, init) => {
+        fetchedMeta.push(name);
+        if (name === "@openlup/core") return null;
+        await new Promise<void>(resolveWait => {
+          const timer = setTimeout(resolveWait, 25);
+          init?.signal?.addEventListener("abort", () => {
+            abortedSignals += 1;
+            clearTimeout(timer);
+            resolveWait();
+          }, { once: true });
+        });
+        return meta;
+      },
+    });
+    expect(abortRes).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(abortRes.findings![0].fix).toContain(`Leave ${abortTarget} untouched`);
+    expect(fetchedMeta.length).toBeLessThanOrEqual(12);
+    expect(abortedSignals).toBeGreaterThan(0);
+  }, 60_000);
 });
