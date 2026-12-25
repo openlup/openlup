@@ -81,9 +81,9 @@ jobs:
         run: |
           export SHA="$(git rev-parse HEAD)"
           cd "$GITHUB_WORKSPACE"
-          /usr/bin/time -f 'elapsed=%e user=%U system=%S peak=%M' node --input-type=module > "$RUNNER_TEMP/proof.log" <<'JS'
+          /usr/bin/time -f 'elapsed=%e user=%U system=%S peak=%M' node --input-type=module - "$TAG" "$SHA" "$RUNNER_TEMP" "$VARIANT" > "$RUNNER_TEMP/proof.log" <<'JS'
           import { qualifyReleasedSet } from './scripts/packages/exact-set-qualification.mjs';
-          const { TAG, SHA, RUNNER_TEMP, VARIANT } = process.env;
+          const [TAG, SHA, RUNNER_TEMP, VARIANT] = process.argv.slice(2);
           await qualifyReleasedSet(TAG, SHA, RUNNER_TEMP + '/result.json', true, false, false, false,
             RUNNER_TEMP + '/packs/packages-manifest.json', { parallelStarterTests: VARIANT === 'paired' });
           JS
