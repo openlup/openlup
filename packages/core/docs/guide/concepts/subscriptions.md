@@ -531,6 +531,20 @@ replacement link. It does not invent a delivery timestamp for the lost parcel.
 The latest unsuperseded replacement remains outstanding until it reaches the
 customer, even after dispatch.
 
+An approved return or refund is not proof of delivery. Request an exchange
+separately. The native replacement command requires an eligible paid order
+and refuses an order already marked refunded. A partial refund does not
+select the contents of a replacement parcel.
+
+When a parcel arrives after an earlier delivery already aligned the same
+order, a linked exchange in `auto_align` can extend the next cycle again.
+The earlier decision remains in the history. Only current parcels count
+toward the last arrival. For example, with a 28-day cadence an exchange
+delivered on September 8 can move October 2 to October 6. Replaying either
+arrival leaves October 6 unchanged. An open dunning case requires review.
+The fulfillment read reports an outstanding exchange before the next
+admission check. Use renewal admission itself to decide whether to charge.
+
 Use the trusted service operation
 `subscription_delivery_alignment_confirm_replacement` only to attest that a
 substitute actually reached the customer when durable delivery evidence cannot
@@ -549,13 +563,20 @@ Select the native control through
 
 | Mode | Effect on new cases |
 | --- | --- |
-| `off` | No new delivery protection; the installation default |
+| `off` | No new delivery protection. Native migration default |
 | `shadow` | Records observations without blocking renewal or automatically changing the schedule |
 | `protect` | Blocks renewal for outstanding delivery; eligible arrival releases protection without automatically shifting the date |
 | `auto_align` | Blocks renewal and automatically applies the later-only date shift after eligible arrival |
 
-Installation alone does not enforce automatic late-delivery alignment. Existing
-cases retain captured protection after a control change, including a return to
+Check the effective mode on the intended native database with
+`SELECT public.subscription_delivery_alignment_get_mode()`. The
+[starter requirement](../how-to/build/customize-the-starter.md#require-automatic-delivery-alignment-for-new-purchases)
+controls acceptance of new purchases. Removing it does not switch off the
+database control. The separate managed installation seeds a missing control
+row with `auto_align` and preserves an existing choice. The native exchange
+behavior described above is not a guarantee of managed parity.
+
+Existing cases retain captured protection after a control change, including a return to
 `off`. Arrival with open dunning, later renewal artifacts or missing cycle
 correlation can require manual review instead of automatic alignment.
 

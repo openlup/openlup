@@ -76,6 +76,18 @@ it("protects the shared parcel once per subscription and aligns the actual repla
   expect(await admit(long, promised)).toMatchObject({ allowed: true, reason: "predecessor_delivered" });
 });
 
+it("keeps dates private when a shared exchange arrives after both groups aligned", async () => {
+  const { order, second } = await activate(await paidGroupOrder(env));
+  const original = await parcel(order);
+  const firstArrival = later(second, 1);
+  await arrive(original, firstArrival);
+  expect(await dates(order)).toEqual([later(firstArrival, 28), later(firstArrival, 56)]);
+  const exchange = await parcel(order, original);
+  const delivered = later(firstArrival, 5);
+  expect(await arrive(exchange, delivered)).toMatchObject({ disposition: "aligned", nextCycleAt: null });
+  expect(await dates(order)).toEqual([later(delivered, 28), later(delivered, 56)]);
+});
+
 it("keeps missing-shipment protection and cycle-insert refusals for both paid children", async () => {
   const { order, short, long, first, second } = await activate(await paidGroupOrder(env));
   for (const [id, due] of [[short, first], [long, second]] as const) {

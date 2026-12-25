@@ -195,7 +195,7 @@ function returnActions(env: UsMixedInstallation, actor: string,
 }
 
 /** An approved full return. Only `receive` records that the parcel came back. */
-async function approvedReturn(env: UsMixedInstallation, orderId: string, clientId: string, lines: number | null = null) {
+export async function approvedReturn(env: LifecycleInstallation, orderId: string, clientId: string, lines: number | null = null) {
   const returnRef = randomUUID(), actor = randomUUID();
   await env.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
   await env.owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status,refund_mode)

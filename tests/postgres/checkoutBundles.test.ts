@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createPostgresFulfillmentOperatorPort } from "@openlup/platform/fulfillment/native";
 import { PgGatewayClient } from "@openlup/platform/data";
 import { createBundleAdminWriteStore, resolveCheckoutBundles } from "@openlup/platform/catalog";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
@@ -21,6 +22,7 @@ import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { codec, lifecycleInstallation, truth, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 import { fixture, graph, insertGraph, installPublicationActors, transaction } from "./catalogPublicationFixture.js";
+import { approvedReturn } from "./checkoutOrderRefunds.js";
 import { bundleFixture } from "./checkoutBundleFixture.js";
 
 let env: LifecycleInstallation;
@@ -421,6 +423,68 @@ it("keeps the active renewal date when competing refunds split a rounded bundle"
   expect(receipt).toMatchObject({ status: "settled", amountMinor, positions: [{ sourceOrdinal: 2 - winner, amountMinor }] });
   expect(await refundSimulatedOrder(env.runtime, rest)).toEqual({ ...receipt, replayed: true });
   expect(await schedule()).toEqual(before);
+});
+
+it.each(["full refund", "partial refund", "exchange only"])("separates a received return from exchange delivery (%s)", async scenario => {
+  const f = await bundleFixture(env);
+  const sku = await f.component();
+  const code = await f.offer({ [sku]: 2 }, 7799, "subscription");
+  const purchase = await f.purchase([{ lineKey: "pair", mode: "subscription", quantity: 1, bundle: { code } }]);
+  const { orderId, subscriptionId } = await activate(f, purchase);
+  const { owner, runtime } = env;
+  const mode = (await owner.query("SELECT public.subscription_delivery_alignment_get_mode() AS mode")).rows[0].mode;
+  const date = async () => (await owner.query("SELECT status,next_cycle_at FROM public.subscriptions WHERE id=$1", [subscriptionId])).rows[0];
+  const original = randomUUID(), port = randomUUID();
+  const deliver = (parcel: string, at: Date) => owner.query("SELECT public.fulfillment_record_alignment_arrival($1,$2,$3,$4)",
+    [parcel, parcel, at, "evidence:" + parcel]);
+  try {
+    await owner.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
+    await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES($1,'3pl',true)", [port]);
+    await owner.query("INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key) VALUES($1,$2,$3,'3pl',$4)",
+      [original, orderId, port, randomUUID()]);
+    await runtime.query("SELECT public.fulfillment_capture_parcel_contact($1,$2)", [original, {
+      schemaVersion: 1, source: "contact", revision: 1, recipientName: "Buyer", contactEmail: "buyer@example.test",
+      contactPhone: "+000001", line1: "Example street", line2: null, city: "Example", postalCode: "00000", country: "ZZ",
+      deliveryInstructions: null, courierInstructions: null,
+      selectedDelivery: { providerKind: "warehouse", carrierKind: "carrier", service: "service", deliveryKind: "courier" },
+    }]);
+    const promised = (await date()).next_cycle_at;
+    const days = (n: number) => new Date(promised.getTime() + n * 86400000);
+    await deliver(original, days(1));
+    expect(await date()).toEqual({ status: "active", next_cycle_at: days(29) });
+    const full = scenario === "full refund";
+    const returned = await approvedReturn(env, orderId, f.clientId, full ? null : 1);
+    await returned.receive();
+    if (scenario !== "exchange only") {
+      const command = { orderId, idempotencyKey: randomUUID(), confirmed: { amountMinor: full ? 7799 : 3900, refundedMinor: 0 },
+        target: full ? { kind: "remaining" as const } : { kind: "lines" as const, lines: [{ sourceOrdinal: 1, quantity: 1 }] } };
+      const receipt = await refundSimulatedOrder(runtime, command);
+      expect(receipt).toMatchObject({ status: "settled", amountMinor: command.confirmed.amountMinor });
+      expect(await refundSimulatedOrder(runtime, command)).toEqual({ ...receipt, replayed: true });
+    }
+    const ledger = async () => (await owner.query("SELECT public.payment_order_refunds($1) AS entries", [orderId])).rows[0].entries;
+    const before = await ledger();
+    expect((await owner.query("SELECT id FROM public.fulfillment_shipments WHERE order_id=$1", [orderId])).rows).toEqual([{ id: original }]);
+    expect(await date()).toEqual({ status: "active", next_cycle_at: days(29) });
+    const operator = createPostgresFulfillmentOperatorPort(runtime, { providerRef: "warehouse", stockSourceKey: f.stockSourceKey });
+    const key = randomUUID();
+    const replace = () => operator.requestReplacementShipment({ idempotencyKey: key, actorUserId: returned.actor, orderId, reason: "damaged" });
+    if (full) {
+      await expect(replace()).rejects.toThrow("commerce_oms_replacement_order_not_replaceable");
+      return;
+    }
+    const result = await replace();
+    if (!("replacement" in result)) throw new Error("Expected an authorized replacement");
+    const parcel = result.replacement.fulfillmentOrderId;
+    expect(await replace()).toMatchObject({ replayed: true, replacement: { fulfillmentOrderId: parcel } });
+    expect(await date()).toEqual({ status: "active", next_cycle_at: days(29) });
+    await deliver(parcel, days(5));
+    await deliver(parcel, days(5));
+    expect(await date()).toEqual({ status: "active", next_cycle_at: days(33) });
+    expect(await ledger()).toEqual(before);
+  } finally {
+    await owner.query("SELECT public.subscription_delivery_alignment_set_mode($1)", [mode]);
+  }
 });
 
 it("retains a paid unedited choice and both allocations through withdrawal and two renewals", async () => {

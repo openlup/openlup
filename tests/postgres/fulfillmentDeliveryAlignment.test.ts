@@ -82,6 +82,70 @@ it('admits a replacement cycle only at its adjusted date after replay of the ori
  await check(due);
  expect(await receipts()).toEqual(issued);
 });
+it('ignores a superseded timestamp even when its evidence arrives first',async()=>{
+ const f=await fixture(h.pool);
+ await openCase(h.pool,f);
+ const current=await replacement(h.pool,f);
+ const old=()=>arrival(f.shipment,'2026-09-10T12:00:00Z');
+ expect(await old()).toMatchObject({disposition:'outstanding'});
+ expect(await arrival(current,'2026-09-08T12:00:00Z')).toMatchObject({disposition:'aligned',nextCycleAt:'2026-10-06T12:00:00.000Z'});
+ expect(await old()).toMatchObject({replayed:true,nextCycleAt:'2026-10-06T12:00:00.000Z'});
+});
+
+it('blocks a returned parcel through two replacements and admits only the final exchange date',async()=>{
+ const f=await fixture(h.pool);
+ await h.pool.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
+ await createPostgresFulfillmentShipmentSpinePort(executor(h.pool),{portKey:'fixture-port'})
+  .raiseException({idempotencyKey:randomUUID(),shipmentId:f.shipment,reason:'returned'});
+ const one=await replacement(h.pool,f),two=await replacement(h.pool,f,one,2);
+ expect(await admit(f.subscription)).toMatchObject({allowed:false,state:'protected'});
+ expect(await arrival(one)).toMatchObject({disposition:'outstanding'});
+ expect(await arrival(two,'2026-09-08T12:00:00Z')).toMatchObject({disposition:'aligned',nextCycleAt:'2026-10-06T12:00:00.000Z'});
+ expect(await admit(f.subscription)).toMatchObject({allowed:false,reason:'stale_next_cycle_at'});
+ expect(await admit(f.subscription,'2026-10-06T12:00:00Z')).toMatchObject({allowed:true});
+});
+
+it.each(['arrival','overdue','dunning'])('tracks a new exchange after an aligned parcel (%s)',async scenario=>{
+ const f=await fixture(h.pool);
+ await openCase(h.pool,f);
+ const previous='2026-10-02T12:00:00.000Z',due='2026-11-02T12:00:00.000Z';
+ const admission=async(at:string)=>(await h.pool.query(
+  'SELECT public.subscription_delivery_alignment_admit_renewal($1,$2,$2) AS result',[f.subscription,at])).rows[0].result;
+ expect(await arrival(f.shipment)).toMatchObject({disposition:'aligned',nextCycleAt:previous});
+ const parcel=await replacement(h.pool,f);
+ expect(await createPostgresDeliveryAlignmentPort(executor(h.pool)).read(parcel)).toEqual({disposition:'outstanding',nextCycleAt:null});
+ if(scenario==='overdue') expect(await admission(previous)).toMatchObject({allowed:false,state:'protected'});
+ if(scenario==='dunning') await h.pool.query('INSERT INTO public.subscription_dunning_cases(subscription_id,cycle_id,client_id,idempotency_key) VALUES($1,$2,$3,$4)',
+  [f.subscription,f.cycle,f.client,randomUUID()]);
+ const deliver=()=>arrival(parcel,'2026-10-05T12:00:00Z');
+ if(scenario==='dunning'){
+  expect(await deliver()).toMatchObject({disposition:'manual_review',nextCycleAt:null});
+  expect(await cases(f.order)).toContainEqual(expect.objectContaining({state:'manual_review',manual_review_reason:'open_dunning'}));
+  expect(await schedule(h.pool,f.subscription)).toMatchObject({next_cycle_at:new Date(previous)});
+  return;
+ }
+ expect(await deliver()).toMatchObject({disposition:'aligned',nextCycleAt:due});
+ expect(await arrival(f.shipment)).toMatchObject({replayed:true,nextCycleAt:due});
+ expect(await deliver()).toMatchObject({replayed:true,nextCycleAt:due});
+ expect(await schedule(h.pool,f.subscription)).toMatchObject({status:'active',next_cycle_at:new Date(due)});
+ expect(await cases(f.order)).toContainEqual(expect.objectContaining({shipment_id:f.shipment,aligned_next_cycle_at:new Date(previous)}));
+ expect(await admission(previous)).toMatchObject({allowed:false,reason:'stale_next_cycle_at'});
+ for(let i=0;i<2;i++) expect(await admission(due)).toMatchObject({allowed:true});
+ expect((await h.pool.query('SELECT scheduled_at FROM public.subscription_delivery_alignment_admission_receipts WHERE subscription_id=$1',[f.subscription])).rows)
+  .toEqual([{scheduled_at:new Date(due)}]);
+});
+
+it.each(['off','shadow','protect'])('leaves a later exchange date unchanged when the new mode is %s',async mode=>{
+ const f=await fixture(h.pool);
+ await openCase(h.pool,f);
+ await arrival(f.shipment);
+ const before=await schedule(h.pool,f.subscription);
+ await h.pool.query('SELECT public.subscription_delivery_alignment_set_mode($1)',[mode]);
+ const parcel=await replacement(h.pool,f);
+ await arrival(parcel,'2026-10-05T12:00:00Z');
+ expect(await schedule(h.pool,f.subscription)).toEqual(before);
+});
+
 it('A4 actual arrival of a second replacement inherits the original case and settles exactly once',async()=>{
  const f=await fixture(h.pool);const original=await openCase(h.pool,f);const one=await replacement(h.pool,f);const two=await replacement(h.pool,f,one,2);
  expect(await arrival(two)).toMatchObject({disposition:'aligned',nextCycleAt:'2026-10-02T12:00:00.000Z'});

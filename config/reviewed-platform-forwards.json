@@ -12525,6 +12525,20 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "replacement-arrival",
+        "path": "db/platform/migrations/20261225095202_replacement_arrival.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_delivery_alignment_on_delivery()",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "f72b9b72dcca4edda05e30118009373de26e3b9d427cab2838331e727ef23322"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19325,6 +19339,17 @@
           "signature": "public.payment_truth_apply_terminal(uuid,text,text,timestamptz,text,text,jsonb,text,text,text)",
           "beforeSha256": "66f1e24a0d57dccb5df33bb98761b48a7592c67b99f0d38e82c79c7832795a48",
           "afterSha256": "d294e0727fd3eeac83d1bf75aabde60631ad890a16533c2933fe42e39573c913"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261225095202_replacement_arrival.sql",
+      "sha256": "573fe05b340ccf770ec4d37de67df1b57eecba0adceda62274e8a0676fba24c3",
+      "functions": [
+        {
+          "signature": "public.subscription_delivery_alignment_on_delivery()",
+          "beforeSha256": "f72b9b72dcca4edda05e30118009373de26e3b9d427cab2838331e727ef23322",
+          "afterSha256": "fbd50cf6b7d5526f7f770caddebd735104b4bcd89d558e1c20fc7cf0cf1b9ff4"
         }
       ]
     }
