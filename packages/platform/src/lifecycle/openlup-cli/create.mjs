@@ -14,6 +14,8 @@ const RELEASE = /^(\d+)\.(\d+)\.(\d+)$/;
 // `create` first shipped after 1.17.1, so an older release is created by a newer command through --release.
 const OLDER_RELEASES_TO_TRY = 5;
 const REQUIRED_PACKAGES = ["@openlup/core", "@openlup/outbox", "@openlup/platform"];
+const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+const LOCK_PATH = /^(?:node_modules\/(?:@[^/@]+\/)?[^/@]+)(?:\/node_modules\/(?:@[^/@]+\/)?[^/@]+)*$/u;
 const SHA256_HEX = /^[a-f0-9]{64}$/u;
 const SHA512_SRI = /^sha512-[A-Za-z0-9+/]{86}==$/u;
 const COMMIT_SHA = /^[a-f0-9]{40}$/u;
@@ -29,6 +31,7 @@ const MAX_TAR_META_BYTES = 1024 * 1024;
 const ALLOWED_TAR_TYPES = new Set(["\0", "0", "5"]);
 
 class ReleaseVerificationError extends Error {}
+const failVerify = message => { throw new ReleaseVerificationError(message); };
 
 const isPlainObject = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const sha256Hex = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -57,17 +60,22 @@ function compareReleases(left, right) {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 
-async function newestCreatable(release, installedPins, fetchImpl) {
+async function newestCreatable(release, installedPins, work, fetchImpl) {
   const { versions = {} } = JSON.parse(String(await download(REGISTRY, fetchImpl) ?? "{}"));
   const older = Object.keys(versions).filter(value => RELEASE.test(value) && compareReleases(value, release) < 0)
     .sort(compareReleases).reverse().slice(0, OLDER_RELEASES_TO_TRY);
   for (const candidate of older) {
     const inputs = await releaseInputs(candidate, fetchImpl);
     if (!inputs) continue;
+    let probeDir;
     try {
-      await admitReleaseInputs(candidate, inputs, installedPins, fetchImpl);
+      const { commit, pin, lock } = await admitReleaseInputs(candidate, inputs, installedPins, fetchImpl);
+      probeDir = await fs.mkdtemp(join(work, "probe-"));
+      await downloadAndVerifyArchive(candidate, commit, pin, lock, probeDir, fetchImpl);
       return candidate;
-    } catch { continue; }
+    } catch { continue; } finally {
+      if (probeDir) await fs.rm(probeDir, { recursive: true, force: true });
+    }
   }
   return undefined;
 }
@@ -102,43 +110,45 @@ function validateReleaseManifest(rawBytes, release) {
 }
 
 function validateReleaseLockfile(rawBytes, release, integrities) {
+  const errMsg = `The release lockfile does not match the release manifest for OpenLup ${release}.`;
   let lock;
-  try {
-    lock = JSON.parse(String(rawBytes));
-  } catch {
-    throw new ReleaseVerificationError(`The release lockfile for OpenLup ${release} is not valid JSON.`);
-  }
-  if (!isPlainObject(lock) || lock.lockfileVersion !== 3 || !isPlainObject(lock.packages)) {
-    throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
+  try { lock = JSON.parse(String(rawBytes)); } catch { failVerify(`The release lockfile for OpenLup ${release} is not valid JSON.`); }
+  if (!isPlainObject(lock) || lock.lockfileVersion !== 3 || !isPlainObject(lock.packages)) failVerify(errMsg);
+  const seen = new Set();
+  for (const path of Object.keys(lock.packages)) {
+    if (path && (path.startsWith("/") || path.includes("\\") || path.includes("%") || !LOCK_PATH.test(path)
+      || path.split("/").some(part => part === "" || part === "." || part === ".."))) failVerify(errMsg);
+    if (seen.has(path.toLowerCase())) failVerify(errMsg);
+    seen.add(path.toLowerCase());
   }
   const rootEntry = lock.packages[""];
-  if (!isPlainObject(rootEntry) || !isPlainObject(rootEntry.dependencies)) {
-    throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
-  }
-  for (const name of REQUIRED_PACKAGES) {
-    if (rootEntry.dependencies[name] !== release) {
-      throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
-    }
-  }
-  for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+  if (!isPlainObject(rootEntry) || !isPlainObject(rootEntry.dependencies)) failVerify(errMsg);
+  for (const name of REQUIRED_PACKAGES) if (rootEntry.dependencies[name] !== release) failVerify(errMsg);
+  for (const section of DEP_SECTIONS) {
     const deps = rootEntry[section];
     if (deps === undefined) continue;
-    if (!isPlainObject(deps)) {
-      throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
-    }
+    if (!isPlainObject(deps)) failVerify(errMsg);
     for (const [name, version] of Object.entries(deps)) {
-      if (name.startsWith("@openlup/") && (!integrities.has(name) || version !== release)) {
-        throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
-      }
+      if (name.startsWith("@openlup/") && (section !== "dependencies" || !integrities.has(name) || version !== release)) failVerify(errMsg);
     }
   }
+  const allowed = new Set();
   for (const [name, integrity] of integrities) {
-    const entry = lock.packages[`node_modules/${name}`];
+    const pkgPath = `node_modules/${name}`, entry = lock.packages[pkgPath];
     if (!isPlainObject(entry) || entry.link || entry.version !== release
-      || entry.integrity !== integrity || entry.resolved !== expectedTarballUrl(name, release)) {
-      throw new ReleaseVerificationError(`The release lockfile does not match the release manifest for OpenLup ${release}.`);
-    }
+      || entry.integrity !== integrity || entry.resolved !== expectedTarballUrl(name, release)) failVerify(errMsg);
+    allowed.add(pkgPath);
   }
+  for (const [pkgPath, entry] of Object.entries(lock.packages)) {
+    if (!pkgPath || allowed.has(pkgPath)) continue;
+    if (!isPlainObject(entry) || entry.link || typeof entry.resolved !== "string") failVerify(errMsg);
+    let url, decoded;
+    try { url = new URL(entry.resolved); decoded = decodeURIComponent(entry.resolved); } catch { failVerify(errMsg); }
+    if (url.origin !== REGISTRY_ORIGIN || url.username || url.password || url.search || url.hash) failVerify(errMsg);
+    const refs = [pkgPath, entry.name, entry.resolved, decoded, ...DEP_SECTIONS.flatMap(s => Object.entries(entry[s] ?? {}).flat())];
+    if (refs.some(v => typeof v === "string" && /@openlup\/|%40openlup/iu.test(v))) failVerify(errMsg);
+  }
+  return lock;
 }
 
 async function verifyRegistryPackages(release, integrities, fetchImpl) {
@@ -162,10 +172,10 @@ async function verifyRegistryPackages(release, integrities, fetchImpl) {
 
 async function admitReleaseInputs(release, inputs, installedPins, fetchImpl) {
   const { commit, integrities } = validateReleaseManifest(inputs.manifest, release);
-  validateReleaseLockfile(inputs.lockfile, release, integrities);
+  const lock = validateReleaseLockfile(inputs.lockfile, release, integrities);
   await verifyRegistryPackages(release, integrities, fetchImpl);
   const pin = await resolveTrustedPin(release, installedPins, integrities.get("@openlup/platform"), fetchImpl);
-  return { commit, pin };
+  return { commit, pin, lock };
 }
 
 function readCString(buffer, start, end) {
@@ -367,26 +377,35 @@ async function resolveTrustedPin(release, installedPins, platformIntegrity, fetc
   return pin;
 }
 
-async function lstatNoSymlinkPath(root, relPath) {
+async function lstatNoSymlinkPath(root, relPath, { optional = false } = {}) {
   let current = root;
   const parts = relPath.split("/");
   for (let i = 0; i < parts.length; i += 1) {
     current = join(current, parts[i]);
-    const stat = await fs.lstat(current);
-    if (stat.isSymbolicLink()) throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
-    const isLast = i === parts.length - 1;
-    if (isLast ? !stat.isFile() : !stat.isDirectory()) {
-      throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
+    let stat;
+    try { stat = await fs.lstat(current); } catch (error) {
+      if (optional && (error?.code === "ENOENT" || error?.code === "ENOTDIR")) return null;
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
+        failVerify("The downloaded source archive is incomplete or failed integrity verification.");
+      }
+      throw error;
     }
+    if (stat.isSymbolicLink()) failVerify("The downloaded source archive contains an unsafe entry.");
+    const isLast = i === parts.length - 1;
+    if (isLast ? !stat.isFile() : !stat.isDirectory()) failVerify("The downloaded source archive contains an unsafe entry.");
   }
   return current;
 }
 
 async function assertOrdinaryDirectory(dir) {
-  const stat = await fs.lstat(dir);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
+  let stat;
+  try { stat = await fs.lstat(dir); } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
+      failVerify("The downloaded source archive is incomplete or failed integrity verification.");
+    }
+    throw error;
   }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) failVerify("The downloaded source archive contains an unsafe entry.");
 }
 
 async function collectStarterTree(extractedRoot, relDir, pairs) {
@@ -398,45 +417,65 @@ async function collectStarterTree(extractedRoot, relDir, pairs) {
     if (relPath === "examples/neutral-store/release-inputs") continue;
     const absPath = join(absDir, name);
     const stat = await fs.lstat(absPath);
-    if (stat.isSymbolicLink()) throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
+    if (stat.isSymbolicLink()) failVerify("The downloaded source archive contains an unsafe entry.");
     if (stat.isDirectory()) await collectStarterTree(extractedRoot, relPath, pairs);
     else if (stat.isFile()) pairs.push([relPath, sha256Hex(await fs.readFile(absPath))]);
-    else throw new ReleaseVerificationError("The downloaded source archive contains an unsafe entry.");
+    else failVerify("The downloaded source archive contains an unsafe entry.");
   }
 }
 
-export async function verifyExtractedArchive(extractedRoot, release, pin) {
+export async function verifyExtractedArchive(extractedRoot, release, pin, lock) {
   await assertOrdinaryDirectory(extractedRoot);
   await assertOrdinaryDirectory(join(extractedRoot, "examples"));
   const pairs = [];
   await collectStarterTree(extractedRoot, "examples/neutral-store", pairs);
   for (const relPath of EXTRACTOR_HELPER_PATHS) {
-    try {
-      const full = await lstatNoSymlinkPath(extractedRoot, relPath);
-      pairs.push([relPath, sha256Hex(await fs.readFile(full))]);
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
+    const full = await lstatNoSymlinkPath(extractedRoot, relPath, { optional: true });
+    if (full) pairs.push([relPath, sha256Hex(await fs.readFile(full))]);
   }
   if (!pairs.some(([path]) => path === "examples/neutral-store/extract.mjs")
     || sha256Hex(JSON.stringify(sortPairs(pairs))) !== pin.extractor) {
-    throw new ReleaseVerificationError(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
+    failVerify(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
   }
   const guidePath = await lstatNoSymlinkPath(extractedRoot, "examples/neutral-store/AGENTS.template.md");
   const guide = await fs.readFile(guidePath, "utf8");
   const rules = AGENT_RULES_BLOCK.exec(guide)?.[0];
   if (!rules || sha256Hex(rules) !== pin.rules) {
-    throw new ReleaseVerificationError(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
+    failVerify(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
   }
-  const snapshotRel = `examples/neutral-store/release-inputs/openlup-core-v${release}/snapshot.json`;
-  try {
-    const snapshotPath = await lstatNoSymlinkPath(extractedRoot, snapshotRel);
-    if (!pin.snapshot || sha256Hex(await fs.readFile(snapshotPath)) !== pin.snapshot) {
-      throw new ReleaseVerificationError(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
+  const snapshotPath = await lstatNoSymlinkPath(extractedRoot, `examples/neutral-store/release-inputs/openlup-core-v${release}/snapshot.json`, { optional: true });
+  if (snapshotPath && (!pin.snapshot || sha256Hex(await fs.readFile(snapshotPath)) !== pin.snapshot)) {
+    failVerify(`The downloaded source archive for OpenLup ${release} failed integrity verification.`);
+  }
+  const appPkgPath = lock && await lstatNoSymlinkPath(extractedRoot, "examples/neutral-store/package.json", { optional: true });
+  if (appPkgPath) {
+    let app;
+    try { app = JSON.parse(await fs.readFile(appPkgPath, "utf8")); } catch { failVerify(`The starter package manifest for OpenLup ${release} is invalid.`); }
+    delete app.providerQualification;
+    const expected = new Set(REQUIRED_PACKAGES);
+    for (const s of DEP_SECTIONS) for (const k of Object.keys(app[s] ?? {})) if (k.startsWith("@openlup/")) {
+      if (!expected.has(k)) failVerify(`The starter package manifest for OpenLup ${release} references an unexpected package.`);
+      app[s][k] = release;
     }
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
+    const canon = v => JSON.stringify(isPlainObject(v) ? Object.entries(v).sort() : v);
+    const rootPkg = lock.packages[""];
+    if (["name", "version", ...DEP_SECTIONS].some(k => canon(rootPkg[k]) !== canon(app[k]))) {
+      failVerify(`The release lockfile does not match the starter package manifest for OpenLup ${release}.`);
+    }
   }
+}
+
+async function downloadAndVerifyArchive(release, commit, pin, lock, workDir, fetchImpl) {
+  const archive = await download(`https://github.com/${REPOSITORY}/archive/${commit}.tar.gz`, fetchImpl);
+  if (!archive) throw new Error(`The source archive of ${commit} was not found.`);
+  if (archive.length > MAX_ARCHIVE_BYTES) failVerify("The downloaded source archive exceeds the size limit.");
+  await inspectTarGz(archive, `openlup-${commit}`);
+  const source = join(workDir, "source.tar.gz");
+  await fs.writeFile(source, archive);
+  await run("tar", ["-xzf", source, "-C", workDir], workDir);
+  const extractedRoot = join(workDir, `openlup-${commit}`);
+  await verifyExtractedArchive(extractedRoot, release, pin, lock);
+  return extractedRoot;
 }
 
 /** Child output goes to stderr: stdout holds only the result. */
@@ -498,22 +537,16 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     progress(`Downloading the starter store of OpenLup ${release}.`);
     const inputs = await releaseInputs(release, fetchImpl);
     if (!inputs) {
-      const older = await newestCreatable(release, installedPins, fetchImpl);
+      const older = await newestCreatable(release, installedPins, work, fetchImpl);
       return fail(`The starter store of ${release} is not available yet.`,
         "Its manifest and lockfile are published after the npm packages, once the release is qualified.",
         older ? `Create the newest available store, ${older}: ${command(older)}` : "Name an earlier stable release with --release.",
         older ? command(older) : undefined);
     }
-    const { commit, pin } = await admitReleaseInputs(release, inputs, installedPins, fetchImpl);
-    const archive = await download(`https://github.com/${REPOSITORY}/archive/${commit}.tar.gz`, fetchImpl);
-    if (!archive) throw new Error(`The source archive of ${commit} was not found.`);
-    if (archive.length > MAX_ARCHIVE_BYTES) throw new ReleaseVerificationError("The downloaded source archive exceeds the size limit.");
-    await inspectTarGz(archive, `openlup-${commit}`);
-    const [manifest, lockfile, source] = ["manifest.json", "package-lock.json", "source.tar.gz"].map(name => join(work, name));
-    await Promise.all([fs.writeFile(manifest, inputs.manifest), fs.writeFile(lockfile, inputs.lockfile), fs.writeFile(source, archive)]);
-    await run("tar", ["-xzf", source, "-C", work], work);
-    const extractedRoot = join(work, `openlup-${commit}`);
-    await verifyExtractedArchive(extractedRoot, release, pin);
+    const { commit, pin, lock } = await admitReleaseInputs(release, inputs, installedPins, fetchImpl);
+    const extractedRoot = await downloadAndVerifyArchive(release, commit, pin, lock, work, fetchImpl);
+    const [manifest, lockfile] = ["manifest.json", "package-lock.json"].map(name => join(work, name));
+    await Promise.all([fs.writeFile(manifest, inputs.manifest), fs.writeFile(lockfile, inputs.lockfile)]);
     await run(process.execPath, [join(extractedRoot, "examples/neutral-store/extract.mjs"), target,
       "--mode", "released", "--set-version", release, "--source-revision", commit,
       "--manifest", manifest, "--lockfile", lockfile], work);

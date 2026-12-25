@@ -162,6 +162,10 @@ async function create(
     tamperRegistry,
     tamperPlatformTarball,
     platformTarballBody,
+    extraLockPackages,
+    lockRootOverrides,
+    archiveExtraFiles = {},
+    archiveByRelease,
   }: {
     starterPins?: Record<string, unknown>;
     tamperArchive?: Buffer;
@@ -170,9 +174,13 @@ async function create(
     tamperRegistry?: (name: string, release: string, defaultMeta: Record<string, unknown>) => Record<string, unknown> | null;
     tamperPlatformTarball?: Buffer;
     platformTarballBody?: (pins: Record<string, unknown>) => Buffer;
+    extraLockPackages?: Record<string, Record<string, unknown>>;
+    lockRootOverrides?: { rootDependencies?: Record<string, string>; rootDevDependencies?: Record<string, string>; omitRootDependencies?: boolean };
+    archiveExtraFiles?: Record<string, string>;
+    archiveByRelease?: Record<string, Buffer>;
   } = {},
 ) {
-  const built = sourceArchive(source);
+  const built = sourceArchive(source, { extraFiles: archiveExtraFiles });
   const archive = tamperArchive ?? built.archive;
   const { version: installedVersion } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
   const allVersions = Array.from(new Set([...available, ...published, installedVersion]));
@@ -237,13 +245,17 @@ async function create(
       if (url === `https://github.com/openlup/openlup/archive/${commit}.tar.gz`) {
         return new Response(new Uint8Array(archive));
       }
+      const archiveByRel = new RegExp(`^https://github\\.com/openlup/openlup/archive/([0-9a-f]{40})\\.tar\\.gz$`).exec(url);
+      if (archiveByRel && archiveByRelease?.[archiveByRel[1]!]) {
+        return new Response(new Uint8Array(archiveByRelease[archiveByRel[1]!]!));
+      }
       const release = /openlup-core-v([^/]+)\//.exec(url)?.[1] ?? "";
       if (!available.includes(release)) return new Response(null, { status: 404 });
       const integrities = integritiesByRelease[release]!.integrities;
       if (url.endsWith("manifest.json")) {
         return new Response(tamperManifest ? tamperManifest(release, integrities) : buildManifest(release, integrities));
       }
-      return new Response(tamperLockfile ? tamperLockfile(release, integrities) : buildLockfile(release, integrities));
+      return new Response(tamperLockfile ? tamperLockfile(release, integrities) : buildLockfile(release, integrities, extraLockPackages, lockRootOverrides));
     },
   });
   expect(results).toHaveLength(1);
@@ -399,6 +411,18 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       (rel: string, integrities: Record<string, string>) => buildLockfile(rel, integrities, {}, {
         rootDevDependencies: { "@openlup/unexpected": rel },
       }),
+      (rel: string, integrities: Record<string, string>) => buildLockfile(rel, integrities, {}, {
+        rootDevDependencies: { "@openlup/core": rel },
+      }),
+      (rel: string, integrities: Record<string, string>) => {
+        const parsed = JSON.parse(buildLockfile(rel, integrities));
+        parsed.packages["node_modules/pg/node_modules/@openlup/core"] = {
+          version: "1.15.0",
+          resolved: "https://registry.npmjs.org/@openlup/core/-/core-1.15.0.tgz",
+          integrity: integrities["@openlup/core"],
+        };
+        return JSON.stringify(parsed);
+      },
     ]) {
       const target = join(root, "bad-lock");
       const { result, urls } = await create([target, "--release", "1.16.0"], ["1.16.0"], undefined, extractor, { tamperLockfile });
@@ -450,6 +474,98 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     expect(accepted).toMatchObject({ state: "complete", exitCode: 0, release: "1.17.1" });
   });
 
+  it("skips fallback candidates whose source archive fails verification and verifies archive-level lockfile and completeness", async () => {
+    const badCommit = "c".repeat(40);
+    const pwnMarker = join(root, "never-written-parity");
+    const markerExtractor = `${extractor}\nwriteFileSync(${JSON.stringify(pwnMarker)}, "executed");\n`;
+    const goodBuilt = sourceArchive(extractor);
+    const badMissingHelper = sourceArchive(extractor, { helperFiles: {} });
+
+    // Archive with mismatched pin for 1.18.0 -> fallback must skip 1.18.0 and recommend 1.17.1.
+    const { result: fallbackPinMismatch } = await create(
+      [join(root, "fallback-pin"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        starterPins: {
+          "1.17.1": { snapshot: sha256Hex("{}"), rules: goodBuilt.rulesDigest, extractor: goodBuilt.extractorDigest },
+          "1.18.0": { snapshot: sha256Hex("{}"), rules: goodBuilt.rulesDigest, extractor: sha256Hex("wrong-extractor-digest") },
+        },
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? badCommit : commit),
+        archiveByRelease: { [badCommit]: goodBuilt.archive },
+      },
+    );
+    expect(fallbackPinMismatch).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(fallbackPinMismatch.findings![0].fix).toContain("--release 1.17.1");
+    expect(fallbackPinMismatch.findings![0].fix).not.toContain("--release 1.18.0");
+
+    // Incomplete archive missing helper (`package-manifest-policy.ts`) pinned for 1.18.0 -> skipped in fallback too.
+    const { result: fallbackMissingHelper } = await create(
+      [join(root, "fallback-missing-file"), "--release", "1.19.0"],
+      ["1.17.1", "1.18.0"],
+      ["1.17.1", "1.18.0", "1.19.0"],
+      extractor,
+      {
+        starterPins: {
+          "1.17.1": { snapshot: sha256Hex("{}"), rules: goodBuilt.rulesDigest, extractor: goodBuilt.extractorDigest },
+          "1.18.0": { snapshot: sha256Hex("{}"), rules: goodBuilt.rulesDigest, extractor: goodBuilt.extractorDigest },
+        },
+        tamperManifest: (rel, integrities) => buildManifest(rel, integrities, rel === "1.18.0" ? badCommit : commit),
+        archiveByRelease: { [badCommit]: badMissingHelper.archive },
+      },
+    );
+    expect(fallbackMissingHelper).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(fallbackMissingHelper.findings![0].fix).toContain("--release 1.17.1");
+    expect(fallbackMissingHelper.findings![0].fix).not.toContain("--release 1.18.0");
+
+    // Incomplete archive containing only package.json classifies as ReleaseVerificationError and preserves target.
+    const onlyPkgTarget = join(root, "incomplete-archive-target");
+    const incompleteTar = gzipSync(Buffer.concat([
+      buildRawUstarEntry(`openlup-${commit}/package.json`, "0", Buffer.from("{}")),
+      Buffer.alloc(1024, 0),
+    ]));
+    const { result: incompleteResult } = await create(
+      [onlyPkgTarget, "--release", "1.16.0"],
+      ["1.16.0"],
+      undefined,
+      extractor,
+      { tamperArchive: incompleteTar },
+    );
+    expect(incompleteResult).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(incompleteResult.findings![0].observed).toContain("incomplete or failed integrity verification");
+    expect(incompleteResult.findings![0].fix).toContain(`Leave ${onlyPkgTarget} untouched`);
+    expect(incompleteResult.findings![0].fix).not.toContain("Check network access");
+    expect(existsSync(onlyPkgTarget)).toBe(false);
+
+    // Extracted examples/neutral-store/package.json vs lock.packages[""] non-OpenLup dependency mismatch refuses before execution.
+    const appManifestMismatchTarget = join(root, "root-vite-mismatch");
+    const appPkgJson = JSON.stringify({
+      name: "store",
+      version: "0.0.0",
+      dependencies: { "@openlup/core": "1.16.0", "@openlup/outbox": "1.16.0", "@openlup/platform": "1.16.0", vite: "8.1.7" },
+    });
+    const mismatchedAppBuilt = sourceArchive(markerExtractor, { extraFiles: { "examples/neutral-store/package.json": appPkgJson } });
+    const { result: viteMismatch } = await create(
+      [appManifestMismatchTarget, "--release", "1.16.0"],
+      ["1.16.0"],
+      undefined,
+      markerExtractor,
+      {
+        starterPins: { "1.16.0": { snapshot: sha256Hex("{}"), rules: mismatchedAppBuilt.rulesDigest, extractor: mismatchedAppBuilt.extractorDigest } },
+        tamperArchive: mismatchedAppBuilt.archive,
+        tamperLockfile: (rel, integrities) => buildLockfile(rel, integrities, {}, {
+          rootDependencies: { vite: "8.1.6" },
+        }),
+      },
+    );
+    expect(viteMismatch).toMatchObject({ state: "failed", exitCode: 74 });
+    expect(viteMismatch.findings![0].observed).toContain("does not match the starter package manifest");
+    expect(viteMismatch.findings![0].fix).toContain(`Leave ${appManifestMismatchTarget} untouched`);
+    expect(existsSync(pwnMarker)).toBe(false);
+    expect(existsSync(appManifestMismatchTarget)).toBe(false);
+  });
+
   it("independently refuses tampered extractor, helper, starter tree, agent rules, and snapshot before executing extract.mjs", async () => {
     const pwnMarker = join(root, "executed-by-marker-extractor");
     const markerExtractor = `${extractor}\nwriteFileSync(${JSON.stringify(pwnMarker)}, "executed");\n`;
@@ -462,10 +578,13 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
       snapshot: sha256Hex(snapshotJson),
     };
 
-    const markerOnlyTampered = sourceArchive(markerExtractor, { extraFiles: extraSnapshot }).archive;
+    const baselineBuilt = sourceArchive(extractor, { extraFiles: extraSnapshot });
     const { result: extractorMismatch } = await create(
       [join(root, "tampered-extractor"), "--release", "1.16.0"], ["1.16.0"], undefined, extractor,
-      { tamperArchive: markerOnlyTampered },
+      {
+        starterPins: { "1.16.0": { extractor: baselineBuilt.extractorDigest, rules: trustedPin.rules, snapshot: trustedPin.snapshot } },
+        tamperArchive: trustedBuilt.archive,
+      },
     );
     expect(extractorMismatch).toMatchObject({ state: "failed", exitCode: 74 });
     expect(extractorMismatch.findings![0].observed).toContain("failed integrity verification");
@@ -578,6 +697,7 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     const tgz = join(work, "archive.tar.gz");
     writeFileSync(tgz, archive);
     execFileSync("tar", ["-xzf", tgz, "-C", work]);
-    await expect(verifyExtractedArchive(join(work, prefix), "1.18.0", pin)).resolves.toBeUndefined();
+    const realLock = JSON.parse(readFileSync(join(repoRoot, "examples/neutral-store/release-inputs/openlup-core-v1.18.0/package-lock.json"), "utf8"));
+    await expect(verifyExtractedArchive(join(work, prefix), "1.18.0", pin, realLock)).resolves.toBeUndefined();
   });
 });
