@@ -12506,6 +12506,25 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "purchase-capture-stock",
+        "path": "db/platform/migrations/20261225095201_purchase_capture_stock.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_record_settlement(text,uuid,text,text,jsonb,timestamptz)",
+            "searchPath": "public, pg_catalog, pg_temp",
+            "beforeSha256": "a8cb79bb75f4115bc745ab7a439a198418aaa6d06c8b9478b7e901fa02a596c8"
+          },
+          {
+            "signature": "public.payment_truth_apply_terminal(uuid,text,text,timestamptz,text,text,jsonb,text,text,text)",
+            "searchPath": "public, pg_catalog, pg_temp",
+            "beforeSha256": "66f1e24a0d57dccb5df33bb98761b48a7592c67b99f0d38e82c79c7832795a48"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19290,6 +19309,22 @@
           "signature": "public.subscription_renewal_payment_attach(uuid,text,text,jsonb)",
           "beforeSha256": null,
           "afterSha256": "d9493e37d2160f709da29bd14f10b2e5c4f5e554a0daf1a86085542ad1c2b90f"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261225095201_purchase_capture_stock.sql",
+      "sha256": "b5c4f30adadaaf438dbc625fcc3229a3c8029040757c1838f3042d7c4cd52a81",
+      "functions": [
+        {
+          "signature": "public.commerce_record_settlement(text,uuid,text,text,jsonb,timestamptz)",
+          "beforeSha256": "a8cb79bb75f4115bc745ab7a439a198418aaa6d06c8b9478b7e901fa02a596c8",
+          "afterSha256": "983c4d38e4ac26f3db2a059f7f31e54c098e0d544a21f007b8193dc9e634b40c"
+        },
+        {
+          "signature": "public.payment_truth_apply_terminal(uuid,text,text,timestamptz,text,text,jsonb,text,text,text)",
+          "beforeSha256": "66f1e24a0d57dccb5df33bb98761b48a7592c67b99f0d38e82c79c7832795a48",
+          "afterSha256": "d294e0727fd3eeac83d1bf75aabde60631ad890a16533c2933fe42e39573c913"
         }
       ]
     }

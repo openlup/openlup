@@ -34,7 +34,7 @@ type Payment = (orderId: string, at: string, total: number, currency?: string, p
   refund(status: "partially_refunded" | "refunded", amount: number, label: string, key?: string, observation?: Record<string, unknown> | null): Promise<unknown>;
 }>;
 
-export async function providerPayment(env: Pick<LifecycleInstallation, "runtime">, orderId: string, at: string, total = 190, currency = "XXX", profile?: PaymentProviderProfile) {
+export async function prepareProviderPayment(env: Pick<LifecycleInstallation, "runtime">, orderId: string, at: string, total = 190, currency = "XXX", profile?: PaymentProviderProfile) {
   const channel = profile?.provider ?? "synthetic-provider";
   const cumulative = profile?.refund_kind === "cumulative-snapshot";
   function snapshot(amount: number) {
@@ -77,8 +77,6 @@ export async function providerPayment(env: Pick<LifecycleInstallation, "runtime"
   const refund = async (status: "refunded" | "partially_refunded", amount: number, label: string = status, key?: string, observation?: Record<string, unknown> | null) => operation("payment_refund_apply_result", [
     `apply:${orderId}:${label}`, intentId, await event(label, false, amount, key, observation), status, at, null, null, null,
   ]);
-  expect(await capture("original")).toMatchObject({ paymentResult: { status: "succeeded", replayed: false } });
-  const settled = (await env.runtime.query("SELECT external_ref,id FROM public.commerce_settlement_intents WHERE id=$1", [intentId])).rows[0];
   const dispute = async () => {
     const { paymentEvent } = await operation("payment_provider_event_ingest", [
       channel, `evt:${orderId}:chargeback`, "payment.disputed", charge, intentId, attempt, total, currency, true,
@@ -90,6 +88,13 @@ export async function providerPayment(env: Pick<LifecycleInstallation, "runtime"
     ]);
     return paymentEvent.id;
   };
+  return { capture, refund, dispute, intentId, attempt };
+}
+
+export async function providerPayment(env: Pick<LifecycleInstallation, "runtime">, orderId: string, at: string, total = 190, currency = "XXX", profile?: PaymentProviderProfile) {
+  const { capture, refund, dispute, intentId, attempt } = await prepareProviderPayment(env, orderId, at, total, currency, profile);
+  expect(await capture("original")).toMatchObject({ paymentResult: { status: "succeeded", replayed: false } });
+  const settled = (await env.runtime.query("SELECT external_ref,id FROM public.commerce_settlement_intents WHERE id=$1", [intentId])).rows[0];
   return { capture, refund, dispute, intentId, attempt, fingerprint: createHash("sha256").update(settled.external_ref ?? settled.id).digest("hex") };
 }
 

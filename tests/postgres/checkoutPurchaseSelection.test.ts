@@ -11,7 +11,7 @@ import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payment
 import { captureSandboxPurchase } from "../helpers/captureSandboxPurchase.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { lifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
-import { installOrderRefundTests, providerPayment } from "./checkoutOrderRefunds.js";
+import { installOrderRefundTests, prepareProviderPayment, providerPayment } from "./checkoutOrderRefunds.js";
 import { assertCheckoutPurchaseTemplate } from "./checkoutPurchaseTemplate.js";
 import { fixture, graph, insertGraph, installPublicationActors, transaction } from "./catalogPublicationFixture.js";
 import { usMixedQuote, type UsMixedInstallation } from "./checkoutUsMixedFixture.js";
@@ -67,9 +67,9 @@ function purchase(selection: SelectionLine[], enabled = true) {
     ...shared, totals };
   return { snapshot, draft, purchaseSelection, key: randomUUID() };
 }
-async function submit(input: ReturnType<typeof purchase>) {
+async function submit(input: ReturnType<typeof purchase>, client = customer) {
   const row = (await env.runtime.query(`SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2,$3,$4) AS result`,
-    [input.key, input.snapshot, input.draft, customer])).rows[0].result.orderDraft;
+    [input.key, input.snapshot, input.draft, client])).rows[0].result.orderDraft;
   return { orderId: String(row.orderId).replace(/^order_/, ""), replayed: row.replayed };
 }
 
@@ -145,6 +145,52 @@ it("keeps the last A available when two mixed A + A orders overlap, then retries
   expect(await port.reserveOrderItems(retry)).toMatchObject({ replayed: true,
     reservations: [{ status: "released" }, { status: "released" }] });
   expect(await budget(retryAt)).toMatchObject({ hard_hold_quantity: 0, available_quantity: 3 });
+});
+
+it.each([true, false])("holds late money for review and ships only the new buyer's last unit (swept %s)", async swept => {
+  const stock = await physicalStock([once]);
+  const start = new Date(Date.parse(stock.now) - 120_000).toISOString();
+  const deadline = new Date(Date.parse(stock.now) - 60_000).toISOString();
+  const buyer = randomUUID();
+  await env.owner.query("INSERT INTO public.clients(id,email) VALUES($1,$2)", [buyer, `${buyer}@example.invalid`]);
+  const a = await reservation((await submit(purchase([once]))).orderId, { ...stock, now: start, expiresAt: deadline });
+  const b = await reservation((await submit(purchase([once]), buyer)).orderId, stock);
+  const port = createPostgresPurchaseReservationPort(env.runtime);
+  await port.reserveOrderItems(a);
+  const late = await prepareProviderPayment(env, a.orderId, start, 100);
+  await expect(port.reserveOrderItems({ ...b, now: start })).rejects.toThrow("inventory_external_provider_insufficient_available_stock");
+  if (swept) await port.expireReservations({ now: deadline });
+  const held = await port.reserveOrderItems(b);
+
+  const ship = (id: string) => call(env.runtime, "fulfillment_create_shipment", [`shipment:${id}`, id, "last-unit"]);
+  await env.owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('last-unit','3pl',true) ON CONFLICT DO NOTHING");
+  // The event describes an earlier capture. The unit has already been promised elsewhere.
+  const first = await late.capture("late");
+  expect(first).toMatchObject({ paymentResult: { kind: "ignored_success_requiring_review" } });
+  expect(await late.capture("late")).toMatchObject({ paymentResult: { replayed: true } });
+  expect(await call(env.runtime, "payment_provider_attempt_read", [late.intentId, late.attempt]))
+    .toMatchObject({ captureReviewRequired: true, observedSuccess: true });
+  await expect(ship(a.orderId)).rejects.toThrow("fulfillment_create_shipment_order_not_fulfillable");
+
+  const paid = await providerPayment(env, b.orderId, stock.now, 100);
+  expect(await paid.capture("original")).toMatchObject({ paymentResult: { replayed: true } });
+  const shipment = (await ship(b.orderId)).shipment.id;
+  const consume = () => call(env.runtime, "fulfillment_consume_parcel_reservations", [`consume:${shipment}`, shipment]);
+  expect(await consume()).toEqual({ consumedReservationIds: [held.reservations[0]!.reservationId], replayed: false });
+  expect(await consume()).toMatchObject({ replayed: true });
+  expect(await late.capture("after-shipment")).toMatchObject({ paymentResult: { kind: "ignored_success_requiring_review" } });
+  const effects = await env.owner.query(`SELECT o.client_id, o.status, r.status AS hold,
+      (SELECT count(*)::int FROM public.commerce_settlement_transitions WHERE intent_id=i.id AND outcome='succeeded') AS settlements,
+      (SELECT count(*)::int FROM public.payment_truth_events WHERE settlement_intent_id=i.id
+        AND outcome='captured' AND state='open' AND review_required_at IS NOT NULL) AS reviews,
+      (SELECT count(*)::int FROM public.fulfillment_shipments WHERE order_id=o.id) AS shipments
+    FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+    JOIN public.fulfillment_inventory_reservations r ON r.purchase_order_id=o.id
+    WHERE o.id IN ($1,$2) ORDER BY o.id=$2`, [a.orderId, b.orderId]);
+  expect(effects.rows).toEqual([
+    { client_id: customer, status: "pending_payment", hold: swept ? "expired" : "held", settlements: 0, reviews: 1, shipments: 0 },
+    { client_id: buyer, status: "paid", hold: "consumed", settlements: 1, reviews: 0, shipments: 1 },
+  ]);
 });
 
 async function settle(orderId: string, key: string, total: number) {

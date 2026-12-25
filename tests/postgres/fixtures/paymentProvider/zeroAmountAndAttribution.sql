@@ -5,6 +5,9 @@ SELECT plan(44);
 INSERT INTO public.clients (id, email)
 VALUES ('c1000000-0000-0000-0000-000000000d01', 'decline-zero@example.invalid');
 SELECT pg_temp.provider_order('d0000000-0000-0000-0000-000000000d01','c1000000-0000-0000-0000-000000000d01',33972);
+-- Each of the two holds below covers one unit of the same checkout SKU.
+UPDATE public.commerce_order_items SET quantity=2, unit_amount_minor=line_amount_minor/2
+ WHERE order_id='d0000000-0000-0000-0000-000000000d01';
 CREATE TEMP TABLE _dz AS
 SELECT (pg_temp.provider_intent(
   'dz-intent-key-0001', 'one_time_order', 'd0000000-0000-0000-0000-000000000d01',
@@ -16,6 +19,16 @@ SELECT public.payment_provider_attempt_record(
   'processing', NULL, '{}'::jsonb, '{}'::jsonb);
 INSERT INTO public.fulfillment_inventory_reservations(purchase_order_id,operation_fingerprint,source_key,status,expires_at)
 SELECT 'd0000000-0000-0000-0000-000000000d01',repeat('a',64),'fixture','held',now()+interval '1 day' FROM generate_series(1,2);
+INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,
+  reserved_unavailable_quantity,inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
+SELECT 'fixture',s.sku,2,2,0,'sellable',now(),now()+interval '2 days','dz-stock','dz-stock-key',repeat('a',64)
+  FROM public.commerce_order_items i JOIN public.catalog_skus s ON s.id=i.sku_id
+ WHERE i.order_id='d0000000-0000-0000-0000-000000000d01';
+INSERT INTO public.fulfillment_inventory_reservation_lines(reservation_id,operation_fingerprint,sku,quantity)
+SELECT r.id,r.operation_fingerprint,s.sku,1 FROM public.fulfillment_inventory_reservations r
+  JOIN public.commerce_order_items i ON i.order_id=r.purchase_order_id
+  JOIN public.catalog_skus s ON s.id=i.sku_id
+ WHERE r.purchase_order_id='d0000000-0000-0000-0000-000000000d01';
 CREATE TEMP TABLE _dze AS
 SELECT
   (e -> 'paymentEvent' ->> 'id')::uuid AS event_id,
