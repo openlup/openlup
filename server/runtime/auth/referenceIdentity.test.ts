@@ -329,7 +329,7 @@ it.each([false, true])("acceptance recovers a lost start response and refuses fo
   const { execFileSync } = await import("node:child_process");
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "identity-cleanup-"))); directories.push(directory);
   const statePath = join(directory, "docker-state.json");
-  writeFileSync(join(directory, "npm"), '#!/bin/sh\nprintf "11.19.0\\n"\n', { mode: 0o700 });
+  writeFileSync(join(directory, "npm"), '#!/bin/sh\nprintf "11.21.3\\n"\n', { mode: 0o700 });
   writeFileSync(join(directory, "docker"), `#!${process.execPath}
 const fs = require("node:fs"), args = process.argv.slice(2), path = ${JSON.stringify(statePath)};
 let state = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
