@@ -220,8 +220,7 @@ it("keeps credentials, paths and raw worker errors out of process output and fai
     [
       "--input-type=module",
       "-e",
-      'import { main, RecipeToolchainError } from "./tests/postgres/runM14RecipeConformance.mjs"; main(process.argv.slice(1), { node: "24.24.0", npm: "11.21.3", pathNpm: "11.21.3" }).catch(error => { console.error(error instanceof RecipeToolchainError ? error.message : "Recipe conformance refused or failed; credential-bearing details suppressed."); process.exitCode = 1; });',
-      "--", "--target", "self-host", "--credentials", f.path, "--receipt", receipt,
+      `import { main, RecipeToolchainError } from "./tests/postgres/runM14RecipeConformance.mjs"; main(${JSON.stringify(["--target", "self-host", "--credentials", f.path, "--receipt", receipt])}, { node: "24.24.0", npm: "11.21.3", pathNpm: "11.21.3" }).catch(error => { console.error(error instanceof RecipeToolchainError ? error.message : "Recipe conformance refused or failed; credential-bearing details suppressed."); process.exitCode = 1; });`,
     ],
     { encoding: "utf8", timeout: 30000 },
   );
