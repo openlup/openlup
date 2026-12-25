@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { registerHooks, stripTypeScriptTypes, syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
 import { env } from 'node:process';
 import { join } from 'node:path';
 import readline from 'node:readline/promises';
 import { text } from 'node:stream/consumers';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { catalogInternalGtin, type CatalogProductInput } from '@openlup/platform/catalog';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog/contracts';
@@ -292,11 +293,15 @@ if (env[workerFlag] === '1') {
   };
 }
 
+// Share compiled code only between real CLI children of this test file.
+let compileCache: string | undefined;
+
 function invoke(options: Options = {}, npmArgs?: string[]): Output {
+  compileCache ??= mkdtempSync(join(tmpdir(), 'catalogue-apply-cache-'));
   const preload = '--import=' + import.meta.url;
   const result = spawnSync(npmArgs ? 'npm' : process.execPath,
     npmArgs ?? [preload, 'lifecycle.mjs', 'catalogue', 'apply', ...(options.textOutput ? [] : ['--json']), ...options.args ?? []],
-    { cwd: root, env: { ...env, OPENLUP_STARTER_PORT: options.port, npm_config_loglevel: undefined, [workerFlag]: '1',
+    { cwd: root, env: { ...env, NODE_COMPILE_CACHE: compileCache, OPENLUP_STARTER_PORT: options.port, npm_config_loglevel: undefined, [workerFlag]: '1',
       ...(npmArgs && { npm_config_node_options: preload }) }, input: JSON.stringify(options), encoding: 'utf8' });
   assert.ifError(result.error);
   assert.ok(result.stderr.includes('\nfixture: '), result.stderr);
@@ -352,6 +357,10 @@ function unverified(out: Output) {
 }
 
 if (!env[workerFlag]) {
+  after(() => {
+    if (compileCache) rmSync(compileCache, { recursive: true, force: true });
+  });
+
   test('catalogue apply validates authored input and resumes after each local refusal', { skip: nestedSkip }, async context => {
     const media = (mediaRef: string) => ({ ...authored, product: { ...authored.product, presentation: { title: 'Notebook', mediaRef } } });
     const cases: [Options, string, RegExp, string[]][] = [

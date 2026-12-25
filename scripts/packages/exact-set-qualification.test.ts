@@ -2,9 +2,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { env } from "node:process";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION } from "./exact-set-qualification.mjs";
+import { assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION, supportsPairedTests, testStarterPair } from "./exact-set-qualification.mjs";
 import { readCatalogues } from "./fresh-store-proof.ts";
 import { encodeStarterSnapshot } from "./starter-snapshot.ts";
 
@@ -172,5 +173,51 @@ describe("the recipe catalogues of the fresh store proof", () => {
     write(application, "index.json", "{}\n");
     expect(() => readCatalogues({ OPENLUP_RECIPES_TS: application })).toThrow("OPENLUP_RECIPES_JS is not set");
     expect(readCatalogues({ OPENLUP_RECIPES_TS: application, OPENLUP_RECIPES_JS: application })).toEqual({ ts: application, js: application });
+  });
+});
+
+describe("bounded starter pair", () => {
+  function pair() {
+    const dir = mkdtempSync(join(tmpdir(), "starter-pair-"));
+    directories.push(dir);
+    const apps = ["previous", "fresh"].map(role => join(dir, role));
+    for (const app of apps) {
+      write(app, "package.json", JSON.stringify({ private: true, scripts: { test: "node client-unit.mjs test" } }));
+      write(app, "client-unit.mjs", readFileSync("examples/neutral-store/client-unit.mjs"));
+    }
+    return { dir, apps };
+  }
+
+  it("falls back for a small runner or a different test launcher", () => {
+    const { apps } = pair();
+    const trial = { parallelStarterTests: true };
+    expect(supportsPairedTests(apps, {}, 16)).toBe(false);
+    expect(supportsPairedTests(apps, trial, 15)).toBe(false);
+    expect(supportsPairedTests(apps, trial, 16)).toBe(true);
+    for (const app of apps) write(app, "client-unit.mjs", "export default 'test-concurrency';");
+    expect(supportsPairedTests(apps, trial, 16)).toBe(false);
+  });
+
+  it.each(["previous", "fresh", "neither", "empty"])("joins both npm children before reporting a refusal from %s", async failure => {
+    const { dir, apps } = pair();
+    const checks: { command: string[]; result: string }[] = [];
+    for (const role of ["previous", "fresh"]) {
+      // A refused child exits immediately. The other must finish before the parent cleans up.
+      write(join(dir, role), "client-unit.mjs", role === failure ? "process.exit(2);" :
+        failure === "empty" && role === "fresh" ? "console.log('ℹ pass 0');" :
+        `import { writeFileSync } from 'node:fs';
+         import { env } from 'node:process';
+         for await (const chunk of process.stdin) throw Error("unexpected input " + chunk.length);
+         setTimeout(() => { writeFileSync('done', env.npm_config_cache); console.log('ℹ pass 1'); }, 250);`);
+    }
+    const result = testStarterPair(apps, { ...env, npm_config_update_notifier: "false" }, dir, checks);
+    if (failure === "neither") await result;
+    else await expect(result).rejects.toThrow("Starter pair test failed");
+    expect(checks).toHaveLength(2);
+    for (const [index, role] of ["previous", "fresh"].entries()) {
+      const failed = role === failure || (failure === "empty" && role === "fresh");
+      expect(checks[index]).toEqual({ command: ["npm", "test", "--", "--test-concurrency=4", "--test-reporter=spec"], result: failed ? "FAIL" : "PASS" });
+      if (!failed) expect(readFileSync(join(dir, role, "done"), "utf8")).toBe(join(dir, role + "-test-cache"));
+    }
   });
 });

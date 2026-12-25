@@ -1,11 +1,12 @@
 /** Prove published sets and digest-verified candidate starter upgrades through the shared consumer. */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { env } from 'node:process';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { imageReference, pullWithRetry, readCiImage } from '../ci-image-pull.mjs';
 import { readToolchainPins } from '../local-toolchain.mjs';
@@ -146,6 +147,10 @@ function installFixtureRecipes(checkout, extracted, run) {
  * @returns {void}
  */
 export function proveNeutralStarterConsumer(checkout, input, packInstalled = undefined, part = undefined) {
+  runStarterConsumer(checkout, input, packInstalled, part);
+}
+
+function runStarterConsumer(checkout, input, packInstalled, part, pendingTests) {
   const started = performance.now();
   const released = "mode" in input ? input : undefined, starter = join(checkout, "examples/neutral-store");
   const temporary = mkdtempSync(join(tmpdir(), "openlup-neutral-starter-"));
@@ -226,11 +231,21 @@ export function proveNeutralStarterConsumer(checkout, input, packInstalled = und
       proveSettingsMcp(extracted, environment);
       installFixtureRecipes(checkout, extracted, run);
     }
-    for (const args of [["test"], ["run", "typecheck"], ["run", "build"]]) run("npm", args);
-    if (released?.devLoop === false) console.log("Neutral starter dev-loop proof SKIP: this published release can miss file edits on macOS");
-    else run(process.execPath, ["--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]);
-    if (released) assert.equal(lockHash(), released.lockfileSha256, "starter proof changed committed lock");
-    console.log((released ? "Neutral starter " + (released.mode === "candidate" ? "candidate, local digest-verified" : "released") + " consumer PASS: " : "Neutral starter required cold-consumer addition PASS: ") + ((performance.now() - started) / 1000).toFixed(3) + " seconds");
+    const finish = () => {
+      for (const args of [["run", "typecheck"], ["run", "build"]]) run("npm", args);
+      if (released?.devLoop === false) console.log("Neutral starter dev-loop proof SKIP: this published release can miss file edits on macOS");
+      else run(process.execPath, ["--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]);
+      if (released) assert.equal(lockHash(), released.lockfileSha256, "starter proof changed committed lock");
+      console.log((released ? "Neutral starter " + (released.mode === "candidate" ? "candidate, local digest-verified" : "released") + " consumer PASS: " : "Neutral starter required cold-consumer addition PASS: ") + ((performance.now() - started) / 1000).toFixed(3) + " seconds");
+    };
+    // Only installed applications live outside the temporary source fixture.
+    if (pendingTests) {
+      assert(released);
+      pendingTests.push({ application: extracted, finish });
+      return;
+    }
+    run("npm", ["test"]);
+    finish();
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
@@ -433,9 +448,48 @@ export function provesPublishedDevLoop(version, platform = process.platform) {
   return platform !== 'darwin' || major > 1 || (major === 1 && minor >= 10);
 }
 
-function proveReleasedStarter(receipt, input, run, environment) {
+// Leave room for both npm supervisors and CLI subprocesses. Unknown launchers keep their serial proof.
+export function supportsPairedTests(applications, options = {}, slots = availableParallelism()) {
+  // Benchmark opt-in only until matched full preflight runs meet the rollout budget.
+  if (options.parallelStarterTests !== true || slots < 16 || applications.length !== 2) return false;
+  const launchers = applications.map(app => join(app, 'client-unit.mjs'));
+  if (!launchers.every(existsSync) || !applications.every(app => json(join(app, 'package.json')).scripts?.test === 'node client-unit.mjs test')) return false;
+  const current = readFileSync(join(root, 'examples/neutral-store/client-unit.mjs'), 'utf8');
+  return current.includes("'test-concurrency'") && launchers.every(path =>
+    readFileSync(path, 'utf8').replace(/^\/\/ Managed by OpenLup\.[^\n]*\n/u, '') === current);
+}
+
+const executeFile = promisify(execFile);
+
+// The caller owns the receipt and workspace until both npm processes have closed, including on failure.
+export async function testStarterPair(applications, environment, cacheRoot, checks) {
+  assert.equal(applications.length, 2);
+  assert.notEqual(realpathSync(applications[0]), realpathSync(applications[1]));
+  const results = await Promise.allSettled(applications.map(async (cwd, index) => {
+    const role = index === 0 ? 'previous' : 'fresh';
+    const args = ['test', '--', '--test-concurrency=4', '--test-reporter=spec'];
+    const check = { command: ['npm', ...args], result: 'FAIL' };
+    checks.push(check);
+    const start = performance.now();
+    try {
+      const execution = executeFile('npm', args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
+        env: { ...environment, npm_config_cache: join(cacheRoot, role + '-test-cache') } });
+      execution.child.stdin?.end();
+      const { stdout } = await execution;
+      process.stdout.write(stdout);
+      assert(/^ℹ pass [1-9]\d*$/mu.test(stripVTControlCharacters(stdout)), role + ' starter ran no passing tests');
+      check.result = 'PASS';
+    } finally {
+      console.log('Starter timing', role, 'test 1', Math.round(performance.now() - start), 'ms');
+    }
+  }));
+  const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+  if (failures.length) throw new AggregateError(failures, 'Starter pair test failed');
+}
+
+function proveReleasedStarter(receipt, input, run, environment, pendingTests = undefined) {
   const { application, packages } = input;
-  proveNeutralStarterConsumer(root, { mode: receipt.mode ?? 'released', application, environment, run,
+  runStarterConsumer(root, { mode: receipt.mode ?? 'released', application, environment, run,
     lockfileSha256: receipt.extraction.lockfileSha256, packages: packages.map(({ name }) => name),
     settingsDiscovery: existsSync(join(input.source, 'examples/neutral-store', starterSettingsHost)),
     devLoop: receipt.mode === 'candidate' || provesPublishedDevLoop(receipt.setVersion), verifyInstalled() {
@@ -443,7 +497,7 @@ function proveReleasedStarter(receipt, input, run, environment) {
       const audit = auditInstalledRelease(application, run);
       receipt.packages = verifiedReleasePackages(audit, packages, receipt.setVersion, receipt.tagCommit);
     }
-  });
+  }, undefined, undefined, pendingTests);
 }
 
 export function proveInstalledCareUpgrade(run, application, previous, customized) {
@@ -500,7 +554,7 @@ export function assertSbomPackages(sbom, packages) {
   for (const { name } of packages) if (!seen.has(name)) refuse(`sbom_package_missing: ${name}`);
 }
 
-export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = false, schema = false, bom = false, canary = false, candidateManifest = undefined) {
+export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = false, schema = false, bom = false, canary = false, candidateManifest = undefined, options = {}) {
   const candidateResume = Boolean(candidateManifest) && !upgrade && schema && !bom && !canary;
   const receipt = (!candidateManifest || candidateResume) && (upgrade || schema || bom || canary) ? json(receiptPath) : qualificationReceipt(tag, expectedCommit);
   if (candidateManifest) {
@@ -518,8 +572,8 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
   }
   const applicationsPath = resolve(receiptPath + '.applications');
   if (candidateManifest && upgrade && schema) {
-    qualifyReleasedSet(tag, expectedCommit, receiptPath, true, false, false, false, candidateManifest);
-    return qualifyReleasedSet(tag, expectedCommit, receiptPath, false, true, false, false, candidateManifest);
+    return Promise.resolve(qualifyReleasedSet(tag, expectedCommit, receiptPath, true, false, false, false, candidateManifest, options))
+      .then(() => qualifyReleasedSet(tag, expectedCommit, receiptPath, false, true, false, false, candidateManifest));
   }
   if (canary) {
     const qualified = receipt.result === 'PASS';
@@ -604,12 +658,27 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
   const temporary = mkdtempSync(join(tmpdir(), 'openlup-exact-set-'));
   const environment = { ...env, npm_config_cache: join(temporary, 'cache'), npm_config_registry: 'https://registry.npmjs.org', npm_config_fetch_retries: '0' };
   for (const name of ['NODE_PATH', 'NODE_OPTIONS', 'npm_config_node_options', 'NPM_CONFIG_NODE_OPTIONS', 'NODE_TEST_CONTEXT']) delete environment[name];
+  // Keep command timings out of qualification receipts. Never log arguments or environment values.
+  const started = performance.now();
+  const timings = new Map();
+  let role = upgrade && candidateManifest ? 'snapshot' : 'published';
   const run = (command, args, cwd = root) => {
     const check = { command: [command, ...args], result: 'FAIL' }; (upgrade ? receipt.upgrade.checks : receipt.checks).push(check);
-    const output = execFileSync(command, args, { cwd, env: environment, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
-    check.result = 'PASS'; return output;
+    const start = performance.now();
+    try {
+      const output = execFileSync(command, args, { cwd, env: environment, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+      check.result = 'PASS'; return output;
+    } finally {
+      const task = command === 'npm' ? (args[0] === 'run' ? args[1] : args[0]) : args.includes('browser/dev-loop.proof.ts') ? 'dev-loop' : 'other';
+      const label = ['install', 'ci', 'audit', 'test', 'typecheck', 'build', 'dev-loop', 'view'].includes(task) ? task : 'other';
+      const key = role + ' ' + label;
+      const timing = timings.get(key) ?? { count: 0, ms: 0 };
+      timing.count++;
+      timing.ms += performance.now() - start;
+      timings.set(key, timing);
+    }
   };
-  try {
+  function verify() {
     if (!candidateManifest && env.OPENLUP_REGISTRY_READY !== undefined && env.OPENLUP_REGISTRY_READY !== 'true') refuse('published set not visible on npm');
     assertQualificationToolchain(() => run('npm', ['--version']));
     if (upgrade && candidateManifest) {
@@ -620,6 +689,7 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
       rmSync(directory, { recursive: true, force: true });
     }
     if (upgrade) {
+      role = 'predecessor-selection';
       const versions = json(join(root, 'config/openlup-packages.json')).packages.filter(p => p.publish)
         .map(p => JSON.parse(run('npm', ['view', p.name, 'versions', '--json'])));
       const previous = previousPublishedSet(receipt.setVersion, run('git', ['ls-remote', '--tags', 'origin', 'refs/tags/openlup-core-v*']), versions);
@@ -629,36 +699,63 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
       pair.from = qualificationReceipt(previousTag, run('git', ['rev-parse', `${previousTag}^{commit}`]).trim());
       pair.to = candidateManifest ? { ...receipt, upgrade: undefined, checks: [] } : qualificationReceipt(tag, expectedCommit);
       const releases = [pair.from, pair.to];
+      const trial = candidateManifest && options.parallelStarterTests === true;
       const inputs = releases.map((release, index) => {
+        role = index === 0 ? 'previous' : 'fresh';
         const directory = join(temporary, String(index)); mkdirSync(directory);
         const input = prepareReleasedStarter(release, directory, run, index === 1 ? candidateManifest : undefined);
-        proveReleasedStarter(release, input, run, environment);
+        if (!trial) proveReleasedStarter(release, input, run, environment);
         return input;
       });
       const applications = inputs.map(input => input.application);
-      const previousApplication = join(temporary, 'previous');
-      cpSync(applications[0], previousApplication, { recursive: true });
-      pair.from.result = 'PASS'; pair.from.endedAt = new Date().toISOString();
-      const care = needsStarterCareUpgrade(applications[0], applications[1]);
-      const upgradeApplication = (application, evidence, pristine) => {
-        const finish = proveDistributionCliConsumer(applications[1], { from: application, to: applications[1],
-          fromVersion: previous, toVersion: receipt.setVersion, evidence, pristine });
-        // Keep the extracted target lock verified by the extractor and install it after moving declarations.
-        assert.deepEqual(readFileSync(join(application, 'package.json')), readFileSync(join(applications[1], 'package.json')), 'file upgrade must move exact dependency declarations');
-        writeFileSync(join(application, 'package-lock.json'), readFileSync(join(applications[1], 'package-lock.json')));
-        proveReleasedStarter(pair.to, { ...inputs[1], application }, run, environment);
-        finish();
-        if (care) proveInstalledCareUpgrade(run, application, previousApplication, !pristine);
-      };
-      if (care) {
-        const pristine = join(temporary, 'pristine');
-        cpSync(previousApplication, pristine, { recursive: true });
-        pair.pristine = { phases: [] };
-        upgradeApplication(pristine, pair.pristine, true);
+      if (trial) {
+        const pending = supportsPairedTests(applications, options) ? [] : undefined;
+        for (const [index, release] of releases.entries()) {
+          role = index === 0 ? 'previous' : 'fresh';
+          proveReleasedStarter(release, inputs[index], run, environment, pending);
+        }
+        if (pending) {
+          assert.deepEqual(pending.map(proof => proof.application), applications);
+          const start = performance.now();
+          return testStarterPair(applications, environment, temporary, pair.checks).finally(() => {
+            timings.set('pair wall', { count: 1, ms: performance.now() - start });
+          }).then(() => {
+            for (const [index, proof] of pending.entries()) {
+              role = index === 0 ? 'previous' : 'fresh';
+              proof.finish();
+            }
+            applyUpgrade();
+          });
+        }
       }
-      upgradeApplication(applications[0], pair, false);
-      pair.to.result = 'PASS'; pair.to.endedAt = new Date().toISOString();
-      pair.result = 'PASS';
+      applyUpgrade();
+
+      function applyUpgrade() {
+        const previousApplication = join(temporary, 'previous');
+        cpSync(applications[0], previousApplication, { recursive: true });
+        pair.from.result = 'PASS'; pair.from.endedAt = new Date().toISOString();
+        const care = needsStarterCareUpgrade(applications[0], applications[1]);
+        const upgradeApplication = (application, evidence, pristine) => {
+          role = pristine ? 'pristine' : 'upgraded';
+          const finish = proveDistributionCliConsumer(applications[1], { from: application, to: applications[1],
+            fromVersion: previous, toVersion: receipt.setVersion, evidence, pristine });
+          // Keep the extracted target lock verified by the extractor and install it after moving declarations.
+          assert.deepEqual(readFileSync(join(application, 'package.json')), readFileSync(join(applications[1], 'package.json')), 'file upgrade must move exact dependency declarations');
+          writeFileSync(join(application, 'package-lock.json'), readFileSync(join(applications[1], 'package-lock.json')));
+          proveReleasedStarter(pair.to, { ...inputs[1], application }, run, environment);
+          finish();
+          if (care) proveInstalledCareUpgrade(run, application, previousApplication, !pristine);
+        };
+        if (care) {
+          const pristine = join(temporary, 'pristine');
+          cpSync(previousApplication, pristine, { recursive: true });
+          pair.pristine = { phases: [] };
+          upgradeApplication(pristine, pair.pristine, true);
+        }
+        upgradeApplication(applications[0], pair, false);
+        pair.to.result = 'PASS'; pair.to.endedAt = new Date().toISOString();
+        pair.result = 'PASS';
+      }
     } else {
       const input = prepareReleasedStarter(receipt, temporary, run);
       // Snapshot the managed files before the consumer proof runs in the application.
@@ -669,20 +766,39 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
       if (!env.OPENLUP_QUALIFICATION_DATABASE_URL) refuse('qualification PostgreSQL connection required');
       run(process.execPath, ['--input-type=module', '-e', "import pg from 'pg'; import { env } from 'node:process'; const pool = new pg.Pool({ connectionString: env.OPENLUP_QUALIFICATION_DATABASE_URL }); try { const {rows} = await pool.query('show server_version_num'); if (Math.floor(Number(rows[0].server_version_num) / 10000) !== 17) throw new Error('qualification requires PostgreSQL 17'); } finally { await pool.end(); }"], extracted);
     }
+  }
+
+  function accept() {
     if (upgrade) {
       rmSync(applicationsPath, { recursive: true, force: true });
       renameSync(temporary, applicationsPath);
     }
     receipt.result = 'PASS';
-  } catch (error) { receipt.error = error.message; throw error; }
-  finally {
+    return receipt;
+  }
+  function fail(error) { receipt.error = error.message; throw error; }
+  function close() {
     receipt.endedAt = new Date().toISOString();
     if (upgrade) receipt.upgrade.endedAt = receipt.endedAt;
+    const elapsed = performance.now() - started;
     mkdirSync(dirname(resolve(receiptPath)), { recursive: true });
     writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + '\n');
     rmSync(temporary, { recursive: true, force: true });
+    let measured = 0;
+    for (const [label, { count, ms }] of timings) {
+      measured += ms;
+      console.log('Starter timing', label, count, Math.round(ms), 'ms');
+    }
+    console.log('Starter timing total', Math.round(elapsed), 'ms, outside timed calls', Math.round(elapsed - measured), 'ms');
   }
-  return receipt;
+  // Preserve synchronous refusals and wait for both children before sealing or cleaning up.
+  let pending;
+  try {
+    pending = verify();
+    if (!pending) return accept();
+  } catch (error) { return fail(error); }
+  finally { if (!pending) close(); }
+  return pending.then(accept).catch(fail).finally(close);
 }
 
 const runCandidate = (file, args, cwd = root) => execFileSync(file, args, {
