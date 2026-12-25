@@ -31398,6 +31398,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261225095100_managed_auto_resume_paid_history.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
