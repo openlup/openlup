@@ -356,11 +356,11 @@ SELECT is(
          ('email_webhook_attempts', 'admin_select_email_webhook_attempts'),
          ('pet_personalizer_events', 'admin_select_pet_personalizer_events')
        )
-       AND qual LIKE '%is_admin_user()%'
+       AND qual LIKE '%is_human_admin_user()%'
        AND roles = ARRAY['authenticated']::name[]
   ),
   7,
-  '[HARD-01] all seven legacy admin policies enforce public.is_admin_user() for authenticated'
+  '[HARD-01] all seven legacy admin policies enforce public.is_human_admin_user() for authenticated'
 );
 
 SET LOCAL ROLE authenticated;
