@@ -52,6 +52,8 @@ export function createPostgresCommerceOmsControlPlane(
           ORDER BY created_at DESC, id DESC`, [request.orderId]),
         query(executor, `SELECT id, operation_type, hold_id, actor_id, occurred_at
           FROM public.commerce_order_operations WHERE order_id = $1
+            -- Contact corrections belong to the rich timeline, outside control_plane_v1.
+            AND operation_type IS DISTINCT FROM 'shipping_address_updated'
           ORDER BY occurred_at DESC, id DESC`, [request.orderId]),
       ]);
       return omsControlPlaneDetailResponseSchema.parse({

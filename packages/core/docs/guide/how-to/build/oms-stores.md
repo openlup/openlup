@@ -56,7 +56,9 @@ In the current source checkout, the native command port also implements
 `listOrders`, `getOrderDetail`, `addNote` and `updateShippingAddress`.
 Use the rich detail for customer and payment references, current and
 superseded parcels and the operator timeline. Notes have their own storage
-and visibility. They do not add event types to `control_plane_v1`.
+and visibility. The reduced `control_plane_v1` detail omits notes and address
+corrections. To see the `shipping_address_updated` audit entry alongside an
+order cancellation, use the authorized rich detail.
 
 Filter native lists by search, status, mode or creation dates. Use
 `includeWithdrawn` to include abandoned checkouts. Sort on creation or

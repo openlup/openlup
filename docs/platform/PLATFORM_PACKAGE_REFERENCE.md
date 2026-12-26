@@ -1612,8 +1612,10 @@ runtime executor; the reader changes no role, grants, configuration or data.
 Supply an executor using the installation's restricted runtime login. These are
 store bindings: holds, exact release, unpaid cancellation, completed
 external-refund marking and return request/approve/reject. Control-plane reads
-remain the reduced `control_plane_v1` projection. Rich OMS reads, notes, address
-correction retain their existing refusal. Replacement requests use the optional
+remain the reduced `control_plane_v1` projection. The reduced detail includes
+order cancellation and omits address corrections. Use the native command
+port's rich detail for the full operator timeline, including
+`shipping_address_updated`. Replacement requests use the optional
 explicit replacement binding, which can be supplied by
 `createPostgresFulfillmentOperatorPort` from `./fulfillment/native`. Returns allow one line per order item per request, with quantity capped at the
 ordered quantity. Returns record intent; they do not receive, restock or execute a refund. The host authenticates
