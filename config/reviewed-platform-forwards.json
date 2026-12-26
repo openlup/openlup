@@ -19567,7 +19567,7 @@
     },
     {
       "path": "supabase/migrations/20261226120000_managed_automatic_promotion_claims.sql",
-      "sha256": "95b7c2c3d54c1422660be4786005de6f4695d81da18c6e915b3918b04a1c0919",
+      "sha256": "1fc28148e4d4f9694235a59da606885d37f933a2b9fd248a790e167a4d8221b7",
       "prefixSha256": "29d3a563c06da720a28387ba8f655151d7da367c10aae3fe503f52c24fe81394"
     }
   ]
