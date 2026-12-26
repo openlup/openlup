@@ -3600,14 +3600,15 @@ See the [privacy owner](https://github.com/openlup/openlup/blob/main/packages/co
 
 ## Native delivery-contact correction
 
-After installing the complete catalogue through
-`20261121100000_order_delivery_contact_correction.sql`, the native commerce OMS
-port composes operator shipping-address correction. Authorization remains in the
+For fresh installs and upgrades, apply the complete selected catalogue including
+`20261225220103_cancelled_contact.sql` before using the updated readers.
+The native commerce OMS port composes operator shipping-address correction. Authorization remains in the
 existing OMS handler. `createPostgresDeliveryContactReadPort` from
 `./fulfillment/native` supplies a nonmutating order-scoped resolution, including
 before parcel creation. Submit its exact revision and PostgreSQL digest together.
-Exact replay returns the retained response; stale expectations, started submission,
-missing historical contact and erasure refuse. A correction updates only private
+Authorized exact replay returns a retained, unerased response. Cancellation
+blocks otherwise eligible new corrections with `order_cancelled`. Stale expectations,
+started submission, missing historical contact and erasure also block changes. A correction updates only private
 contact authority, the operational revision and `shipping_address_updated` audit.
 Operator creation validates that resolved contact, so a valid pre-parcel correction
 can repair an incomplete original destination before the new parcel captures it.

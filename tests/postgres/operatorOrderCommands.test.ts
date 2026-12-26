@@ -1,3 +1,4 @@
+import { createPostgresDeliveryContactReadPort } from '@openlup/platform/fulfillment/native';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -8,6 +9,13 @@ import { createSessions } from '../../examples/neutral-store/host/sessions.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { lifecycleInstallation, lifecycleProfiles, type LifecycleInstallation } from './subscriptionLifecycleClosureFixture.js';
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from '../helpers/postgresContainer.js';
+
+const address = { recipientName: 'Corrected recipient', contactEmail: 'corrected@example.test', contactPhone: '+0000002',
+  line1: 'Corrected street 2', line2: 'Second line', city: 'Example', postalCode: '00002', country: 'zz' };
+const baseline = { schemaVersion: 1, source: 'checkout', revision: 1, recipientName: 'Initial recipient', contactEmail: 'initial@example.test',
+  contactPhone: '+0000001', line1: 'Initial street 1', line2: null, city: 'Example', postalCode: '00001', country: 'ZZ',
+  selectedDelivery: { providerKind: 'warehouse-a', carrierKind: 'carrier-a', service: 'service-a', deliveryKind: 'courier' },
+  deliveryInstructions: 'Front door', courierInstructions: null };
 
 const AT = '2026-11-10T12:00:00.000Z';
 type Executor = Pool | PoolClient;
@@ -133,6 +141,55 @@ for (const profile of lifecycleProfiles) describe(`operator order commands on ${
     const f = await subject();
     await h.owner.query("UPDATE public.commerce_settlement_intents SET status='settled',settled_at=$2 WHERE id=$1", [f.intent, AT]);
     await expect(cancel(f)).rejects.toMatchObject({ code: '23505' }); expect(await audit(f)).toEqual([]);
+  });
+
+  it.each(['cancel', 'contact'] as const)('keeps cancellation terminal with %s first and retains earlier receipts', async first => {
+    const f = await subject(), editor = randomUUID();
+    await h.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Editor')", [editor]);
+    await h.owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)', [editor, editor + '@example.invalid']);
+    await h.owner.query('UPDATE public.commerce_orders SET metadata=$2 WHERE id=$1', [f.order, { runtimeFinalize: { deliveryContact: baseline } }]);
+    const read = () => createPostgresDeliveryContactReadPort(h.runtime).resolve(f.order);
+    const before = await read();
+    expect(before.contact).toEqual(baseline);
+    const port = createPostgresCommerceOmsPort(h.runtime);
+    const input = { idempotencyKey: randomUUID(), orderId: f.order, actorUserId: editor, address,
+      expectedRevision: before.contact!.revision, expectedContactDigest: before.contactDigest! };
+    const accepted = first === 'contact' ? await port.updateShippingAddress(input) : null;
+    const retained = await read();
+    expect(retained.contact?.revision).toBe(accepted ? 2 : 1);
+    if (first === 'cancel') {
+      const cancelling = await h.runtime.connect(), correcting = await h.runtime.connect();
+      let pending: Promise<unknown> | undefined;
+      try {
+        await cancelling.query('BEGIN');
+        expect(await value(cancelling, 'SELECT public.oms_cancel_unpaid_order($1,$2,$3,$4) AS value',
+          [randomUUID(), f.order, 'buyer request', f.actor])).toMatchObject({ status: 'cancelled' });
+        const pid = (await correcting.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+        pending = createPostgresCommerceOmsPort(correcting).updateShippingAddress(input)
+          .then(result => ({ result }), error => ({ error }));
+        await expect.poll(async () => (await h.owner.query('SELECT cardinality(pg_blocking_pids($1)) AS n', [pid])).rows[0].n)
+          .toBeGreaterThan(0);
+        await cancelling.query('COMMIT');
+        expect(await pending).toMatchObject({ error: { details: { reason: 'order_cancelled' } } });
+      } finally {
+        await cancelling.query('ROLLBACK');
+        await pending;
+        cancelling.release();
+        correcting.release();
+      }
+    } else {
+      expect(await cancel(f)).toMatchObject({ status: 'cancelled' });
+    }
+    const decisions = await audit(f);
+    expect(decisions.map(row => row.operation_type).sort()).toEqual(accepted ? ['order_cancelled', 'shipping_address_updated'] : ['order_cancelled']);
+    if (accepted) expect(await port.updateShippingAddress(input)).toEqual({ ...accepted, replayed: true, result: 'replayed' });
+    await expect(port.updateShippingAddress({ ...input, idempotencyKey: randomUUID(),
+      expectedRevision: retained.contact!.revision, expectedContactDigest: retained.contactDigest! }))
+      .rejects.toMatchObject({ details: { reason: 'order_cancelled', code: '55000' } });
+    expect(await read()).toEqual(retained);
+    expect(await audit(f)).toEqual(decisions);
+    expect((await h.owner.query('SELECT count(*)::int AS n FROM public.fulfillment_contact_correction_receipts WHERE order_id=$1',
+      [f.order])).rows).toEqual([{ n: accepted ? 1 : 0 }]);
   });
 
   it('cancels only unpaid work with one audit, concurrent replay/conflicts and no subscription change', async () => {

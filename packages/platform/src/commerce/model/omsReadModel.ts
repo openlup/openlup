@@ -111,6 +111,10 @@ export function buildOmsOrderDetailResponse(input: {
     fulfillmentOrders: input.fulfillmentOrders ?? [],
     dispatchRefs: input.providerDispatchRefs ?? [],
   });
+  if (input.order.status === "cancelled") {
+    deliveryContact.frozen = true;
+    deliveryContact.correctionAllowed = false;
+  }
   const detail: OmsOrderDetail = {
     ...order,
     ...input.projections?.detailFields?.({ order: input.order, orderItems, orderMoney }),

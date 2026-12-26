@@ -127,6 +127,10 @@ export function createPostgresFulfillmentCommerceReadPort(input: {
         const refs = await rows(`SELECT status,external_ref FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1::uuid
           UNION ALL SELECT 'unknown',external_id FROM public.shipment_external_refs WHERE shipment_id=$1::uuid AND ref_role='dispatch'`, [shipment.id]);
         deliveryContact = nativeDeliveryContactProjection(resolution, String(shipment.status), refs.map(ref => ({ status: String(ref.status), external_ref: typeof ref.external_ref === 'string' ? ref.external_ref : null })));
+        if (order.status === 'cancelled') {
+          deliveryContact.frozen = true;
+          deliveryContact.correctionAllowed = false;
+        }
       }
     }
     return nativeFulfillmentCommerceResponseSchemas.detail.parse({ ...response, order: { ...response.order, deliveryContact } });

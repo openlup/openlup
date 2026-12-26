@@ -146,7 +146,10 @@ export function actionEligibility(input: {
     createHold: flagGate(base.createHold, flags.holdMutationsEnabled, "oms_hold_mutations_disabled"),
     releaseHold: flagGate(base.releaseHold, flags.holdMutationsEnabled, "oms_hold_mutations_disabled"),
     createFulfillment: flagGate(base.createFulfillment, flags.fulfillmentMutationsEnabled, "commerce_fulfillment_mutations_disabled"),
-    updateShippingAddress: flagGate(base.updateShippingAddress, flags.supportMutationsEnabled, "oms_support_mutations_disabled"),
+    updateShippingAddress: flagGate(
+      input.orderStatus === "cancelled" ? { allowed: false, reason: "order_cancelled" } : base.updateShippingAddress,
+      flags.supportMutationsEnabled, "oms_support_mutations_disabled",
+    ),
     recordLabel: flagGate(base.recordLabel, flags.fulfillmentMutationsEnabled, "commerce_fulfillment_mutations_disabled"),
     handOff: flagGate(base.handOff, flags.fulfillmentMutationsEnabled, "commerce_fulfillment_mutations_disabled"),
     recordTrackingEvent: flagGate(base.recordTrackingEvent, flags.fulfillmentMutationsEnabled, "commerce_fulfillment_mutations_disabled"),

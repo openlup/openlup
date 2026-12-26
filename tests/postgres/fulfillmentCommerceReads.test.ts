@@ -86,6 +86,12 @@ it('adds only the latest native parcel contact comparison while preserving order
   const corrected = { recipientName: 'Corrected', contactEmail: 'corrected@example.test', contactPhone: '+00002', line1: 'Corrected 2', city: 'Example', postalCode: '00002', country: 'ZZ' };
   await runtime.query('SELECT public.commerce_oms_update_shipping_address($1,$2,$3,$4)', [`read-correction-${randomUUID()}`, f.order, corrected, actor]);
   expect(await port().getCommerceFulfillmentOrderDetail({ orderId: f.order })).toMatchObject({ order: { deliveryContact: { baseline: contact, effective: { line1: corrected.line1, revision: 2 }, revision: 2 }, shippingAddress: { line1: 'Synthetic street' } } });
+  await owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1", [f.order]);
+  expect(await port().getCommerceFulfillmentOrderDetail({ orderId: f.order })).toMatchObject({
+    order: { deliveryContact: { revision: 2, frozen: true, correctionAllowed: false } },
+  });
+  await expect(runtime.query('SELECT public.commerce_oms_update_shipping_address($1,$2,$3,$4)',
+    [randomUUID(), f.order, corrected, actor])).rejects.toMatchObject({ message: 'commerce_oms_shipping_address_order_cancelled' });
   const next = randomUUID();
   await owner.query("INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,sequence_no,replaces_shipment_id,replacement_reason) VALUES($1::uuid,$2,'read-port','3pl',$1::uuid::text,1,$3,'lost')", [next, f.order, f.shipment]);
   expect(await port().getCommerceFulfillmentOrderDetail({ fulfillmentOrderId: f.shipment })).toMatchObject({ order: { deliveryContact: null } });

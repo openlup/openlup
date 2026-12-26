@@ -626,6 +626,7 @@ export function createPostgresCommerceOmsPort(
         const text = [value.message, value.details, value.hint].filter(Boolean).join(' ');
         if (code === '55P03') throw new CommerceOmsConflictError('Commerce OMS request could not take its locks', { code, reason: 'lock_timeout' });
         const reasons: Record<string, string> = {
+          commerce_oms_shipping_address_order_cancelled: 'order_cancelled',
           commerce_oms_delivery_contact_stale_revision: 'delivery_contact_stale_revision',
           commerce_oms_delivery_contact_submission_started: 'delivery_contact_submission_started',
           commerce_oms_shipping_address_missing_shipping_address: 'missing_shipping_address',
