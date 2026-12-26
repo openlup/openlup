@@ -2,7 +2,7 @@ import { createPostgresDeliveryContactReadPort } from '@openlup/platform/fulfill
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createPostgresCommerceOmsPort } from '@openlup/platform/commerce/server/postgres';
+import { createPostgresCommerceOmsControlPlane, createPostgresCommerceOmsPort } from '@openlup/platform/commerce/server/postgres';
 import { composeAdminPortalActions } from '../../examples/neutral-store/host/admin-composition.ts';
 import { composeOrderTransitions } from '../../examples/neutral-store/host/e4-composition.ts';
 import { createSessions } from '../../examples/neutral-store/host/sessions.ts';
@@ -154,7 +154,9 @@ for (const profile of lifecycleProfiles) describe(`operator order commands on ${
     const port = createPostgresCommerceOmsPort(h.runtime);
     const input = { idempotencyKey: randomUUID(), orderId: f.order, actorUserId: editor, address,
       expectedRevision: before.contact!.revision, expectedContactDigest: before.contactDigest! };
+    const reduced = () => createPostgresCommerceOmsControlPlane(h.runtime).getOrderDetail({ view: 'control_plane_v1', orderId: f.order });
     const accepted = first === 'contact' ? await port.updateShippingAddress(input) : null;
+    expect(await reduced()).toMatchObject({ order: { status: 'pending_payment' }, operations: [] });
     const retained = await read();
     expect(retained.contact?.revision).toBe(accepted ? 2 : 1);
     if (first === 'cancel') {
@@ -186,6 +188,13 @@ for (const profile of lifecycleProfiles) describe(`operator order commands on ${
     await expect(port.updateShippingAddress({ ...input, idempotencyKey: randomUUID(),
       expectedRevision: retained.contact!.revision, expectedContactDigest: retained.contactDigest! }))
       .rejects.toMatchObject({ details: { reason: 'order_cancelled', code: '55000' } });
+    expect(await reduced()).toMatchObject({ order: { status: 'cancelled' },
+      operations: [{ action: 'order_cancelled', actorId: f.actor }] });
+    const rich = await port.getOrderDetail({ orderId: f.order });
+    expect(rich?.order.status).toBe('cancelled');
+    expect(rich?.order.operations.map(op => [op.type, op.actorUserId])).toEqual(accepted
+      ? [['order_cancelled_manual', f.actor], ['shipping_address_updated', editor]]
+      : [['order_cancelled_manual', f.actor]]);
     expect(await read()).toEqual(retained);
     expect(await audit(f)).toEqual(decisions);
     expect((await h.owner.query('SELECT count(*)::int AS n FROM public.fulfillment_contact_correction_receipts WHERE order_id=$1',
