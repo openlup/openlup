@@ -1769,6 +1769,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
     off_session?: boolean; metadata: Record<string, string> };
   const attempts: Array<Intent & { id: string; key: string; declined?: true }> = [];
   const reads: string[] = [];
+  let beforeLostReply: (() => Promise<void>) | undefined;
   const cardFailure = { code: 'card_declined', decline_code: 'insufficient_funds' };
   let decline = false, checkoutDeclined = false;
   let createResponse: 'lost' | Partial<Pick<Intent, 'amount' | 'currency'>> = {};
@@ -1781,6 +1782,12 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         async create(request: Intent, options: { idempotencyKey: string }) {
           const id = 'pi_' + randomUUID();
           attempts.push({ ...request, id, key: options.idempotencyKey });
+          if (beforeLostReply) {
+            const overlap = beforeLostReply;
+            beforeLostReply = undefined;
+            await overlap();
+            throw new ProviderUnavailable();
+          }
           if (createResponse === 'lost') throw new ProviderUnavailable();
           if (decline) {
             attempts.at(-1)!.declined = true;
@@ -2760,7 +2767,17 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       for (const [index, selected] of [[short.id], ids].entries()) {
         await due(selected, 4 - index);
         const before = attempts.length;
-        const outcome = await run(Date.now());
+        const instant = Date.now();
+        // On day 56 of the repaired purchase, overlap a second invocation while
+        // the first charge is in flight. Lose its reply before serving the sibling.
+        const overlap = !box && selected.length === 2;
+        let contender: { state: string; rows: boolean; calls: number } | undefined;
+        if (overlap) beforeLostReply = async () => {
+          const second = await run(instant);
+          contender = { state: second.diagnostics.state, rows: 'renewals' in second, calls: attempts.length - before };
+        };
+        const outcome = await run(instant);
+        if (overlap) expect(contender).toEqual({ state: 'busy', rows: false, calls: 1 });
         for (const subscriptionId of selected) expect(outcome.renewals).toContainEqual(
           expect.objectContaining({ subscriptionId, status: 'awaiting_provider' }));
         const charges = attempts.slice(before);
@@ -2772,7 +2789,24 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
           expect(await settle()).toMatchObject({ status: 200 });
           expect(await settle()).toMatchObject({ status: 200 });
         }
-        await run(Date.now());
+        // Sorted amounts alone would miss two subscriptions trading charges.
+        const verifyCaptures = async () => {
+          for (const charge of charges) {
+            const { rows } = await installer!.query(`SELECT op.subscription_id, op.state, i.status
+              FROM public.subscription_renewal_operations op
+              JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id
+              JOIN public.payment_truth_events e ON e.settlement_intent_id=i.id
+              WHERE i.id=$1 AND e.state='settled' AND e.outcome='captured'`, [charge.metadata.paymentIntentId]);
+            expect(rows).toEqual([{ subscription_id: charge.amount === 1609 ? long.id : short.id,
+              state: 'succeeded', status: 'settled' }]);
+          }
+        };
+        if (overlap) await verifyCaptures();
+        const repeated = await run(Date.now());
+        if (overlap) {
+          expect(['idle', 'completed']).toContain(repeated.diagnostics.state);
+          await verifyCaptures();
+        }
         expect(attempts).toHaveLength(before + selected.length);
       }
       expect(new Set(attempts.slice(start).map(row => row.key)).size).toBe(4);
