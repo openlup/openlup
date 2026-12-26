@@ -1,6 +1,6 @@
 {
   "name": "@openlup/core",
-  "version": "1.18.0",
+  "version": "1.19.0",
   "description": "Contracts and pure TypeScript engines of OpenLup, the commerce engine agents build on: subscriptions, renewals, dunning schedules, bundles, pricing and fulfilment, plus the offline guide and agent context tool.",
   "keywords": [
     "openlup",
