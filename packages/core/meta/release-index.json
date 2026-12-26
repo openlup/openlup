@@ -1,7 +1,56 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.19.0",
+  "currentVersion": "1.20.0",
   "releases": [
+    {
+      "version": "1.20.0",
+      "previousVersion": "1.19.0",
+      "actionRequired": true,
+      "subpathsAdded": [],
+      "symbolsAdded": [],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261225220101_checkout_reconciled_card.sql",
+        "db/platform/migrations/20261225220102_reconciled_reversals.sql",
+        "db/platform/migrations/20261225220103_cancelled_contact.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Finish activation when reconciliation settles a test card first",
+          "migration": "Apply the updated platform migration catalogue. Inspect pending paid orders with `activation-gaps`. Retry activation on the original order only after verified card evidence arrives. The migration does not replay orders or charge customers."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Process verified reversals after a reconciled initial card payment",
+          "migration": "Apply the updated platform migration catalogue. Review previously refused events against the original payment before redelivery. The migration does not replay events or issue refunds."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Stop delivery contact changes on cancelled orders",
+          "migration": "Apply the updated platform migration catalogue before using the updated order and fulfillment readers. Existing contacts and receipts remain in place."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Read an order after a delivery contact correction"
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Reserve managed automatic promotion capacity before payment"
+        }
+      ]
+    },
     {
       "version": "1.19.0",
       "previousVersion": "1.18.0",
@@ -24,49 +73,49 @@
       "changes": [
         {
           "kind": "action_required",
-          "audience": "npm",
           "summary": "Check purchase stock before settling a late capture",
+          "audience": "npm",
           "migration": "Apply the native migration catalogue before accepting payment results. Previously an elapsed hold could commit after another buyer reserved the stock, or a payment could settle after cleanup removed the hold. Use READ COMMITTED for..."
         },
         {
           "kind": "action_required",
-          "audience": "npm",
           "summary": "Check renewal timing after an exchange",
+          "audience": "npm",
           "migration": "Apply the native migration catalogue and update the fulfillment reader together. Existing modes remain unchanged. Review earlier exchanges against their recorded delivery and next renewal date. The migration does not recalculate past..."
         },
         {
           "kind": "action_required",
-          "audience": "npm",
           "summary": "Raise minimum Node.js runtime to >=24.22.1 (security-hardening)",
+          "audience": "npm",
           "migration": "Previously `@openlup/core` declared `engines.node: \">=24\"` (admitting Node `24.0.0` through `24.22.0`). This release narrows `engines.node` to `>=24.22.1` under `SECURITY.md` (`security-hardening`) and rejects earlier Node `24.x`..."
         },
         {
           "kind": "action_required",
-          "audience": "npm",
           "summary": "Raise minimum Node.js runtime to >=24.22.1 (security-hardening)",
+          "audience": "npm",
           "migration": "Previously `@openlup/platform` declared `engines.node: \">=24\"` (admitting Node `24.0.0` through `24.22.0`). This release narrows `engines.node` to `>=24.22.1` under `SECURITY.md` (`security-hardening`). Before installing or upgrading to..."
         },
         {
           "kind": "action_required",
+          "summary": "Raise minimum Node.js runtime to >=24.22.1 (security-hardening)",
           "audience": "npm",
           "subpath": "@openlup/outbox",
-          "summary": "Raise minimum Node.js runtime to >=24.22.1 (security-hardening)",
           "migration": "Previously `@openlup/outbox` declared `engines.node: \">=24\"` (admitting Node `24.0.0` through `24.22.0`). This release narrows `engines.node` to `>=24.22.1` under `SECURITY.md` (`security-hardening`). Before installing or upgrading to..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Inspect and change delivery protection in the local starter"
+          "summary": "Inspect and change delivery protection in the local starter",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Harden newsletter webhook permission processing and event-time ordering"
+          "summary": "Harden newsletter webhook permission processing and event-time ordering",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Verify release manifest, npm integrity, and pinned starter digests in `openlup create`"
+          "summary": "Verify release manifest, npm integrity, and pinned starter digests in `openlup create`",
+          "audience": "npm"
         }
       ]
     },
@@ -1727,61 +1776,6 @@
         {
           "kind": "fix",
           "summary": "Admit optional declared channel widths alongside tier-required widths when evaluating storefront readiness verdicts in `evaluateStorefrontFlow`, while keeping unsupported widths refused and...",
-          "audience": "npm"
-        }
-      ]
-    },
-    {
-      "version": "1.11.0",
-      "previousVersion": "1.10.0",
-      "actionRequired": false,
-      "subpathsAdded": [],
-      "symbolsAdded": [
-        "RENEWAL_SELECTION_STALE_REASON",
-        "SubscriptionActionName",
-        "SubscriptionLifecycleStatus",
-        "formatDecimalAmount",
-        "refuseStaleRenewalSelection"
-      ],
-      "symbolsDeprecated": [],
-      "sqlAdded": [],
-      "settingsDelta": {
-        "added": [
-          "market.minimumProductPayableMinor"
-        ],
-        "removed": [],
-        "changed": [
-          "pricing.salesChannels",
-          "shipping.addressRegions",
-          "subscriptions.customPauseDurations"
-        ]
-      },
-      "starterEntriesCount": 0,
-      "changes": [
-        {
-          "kind": "feature",
-          "summary": "Account timeline states, storefront anchors and decimal offer formatting: canonical account `action` and `state` members on `storefrontAnchor`, `account.*` fixture states, experimental `formatDecimalAmount`, the open unions `SubscriptionLifecycleStatus` and `SubscriptionActionName`, and a pure `createQuoteSession().getSnapshot()` projection (call `checkExpiry()` to apply expiry).",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront"
-        },
-        {
-          "kind": "feature",
-          "summary": "The reader guide's managed-SQL restore runbook (`how-to/operate/run-managed-sql-on-plain-postgresql.md`) now drives the restore through libpq service names (`SOURCE_SERVICE`, `TARGET_SERVICE`)...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "Internal refactors share the PostgreSQL transaction lifecycle and break internal import cycles between subscription entry modules. They...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "Refresh stale `cap` reasons (`shipping.addressRegions`, `subscriptions.customPauseDurations`, `pricing.salesChannels`), add `market.minimumProductPayableMinor`...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "Refuse a stale hosted renewal selection before any write. `HostedRenewalDue` gains the optional `retryAttempt`: the retry generation the due reader selected (`0` for a term's first attempt, `N`...",
           "audience": "npm"
         }
       ]

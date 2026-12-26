@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.20.0]
+
+- Publishable on the npm `latest` dist-tag as `1.20.0`, from tag
+  `openlup-outbox-v1.20.0`.
+
 ## [1.19.0]
 
 - Publishable on the npm `latest` dist-tag as `1.19.0`, from tag
@@ -17,8 +22,3 @@ Migration: Previously `@openlup/outbox` declared `engines.node: ">=24"` (admitti
 
 - Publishable on the npm `latest` dist-tag as `1.18.0`, from tag
   `openlup-outbox-v1.18.0`.
-
-## [1.17.1]
-
-- Publishable on the npm `latest` dist-tag as `1.17.1`, from tag
-  `openlup-outbox-v1.17.1`.
