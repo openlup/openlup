@@ -47,7 +47,7 @@ lists what it needs. Then write `brief.json` in the new directory:
 Leave out `plans` when no product has `subscribable: true`. Add images as
 `brand.hero.image` and `products[].image`, with paths inside the folder of the
 brief. A product can also have `gtin`, `imageAlt` and `warning`. The
-[brief reference](https://github.com/openlup/openlup/blob/openlup-core-v1.18.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#store-brief)
+[brief reference](https://github.com/openlup/openlup/blob/openlup-core-v1.19.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#store-brief)
 describes every field and limit. To read each field, its limits and which ones are
 required without a network, run this in the directory of the store:
 

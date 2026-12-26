@@ -1,7 +1,75 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.18.0",
+  "currentVersion": "1.19.0",
   "releases": [
+    {
+      "version": "1.19.0",
+      "previousVersion": "1.18.0",
+      "actionRequired": true,
+      "subpathsAdded": [],
+      "symbolsAdded": [
+        "MARKETING_PURPOSES"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261225095201_purchase_capture_stock.sql",
+        "db/platform/migrations/20261225095202_replacement_arrival.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Check purchase stock before settling a late capture",
+          "migration": "Apply the native migration catalogue before accepting payment results. Previously an elapsed hold could commit after another buyer reserved the stock, or a payment could settle after cleanup removed the hold. Use READ COMMITTED for..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Check renewal timing after an exchange",
+          "migration": "Apply the native migration catalogue and update the fulfillment reader together. Existing modes remain unchanged. Review earlier exchanges against their recorded delivery and next renewal date. The migration does not recalculate past..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Raise minimum Node.js runtime to >=24.22.1 (security-hardening)",
+          "migration": "Previously `@openlup/core` declared `engines.node: \">=24\"` (admitting Node `24.0.0` through `24.22.0`). This release narrows `engines.node` to `>=24.22.1` under `SECURITY.md` (`security-hardening`) and rejects earlier Node `24.x`..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Raise minimum Node.js runtime to >=24.22.1 (security-hardening)",
+          "migration": "Previously `@openlup/platform` declared `engines.node: \">=24\"` (admitting Node `24.0.0` through `24.22.0`). This release narrows `engines.node` to `>=24.22.1` under `SECURITY.md` (`security-hardening`). Before installing or upgrading to..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/outbox",
+          "summary": "Raise minimum Node.js runtime to >=24.22.1 (security-hardening)",
+          "migration": "Previously `@openlup/outbox` declared `engines.node: \">=24\"` (admitting Node `24.0.0` through `24.22.0`). This release narrows `engines.node` to `>=24.22.1` under `SECURITY.md` (`security-hardening`). Before installing or upgrading to..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Inspect and change delivery protection in the local starter"
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Harden newsletter webhook permission processing and event-time ordering"
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Verify release manifest, npm integrity, and pinned starter digests in `openlup create`"
+        }
+      ]
+    },
     {
       "version": "1.18.0",
       "previousVersion": "1.17.1",
@@ -53,359 +121,359 @@
       "changes": [
         {
           "kind": "action_required",
-          "audience": "npm",
           "summary": "Managed SQL: a captured amount before an order is marked paid",
+          "audience": "npm",
           "migration": "Apply `supabase/migrations/20261219231825_require_captured_amount.sql` on managed PostgreSQL. If your own code calls `commerce_payment_control_ingest_event` for a successful payment, pass the captured amount as `p_amount_cents`. A..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "A renewal payment in the starter now ends by itself, without a second charge. When no event comes, when the run stops, or when the store lost the payment's reference, the renewal job asks the..."
+          "summary": "A renewal payment in the starter now ends by itself, without a second charge. When no event comes, when the run stops, or when the store lost the payment's reference, the renewal job asks the...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "A starter behind a reverse proxy can count checkout, price, intake and sign-in attempts per buyer. Before, all buyers behind the proxy shared one limit, so one of them could stop the purchases of...",
+          "audience": "npm",
           "migration": "No change is required. Without the option the header stays ignored and the limits count as before. The managed upgrade replaces `compose.yaml`; a store that keeps its own copy adds `OPENLUP_STARTER_TRUSTED_PROXY` to the environment of..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "A starter can now send order mail through a ready test sender with one owned setting and no adapter code. Set `testEmailProvider` in `owned/email-transport.ts` to the import of a..."
+          "summary": "A starter can now send order mail through a ready test sender with one owned setting and no adapter code. Set `testEmailProvider` in `owned/email-transport.ts` to the import of a...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "A starter configuration now names its `mode`: `demo` or `test_store`. The database carries the same fact, and the host, the scheduled and operator commands, connected settings and the installer...",
+          "audience": "npm",
           "migration": "No change is required. The managed upgrade leaves `owned/store.config.ts` untouched, and a configuration with `legal.demoOnly: true` keeps working. It is warned, not protected, until it sets `mode`. The warning is one line on stderr..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "A starter operator can now prepare the first parcel of a paid order, also of a renewal, and record its delivery without a carrier integration. When a subscription renewal waits for an order that...",
+          "audience": "npm",
           "migration": "The local installer registers the fulfillment port `starter-manual` on the next `./lifecycle up`. A store that sets `purchase.deliveryAlignment` to `auto_align` now sells new subscriptions only while `public.fulfillment_ports` has a..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "A valid report of the experimental `checkStoreBrief` has `images`: the SHA-256 digest, size and format of each image file, once by its path in the brief. Compare the digest before you use a file,..."
+          "summary": "A valid report of the experimental `checkStoreBrief` has `images`: the SHA-256 digest, size and format of each image file, once by its path in the brief. Compare the digest before you use a file,...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Let an operator refund a paid test order in full or by item. Add `previewOrderRefund` and `refundSimulatedOrder`, and `settle`, `recheck` and the `confirmed` amount to...",
+          "audience": "npm",
           "migration": "Apply `20261219231826_operator_order_refunds.sql` before the host uses the new calls. Existing adapters and refund commands keep working. A refund request for a gross order without a purchase selection is now accepted instead of refused..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Let the operator panel refund an initial U.S. order with sales tax through a card adapter in test mode. A mixed subscription order can be refunded in full or by item, an ordinary one-time order...",
+          "audience": "npm",
           "migration": "Apply `20261219231828_us_tax_order_refunds.sql` before updating the host. Without a tax adapter that supports the reversal, these orders keep the reviewed procedure. Refunds that an earlier version made for a return need the operator's..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The native subscription binding, the native retry driver, `createPostgresSubscriptionAutoResume`, `createPostgresLifecycleMessages` and `createPostgresSubscriptionWinback` accept an optional..."
+          "summary": "The native subscription binding, the native retry driver, `createPostgresSubscriptionAutoResume`, `createPostgresLifecycleMessages` and `createPostgresSubscriptionWinback` accept an optional...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The starter can hold its recurring jobs after a restore. A restored database does not know what happened after its backup, so its jobs could charge a renewal that was already paid, or a customer..."
+          "summary": "The starter can hold its recurring jobs after a restore. A restored database does not know what happened after its backup, so its jobs could charge a renewal that was already paid, or a customer...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The starter can now back up and restore its bundled database. `./lifecycle backup` writes one checked file while the shop runs, and never replaces an earlier one. `./lifecycle restore <file>`..."
+          "summary": "The starter can now back up and restore its bundled database. `./lifecycle backup` writes one checked file while the shop runs, and never replaces an earlier one. `./lifecycle restore <file>`...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The starter now runs its recurring jobs by itself. `./lifecycle up`, the `start` package script and the production image start one background worker beside the host. It writes order mail, posts..."
+          "summary": "The starter now runs its recurring jobs by itself. `./lifecycle up`, the `start` package script and the production image start one background worker beside the host. It writes order mail, posts...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "`./lifecycle up --brief brief.json` starts a store from one JSON file: its own brand, products, prices, delivery intervals and mode, on its own database with only its own products. A wrong brief...",
+          "audience": "npm",
           "migration": "No change is required. The option needs `owned/brief.ts`, `owned/brief-store.ts` and the matching `owned/store.config.ts` of a new extraction. A managed upgrade keeps your owned files and does not add them, so the option is refused..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "`createPostgresCommerceQuoteCatalogReadPort` takes an optional `skuCodes`: 1 to 100 unique codes. The port then reads and verifies only these active SKUs instead of the whole catalogue, and a..."
+          "summary": "`createPostgresCommerceQuoteCatalogReadPort` takes an optional `skuCodes`: 1 to 100 unique codes. The port then reads and verifies only these active SKUs instead of the whole catalogue, and a...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "`createPostgresLifecycleMessages` accepts an optional `reportDeclinedRenewals`, together with `reconcileChanges`. The customer then gets one `subscription.renewal_declined` notice about a declined..."
+          "summary": "`createPostgresLifecycleMessages` accepts an optional `reportDeclinedRenewals`, together with `reconcileChanges`. The customer then gets one `subscription.renewal_declined` notice about a declined...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "`createPostgresLifecycleMessages` accepts an optional `requireEnrollmentTerms`, together with `reconcileChanges`. The confirmation of a new subscription then waits for the renewal terms without..."
+          "summary": "`createPostgresLifecycleMessages` accepts an optional `requireEnrollmentTerms`, together with `reconcileChanges`. The confirmation of a new subscription then waits for the renewal terms without...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "`createPostgresLifecycleMessages` accepts an optional `spreadRetries`, together with `reconcileChanges` and `hasPriorAttempt`. An event, reminder or stock notice that used up its attempts is then..."
+          "summary": "`createPostgresLifecycleMessages` accepts an optional `spreadRetries`, together with `reconcileChanges` and `hasPriorAttempt`. An event, reminder or stock notice that used up its attempts is then...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "`createPostgresProviderRenewalSettle` ends the renewal payments that have no final result. Run its `settlePayments` in the renewal job, before the retries. It reads every known payment of such a...",
+          "audience": "npm",
           "migration": "apply `20261219231840_renewal_payment_settles.sql`. It adds two functions, replaces `subscription_retry_decision` and `payment_order_refund_balance`, and changes no stored row. The new members of the adapter contract are optional."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "`npx @openlup/platform create my-store` creates a working store from the starter of the release you run: it downloads the released inputs, extracts them, installs the packages and prints how to..."
+          "summary": "`npx @openlup/platform create my-store` creates a working store from the starter of the release you run: it downloads the released inputs, extracts them, installs the packages and prints how to...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
+          "summary": "`StorefrontReadinessObservation` in `@openlup/core/readiness` has a new optional field, `purchaseModes`. It names the purchase modes that each configuration sells. A configuration that sells only...",
           "audience": "npm",
-          "subpath": "@openlup/core/readiness",
-          "summary": "`StorefrontReadinessObservation` in `@openlup/core/readiness` has a new optional field, `purchaseModes`. It names the purchase modes that each configuration sells. A configuration that sells only..."
+          "subpath": "@openlup/core/readiness"
         },
         {
           "kind": "feature",
+          "summary": "`createManagedSurveyResponseSubmit` in `@openlup/platform/marketing/server` accepts an optional `resolveClientIp`. Pass the address that your host trusts, or `null` when it is unknown, so that the...",
           "audience": "npm",
-          "subpath": "@openlup/platform/marketing/server",
-          "summary": "`createManagedSurveyResponseSubmit` in `@openlup/platform/marketing/server` accepts an optional `resolveClientIp`. Pass the address that your host trusts, or `null` when it is unknown, so that the..."
+          "subpath": "@openlup/platform/marketing/server"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "**Record stock** in the starter makes the new count valid for sales. Units that leave the stock now stay out of the sale budget until a count that covers them is confirmed. The form did not...",
+          "audience": "npm",
           "migration": "run `./lifecycle upgrade --to <version>`, then `./lifecycle up`. Code of your own that calls `operator.stockCount` must send the `basis` it read."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A buyer now starts with empty contact fields. The starter's checkout, sign-in, partner and acquisition forms no longer arrive filled in with a demo name, a Polish phone number, an example address...",
+          "audience": "npm",
           "migration": "Existing stores need no change to `owned/` files. A browser test that submits one of these pages on a database host must now type the buyer's details, as a buyer does. A client that asked `offer.validate` for tax with a state only must..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "A declined subscription renewal is now tried again when the starter uses a real payment provider. Before, the renewal job sent no second payment, and the payment link in the customer's message..."
+          "summary": "A declined subscription renewal is now tried again when the starter uses a real payment provider. Before, the renewal job sent no second payment, and the payment link in the customer's message...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A guest whose payment settles while the starter's payment page is checking its status now sees the paid order. The page used to say that the recovery link was unavailable until the buyer reloaded...",
+          "audience": "npm",
           "migration": "Upgrading replaces the managed starter files. If you customized `shared/checkout-flow.ts`, `shared/checkout-browser.ts`, `shared/limits.ts` or `client/pages/checkout-completion-page.ts`, reconcile them. An owned client created earlier..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "A new starter store now gives the operator and the customer a working panel right after `./lifecycle up`. `./lifecycle operator <e-mail>` creates the first administrator together with the roster..."
+          "summary": "A new starter store now gives the operator and the customer a working panel right after `./lifecycle up`. `./lifecycle operator <e-mail>` creates the first administrator together with the roster...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A paid starter subscription that starts after its first renewal date is no longer charged again at once. This could happen after a very late payment event or a late `repair-activation`. The first...",
+          "audience": "npm",
           "migration": "No database step is required. `./lifecycle upgrade --to <version>` delivers the changed `host/` files. If your application calls `activateNativePurchaseWithRenewal` or `activateNativePurchaseGroups` itself, it is not changed: check the..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "A renewal whose payment was taken, but whose run ended before the provider's reference was saved, now closes by itself. The first signed success that names the payment intent saves the reference..."
+          "summary": "A renewal whose payment was taken, but whose run ended before the provider's reference was saved, now closes by itself. The first signed success that names the payment intent saves the reference...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A signed money event with a saved method but without the store's `intentRef` failed on a table that does not exist. It now fails with `starter_payment_intent_missing`, and the provider repeats it....",
+          "audience": "npm",
           "migration": "No database step is required. `./lifecycle upgrade --to <version>` delivers the changed files."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A signed-in customer who opens the starter's payment page without the payment link while the payment settles no longer sees the payment form again. The page says that the payment is being...",
+          "audience": "npm",
           "migration": "Upgrading replaces the managed starter files. If you customized `shared/checkout-flow.ts`, reconcile it. No database, policy or installation step is required."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A starter store now keeps the stock count that an operator records before a product's first order. Before, the first checkout of a product that the installer had not recorded wrote the quantity of...",
+          "audience": "npm",
           "migration": "run `./lifecycle upgrade --to <version>`, then `./lifecycle up`, which records the configured quantity of each product without a stock row. No database step is required. If an operator counted a product before its first order, record..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A starter store now tells a buyer that a product is short, or that a US postal code is impossible, before an order exists. Before, checkout accepted both. A shortage left a cancelled order behind,...",
+          "audience": "npm",
           "migration": "run `./lifecycle upgrade`. No data changes. The checkout of an existing store then refuses a short product and says how many are left. The built-in cart and checkout also show the notice before that. A store with its own client in..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "A starter store starts again after its operator changed the price of a product that the store was installed with. Before, the next `./lifecycle up` refused with `starter_price_seed_conflict` and..."
+          "summary": "A starter store starts again after its operator changed the price of a product that the store was installed with. Before, the next `./lifecycle up` refused with `starter_price_seed_conflict` and...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A starter store that adds tax at checkout now tells the buyer in the cart when the price of a subscription changed. Before, the cart showed the new total without a word. The buyer refreshes the...",
+          "audience": "npm",
           "migration": "run `./lifecycle upgrade`. No data changes. A store with its own client in `owned/client/src` gets the new state too. While it is shown, an earlier `cart.tsx` calls the estimate \"Total\" and leaves out that tax comes later. To keep both,..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A starter store that sells only subscriptions, or only one-time purchases, now starts its fixture preview, and its fixture and PostgreSQL storefront proofs use only carts the store can sell. A...",
+          "audience": "npm",
           "migration": "If the fixture preview reports `starter_fixture_minimum_unreachable`, lower `offer.minUnits` or the subscription minimum, raise `offer.maxUnits`, or permit more products or quantities. Other stores need no action. In a store that sells..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "A starter store's product pages and their structured data now show what a new buyer can buy at that moment, and the public `storefront.catalogue` action returns the current price. Before, they...",
+          "audience": "npm",
           "migration": "run `./lifecycle upgrade --to <version>`, then `./lifecycle up`. No database step is required. Five changes are in the store's own `owned/client/src`, so an existing store adds them itself; `templates/owned-client/unit/src` shows them...."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "A store restored from a `pg_dump` backup starts and upgrades again. With 1.17.1 and earlier, the migration runner refused every restored database with `object inventory SHA-256 mismatch`, on the..."
+          "summary": "A store restored from a `pg_dump` backup starts and upgrades again. With 1.17.1 and earlier, the migration runner refused every restored database with `object inventory SHA-256 mismatch`, on the...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "A store that adds tax on top now writes to the customer once when a renewal payment is declined. Before, the delivery stopped without a word, and the account said \"Contact the store\", although an..."
+          "summary": "A store that adds tax on top now writes to the customer once when a renewal payment is declined. Before, the delivery stopped without a word, and the account said \"Contact the store\", although an...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "An open order in the starter now keeps its original contact in the database. The language, the shop address and the address of the buyer's checkout were known only to a private file in the...",
+          "audience": "npm",
           "migration": "No database step is required. `./lifecycle upgrade --to <version>` delivers the changed files. The upgrade replaces the container, so an unpaid order from before the upgrade loses its private file one last time, unless the store keeps..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "An operator can now open the first parcel of a paid renewal order with `createCommerceFulfillmentOrder`. Before, every renewal order was refused with `order_mode_unproven`, because renewal orders...",
+          "audience": "npm",
           "migration": "Apply `20261219231827_renewal_order_first_parcel.sql`. It replaces one function and changes no stored row."
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "An operator can now send a payment link for a declined renewal to a buyer who never signed in. Before, `customer_support_issue_recovery` refused every client with the stage `lead`. It now accepts...",
+          "audience": "npm",
           "migration": "Apply `20261219231831_operator_recovery_link_lead.sql`. It replaces one function and changes no stored row."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Apply the database migrations before running renewal workers. Automatic retries require a confirmed, eligible refusal. A method update alone leaves the promised date in place. Keep customer..."
+          "summary": "Apply the database migrations before running renewal workers. Automatic retries require a confirmed, eligible refusal. A method update alone leaves the promised date in place. Keep customer...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Native checkout, replacements and renewals now withhold consumed units until the stock owner confirms a count that covers them. The reported warehouse quantity stays visible. After the first...",
+          "audience": "npm",
           "migration": "Apply `20261219231832_inventory_consumption_coverage.sql` before using the updated inventory reader. Drain writers and reconcile existing discrepancies before resuming sales. Follow **Confirm a warehouse count** in the checkout guide to..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "One buyer whose subscription mail always fails no longer holds back the mail of the other buyers. A notice that could not leave the store, for example because the test recipient was not approved,..."
+          "summary": "One buyer whose subscription mail always fails no longer holds back the mail of the other buyers. A notice that could not leave the store, for example because the test recipient was not approved,...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Pass a verified failure class to `nextRetryAttemptAt` and `shouldScheduleRetry`. Only `soft_retryable` and `soft_retry_delayed` schedule an automatic charge. Reconcile an uncertain outcome first...."
+          "summary": "Pass a verified failure class to `nextRetryAttemptAt` and `shouldScheduleRetry`. Only `soft_retryable` and `soft_retry_delayed` schedule an automatic charge. Reconcile an uncertain outcome first....",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Price reads now compare price windows in microseconds, as PostgreSQL stores them. Before, a price that starts less than a millisecond after the quote's time could already apply, and the price it..."
+          "summary": "Price reads now compare price windows in microseconds, as PostgreSQL stores them. Before, a price that starts less than a millisecond after the quote's time could already apply, and the price it...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Subscription terms, renewal estimates, subscription changes and the confirmation email in a tax-inclusive store say \"including any tax\", so the text is also true in a store that adds none....",
+          "audience": "npm",
           "migration": "No change is required. A buyer who has a subscription checkout open during the upgrade must reload the page before ordering. Until then the page says that no current price is available and sends no order. The store-owned..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The buyer now gets one mail for every refund that settled. Before, a refund through the payment simulator and a refund of a part of an order sent none. The mail is queued together with the refund:..."
+          "summary": "The buyer now gets one mail for every refund that settled. Before, a refund through the payment simulator and a refund of a part of an order sent none. The mail is queued together with the refund:...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The confirmation of a new subscription now names the charge that the store will make: the next amount with its delivery cost and planned date, and for a starter pack the amount from the third..."
+          "summary": "The confirmation of a new subscription now names the charge that the store will make: the next amount with its delivery cost and planned date, and for a starter pack the amount from the third...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The customer account now offers **Resume** for a paused subscription and the **Reactivate subscription** button for a cancelled one when a real provider's card pays for it. Before, the account..."
+          "summary": "The customer account now offers **Resume** for a paused subscription and the **Reactivate subscription** button for a cancelled one when a real provider's card pays for it. Before, the account...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The failure record of a payment webhook names `starter_payment_intent_missing` when a host throws it. Before, the starter's lookup gave `database_contract_mismatch`."
+          "summary": "The failure record of a payment webhook names `starter_payment_intent_missing` when a host throws it. Before, the starter's lookup gave `database_contract_mismatch`.",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "The managed starter takes United States formats for saved addresses (ZIP code and ten-digit phone) and its account page states them. A renewal's regular price in a tax-inclusive store reads as...",
+          "audience": "npm",
           "migration": "Upgrading replaces the managed starter files; reconcile customized `client/pages/storefront.ts`, `client/pages/checkout-form-page.ts`, `client/quote-acceptance.ts`, `client/live-quote.ts` and `shared/account-client.ts`. The store-owned..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The recurring jobs of the starter now act only for their own store. Both demos accepted the same database, so the worker or a command of one demo could charge the subscriptions of the other one,..."
+          "summary": "The recurring jobs of the starter now act only for their own store. Both demos accepted the same database, so the worker or a command of one demo could charge the subscriptions of the other one,...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The refusal-code reference now lists every code that the managed subscription self-service functions raise, with its meaning and what to do."
+          "summary": "The refusal-code reference now lists every code that the managed subscription self-service functions raise, with its meaning and what to do.",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "The starter checkout records a quote acceptance only when the purchase needs one and the host verified it. In a store with tax-inclusive prices, `checkout.create` ignores `quoteAcceptance` on a...",
+          "audience": "npm",
           "migration": "No action is required. Update the starter host. Existing orders stay unchanged."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The starter no longer acts on the store of another directory."
+          "summary": "The starter no longer acts on the store of another directory.",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The starter quotes prices, boxes, discounts and subscription changes at the database time. When the application clock differed from PostgreSQL, a newly priced product could not be bought. An ended..."
+          "summary": "The starter quotes prices, boxes, discounts and subscription changes at the database time. When the application clock differed from PostgreSQL, a newly priced product could not be bought. An ended...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The starter's built-in cart withdraws its quote as soon as a buyer edits a quantity, the purchase mode or the delivery interval, also from the keyboard. Checkout opens again when the quote for the..."
+          "summary": "The starter's built-in cart withdraws its quote as soon as a buyer edits a quantity, the purchase mode or the delivery interval, also from the keyboard. Checkout opens again when the quote for the...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "The starter's invoice page shows the type of a correction or a replacement, a separate document number, the date and the total of each invoice document. A date in the ISO form, which PostgreSQL..."
+          "summary": "The starter's invoice page shows the type of a correction or a replacement, a separate document number, the date and the total of each invoice document. A date in the ISO form, which PostgreSQL...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "`./lifecycle up` now accepts a starter store that lists a product in `offer.products` after publishing it. The installer leaves the published product as it is, with its price and any recorded...",
+          "audience": "npm",
           "migration": "No database step is required. `./lifecycle upgrade --to <version>` delivers the changed file."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "`checkReadiness` keeps incomplete loader inventory unknown and blocking. It reports observed conflicts separately. Supply the full loader inventory before treating an unobserved package or..."
+          "summary": "`checkReadiness` keeps incomplete loader inventory unknown and blocking. It reports observed conflicts separately. Supply the full loader inventory before treating an unobserved package or...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "`openlup verify` reports incomplete package inventory as `OPENLUP_E_APP_UNKNOWN` (exit 2) alongside any observed conflicts. Pass a read-only host module with `--app` to verify the complete loader..."
+          "summary": "`openlup verify` reports incomplete package inventory as `OPENLUP_E_APP_UNKNOWN` (exit 2) alongside any observed conflicts. Pass a read-only host module with `--app` to verify the complete loader...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
+          "summary": "`evaluateStorefrontPublishGate`, `verifyApp` and the checkout goal can now admit the storefront proof of a store that sells only subscriptions. In such a store a usable quote is...",
           "audience": "npm",
-          "subpath": "@openlup/core/readiness",
-          "summary": "`evaluateStorefrontPublishGate`, `verifyApp` and the checkout goal can now admit the storefront proof of a store that sells only subscriptions. In such a store a usable quote is..."
+          "subpath": "@openlup/core/readiness"
         },
         {
           "kind": "fix",
+          "summary": "The adapter in `@openlup/platform/payments/stripe` now reads a payment before it cancels it and reads it again afterwards. `close` answers `failed` only for a payment that is cancelled with...",
           "audience": "npm",
-          "subpath": "@openlup/platform/payments/stripe",
-          "summary": "The adapter in `@openlup/platform/payments/stripe` now reads a payment before it cancels it and reads it again afterwards. `close` answers `failed` only for a payment that is cancelled with..."
+          "subpath": "@openlup/platform/payments/stripe"
         }
       ]
     },
@@ -1715,137 +1783,6 @@
           "kind": "fix",
           "summary": "Refuse a stale hosted renewal selection before any write. `HostedRenewalDue` gains the optional `retryAttempt`: the retry generation the due reader selected (`0` for a term's first attempt, `N`...",
           "audience": "npm"
-        }
-      ]
-    },
-    {
-      "version": "1.10.0",
-      "previousVersion": "1.9.0",
-      "actionRequired": true,
-      "subpathsAdded": [
-        "@openlup/platform/blob/gcs"
-      ],
-      "symbolsAdded": [
-        "AgePostgresSubjectOptions",
-        "AgePostgresSubjectResult",
-        "DisplayAmount",
-        "GcsBlobOptions",
-        "GcsBlobStorage",
-        "GcsSignedUploadOptions",
-        "ProductOfferFacts",
-        "ProductOfferLd",
-        "QuoteDisclosure",
-        "QuoteDisclosureKind",
-        "QuoteNotAcceptableReason",
-        "QuoteSession",
-        "QuoteSessionBindings",
-        "QuoteSessionSnapshot",
-        "QuoteView",
-        "StorefrontDocumentCheckResult",
-        "StorefrontDocumentFinding",
-        "StorefrontDocumentInput",
-        "StorefrontExpectedOffer",
-        "SubscriptionActionAvailability",
-        "SubscriptionActionPolicy",
-        "SubscriptionCommandRefusalCode",
-        "SubscriptionFacts",
-        "UnitPriceSpecificationLd",
-        "agePostgresSubjectRecords",
-        "checkStorefrontProductDocument",
-        "createGcsBlobStorage",
-        "createQuoteSession",
-        "displayAmountCurrency",
-        "displayAmountSchema",
-        "evaluateSubscriptionActionAvailability",
-        "formatAmount",
-        "parseIsoInstantMs",
-        "productWithOffersLd",
-        "projectQuoteView",
-        "quoteSessionFlow",
-        "quoteViewSchema",
-        "subscriptionFactsSchema",
-        "toDisplayAmount",
-        "toReportingNumber"
-      ],
-      "symbolsDeprecated": [],
-      "sqlAdded": [
-        "db/platform/migrations/20261207140002_subscription_pause_request_clock.sql"
-      ],
-      "settingsDelta": {
-        "added": [],
-        "removed": [],
-        "changed": []
-      },
-      "starterEntriesCount": 0,
-      "changes": [
-        {
-          "kind": "feature",
-          "summary": "`openlup-context repo` locates current repository code, tests, SQL and documentation in an OpenLup source checkout",
-          "audience": "npm"
-        },
-        {
-          "kind": "feature",
-          "summary": "Constrained signed PUTs for Cloud Storage",
-          "audience": "npm",
-          "subpath": "@openlup/platform/blob/gcs"
-        },
-        {
-          "kind": "feature",
-          "summary": "Added `quoteSessionFlow` to `@openlup/platform/lifecycle`, extended `storefrontAnchor` with pre-checkout quote and selection actions (`refresh_quote`, `sign_in`, `choose_purchase_mode`,...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/lifecycle",
-          "migration": "Existing `@openlup/platform/storefront` and `@openlup/platform/lifecycle` consumers require no changes. Stores using `storefrontAnchor` exhaustively should add labels for the new `action` and `state` members (`refresh_quote`, `sign_in`,..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Product Offer JSON-LD and zero-script document checks",
-          "audience": "npm",
-          "subpath": "@openlup/platform/marketing"
-        },
-        {
-          "kind": "feature",
-          "summary": "Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront"
-        },
-        {
-          "kind": "feature",
-          "summary": "Subscription action availability and quote session guards",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront",
-          "migration": "The additive exports need no change. A store whose quote endpoint returns subscription-mode quotes without `cadenceDays`, `recurringTotal` or disclosures must supply them before `createQuoteSession` allows submission."
-        },
-        {
-          "kind": "feature",
-          "summary": "Added `quoteSessionFlow` to `@openlup/platform/lifecycle`, extended `storefrontAnchor` with pre-checkout quote and selection actions (`refresh_quote`, `sign_in`, `choose_purchase_mode`,...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront/testing",
-          "migration": "Existing `@openlup/platform/storefront` and `@openlup/platform/lifecycle` consumers require no changes. Stores using `storefrontAnchor` exhaustively should add labels for the new `action` and `state` members (`refresh_quote`, `sign_in`,..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Product Offer JSON-LD and zero-script document checks",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront/testing"
-        },
-        {
-          "kind": "feature",
-          "summary": "Promoted `createPurchaseContinuation`, `isLateCreatePending`, `checkPendingResume`, `decidePendingResume`, `applyPendingResume`, and their public bindings and decision types on...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront/testing"
-        },
-        {
-          "kind": "feature",
-          "summary": "Subscription action availability and quote session guards",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront/testing",
-          "migration": "The additive exports need no change. A store whose quote endpoint returns subscription-mode quotes without `cadenceDays`, `recurringTotal` or disclosures must supply them before `createQuoteSession` allows submission."
-        },
-        {
-          "kind": "fix",
-          "summary": "Refuse stale subscription pause lifecycle requests before they can put a newer transition behind pause history. The clock check runs after locking and replay and before recovery cleanup or...",
-          "audience": "npm",
-          "migration": "Update exhaustive refusal handlers and custom response mappings for the widened unions. The declaration excerpts below show the changed members. - In `@openlup/platform/subscriptions/contracts`, `SubscriptionCommandRefusal` previously..."
         }
       ]
     }
