@@ -166,7 +166,8 @@ const REASONS = new Set([
   // The same reach in the managed SQL tree.
   "commerce_oms_closed_order_release_idempotency_mismatch", "commerce_oms_closed_order_release_invalid_input",
   "commerce_oms_closed_order_release_scope_forbidden", "commerce_oms_release_hold_not_found", "commerce_order_item_money_frozen",
-  "commerce_order_money_frozen", "communication_email_delivery_invalid_input", "communication_invalid_contact_link",
+  "commerce_order_money_frozen", "commerce_promotion_snapshot_invalid",
+  "communication_email_delivery_invalid_input", "communication_invalid_contact_link",
   "communication_invalid_email", "inventory_external_provider_insufficient_available_stock",
   "inventory_external_provider_location_missing", "inventory_external_provider_sku_not_found",
   "inventory_external_provider_stock_missing", "inventory_external_provider_stock_stale", "inventory_lot_not_consumable",
