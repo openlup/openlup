@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createCheckoutRecoveryPayService, createCheckoutRecoveryTokenPay, createPostgresCheckoutRecoveryOrderPort, createPostgresCheckoutRecoveryTokenPort, hashCheckoutRecoveryToken, withCheckoutRecoveryPaymentHold } from '@openlup/platform/commerce/server';
+import { createCheckoutRecoveryInspection, createCheckoutRecoveryPayService, createCheckoutRecoveryTokenPay, createPostgresCheckoutRecoveryOrderPort, createPostgresCheckoutRecoveryTokenPort, hashCheckoutRecoveryToken, withCheckoutRecoveryPaymentHold } from '@openlup/platform/commerce/server';
 import { createPostgresNativeCheckoutPersistence } from '@openlup/platform/commerce/server/native-checkout';
 import { createPostgresSandboxCheckoutRecoveryAttemptPort, createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
 import type { SandboxMethodFacts } from '@openlup/platform/payments/contracts';
@@ -75,6 +75,38 @@ try{
   for(let n=0;n<2;n++)expect(await simulator().ingress.receive({rawBody,headers:{},receivedAt:at()})).toMatchObject({status:200});
   expect((await env.owner.query('SELECT status FROM public.commerce_orders WHERE id=$1',[f.orderId])).rows).toEqual([{status:'paid'}]);
   expect((await env.owner.query("SELECT count(*)::int AS n FROM public.commerce_settlement_transitions WHERE intent_id=$1 AND outcome='succeeded'",[f.paymentIntentId])).rows[0].n).toBe(1);
+ });
+ it('reopens the paid order without another dispatch or reminder while an unpaid link still works',async()=>{
+  const paid=await fixture(), key=`pay:${randomUUID()}`;
+  const inspect=()=>createCheckoutRecoveryInspection({
+   tokenPort:tokens(),orderPort:reader(),validation:{validate:async()=>true},
+   clientHasLiveOrPendingSubscription:async()=>false,
+  }).inspect({token:paid.raw,capabilities:[]});
+  expect(await inspect()).toMatchObject({recoverable:true,order:{orderId:paid.orderId}});
+  const before=await count(paid);
+  const attempt=await pay(paid,key);
+  const observation=await simulator().recordObservation({attemptId:attempt.paymentAttemptId,
+   idempotencyKey:`capture:${attempt.paymentAttemptId}`,outcome:'captured',occurredAt:at()});
+  const rawBody=new TextEncoder().encode(JSON.stringify({settlementIntentId:paid.paymentIntentId,
+   attemptId:attempt.paymentAttemptId,observationId:observation.id}));
+  for(let n=0;n<2;n++)expect(await simulator().ingress.receive({rawBody,headers:{},receivedAt:at()})).toMatchObject({status:200});
+  expect(await inspect()).toMatchObject({recoverable:false,terminalStatus:'paid',
+   paidOrder:{orderId:paid.orderId,clientId:paid.clientId}});
+  for(const click of [key,`pay:${randomUUID()}`])
+   await expect(pay(paid,click)).rejects.toMatchObject({kind:'conflict'});
+
+  // The due unpaid control rules out a globally disabled reminder producer.
+  const unpaid=await fixture();
+  await env.owner.query("SELECT public.commerce_enqueue_checkout_recovery_reminders(1000,'{}',now()+interval '2 hours')");
+  expect((await env.owner.query(`SELECT aggregate_id FROM public.outbox_events
+   WHERE event_type='commerce.checkout_recovery' AND aggregate_id IN ($1,$2)`,[paid.orderId,unpaid.orderId])).rows)
+   .toEqual([{aggregate_id:unpaid.orderId}]);
+  expect(await pay(unpaid)).toMatchObject({orderId:unpaid.orderId,paymentIntentId:unpaid.paymentIntentId});
+  expect(await count(paid)).toEqual({...before,attempts:before.attempts+1});
+  expect((await env.owner.query(`SELECT i.id FROM public.commerce_settlement_intents i
+   JOIN public.commerce_settlement_transitions t ON t.intent_id=i.id
+   WHERE i.order_id=$1 AND i.status='settled' AND t.outcome='succeeded'`,[paid.orderId])).rows)
+   .toEqual([{id:paid.paymentIntentId}]);
  });
  it('keeps unresolved attempts retry-later and failed attempts recoverable on the same intent',async()=>{
   const f=await fixture(),first=await pay(f),key=`pay:${randomUUID()}`;

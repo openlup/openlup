@@ -2311,6 +2311,8 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       config.offer.independentRenewals = false;
       expect(await call('offer.validate', request)).toMatchObject({ ok: false });
       config.offer.independentRenewals = true;
+      const checkAddress = !box && !fenceBeforeReceipt;
+      const previous = checkAddress ? await call('offer.validate', { ...request, line1: '2 Market Street' }) : null;
       const preview = await call('offer.validate', request);
       expect(preview, preview.code).toMatchObject({ ok: true, value: {
         expectedTotal: { amountMinor: box ? 6434 : 6436, currency: 'USD' },
@@ -2326,10 +2328,46 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
       ] } };
       expect(await call('checkout.create', { ...submit, cart: changed })).toMatchObject({ ok: false });
       expect(attempts).toHaveLength(start);
+      // A fresh command must recheck the address even when both destinations cost the same.
+      const checkoutState = async () => (await installer!.query(`SELECT
+        (SELECT count(*)::int FROM public.commerce_orders) AS orders,
+        (SELECT count(*)::int FROM public.fulfillment_inventory_reservations) AS holds`)).rows[0];
+      const rejectPrevious = async () => {
+        const before = await checkoutState(), calls = attempts.length;
+        commandKey = randomUUID();
+        expect(await call('checkout.create', { ...submit, quoteAcceptance: previous!.value.quoteAcceptance }))
+          .toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
+        expect(await checkoutState()).toEqual(before);
+        expect(attempts).toHaveLength(calls);
+      };
+      if (checkAddress) {
+        expect(previous).toMatchObject({ ok: true, value: { expectedTotal } });
+        await rejectPrevious();
+      }
       commandKey = randomUUID();
+      const beforeSubmit = checkAddress ? await checkoutState() : null;
       const order = await call('checkout.create', submit);
       expect(order, order.code).toMatchObject({ ok: true, value: { paymentHandoff: { kind: 'client-confirmed' } } });
       const orderId = order.value.orderRef;
+      if (beforeSubmit) {
+        expect(await checkoutState()).toEqual({ orders: beforeSubmit.orders + 1, holds: beforeSubmit.holds + 2 });
+        const acceptedKey = commandKey;
+        const reservations = async () => (await installer!.query(`SELECT r.id, r.status, r.expires_at > now() AS current,
+            l.sku, l.quantity::int AS units
+          FROM public.fulfillment_inventory_reservations r
+          JOIN public.fulfillment_inventory_reservation_lines l ON l.reservation_id=r.id
+          WHERE r.purchase_order_id=$1 ORDER BY l.sku`, [orderId])).rows;
+        const held = await reservations();
+        expect(new Set(held.map(row => row.id)).size).toBe(2);
+        expect(held).toHaveLength(2);
+        expect(held).toEqual(expect.arrayContaining([sku, other].map(item => ({
+          id: expect.any(String), status: 'held', current: true, sku: item, units: 1,
+        }))));
+        await rejectPrevious();
+        expect(await reservations()).toEqual(held);
+        expect(attempts).toHaveLength(start + 1);
+        commandKey = acceptedKey;
+      }
       const capture = attempts[start]!;
       expect(capture.amount).toBe(expectedTotal.amountMinor);
       const event = paymentEvent(capture, true);
