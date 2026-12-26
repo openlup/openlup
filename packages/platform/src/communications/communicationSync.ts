@@ -39,6 +39,15 @@ export function createSupabaseCommunicationSyncStore(
       return data === true;
     },
 
+    async canDispatchMarketing(event): Promise<boolean> {
+      const { data, error } = await client.rpc("communication_can_dispatch_marketing_sync", {
+        p_outbox_id: event.id,
+        p_claim_token: event.claimToken,
+      });
+      if (error) throw rpcFailure("communication_can_dispatch_marketing_sync", error);
+      return data === true;
+    },
+
     async markFailed(input): Promise<boolean> {
       const { data, error } = await client.rpc("communication_mark_sync_outbox_failed", {
         p_outbox_id: input.eventId,

@@ -111,4 +111,46 @@ describe("communication sync store", () => {
       eventId: "evt-1", claimToken: "tok-1", providerKind: "newsletter",
     })).rejects.toThrow("communication_mark_sync_outbox_sent_failed: 40001");
   });
+
+  it("checks current marketing grant before dispatching subscribe sync events", async () => {
+    const allowed = store({ data: true });
+    expect(await allowed.port.canDispatchMarketing!({
+      id: "evt-1",
+      claimToken: "tok-1",
+      contactId: "contact-1",
+      normalizedEmail: "k@example.com",
+      eventType: "subscribe",
+      purpose: "marketing_newsletter",
+      payload: {},
+      attemptCount: 0,
+    })).toBe(true);
+    expect(allowed.rpc).toHaveBeenCalledWith("communication_can_dispatch_marketing_sync", {
+      p_outbox_id: "evt-1",
+      p_claim_token: "tok-1",
+    });
+
+    const blocked = store({ data: false });
+    expect(await blocked.port.canDispatchMarketing!({
+      id: "evt-1",
+      claimToken: "tok-1",
+      contactId: "contact-1",
+      normalizedEmail: "k@example.com",
+      eventType: "subscribe",
+      purpose: "marketing_newsletter",
+      payload: {},
+      attemptCount: 0,
+    })).toBe(false);
+
+    const errored = store({ data: null, error: { message: "check exploded" } });
+    await expect(errored.port.canDispatchMarketing!({
+      id: "evt-1",
+      claimToken: "tok-1",
+      contactId: "contact-1",
+      normalizedEmail: "k@example.com",
+      eventType: "subscribe",
+      purpose: "marketing_newsletter",
+      payload: {},
+      attemptCount: 0,
+    })).rejects.toThrow("communication_can_dispatch_marketing_sync_failed: check exploded");
+  });
 });

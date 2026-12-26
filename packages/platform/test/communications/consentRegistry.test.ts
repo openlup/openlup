@@ -74,6 +74,96 @@ it("C7/C8 explicit unregistered feedback refuses before writes; default fan-out 
   await processNewsletterWebhookEvent({ providerKind: "synthetic", event: { ...event, purpose: null }, port, registry });
   expect(writes).toEqual(["event", "marketing_launch_offer", "marketing_newsletter", "settle"]);
 });
+
+it("derives separate grant and withdraw purpose lists, ignores undated/future subscribe grants, and prefers atomic processEvent when available", async () => {
+  const customRegistry = createCommunicationPurposeRegistry([
+    { id: "custom_updates", classification: "marketing" },
+    { id: "custom_promo", classification: "marketing" },
+  ]);
+  const baseSubscribe = normalizeCanonicalNewsletterWebhookEvent({
+    providerKind: "synthetic",
+    providerEventId: "evt-atomic-1",
+    eventType: "subscribe",
+    email: "reader@example.invalid",
+    purpose: null,
+    explicitOptInEvidence: true,
+    doubleOptInStatus: "confirmed",
+    occurredAt: new Date(Date.now() - 120_000).toISOString(),
+  });
+  const baseUnsubscribe = normalizeCanonicalNewsletterWebhookEvent({
+    providerKind: "synthetic",
+    providerEventId: "evt-atomic-2",
+    eventType: "unsubscribe",
+    email: "reader@example.invalid",
+    purpose: null,
+    occurredAt: new Date(Date.now() - 60_000).toISOString(),
+  });
+  const calls: unknown[] = [];
+  const legacyCalls: string[] = [];
+  const atomicPort: NewsletterWebhookPort<string> = {
+    async processEvent(input) {
+      calls.push([input.processingStatus, input.state, input.reason, [...input.purposes]]);
+      return {
+        provider: input.providerKind,
+        providerEventId: input.providerEventId,
+        status: input.processingStatus === "ignored" ? "ignored" : "processed",
+        reason: input.reason,
+        ...(input.state ? { localState: input.state } : {}),
+      };
+    },
+    async recordProviderEvent() { legacyCalls.push("event"); return { inserted: true, contactId: "c1", providerEventId: "r1" }; },
+    async recordPermission() { legacyCalls.push("permission"); },
+    async markProviderEvent() { legacyCalls.push("mark"); },
+  };
+
+  await processNewsletterWebhookEvent({
+    providerKind: "synthetic",
+    event: baseSubscribe,
+    port: atomicPort,
+    registry: customRegistry,
+    grantPurposes: ["custom_updates"],
+    withdrawPurposes: ["marketing_launch_offer", "marketing_newsletter", "custom_updates", "custom_promo"],
+  });
+  await processNewsletterWebhookEvent({
+    providerKind: "synthetic",
+    event: baseUnsubscribe,
+    port: atomicPort,
+    registry: customRegistry,
+    grantPurposes: ["custom_updates"],
+    withdrawPurposes: ["marketing_launch_offer", "marketing_newsletter", "custom_updates", "custom_promo"],
+  });
+  await processNewsletterWebhookEvent({
+    providerKind: "synthetic",
+    event: { ...baseSubscribe, providerEventId: "evt-undated", occurredAt: null },
+    port: atomicPort,
+    registry: customRegistry,
+    grantPurposes: ["custom_updates"],
+    withdrawPurposes: ["marketing_launch_offer", "marketing_newsletter", "custom_updates", "custom_promo"],
+  });
+  await processNewsletterWebhookEvent({
+    providerKind: "synthetic",
+    event: { ...baseSubscribe, providerEventId: "evt-future", occurredAt: new Date(Date.now() + 600_000).toISOString() },
+    port: atomicPort,
+    registry: customRegistry,
+    grantPurposes: ["custom_updates"],
+    withdrawPurposes: ["marketing_launch_offer", "marketing_newsletter", "custom_updates", "custom_promo"],
+  });
+
+  expect(legacyCalls).toEqual([]);
+  expect(calls).toEqual([
+    ["received", "granted", "provider_verified_opt_in", ["custom_updates"]],
+    ["received", "suppressed", "provider_unsubscribe", ["marketing_launch_offer", "marketing_newsletter", "custom_updates", "custom_promo"]],
+    ["ignored", null, "provider_subscribe_missing_or_future_timestamp", ["marketing_launch_offer", "marketing_newsletter", "custom_updates", "custom_promo"]],
+    ["ignored", null, "provider_subscribe_missing_or_future_timestamp", ["marketing_launch_offer", "marketing_newsletter", "custom_updates", "custom_promo"]],
+  ]);
+  await expect(processNewsletterWebhookEvent({
+    providerKind: "synthetic",
+    event: baseSubscribe,
+    port: atomicPort,
+    registry: customRegistry,
+    withdrawPurposes: ["unregistered_purpose" as never],
+  })).rejects.toThrow("unregistered_communication_purpose");
+});
 it("C9 explicit persistence receives exact non-marketing definition and no implicit sync effect", async () => {
   const persist = vi.fn(async () => ({ updated: true }));
   const port = createRegisteredPublicPreferenceTokenPort({ registry, persist });
