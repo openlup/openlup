@@ -55,6 +55,12 @@ BEGIN
     OR public.payment_provider_capture_review_required(i.id,a.id) THEN
     RAISE EXCEPTION 'payment_refund_capture_unproven' USING ERRCODE='22023';
    END IF;
+   -- Direct retries of retained disputes must respect the same full-amount
+   -- boundary as webhook processing, regardless of which capture settled first.
+   IF p_result_status='disputed' AND a.request_payload->>'purpose'='initial'
+      AND e.amount_minor IS DISTINCT FROM i.amount_minor THEN
+    RAISE EXCEPTION 'payment_control_result_amount_mismatch' USING ERRCODE='22023';
+   END IF;
    SELECT c.payload->'providerChargeId' INTO capture_charge
     FROM public.payment_truth_events t JOIN public.payment_provider_attempt_evidence c
       ON c.settlement_intent_id=t.settlement_intent_id AND t.source_event_id='provider:'||c.id::text

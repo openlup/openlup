@@ -19414,12 +19414,12 @@
     },
     {
       "path": "db/platform/migrations/20261225220102_reconciled_reversals.sql",
-      "sha256": "0035938e9978704be6c5552f65e513e42bbf052bc7b57a2e71212734d5a14c42",
+      "sha256": "5a57b9da83f911179c344a788903e62b4f16e3530b9a8d31c978ce578f121084",
       "functions": [
         {
           "signature": "public.payment_refund_apply_result(text,uuid,uuid,text,timestamptz,text,text,text)",
           "beforeSha256": "9fd3cc026ba2cc632f635d1cde81017e2fca0a461c876c9f3dd914852120b9cd",
-          "afterSha256": "319ea8f0ca3e3da23b373eee63fb5958a7be94ccda533c7deedd7652f66da7c5"
+          "afterSha256": "89061acd6c406dd7e8f724167dfa0fce1b417e899c43fed85ea3f1231e614d16"
         }
       ]
     }

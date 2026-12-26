@@ -1277,10 +1277,10 @@
       },
       {
         "file": "db/platform/migrations/20261225220102_reconciled_reversals.sql",
-        "sha256": "0035938e9978704be6c5552f65e513e42bbf052bc7b57a2e71212734d5a14c42"
+        "sha256": "5a57b9da83f911179c344a788903e62b4f16e3530b9a8d31c978ce578f121084"
       }
     ],
-    "objectInventorySha256": "04c1ca3cda49e1604f9dfa267bf7bb97bfada5aaad895ddbc90d774f3ca64364",
+    "objectInventorySha256": "80fabc84b1190fbf9746c604faf2e50307383b84fd54689b39df7ee5b9970500",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2581,15 +2581,15 @@
         },
         {
           "file": "db/platform/migrations/20261225220102_reconciled_reversals.sql",
-          "sha256": "0035938e9978704be6c5552f65e513e42bbf052bc7b57a2e71212734d5a14c42"
+          "sha256": "5a57b9da83f911179c344a788903e62b4f16e3530b9a8d31c978ce578f121084"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "9908029fed024feeeece8a0141cc787cb22f451be9ed4df2aa4e904b2c36162e"
+          "withRestore": "f93bfcdedb2e2779ae8c7f3102aa18805e3462d5bb04001db959c234d1bbd22a"
         },
         "separateMigrator": {
-          "withRestore": "7abb34ae7b8d0fc893173ce41ef91c0eb5dd982bcb80f36fff910705f0324287"
+          "withRestore": "d723b54986436edbe467a2712986c58c97a8c8c4a2ad38748320fd88925172b1"
         }
       }
     },
@@ -3885,12 +3885,12 @@
         },
         {
           "file": "db/platform/migrations/20261225220102_reconciled_reversals.sql",
-          "sha256": "0035938e9978704be6c5552f65e513e42bbf052bc7b57a2e71212734d5a14c42"
+          "sha256": "5a57b9da83f911179c344a788903e62b4f16e3530b9a8d31c978ce578f121084"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "0911deb586648b0a2e321527fb7bf0e046c3434acb46e917a4eeff262ba89b5b",
-        "operatorProvisioned": "08ff618cc02e551a799dea036737980fc7c7b87ff77aff6bc9aa39986e44b45a"
+        "installerManaged": "cecf51e7bd69939181d67cc6c9339396a88fdba565a0cb7457638599d3f37efb",
+        "operatorProvisioned": "47756ff1a006d109e0343837c3c7f45fbaaa974c30ecca6a5443a4bc07f1a9e3"
       }
     }
   },
@@ -5488,7 +5488,7 @@
     {
       "file": "20261225220102_reconciled_reversals.sql",
       "source": "db/platform/migrations/20261225220102_reconciled_reversals.sql",
-      "sha256": "0035938e9978704be6c5552f65e513e42bbf052bc7b57a2e71212734d5a14c42"
+      "sha256": "5a57b9da83f911179c344a788903e62b4f16e3530b9a8d31c978ce578f121084"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",

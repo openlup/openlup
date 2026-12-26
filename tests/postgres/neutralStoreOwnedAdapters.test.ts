@@ -2243,6 +2243,15 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
           balance: { status: 'payment_review', remainingMinor: null },
         });
         const disputed = await effects();
+        if (partial) {
+          // A runtime retry can apply retained evidence directly, outside the webhook amount guard.
+          const evidence = await installer!.query(`SELECT id, amount_minor FROM public.payment_provider_attempt_evidence
+            WHERE settlement_intent_id=$1 AND event_type='payment.disputed' AND signature_verified`, [intent]);
+          expect(evidence.rows.map(row => Number(row.amount_minor))).toEqual([1073]);
+          await expect(runtime!.query(`SELECT public.payment_refund_apply_result($1,$2,$3,'disputed',now(),NULL,NULL,NULL)`,
+            ['partial-dispute:' + intent, intent, evidence.rows[0]!.id])).rejects.toThrow('payment_control_result_amount_mismatch');
+          expect(await effects()).toEqual(disputed);
+        }
         expect(await paymentEvent(capture, false, { refund: true })()).toMatchObject({ status: 503 });
         expect(await effects()).toEqual(disputed);
         expect(taxLifecycle.stats()).toEqual(before);
