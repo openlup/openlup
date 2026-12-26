@@ -31414,6 +31414,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261225220100_admin_rls_human_role_closure.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -31463,6 +31467,10 @@
     },
     {
       "path": "supabase/tests/admin_membership_authority_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/admin_rls_human_role_closure_test.sql",
       "class": "public-output"
     },
     {
