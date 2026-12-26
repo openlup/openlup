@@ -2345,10 +2345,12 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
         await rejectPrevious();
       }
       commandKey = randomUUID();
+      const beforeSubmit = checkAddress ? await checkoutState() : null;
       const order = await call('checkout.create', submit);
       expect(order, order.code).toMatchObject({ ok: true, value: { paymentHandoff: { kind: 'client-confirmed' } } });
       const orderId = order.value.orderRef;
-      if (checkAddress) {
+      if (beforeSubmit) {
+        expect(await checkoutState()).toEqual({ orders: beforeSubmit.orders + 1, holds: beforeSubmit.holds + 2 });
         const acceptedKey = commandKey;
         const reservations = async () => (await installer!.query(`SELECT r.id, r.status, r.expires_at > now() AS current,
             l.sku, l.quantity::int AS units
