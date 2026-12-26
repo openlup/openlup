@@ -2,14 +2,14 @@
 
 > OpenLup follows the stable 1.x compatibility policy, and plans are not release commitments: the order and scope of everything below may change. Read the [README status section](README.md#status-stable-1x) before relying on any capability.
 
-Last updated: 2026-12-25 · npm set: 1.18.0
+Last updated: 2026-12-26 · npm set: 1.19.0
 
 ## Current status
 
 | Field | Value |
 | --- | --- |
-| Latest npm set | 1.18.0 |
-| Latest qualified stable set | 1.18.0 |
+| Latest npm set | 1.19.0 |
+| Latest qualified stable set | 1.19.0 |
 | Status | stable 1.x |
 | Stable-framework gate (P1-SF) | closed |
 | Stable compatibility policy | [stable 1.x](packages/core/docs/guide/reference/stability.md) |
@@ -139,6 +139,7 @@ Last updated: 2026-12-25 · npm set: 1.18.0
 | v1-16-shipped-capabilities | Capabilities shipped in 1.16.0 | shipped | 1.16.0 | Shipped in the 1.16.0 npm set: Customer Account and Admin OMS portal contracts (persistent platform sessions, OTP and OIDC PKCE helpers, paginated order history, order notes with DSAR redaction, bounded OMS CSV export), physical return receipts and original-order refund balance reads, US mixed net/tax-exclusive test-card checkout with net-priced boxes and independent renewal schedules, lifecycle change and upcoming-charge reconciliation with named reconcile causes and retry-evidence guards, stable search and Customer 360 contracts on `./account-support/read-contracts` and a stable `stockWaitHealth` contract, per-customer promotion limits counted by canonical customer e-mail on both rails, and defense-in-depth security hardening. Some of that hardening refuses input that 1.15.0 accepted; the [1.16.0 upgrade guide](packages/core/docs/guide/upgrade/v1-16-0.md#security-hardening) lists each change with the action an application takes. |
 | v1-17-shipped-capabilities | Capabilities shipped in 1.17.0 | shipped | 1.17.0 | Shipped in the 1.17.0 npm set: starter operator panels to create and price products, sell sizes and choice boxes, and schedule a promotion; one discount code on eligible one-time orders with tax-inclusive prices; renewal estimates in the buyer account; support cases with one accountable person and deadline; optional host bindings for returned stock and return refunds; and price changes that recognise more paid sandbox and test-mode orders. `checkStoreBrief` checks a store brief offline and is experimental; no command creates a store from a brief. The [1.17.0 upgrade guide](packages/core/docs/guide/upgrade/v1-17-0.md) lists 15 native migrations and names the provider seams on which the starter now refuses to start. |
 | v1-18-shipped-capabilities | Capabilities shipped in 1.18.0 | shipped | 1.18.0 | Shipped in the 1.18.0 npm set: `npx @openlup/platform create` creates a starter store, one brief file sets its brand, products and prices, and a background worker runs its recurring jobs. Operators prepare first parcels, count stock and refund test orders in the panel, the starter backs up and restores its bundled database, and renewal payments without a final result are looked up at the card provider. The starter takes test payments only and there is no live store mode. The [1.18.0 upgrade guide](packages/core/docs/guide/upgrade/v1-18-0.md) lists the required migrations and actions. |
+| v1-19-shipped-capabilities | Capabilities shipped in 1.19.0 | shipped | 1.19.0 | Shipped in the 1.19.0 npm set: raises `@openlup/*` `engines.node` to `>=24.22.1` (`security-hardening`), verifies release manifests, npm registry metadata, tar paths and pinned starter digests in `openlup create`, adds atomic newsletter webhook permission processing and human-admin RLS closure on managed PostgreSQL, and checks purchase stock at late settlement alongside replacement-parcel delivery alignment on native PostgreSQL. The [1.19.0 upgrade guide](packages/core/docs/guide/upgrade/v1-19-0.md) lists the required migrations and runtime floor. |
 
 ## Providers and adapters
 
