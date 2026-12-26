@@ -19489,6 +19489,11 @@
       "path": "supabase/migrations/20261225220100_admin_rls_human_role_closure.sql",
       "sha256": "5216d4b7af1676c1f16030523cb67d3a6d3cb099bc785f0f28b444365e55ab04",
       "prefixSha256": "925c94c1eb0924e7d7725c81ab74d285f0b5c6571eff8a8cd3ce9de2a21af7e2"
+    },
+    {
+      "path": "supabase/migrations/20261226120000_managed_automatic_promotion_claims.sql",
+      "sha256": "95b7c2c3d54c1422660be4786005de6f4695d81da18c6e915b3918b04a1c0919",
+      "prefixSha256": "29d3a563c06da720a28387ba8f655151d7da367c10aae3fe503f52c24fe81394"
     }
   ]
 }
