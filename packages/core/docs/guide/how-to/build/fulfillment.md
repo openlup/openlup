@@ -340,6 +340,9 @@ current resolution with `createPostgresDeliveryContactReadPort` from
 `@openlup/platform/fulfillment/native`, then submit both `expectedRevision` and
 `expectedContactDigest` with a fresh command key. The digest comes from PostgreSQL;
 do not reconstruct it in the browser. Exact replay retains the original response.
+After order cancellation, a new correction returns an `order_cancelled` conflict
+even when the contact revision still matches. Refresh the order and stop editing.
+An authorized replay of an earlier accepted correction returns its receipt.
 
 The explicit native latest-shipment response adds `deliveryContact` with baseline,
 effective contact, provenance, revision, digest and correction eligibility.

@@ -731,7 +731,7 @@ describe("commerce OMS read model", () => {
 
   it("uses the order override before parcel creation and labels legacy inference", () => {
     const override = deliveryContact("operator_order_override", 2, "Override 2", "override@example.com");
-    const preParcel = buildOmsOrderDetailResponse({
+    const preParcelInput = {
       order: { ...order, metadata: { deliveryContactOverride: override } },
       paymentIntent: null,
       paymentAttempts: [],
@@ -744,7 +744,11 @@ describe("commerce OMS read model", () => {
       fulfillmentOrders: [],
       deliveryContactResolution: contactResolution("order_override", override),
       subscriptionCycleStatus: null,
-    });
+    };
+    const preParcel = buildOmsOrderDetailResponse(preParcelInput);
+    const cancelled = buildOmsOrderDetailResponse({ ...preParcelInput, order: { ...preParcelInput.order, status: "cancelled" } });
+    expect(cancelled.order.deliveryContact).toMatchObject({ effective: override, frozen: true, correctionAllowed: false });
+    expect(cancelled.order.actionEligibility.updateShippingAddress).toEqual({ allowed: false, reason: "order_cancelled" });
     const legacy = buildOmsOrderDetailResponse({
       order: { ...order, metadata: null },
       paymentIntent: null,

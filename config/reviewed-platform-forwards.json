@@ -12577,6 +12577,20 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "cancelled-contact",
+        "path": "db/platform/migrations/20261225220103_cancelled_contact.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_oms_update_shipping_address(text,uuid,jsonb,uuid,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "d3ddf50d72dbbe1a30be83a8c2e77726bfd00263e3efe7f70141684403e40e19"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19420,6 +19434,17 @@
           "signature": "public.payment_refund_apply_result(text,uuid,uuid,text,timestamptz,text,text,text)",
           "beforeSha256": "9fd3cc026ba2cc632f635d1cde81017e2fca0a461c876c9f3dd914852120b9cd",
           "afterSha256": "89061acd6c406dd7e8f724167dfa0fce1b417e899c43fed85ea3f1231e614d16"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261225220103_cancelled_contact.sql",
+      "sha256": "bb0453e1d612ee67bea9225ff58d0c1e729d536bb31c2d07b67c81706fd98f1a",
+      "functions": [
+        {
+          "signature": "public.commerce_oms_update_shipping_address(text,uuid,jsonb,uuid,jsonb)",
+          "beforeSha256": "d3ddf50d72dbbe1a30be83a8c2e77726bfd00263e3efe7f70141684403e40e19",
+          "afterSha256": "a00e0bd24935693fb31534efe742aa4ff94c654fc652b4d42c9d24e8b82ab5ab"
         }
       ]
     }

@@ -3606,7 +3606,7 @@ port composes operator shipping-address correction. Authorization remains in the
 existing OMS handler. `createPostgresDeliveryContactReadPort` from
 `./fulfillment/native` supplies a nonmutating order-scoped resolution, including
 before parcel creation. Submit its exact revision and PostgreSQL digest together.
-Exact replay returns the retained response; stale expectations, started submission,
+Exact replay returns the retained response. Order cancellation, stale expectations, started submission,
 missing historical contact and erasure refuse. A correction updates only private
 contact authority, the operational revision and `shipping_address_updated` audit.
 Operator creation validates that resolved contact, so a valid pre-parcel correction
