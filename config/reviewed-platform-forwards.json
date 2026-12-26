@@ -12563,6 +12563,20 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "reconciled-reversals",
+        "path": "db/platform/migrations/20261225220102_reconciled_reversals.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.payment_refund_apply_result(text,uuid,uuid,text,timestamptz,text,text,text)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "9fd3cc026ba2cc632f635d1cde81017e2fca0a461c876c9f3dd914852120b9cd"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19395,6 +19409,17 @@
           "signature": "public.commerce_checkout_offline_card_method(uuid)",
           "beforeSha256": "95d288079d40d49d51092915b9fbf66f3334805aa243b9609ecdb2f640a2a6a0",
           "afterSha256": "bf8dc3a40987b6c1df6e609cf70edbd87910733e52524b3236ac06973e1a62f3"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261225220102_reconciled_reversals.sql",
+      "sha256": "0035938e9978704be6c5552f65e513e42bbf052bc7b57a2e71212734d5a14c42",
+      "functions": [
+        {
+          "signature": "public.payment_refund_apply_result(text,uuid,uuid,text,timestamptz,text,text,text)",
+          "beforeSha256": "9fd3cc026ba2cc632f635d1cde81017e2fca0a461c876c9f3dd914852120b9cd",
+          "afterSha256": "319ea8f0ca3e3da23b373eee63fb5958a7be94ccda533c7deedd7652f66da7c5"
         }
       ]
     }
