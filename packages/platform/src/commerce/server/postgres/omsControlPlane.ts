@@ -52,8 +52,6 @@ export function createPostgresCommerceOmsControlPlane(
           ORDER BY created_at DESC, id DESC`, [request.orderId]),
         query(executor, `SELECT id, operation_type, hold_id, actor_id, occurred_at
           FROM public.commerce_order_operations WHERE order_id = $1
-            -- Contact corrections belong to the rich timeline, outside control_plane_v1.
-            AND operation_type IS DISTINCT FROM 'shipping_address_updated'
           ORDER BY occurred_at DESC, id DESC`, [request.orderId]),
       ]);
       return omsControlPlaneDetailResponseSchema.parse({
@@ -64,7 +62,8 @@ export function createPostgresCommerceOmsControlPlane(
           note: nullableString(row.note), createdAt: date(row.created_at),
           releasedAt: row.released_at ? date(row.released_at) : null,
         })),
-        operations: operations.map((row) => ({
+        // The rich timeline owns contact corrections. Validate every other action against v1.
+        operations: operations.filter(row => row.operation_type !== "shipping_address_updated").map((row) => ({
           id: string(row.id), action: string(row.operation_type), holdId: nullableString(row.hold_id),
           actorId: nullableString(row.actor_id), occurredAt: date(row.occurred_at),
         })),
