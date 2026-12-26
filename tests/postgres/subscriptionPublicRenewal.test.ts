@@ -330,7 +330,7 @@ it("checks template freshness after a concurrent accepted edit releases the subs
   }
 }, 30_000);
 
-async function paidStockWait() {
+async function paidStockWait(overlap = false) {
   const f = await active(), d = await deps(f.subscriptionId, "succeeded");
   let clock = now;
   await stock(0);
@@ -349,7 +349,25 @@ async function paidStockWait() {
   })).rejects.toThrow();
   expect(await allPublicRows(admin)).toEqual(before);
   await stock(1000); clock = later;
+  // Enter the competing run from dispatch so the first still owns the population lease.
+  const competitor = binding(d, () => clock);
+  const contend = vi.fn(() => competitor.services.run());
+  if (overlap) {
+    const resolve = d.input.paymentRails.resolve;
+    d.input.paymentRails = { resolve(channel) {
+      const rail = resolve(channel);
+      return rail && { ...rail, async execute(request) {
+        await contend();
+        return rail.execute(request);
+      } };
+    } };
+  }
   expect(await binding(d, () => clock).services.run()).toMatchObject({ renewals: [{ status: "succeeded", operationId }] });
+  if (overlap) {
+    expect(contend).toHaveBeenCalledTimes(1);
+    expect(await contend.mock.results[0].value).toBeNull();
+    expect(competitor.queries).not.toHaveBeenCalled();
+  }
   expect(d.execute).toHaveBeenCalledTimes(1);
   expect(JSON.stringify((await runtime.query("SELECT cycle_snapshot FROM public.subscription_stock_wait_cases WHERE id=$1", [waiting.id])).rows[0].cycle_snapshot)).toBe(frozen);
   const operation = (await d.input.store.readRenewal(d.codec.identity(d.codec.decode(waiting.cycle_snapshot))))!;
@@ -358,7 +376,7 @@ async function paidStockWait() {
 }
 
 it("waits for stock and resumes the same frozen obligation through the installed public composition", async () => {
-  const { f, b, operation } = await paidStockWait();
+  const { f, b, operation } = await paidStockWait(true);
   await parcel(operation.orderId!);
   expect(await b.realizationAdmitted(operation.orderId!)).toMatchObject({ state: "resumed" });
   expect(await b.realizationAdmitted(operation.orderId!)).toMatchObject({ state: "resumed" });
@@ -414,6 +432,49 @@ it("commits shipment and wait together before aligning a late arrival once", asy
   expect(await arrival.recordArrival(evidence)).toMatchObject({ disposition: "aligned", nextCycleAt });
   expect(await arrival.recordArrival(evidence)).toMatchObject({ replayed: true, nextCycleAt });
   expect(await due()).toBe(nextCycleAt);
+  expect(d.execute).toHaveBeenCalledTimes(1);
+});
+
+it("keeps one acknowledged renewal readable after cancellation without authorizing another charge", async () => {
+  const f = await active(), d = await deps(f.subscriptionId, "ambiguous");
+  const pending = await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, now);
+  expect(pending.status).toBe("awaiting_provider");
+  expect(d.execute).toHaveBeenCalledTimes(1);
+  const [charge] = d.execute.mock.calls[0];
+  const operation = (await d.input.store.readRenewal(pending.identityKey))!;
+  expect(operation).toMatchObject({ operationId: pending.operationId, state: "attempt_prepared",
+    orderId: charge.orderId, settlementIntentId: charge.paymentIntentId, operationFingerprint: charge.requestFingerprint,
+    externalAttemptRef: expect.any(String), externalAttemptAcknowledgedAt: expect.any(String) });
+  const externalAttemptRef = operation.externalAttemptRef!;
+  const lookup = { externalAttemptRef, settlementIntentId: charge.paymentIntentId, subscriptionId: f.subscriptionId,
+    orderId: charge.orderId, amountMinor: charge.amountMinor, currency: charge.currency };
+  expect(await d.rail.readOutcome(lookup)).toMatchObject({ status: "unknown" });
+  await rpc("subscription_apply_lifecycle_action", [f.clientId, `cancel:${f.subscriptionId}`, f.subscriptionId, "cancel", "{}", later]);
+  const status = async () => (await runtime.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscriptionId])).rows;
+  expect(await status()).toEqual([{ status: "cancelled" }]);
+
+  // A late observation belongs to the original dispatch. It does not settle the order by itself.
+  const observation = { operationId: operation.operationId, fingerprint: charge.requestFingerprint,
+    externalAttemptRef, outcome: "succeeded" as const, occurredAt: now };
+  await d.rail.observe(observation);
+  const evidence = await d.rail.readOutcome(lookup);
+  expect(evidence).toMatchObject({ status: "succeeded", disposition: "observed", operationId: operation.operationId,
+    requestFingerprint: operation.operationFingerprint, externalAttemptRef, amountMinor: 200, currency: charge.currency });
+  expect(evidence.verifiedEvidenceRef).toBeTruthy();
+  await d.rail.observe(observation);
+  await expect(d.rail.readOutcome({ ...lookup, amountMinor: 201 })).rejects.toThrow("subscription_sandbox_readback_mismatch");
+  const beforeRetry = await allPublicRows(admin);
+  const afterLease = new Date(Math.max(Date.parse(later), Date.parse(operation.leaseExpiresAt)) + 1).toISOString();
+  await expect(api.runOneAutomaticSubscriptionRenewal(d.input, d.due, afterLease))
+    .rejects.toMatchObject({ code: "22023", message: "subscription_renewal_claim_not_due" });
+  expect(await allPublicRows(admin)).toEqual(beforeRetry);
+  expect(await d.rail.readOutcome(lookup)).toEqual(evidence);
+  expect(await d.input.store.readRenewal(pending.identityKey)).toMatchObject({
+    operationId: operation.operationId, state: "attempt_prepared", externalAttemptRef, terminalOutcome: null,
+  });
+  expect((await admin.query(`SELECT count(*)::int AS n FROM public.subscription_renewal_outcomes
+    WHERE renewal_operation_id=$1 AND outcome='succeeded'`, [operation.operationId])).rows).toEqual([{ n: 1 }]);
+  expect(await status()).toEqual([{ status: "cancelled" }]);
   expect(d.execute).toHaveBeenCalledTimes(1);
 });
 
