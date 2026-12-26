@@ -12549,6 +12549,20 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "checkout-reconciled-card",
+        "path": "db/platform/migrations/20261225220101_checkout_reconciled_card.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_checkout_offline_card_method(uuid)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "95d288079d40d49d51092915b9fbf66f3334805aa243b9609ecdb2f640a2a6a0"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19370,6 +19384,17 @@
           "signature": "public.subscription_delivery_alignment_admit_renewal(uuid,timestamptz,timestamptz)",
           "beforeSha256": "b335851b8fca212bf76852438262cccc21f3b83660e660ea0702f914bb206538",
           "afterSha256": "9ca54c6b689c1721eecd3cc41830d97fc2147e80a6518f347f6ea15f9f57ab1b"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261225220101_checkout_reconciled_card.sql",
+      "sha256": "c72ea58a121029ecfe76710465e68f9a7d21e80f2a9056304c529dd02ed783cb",
+      "functions": [
+        {
+          "signature": "public.commerce_checkout_offline_card_method(uuid)",
+          "beforeSha256": "95d288079d40d49d51092915b9fbf66f3334805aa243b9609ecdb2f640a2a6a0",
+          "afterSha256": "bf8dc3a40987b6c1df6e609cf70edbd87910733e52524b3236ac06973e1a62f3"
         }
       ]
     }

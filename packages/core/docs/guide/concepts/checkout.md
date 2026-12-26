@@ -429,6 +429,13 @@ Repair requires the active card saved by a verified capture on the original
 attempt. If the capture arrived without a reusable card, wait for the signed
 event that supplies it before running repair. Keep the original order and key.
 
+For a scoped provider test card, reconciliation can settle the order before
+the signed event arrives. The read alone cannot attach a card. A later
+verified success for the same payment attempt can finish activation with the
+original terms and one matching active card. If the order stays pending,
+check the account, amount, currency and card receipt before retrying repair.
+Do not start a second checkout.
+
 - For `renewalAttachment: "complete"`, read the original order again.
   The pending flag should be absent.
 - For `pending`, resolve the interruption and run the same command again.
