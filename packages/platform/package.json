@@ -632,6 +632,11 @@
       "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b",
       "extractor": "2bb85a7917e76dcacd645d66d9a179250c279db6150f51301999fcd5c1679675"
     },
+    "1.20.0": {
+      "snapshot": "2b60714ff13664a4275676d500f16bba229345b31077b4355b0ae919127d7ff6",
+      "rules": "4008a7af3cbb67ea4aed5a6e03904e03144a4480e279cfb52becf9de1c929a1a",
+      "extractor": "9ad068ce4908c4cc2c86cec362425315f35583d4c3e2c2dfbabb5581d79624ec"
+    },
     "1.3.0": {
       "snapshot": "4ab4f1afbb32219ce7ae53d545b2eb7f1833748aac28f111afc4124249cdcf58",
       "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b",
