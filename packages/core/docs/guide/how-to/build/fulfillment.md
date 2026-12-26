@@ -333,16 +333,17 @@ surfaces. See the [execution limits](../../reference/limits.md#fulfillment-execu
 
 ## Correct a delivery contact
 
-Install the complete selected catalogue through
-`20261121100000_order_delivery_contact_correction.sql`. Bind the native OMS
+For fresh installs and upgrades, apply the complete selected catalogue including
+`20261225220103_cancelled_contact.sql` before using the updated readers.
+Bind the native OMS
 `updateShippingAddress` behind the existing operator authorization. Read the
 current resolution with `createPostgresDeliveryContactReadPort` from
 `@openlup/platform/fulfillment/native`, then submit both `expectedRevision` and
 `expectedContactDigest` with a fresh command key. The digest comes from PostgreSQL;
-do not reconstruct it in the browser. Exact replay retains the original response.
-After order cancellation, a new correction returns an `order_cancelled` conflict
-even when the contact revision still matches. Refresh the order and stop editing.
-An authorized replay of an earlier accepted correction returns its receipt.
+do not reconstruct it in the browser. After order cancellation, an otherwise eligible new correction returns an
+`order_cancelled` conflict even when the contact revision still matches.
+Refresh the order and stop editing. Authorized exact replay returns the original
+response while the receipt is retained and the contact has not been erased.
 
 The explicit native latest-shipment response adds `deliveryContact` with baseline,
 effective contact, provenance, revision, digest and correction eligibility.
