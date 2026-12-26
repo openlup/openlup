@@ -31430,6 +31430,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261226120000_managed_automatic_promotion_claims.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -31971,6 +31975,10 @@
     },
     {
       "path": "supabase/tests/platform_job_ledger_prune_and_finish_v3_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/promotion_automatic_claim_concurrency_test.sql",
       "class": "public-output"
     },
     {

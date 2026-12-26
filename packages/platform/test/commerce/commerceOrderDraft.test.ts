@@ -126,6 +126,9 @@ describe("commerce order draft RPC port", () => {
     "promotion_code_customer_limit_reached",
     "promotion_code_not_active",
     "promotion_code_definition_changed",
+    "commerce_promotion_global_limit_reached",
+    "commerce_promotion_customer_limit_reached",
+    "commerce_promotion_not_active",
   ])("maps atomic claim failure %s to price changed", async (message) => {
     const client = createRpcClient({ data: null, error: { code: "40001", message } });
 
@@ -144,6 +147,9 @@ describe("commerce order draft RPC port", () => {
     "promotion_code_claim_owner_conflict",
     "promotion_code_order_not_claimable",
     "promotion_code_client_required",
+    "commerce_promotion_claim_owner_conflict",
+    "commerce_promotion_order_not_claimable",
+    "commerce_promotion_client_required",
   ])("keeps atomic claim failure %s out of the price-changed class", async (message) => {
     const client = createRpcClient({ data: null, error: { code: "40001", message } });
 

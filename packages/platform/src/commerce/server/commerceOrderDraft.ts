@@ -123,6 +123,9 @@ function isPromotionPriceChanged(error: CommerceOrderDraftRpcError): boolean {
     "promotion_code_not_found",
     "promotion_code_definition_changed",
     "promotion_code_snapshot_revision_mismatch",
+    "commerce_promotion_global_limit_reached",
+    "commerce_promotion_customer_limit_reached",
+    "commerce_promotion_not_active",
   ].some((reason) => searchable.includes(reason));
 }
 

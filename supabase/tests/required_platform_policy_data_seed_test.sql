@@ -2,7 +2,7 @@
 BEGIN;
 SELECT plan(13);
 -- M3 adds the blocking policy for the stock-wait case's clients FK.
-SELECT is((SELECT count(*)::integer FROM public.client_absorption_policy), 28,
+SELECT is((SELECT count(*)::integer FROM public.client_absorption_policy), 29,
   'the shipped forwards install the exact current FK policy inventory');
 SELECT is((SELECT count(*)::integer FROM pg_constraint fk
   JOIN pg_class referencing ON referencing.oid = fk.conrelid
