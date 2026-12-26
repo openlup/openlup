@@ -10,6 +10,37 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.20.0]
+
+- Publishable on the npm `latest` dist-tag as `1.20.0`, from tag
+  `openlup-platform-v1.20.0`.
+
+### Stop delivery contact changes on cancelled orders
+
+- Native OMS refuses a new delivery contact correction after order cancellation. Refresh the order when a correction reports `order_cancelled`. Authorized exact replay still returns an earlier accepted receipt.
+
+Migration: Apply the updated platform migration catalogue before using the updated order and fulfillment readers. Existing contacts and receipts remain in place.
+
+### Finish activation when reconciliation settles a test card first
+
+- A scoped test checkout can attach the original card when its signed success arrives after reconciliation. The original settlement stays in place. A payment read alone cannot supply a reusable card.
+
+Migration: Apply the updated platform migration catalogue. Inspect pending paid orders with `activation-gaps`. Retry activation on the original order only after verified card evidence arrives. The migration does not replay orders or charge customers.
+
+### Reserve managed automatic promotion capacity before payment
+
+- Reserve active automatic promotion capacity (`public.commerce_promotion_claims`) atomically during managed checkout order-draft creation, include reserved capacity and canonical customer email aliases in `public.commerce_promotion_redemption_counts`, release unconsumed holds on cancellation/expiry/failure, and classify automatic promotion capacity errors cleanly in `createCommerceOrderDraftRpcPort`.
+
+### Read an order after a delivery contact correction
+
+- Native `control_plane_v1` detail keeps showing the order and its supported operations after a contact correction. Use the authorized rich order detail for the address correction audit.
+
+### Process verified reversals after a reconciled initial card payment
+
+- Scoped test checkouts can apply signed cumulative refunds and full disputes when reconciliation settled the initial payment before the signed capture arrived. A read alone cannot establish the charge. Direct retries of partial disputes on these initial payments now stay in review in either arrival order.
+
+Migration: Apply the updated platform migration catalogue. Review previously refused events against the original payment before redelivery. The migration does not replay events or issue refunds.
+
 ## [1.19.0]
 
 - Publishable on the npm `latest` dist-tag as `1.19.0`, from tag
@@ -310,32 +341,3 @@ in the checkout guide to update the stock adapter. No managed SQL change.
 
 The failure record of a payment webhook names `starter_payment_intent_missing`
 when a host throws it. Before, the starter's lookup gave `database_contract_mismatch`.
-
-## [1.17.1]
-
-- Publishable on the npm `latest` dist-tag as `1.17.1`, from tag
-  `openlup-platform-v1.17.1`.
-
-A new platform schema installs on PostgreSQL 16.16 again. With 1.17.0 and
-earlier, PostgreSQL 16.16 and 17.12 stopped the installation at
-`20261129160026_commerce_orders_tax_columns.sql` with `cannot alter table
-"commerce_orders" because function catalog_order_line_sum_acceptance(...) uses
-its row type`. PostgreSQL 16.15 and older 16 releases are not affected. An
-existing database is affected only if it has not applied that migration yet,
-which first shipped in 1.5.0.
-
-If you cannot update yet, create the database on PostgreSQL 16.15. If an
-installation on PostgreSQL 16 has stopped with this error, keep the database,
-update the packages and run the migrations again: they continue from the stopped
-step. An installation that stopped on PostgreSQL 17 cannot be completed; create
-the database on PostgreSQL 16. A database that already has the 1.16.0 or 1.17.0
-schema can move to 16.16 now.
-
-The migration files, their checksums and the final schema are unchanged.
-
-A new installation on another major version, such as PostgreSQL 17, is now
-refused before the first migration. With the `legacy` installation, PostgreSQL
-17.11 and earlier 17 releases were refused only after all of them had run, and
-17.12 stopped at the step above. `status()` and a dry run on an empty database
-now refuse as well. The qualified installations already refused at the start. An
-existing database keeps its behaviour.
