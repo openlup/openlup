@@ -51,6 +51,13 @@ positive money and currency before applying a refund result. The normalized
 refund observation carries the original money and a stable operation identity;
 missing evidence must not be guessed into a full refund.
 
+For an initial scoped test card payment, reconciliation can settle the order
+before the signed capture arrives. A signed cumulative refund or full dispute
+then needs signed capture evidence for one unambiguous charge on the same
+attempt, account, payment, amount and currency. The refund must identify that
+charge. Keep partial disputes in payment review and withhold further refunds
+while the dispute remains unresolved.
+
 The payment transitions exported from `@openlup/core/payment`
 (`transitionPaymentIntent`, `transitionPaymentAttempt`,
 `applyProviderPaymentEvent`) and the

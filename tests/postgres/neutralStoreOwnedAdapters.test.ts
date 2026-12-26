@@ -1606,8 +1606,12 @@ describe.sequential('binds a mixed test card capture to its original card and re
     } })).toHaveProperty('kind', 'installed');
   });
 
-  it.each(['read', 'event'] as const)('renews when %s arrives before the other capture evidence',
-    order => exerciseCard('mixed', order), 120_000);
+  for (const reversal of ['refund', 'dispute', 'partial-dispute'] as const) {
+    it.each(['read', 'event'] as const)('renews then checks ' + reversal + ' when %s arrives before the other capture evidence',
+      order => exerciseCard('mixed', order, reversal), 120_000);
+  }
+  it('refuses reversals when read arrives before the other capture and charge proof is absent or ambiguous',
+    () => exerciseCard('mixed', 'read', 'conflict'), 120_000);
   it('resumes and renews a mixed cart', () => exerciseCard('mixed'), 120_000);
   // Only this case provisions a second store and replays its restore before renewing the original.
   it('restores partially activated purchase groups', () => exerciseCard('restore'), 240_000);
@@ -1737,7 +1741,8 @@ it('lets a buyer read many product lists and still buy, while price requests wit
   } finally { await bindings.close(); }
 }, 120_000);
 
-async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', first?: 'read' | 'event') {
+async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', first?: 'read' | 'event',
+  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict') {
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');
   const { dispatchAction } = await installed('host/bindings.ts');
@@ -1758,7 +1763,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
   connection.searchParams.set('options', '-c lock_timeout=500ms');
   const sku = config.offer.products[0]!.sku;
   // The mixed case links its guest to a principal. Keep the next guest's payment identity distinct.
-  let cardBuyer = first ?? (scenario === 'boxes' ? 'boxes' : 'mixed');
+  let cardBuyer = first ? first + '_' + reversal : (scenario === 'boxes' ? 'boxes' : 'mixed');
   const input = {
     configuration: config.id, locale: 'en', acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
     country: 'US', subdivisionCode: 'CA', email: `card-${cardBuyer}@example.test`, phone: '4155550123',
@@ -1822,14 +1827,14 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
   let commandKey = randomUUID();
   const call = (action: string, payload: object) => dispatchAction(bindings, action, payload, { actor, commandKey, config });
   function paymentEvent(attempt: typeof attempts[number], withMethod = false,
-    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; canceled?: boolean; bank?: boolean; refund?: boolean; refundMinor?: number; disputeMinor?: number; providerEventId?: string } = {}) {
+    override: { account?: string; live?: boolean; amount?: number; failed?: boolean; canceled?: boolean; bank?: boolean; charge?: string; refund?: boolean; refundMinor?: number; disputeMinor?: number; providerEventId?: string } = {}) {
     const created = Math.floor(Date.now() / 1000);
     const rawBody = Buffer.from(JSON.stringify({ id: override.providerEventId ?? 'evt_' + randomUUID(), type: override.disputeMinor ? 'charge.dispute.created' : override.refund ? 'charge.refunded' : override.canceled ? 'payment_intent.canceled' : override.failed ? 'payment_intent.payment_failed' : 'payment_intent.succeeded',
       created, livemode: override.live ?? false, account: override.account,
       data: { object: override.disputeMinor ? { id: 'dp_' + attempt.id, payment_intent: attempt.id,
-        currency: attempt.currency, amount: override.disputeMinor } : override.refund ? { id: 'ch_' + attempt.id, payment_intent: attempt.id, currency: attempt.currency,
+        currency: attempt.currency, amount: override.disputeMinor } : override.refund ? { id: override.charge ?? 'ch_' + attempt.id, payment_intent: attempt.id, currency: attempt.currency,
         amount: attempt.amount, amount_refunded: override.refundMinor ?? attempt.amount } : {
-        id: attempt.id, latest_charge: 'ch_' + attempt.id, metadata: attempt.metadata, amount: override.amount ?? attempt.amount,
+        id: attempt.id, latest_charge: override.charge ?? 'ch_' + attempt.id, metadata: attempt.metadata, amount: override.amount ?? attempt.amount,
         payment_method_types: ['card'],
         currency: attempt.currency, customer: attempt.customer,
         ...(override.canceled ? { amount_received: 0, status: 'canceled' } : override.failed ? { amount_received: 0, last_payment_error: cardFailure, status: 'requires_payment_method' }
@@ -2110,8 +2115,16 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
         (SELECT array_agg(source_evidence->>'sourceKind') FROM public.payment_truth_events
           WHERE settlement_intent_id=$2 AND state='settled' AND outcome='captured') AS sources
         FROM public.commerce_orders o WHERE o.id=$1`, [orderRef, intent])).rows[0];
+      const effects = async () => (await installer!.query(`SELECT s.payment_status,
+        public.payment_order_refund_balance($1) AS balance,
+        public.payment_refund_readback($2) AS financial,
+        (SELECT count(*)::int FROM public.payment_provider_transitions WHERE settlement_intent_id=$2
+          AND transition_kind IN ('refund','dispute')) AS transitions,
+        (SELECT array_agg((payload->>'refundCents')::int ORDER BY (payload->>'refundCents')::int) FROM public.outbox_events WHERE aggregate_id=$1
+          AND event_type='commerce.order.refund_processed') AS notices
+        FROM public.payment_provider_states s WHERE s.id=$2`, [orderRef, intent])).rows[0];
       const browser = () => call('checkout.read', { orderRef, token: made.value.token });
-      await browser();
+      expect(await browser()).toMatchObject({ ok: true, value: { orderRef, status: 'pending_payment' } });
       expect(await state()).toMatchObject({ status: 'pending_payment', settlements: 0, activated: 0 });
       const port = createPostgresPaymentProviderReconciliationPort(runtime!, {
         dunningTemplateSlug: 'dunning', recoveryUrlPath: '/recover', recoveryTemplateSlug: 'recovered',
@@ -2145,6 +2158,22 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
         const waiting = { ...expected, activated: 0, method: null };
         expect(await state()).toEqual(waiting);
         expect(await repairPaidActivation(runtime, config, orderRef)).toBeNull();
+        if (reversal === 'conflict') {
+          const refused = async (send: ReturnType<typeof paymentEvent>) => {
+            expect(await send()).toMatchObject({ status: 503 });
+            expect(await effects()).toMatchObject({ payment_status: 'succeeded', transitions: 0, notices: null, financial: null });
+          };
+          await refused(paymentEvent(capture, false, { refund: true }));
+          expect(await paid()).toMatchObject({ status: 200 });
+          await refused(paymentEvent(capture, false, { refund: true, charge: 'ch_wrong' }));
+          await paymentEvent(capture, false, { charge: 'ch_other' })();
+          expect((await installer!.query(`SELECT count(DISTINCT payload->>'providerChargeId')::int AS charges
+            FROM public.payment_provider_attempt_evidence WHERE settlement_intent_id=$1
+            AND signature_verified AND event_type='payment.succeeded'`, [intent])).rows).toEqual([{ charges: 2 }]);
+          await refused(paymentEvent(capture, false, { refund: true }));
+          await refused(paymentEvent(capture, false, { disputeMinor: capture.amount }));
+          return;
+        }
         for (const invalid of [{ account: 'acct_other' }, { live: true }, { amount: capture.amount - 1 }]) {
           await paymentEvent(capture, true, invalid)();
           expect(await state()).toEqual(waiting);
@@ -2154,7 +2183,8 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
         expect(await paid()).toMatchObject({ status: 200 });
         expect(await state()).toEqual(expected);
       }
-      const [replay] = await Promise.all([paid(), browser()]);
+      const [replay, readback] = await Promise.all([paid(), browser()]);
+      expect(readback).toMatchObject({ ok: true, value: { orderRef, status: 'paid' } });
       expect(replay).toMatchObject({ status: 200 });
       expect(await state()).toEqual(expected);
       expect(attempts).toHaveLength(1);
@@ -2190,6 +2220,45 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
           expect(await method()).toBeNull();
         } finally { await db.query('ROLLBACK'); db.release(); }
       }
+      const twice = async (send: ReturnType<typeof paymentEvent>, status: number, result: object) => {
+        expect(await send()).toMatchObject({ status });
+        const once = await effects();
+        expect(once).toMatchObject(result);
+        expect(await send()).toMatchObject({ status });
+        expect(await effects()).toEqual(once);
+      };
+      if (reversal === 'refund') {
+        await twice(paymentEvent(capture, false, { refund: true, refundMinor: 1073 }), 200, {
+          payment_status: 'partially_refunded', transitions: 1, notices: [1073], financial: { refundCents: 1073 },
+          balance: { status: 'payment_review', remainingMinor: null },
+        });
+        await twice(paymentEvent(capture, false, { refund: true }), 200, {
+          payment_status: 'refunded', transitions: 2, notices: [1073, capture.amount], financial: { refundCents: capture.amount },
+        });
+      } else {
+        const partial = reversal === 'partial-dispute';
+        const before = taxLifecycle.stats();
+        await twice(paymentEvent(capture, false, { disputeMinor: partial ? 1073 : capture.amount }), partial ? 503 : 200, {
+          payment_status: partial ? 'succeeded' : 'disputed', transitions: partial ? 0 : 1, notices: null, financial: null,
+          balance: { status: 'payment_review', remainingMinor: null },
+        });
+        const disputed = await effects();
+        if (partial) {
+          // A runtime retry can apply retained evidence directly, outside the webhook amount guard.
+          const evidence = await installer!.query(`SELECT id, amount_minor FROM public.payment_provider_attempt_evidence
+            WHERE settlement_intent_id=$1 AND event_type='payment.disputed' AND signature_verified`, [intent]);
+          expect(evidence.rows.map(row => Number(row.amount_minor))).toEqual([1073]);
+          await expect(runtime!.query(`SELECT public.payment_refund_apply_result($1,$2,$3,'disputed',now(),NULL,NULL,NULL)`,
+            ['partial-dispute:' + intent, intent, evidence.rows[0]!.id])).rejects.toThrow('payment_control_result_amount_mismatch');
+          expect(await effects()).toEqual(disputed);
+        }
+        expect(await paymentEvent(capture, false, { refund: true })()).toMatchObject({ status: 503 });
+        expect(await effects()).toEqual(disputed);
+        expect(taxLifecycle.stats()).toEqual(before);
+      }
+      expect(await state()).toMatchObject({ status: reversal === 'refund' ? 'refunded' : 'paid',
+        settlements: 1, activated: 1, sources: expected.sources });
+      expect(attempts).toHaveLength(2);
       return;
     }
     delete config.offer.purchaseSelectionVersion;
