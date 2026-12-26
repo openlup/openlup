@@ -66,20 +66,27 @@ SELECT extensions.dblink_exec('auto_promo_a', $setup$
   INSERT INTO public.promotions (
     id, code, name, trigger_type, discount_type, discount_value,
     applies_to_kind, stacking_rule, status, promotion_engine_version,
-    benefit_lane, benefit_kind, benefit_value_bps
-  ) VALUES (
-    'c1420000-0000-4000-8000-000000000006', 'V2:C142:CTRL', 'Code Control 20',
-    'coupon_code', 'percentage', 20, 'order_total', 'exclusive', 'draft',
-    'promotion-engine.v2', 'product', 'target_percentage', 2000
-  );
+    benefit_lane, benefit_kind, benefit_value_bps, redemption_limit_global
+  ) VALUES
+    ('c1420000-0000-4000-8000-000000000006', 'V2:C142:CTRL', 'Code Control 20',
+     'coupon_code', 'percentage', 20, 'order_total', 'exclusive', 'draft',
+     'promotion-engine.v2', 'product', 'target_percentage', 2000, NULL),
+    ('c1420000-0000-4000-8000-000000000007', NULL, 'Auto Stack 10',
+     'automatic', 'percentage', 10, 'order_total', 'stackable_with_any', 'active',
+     'promotion-engine.v2', 'product', 'target_percentage', 1000, 5),
+    ('c1420000-0000-4000-8000-000000000008', 'V2:C142:STACK', 'Code Stack 10',
+     'coupon_code', 'percentage', 10, 'order_total', 'stackable_with_any', 'draft',
+     'promotion-engine.v2', 'product', 'target_percentage', 1000, NULL);
   INSERT INTO public.promotion_codes (
     id, code, name, scopes, valid_from, valid_to, status, revision, redemption_limit_global
-  ) VALUES (
-    'c1430000-0000-4000-8000-000000000001', 'CTRL20', 'Control 20',
-    ARRAY['one_time'], now() - interval '1 hour', now() + interval '1 day', 'active', 1, 1
-  );
-  INSERT INTO public.promotion_code_bindings (promotion_code_id, promotion_id, lane)
-  VALUES ('c1430000-0000-4000-8000-000000000001', 'c1420000-0000-4000-8000-000000000006', 'product');
+  ) VALUES
+    ('c1430000-0000-4000-8000-000000000001', 'CTRL20', 'Control 20',
+     ARRAY['one_time'], now() - interval '1 hour', now() + interval '1 day', 'active', 1, 1),
+    ('c1430000-0000-4000-8000-000000000002', 'STACK20', 'Stack 20',
+     ARRAY['one_time'], now() - interval '1 hour', now() + interval '1 day', 'active', 1, 5);
+  INSERT INTO public.promotion_code_bindings (promotion_code_id, promotion_id, lane) VALUES
+    ('c1430000-0000-4000-8000-000000000001', 'c1420000-0000-4000-8000-000000000006', 'product'),
+    ('c1430000-0000-4000-8000-000000000002', 'c1420000-0000-4000-8000-000000000008', 'product');
 
   CREATE OR REPLACE FUNCTION public.pgtap_try_auto_promo_order(
     p_idempotency_key text,
@@ -151,6 +158,103 @@ SELECT extensions.dblink_exec('auto_promo_a', $setup$
     RETURN 'ok:' || COALESCE(v_result#>>'{orderDraft,replayed}', 'false');
   EXCEPTION WHEN OTHERS THEN
     RETURN SQLERRM;
+  END
+  $function$;
+  CREATE OR REPLACE FUNCTION public.pgtap_try_stacked_promo_order(
+    p_idempotency_key text,
+    p_client_id uuid,
+    p_auto_promo_id uuid,
+    p_code text,
+    p_code_promo_id uuid,
+    p_code_id uuid
+  ) RETURNS text
+  LANGUAGE plpgsql
+  AS $function$
+  DECLARE
+    v_quote jsonb;
+    v_draft jsonb;
+    v_result jsonb;
+  BEGIN
+    v_quote := jsonb_build_object(
+      'contractVersion', 'commerce.v0',
+      'quote', jsonb_build_object(
+        'context', jsonb_build_object('mode', 'one_time'),
+        'discounts', jsonb_build_array(
+          jsonb_build_object(
+            'promotionId', p_auto_promo_id::text,
+            'code', 'AUTO-STACK',
+            'label', 'Auto Stack 10',
+            'appliesTo', 'order_total',
+            'amountOffMinor', 1000,
+            'reasonCode', 'auto:promo',
+            'promotionEngineVersion', 'promotion-engine.v2',
+            'floorApplied', false
+          ),
+          jsonb_build_object(
+            'promotionId', p_code_promo_id::text,
+            'code', p_code,
+            'label', 'Code Stack 10',
+            'appliesTo', 'order_total',
+            'amountOffMinor', 1000,
+            'reasonCode', 'promotion_code_v2',
+            'promotionEngineVersion', 'promotion-engine.v2',
+            'promotionCodeRevision', 1,
+            'promotionDefinitionFingerprint', private.commerce_promotion_definition_fingerprint(p_code_id, p_code_promo_id),
+            'floorApplied', false
+          )
+        )
+      )
+    );
+    v_draft := jsonb_build_object(
+      'contractVersion', 'commerce.v0',
+      'source', 'commerce.order_draft.bff.v0',
+      'status', 'draft',
+      'paymentStatus', 'not_started',
+      'currency', 'XTS',
+      'taxIncluded', true,
+      'lines', jsonb_build_array(jsonb_build_object(
+        'sku', p_idempotency_key,
+        'productSlug', 'auto-promo-race',
+        'quantity', 1,
+        'unitPriceGross', jsonb_build_object('amountMinor', 10000, 'currency', 'XTS'),
+        'lineSubtotalGross', jsonb_build_object('amountMinor', 10000, 'currency', 'XTS'),
+        'tax', jsonb_build_object(
+          'vatRateBps', 800,
+          'netAmount', jsonb_build_object('amountMinor', 9259, 'currency', 'XTS'),
+          'vatAmount', jsonb_build_object('amountMinor', 741, 'currency', 'XTS'),
+          'grossAmount', jsonb_build_object('amountMinor', 10000, 'currency', 'XTS')
+        )
+      )),
+      'totals', jsonb_build_object(
+        'subtotalGross', jsonb_build_object('amountMinor', 10000, 'currency', 'XTS'),
+        'discountTotalGross', jsonb_build_object('amountMinor', 2000, 'currency', 'XTS'),
+        'netTotal', jsonb_build_object('amountMinor', 7407, 'currency', 'XTS'),
+        'taxTotal', jsonb_build_object('amountMinor', 593, 'currency', 'XTS'),
+        'totalGross', jsonb_build_object('amountMinor', 8000, 'currency', 'XTS')
+      )
+    );
+    v_result := public.commerce_create_order_draft_with_outbox(
+      p_idempotency_key, v_quote, v_draft, p_client_id
+    );
+    RETURN 'ok:' || COALESCE(v_result#>>'{orderDraft,replayed}', 'false');
+  EXCEPTION WHEN OTHERS THEN
+    RETURN SQLSTATE || ':' || SQLERRM;
+  END
+  $function$;
+
+  CREATE OR REPLACE FUNCTION public.pgtap_mark_stacked_order_paid(p_sku text)
+  RETURNS text
+  LANGUAGE plpgsql
+  AS $function$
+  BEGIN
+    UPDATE public.commerce_orders
+       SET status = 'paid'
+     WHERE id IN (
+       SELECT order_id FROM public.commerce_order_items WHERE product_snapshot->>'sku' = p_sku
+     );
+    RETURN 'ok';
+  EXCEPTION WHEN OTHERS THEN
+    RETURN SQLSTATE || ':' || SQLERRM;
   END
   $function$;
 $setup$);
@@ -505,6 +609,93 @@ SELECT is(
   'stale promotion claim sweep cancels unstarted expired auto claim and skips active payment-intent order'
 );
 
+-- 6b. Stacked auto + code claim transition respects promotions -> promotion_codes lock order (no AB-BA 40P01 deadlock)
+SELECT is(
+  (SELECT outcome FROM extensions.dblink(
+    'auto_promo_a',
+    $q$SELECT public.pgtap_try_stacked_promo_order(
+      'auto-stack-1', 'c1410000-0000-4000-8000-000000000001',
+      'c1420000-0000-4000-8000-000000000007', 'STACK20',
+      'c1420000-0000-4000-8000-000000000008', 'c1430000-0000-4000-8000-000000000002'
+    )$q$
+  ) AS r(outcome text)),
+  'ok:false',
+  'stacked draft order O1 reserves both automatic promotion and v2 code claims'
+);
+SELECT set_config(
+  'openlup_test.auto_promo_b_pid',
+  (SELECT pid::text FROM extensions.dblink('auto_promo_b', 'SELECT pg_backend_pid()') AS r(pid integer)),
+  true
+);
+SELECT extensions.dblink_exec('auto_promo_a', $lock_a$
+  BEGIN;
+  DO $do$ BEGIN
+    PERFORM 1 FROM public.promotions WHERE id = 'c1420000-0000-4000-8000-000000000007' FOR UPDATE;
+  END $do$;
+$lock_a$);
+SELECT extensions.dblink_send_query(
+  'auto_promo_b',
+  $q$SELECT public.pgtap_mark_stacked_order_paid('auto-stack-1')$q$
+);
+DO $wait$
+DECLARE
+  worker integer := current_setting('openlup_test.auto_promo_b_pid')::integer;
+  deadline timestamptz := clock_timestamp() + interval '3 seconds';
+BEGIN
+  WHILE cardinality(pg_catalog.pg_blocking_pids(worker)) = 0 AND clock_timestamp() < deadline LOOP
+    PERFORM pg_sleep(0.01);
+  END LOOP;
+END $wait$;
+SELECT is(
+  extensions.dblink_is_busy('auto_promo_b'),
+  1,
+  'stacked transition waits on promotions lock before acquiring promotion_codes'
+);
+SELECT ok(
+  cardinality(pg_catalog.pg_blocking_pids(current_setting('openlup_test.auto_promo_b_pid')::integer)) > 0,
+  'pg_blocking_pids observes stacked paid transition blocked behind promotions lock'
+);
+SAVEPOINT stacked_nowait_code;
+SELECT lives_ok(
+  $$SELECT 1 FROM public.promotion_codes WHERE id = 'c1430000-0000-4000-8000-000000000002' FOR UPDATE NOWAIT$$,
+  'waiting stacked paid transition holds no promotion_codes lock while blocked on promotions'
+);
+ROLLBACK TO SAVEPOINT stacked_nowait_code;
+SELECT is(
+  (SELECT outcome FROM extensions.dblink(
+    'auto_promo_a',
+    $q$SELECT public.pgtap_try_stacked_promo_order(
+      'auto-stack-2', 'c1410000-0000-4000-8000-000000000002',
+      'c1420000-0000-4000-8000-000000000007', 'STACK20',
+      'c1420000-0000-4000-8000-000000000008', 'c1430000-0000-4000-8000-000000000002'
+    )$q$
+  ) AS r(outcome text)),
+  'ok:false',
+  'concurrent stacked insert holding promotions acquires promotion_codes cleanly without AB-BA deadlock'
+);
+SELECT extensions.dblink_exec('auto_promo_a', 'COMMIT;');
+SELECT is(
+  (SELECT outcome FROM extensions.dblink_get_result('auto_promo_b') AS r(outcome text)),
+  'ok',
+  'stacked paid transition resumes and commits without deadlock error'
+);
+SELECT count(*) FROM extensions.dblink_get_result('auto_promo_b') AS drained(outcome text);
+SELECT is(
+  (SELECT (SELECT status FROM public.commerce_promotion_claims
+            WHERE order_id = (SELECT order_id FROM public.commerce_order_items WHERE product_snapshot->>'sku' = 'auto-stack-1'))
+       || ':'
+       || (SELECT status FROM public.promotion_code_claims
+            WHERE order_id = (SELECT order_id FROM public.commerce_order_items WHERE product_snapshot->>'sku' = 'auto-stack-1'))
+       || '/'
+       || (SELECT status FROM public.commerce_promotion_claims
+            WHERE order_id = (SELECT order_id FROM public.commerce_order_items WHERE product_snapshot->>'sku' = 'auto-stack-2'))
+       || ':'
+       || (SELECT status FROM public.promotion_code_claims
+            WHERE order_id = (SELECT order_id FROM public.commerce_order_items WHERE product_snapshot->>'sku' = 'auto-stack-2'))),
+  'redeemed:redeemed/reserved:reserved',
+  'stacked paid order transitions both claims to redeemed while concurrent order holds both reserved'
+);
+
 -- Cleanup committed dblink fixtures BEFORE any outer-transaction DML/DDL
 SELECT extensions.dblink_exec('auto_promo_a', $cleanup$
   DELETE FROM public.commerce_settings
@@ -512,6 +703,8 @@ SELECT extensions.dblink_exec('auto_promo_a', $cleanup$
   INSERT INTO public.commerce_settings SELECT * FROM pgtap_auto_settlement_before;
   DROP TABLE pgtap_auto_settlement_before;
   DROP FUNCTION public.pgtap_try_auto_promo_order(text, uuid, uuid, numeric, boolean);
+  DROP FUNCTION public.pgtap_try_stacked_promo_order(text, uuid, uuid, text, uuid, uuid);
+  DROP FUNCTION public.pgtap_mark_stacked_order_paid(text);
 
   DELETE FROM public.promotion_redemptions
    WHERE promotion_id IN (
@@ -519,14 +712,22 @@ SELECT extensions.dblink_exec('auto_promo_a', $cleanup$
      'c1420000-0000-4000-8000-000000000002',
      'c1420000-0000-4000-8000-000000000003',
      'c1420000-0000-4000-8000-000000000004',
-     'c1420000-0000-4000-8000-000000000005'
+     'c1420000-0000-4000-8000-000000000005',
+     'c1420000-0000-4000-8000-000000000007',
+     'c1420000-0000-4000-8000-000000000008'
    );
   DELETE FROM public.commerce_promotion_claims
    WHERE family_promotion_id IN (
      'c1420000-0000-4000-8000-000000000001',
      'c1420000-0000-4000-8000-000000000002',
      'c1420000-0000-4000-8000-000000000003',
-     'c1420000-0000-4000-8000-000000000004'
+     'c1420000-0000-4000-8000-000000000004',
+     'c1420000-0000-4000-8000-000000000007'
+   );
+  DELETE FROM public.promotion_code_claims
+   WHERE promotion_code_id IN (
+     'c1430000-0000-4000-8000-000000000001',
+     'c1430000-0000-4000-8000-000000000002'
    );
   DELETE FROM public.commerce_payment_intents
    WHERE id = 'c1480000-0000-4000-8000-000000000001';
@@ -556,9 +757,15 @@ SELECT extensions.dblink_exec('auto_promo_a', $cleanup$
        'c1410000-0000-4000-8000-000000000005'
      );
   DELETE FROM public.promotion_code_bindings
-   WHERE promotion_code_id = 'c1430000-0000-4000-8000-000000000001';
+   WHERE promotion_code_id IN (
+     'c1430000-0000-4000-8000-000000000001',
+     'c1430000-0000-4000-8000-000000000002'
+   );
   DELETE FROM public.promotion_codes
-   WHERE id = 'c1430000-0000-4000-8000-000000000001';
+   WHERE id IN (
+     'c1430000-0000-4000-8000-000000000001',
+     'c1430000-0000-4000-8000-000000000002'
+   );
   DELETE FROM public.promotions
    WHERE id IN (
      'c1420000-0000-4000-8000-000000000005',
@@ -566,7 +773,9 @@ SELECT extensions.dblink_exec('auto_promo_a', $cleanup$
      'c1420000-0000-4000-8000-000000000002',
      'c1420000-0000-4000-8000-000000000003',
      'c1420000-0000-4000-8000-000000000004',
-     'c1420000-0000-4000-8000-000000000006'
+     'c1420000-0000-4000-8000-000000000006',
+     'c1420000-0000-4000-8000-000000000007',
+     'c1420000-0000-4000-8000-000000000008'
    );
   DELETE FROM public.clients
    WHERE id IN (

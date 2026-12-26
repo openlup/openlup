@@ -299,24 +299,6 @@ BEGIN
   IF NEW.status IS NOT DISTINCT FROM OLD.status OR NEW.status NOT IN ('paid', 'cancelled', 'failed', 'expired') THEN
     RETURN NEW;
   END IF;
-  FOR v_code_id IN
-    SELECT DISTINCT claims.promotion_code_id FROM public.promotion_code_claims claims
-     WHERE claims.order_id = NEW.id ORDER BY claims.promotion_code_id
-  LOOP
-    PERFORM 1 FROM public.promotion_codes codes WHERE codes.id = v_code_id FOR UPDATE;
-    PERFORM 1 FROM public.promotion_code_claims claims
-     WHERE claims.order_id = NEW.id AND claims.promotion_code_id = v_code_id FOR UPDATE;
-    IF NEW.status = 'paid' THEN
-      v_paid_at := coalesce((NEW.metadata->>'paidAt')::timestamptz, now());
-      UPDATE public.promotion_code_claims
-         SET status = 'redeemed', redeemed_at = v_paid_at, released_at = NULL, release_reason = NULL, updated_at = now()
-       WHERE order_id = NEW.id AND promotion_code_id = v_code_id AND status IN ('reserved', 'released');
-    ELSE
-      UPDATE public.promotion_code_claims
-         SET status = 'released', released_at = now(), release_reason = 'order_' || NEW.status, updated_at = now()
-       WHERE order_id = NEW.id AND promotion_code_id = v_code_id AND status = 'reserved';
-    END IF;
-  END LOOP;
   FOR v_family_id IN
     SELECT DISTINCT claims.family_promotion_id FROM public.commerce_promotion_claims claims
      WHERE claims.order_id = NEW.id ORDER BY claims.family_promotion_id
@@ -333,6 +315,24 @@ BEGIN
       UPDATE public.commerce_promotion_claims
          SET status = 'released', released_at = now(), release_reason = 'order_' || NEW.status, updated_at = now()
        WHERE order_id = NEW.id AND family_promotion_id = v_family_id AND status = 'reserved';
+    END IF;
+  END LOOP;
+  FOR v_code_id IN
+    SELECT DISTINCT claims.promotion_code_id FROM public.promotion_code_claims claims
+     WHERE claims.order_id = NEW.id ORDER BY claims.promotion_code_id
+  LOOP
+    PERFORM 1 FROM public.promotion_codes codes WHERE codes.id = v_code_id FOR UPDATE;
+    PERFORM 1 FROM public.promotion_code_claims claims
+     WHERE claims.order_id = NEW.id AND claims.promotion_code_id = v_code_id FOR UPDATE;
+    IF NEW.status = 'paid' THEN
+      v_paid_at := coalesce((NEW.metadata->>'paidAt')::timestamptz, now());
+      UPDATE public.promotion_code_claims
+         SET status = 'redeemed', redeemed_at = v_paid_at, released_at = NULL, release_reason = NULL, updated_at = now()
+       WHERE order_id = NEW.id AND promotion_code_id = v_code_id AND status IN ('reserved', 'released');
+    ELSE
+      UPDATE public.promotion_code_claims
+         SET status = 'released', released_at = now(), release_reason = 'order_' || NEW.status, updated_at = now()
+       WHERE order_id = NEW.id AND promotion_code_id = v_code_id AND status = 'reserved';
     END IF;
   END LOOP;
   RETURN NEW;
