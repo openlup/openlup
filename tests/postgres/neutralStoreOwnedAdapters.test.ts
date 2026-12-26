@@ -1606,6 +1606,8 @@ describe.sequential('binds a mixed test card capture to its original card and re
     } })).toHaveProperty('kind', 'installed');
   });
 
+  it.each(['read', 'event'] as const)('renews when %s arrives before the other capture evidence',
+    order => exerciseCard('mixed', order), 120_000);
   it('resumes and renews a mixed cart', () => exerciseCard('mixed'), 120_000);
   // Only this case provisions a second store and replays its restore before renewing the original.
   it('restores partially activated purchase groups', () => exerciseCard('restore'), 240_000);
@@ -1735,7 +1737,7 @@ it('lets a buyer read many product lists and still buy, while price requests wit
   } finally { await bindings.close(); }
 }, 120_000);
 
-async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
+async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', first?: 'read' | 'event') {
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');
   const { dispatchAction } = await installed('host/bindings.ts');
@@ -1756,7 +1758,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
   connection.searchParams.set('options', '-c lock_timeout=500ms');
   const sku = config.offer.products[0]!.sku;
   // The mixed case links its guest to a principal. Keep the next guest's payment identity distinct.
-  let cardBuyer = scenario === 'boxes' ? 'boxes' : 'mixed';
+  let cardBuyer = first ?? (scenario === 'boxes' ? 'boxes' : 'mixed');
   const input = {
     configuration: config.id, locale: 'en', acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
     country: 'US', subdivisionCode: 'CA', email: `card-${cardBuyer}@example.test`, phone: '4155550123',
@@ -2092,9 +2094,104 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes') {
     const { orderRef } = made.value;
     expect(await call('checkout.create', purchase)).toMatchObject({ ok: true, replayed: true, value: { orderRef } });
     expect(expectedTotal.amountMinor).toBe(6436);
-    expect(attempts).toMatchObject([{ customer: 'cus_test_mixed', setup_future_usage: 'off_session', amount: expectedTotal.amountMinor }]);
+    expect(attempts).toMatchObject([{ customer: 'cus_test_' + cardBuyer, setup_future_usage: 'off_session', amount: expectedTotal.amountMinor }]);
     expect(await storedScope(attempts[0]!.metadata.paymentIntentId!)).toEqual([{ scope }]);
     const resume = () => call('checkout.continuation', { locale: 'en', action: 'resume' });
+    if (first) {
+      const { runPaymentProviderReconciliationWorker, createPostgresPaymentProviderReconciliationPort } = await import('@openlup/platform/payments');
+      const { createStripePaymentReconciliationProvider } = require(`@openlup/platform/payments/${referenceCardProvider}`);
+      const capture = attempts[0]!, intent = capture.metadata.paymentIntentId!;
+      const paid = paymentEvent(capture, true);
+      const missingEvent = 'evt_' + randomUUID();
+      const state = async () => (await installer!.query(`SELECT o.status,
+        (SELECT count(*)::int FROM public.commerce_settlement_transitions WHERE intent_id=$2 AND outcome='succeeded') AS settlements,
+        (SELECT count(*)::int FROM public.subscription_activations WHERE order_id=o.id AND subscription_id IS NOT NULL) AS activated,
+        public.commerce_checkout_offline_card_method($2) AS method,
+        (SELECT array_agg(source_evidence->>'sourceKind') FROM public.payment_truth_events
+          WHERE settlement_intent_id=$2 AND state='settled' AND outcome='captured') AS sources
+        FROM public.commerce_orders o WHERE o.id=$1`, [orderRef, intent])).rows[0];
+      const browser = () => call('checkout.read', { orderRef, token: made.value.token });
+      await browser();
+      expect(await state()).toMatchObject({ status: 'pending_payment', settlements: 0, activated: 0 });
+      const port = createPostgresPaymentProviderReconciliationPort(runtime!, {
+        dunningTemplateSlug: 'dunning', recoveryUrlPath: '/recover', recoveryTemplateSlug: 'recovered',
+      });
+      let enter!: () => void, release!: () => void;
+      const entered = new Promise<void>(resolve => { enter = resolve; });
+      const released = new Promise<void>(resolve => { release = resolve; });
+      const provider = createStripePaymentReconciliationProvider({ ownAccountRef, async retrievePaymentIntent(id: string) {
+        if (id !== capture.id) throw Error('unexpected payment');
+        enter();
+        await released;
+        return { id, status: 'succeeded', amount: capture.amount, amount_received: capture.amount, currency: capture.currency,
+          metadata: capture.metadata, customer: capture.customer, latest_charge: 'ch_' + id, livemode: false, payment_method: 'pm_test_' + cardBuyer };
+      } });
+      // Age only the claim inputs. A future capture timestamp would delay tax posting.
+      await installer!.query("UPDATE public.payment_provider_attempts SET updated_at=now()-interval '20 minutes' WHERE settlement_intent_id=$1", [intent]);
+      await installer!.query("UPDATE public.payment_provider_states SET updated_at=now()-interval '20 minutes' WHERE id=$1", [intent]);
+      const worker = runPaymentProviderReconciliationWorker({ port,
+        claimKey: randomUUID(), providers: { [referenceCardProvider]: provider } });
+      const expected = { status: 'paid', settlements: 1, activated: 1, method: 'pm_test_' + cardBuyer,
+        sources: [first === 'read' ? 'reconciliation_read' : 'accepted_event'] };
+      try {
+        expect(await Promise.race([entered.then(() => true), worker])).toBe(true);
+        if (first === 'event') {
+          expect(await paid()).toMatchObject({ status: 200 });
+          expect(await state()).toEqual(expected);
+        }
+      } finally { release(); }
+      expect(await worker).toMatchObject({ ok: true, providerCalls: 1 });
+      if (first === 'read') {
+        const waiting = { ...expected, activated: 0, method: null };
+        expect(await state()).toEqual(waiting);
+        expect(await repairPaidActivation(runtime, config, orderRef)).toBeNull();
+        for (const invalid of [{ account: 'acct_other' }, { live: true }, { amount: capture.amount - 1 }]) {
+          await paymentEvent(capture, true, invalid)();
+          expect(await state()).toEqual(waiting);
+        }
+        await paymentEvent(capture, false, { providerEventId: missingEvent })();
+        expect(await state()).toEqual(waiting);
+        expect(await paid()).toMatchObject({ status: 200 });
+        expect(await state()).toEqual(expected);
+      }
+      const [replay] = await Promise.all([paid(), browser()]);
+      expect(replay).toMatchObject({ status: 200 });
+      expect(await state()).toEqual(expected);
+      expect(attempts).toHaveLength(1);
+      const sub = (await installer!.query('SELECT subscription_id FROM public.subscription_activations WHERE order_id=$1', [orderRef])).rows[0].subscription_id;
+      await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=now()-interval '29 days' WHERE subscription_id=$1", [sub]);
+      await installer!.query("UPDATE public.subscriptions SET next_cycle_at=now()-interval '3 minutes' WHERE id=$1", [sub]);
+      expect((await run(Date.now())).renewals).toContainEqual(expect.objectContaining({ subscriptionId: sub, status: 'awaiting_provider' }));
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]).toMatchObject({ off_session: true, payment_method: expected.method, customer: capture.customer, amount: 5899 });
+      expect(await paymentEvent(attempts[1]!)()).toMatchObject({ status: 200 });
+      expect((await installer!.query(`SELECT op.state FROM public.subscription_renewal_operations op
+        JOIN public.commerce_settlement_intents i ON i.renewal_operation_id=op.id WHERE i.id=$1`, [attempts[1]!.metadata.paymentIntentId])).rows).toEqual([{ state: 'succeeded' }]);
+      if (first === 'read') {
+        // Check the lookup after withdrawal and supersession without changing committed payment history.
+        const db = await installer!.connect();
+        try {
+          await db.query('BEGIN');
+          const method = async () => (await db.query('SELECT public.commerce_checkout_offline_card_method($1) AS card', [intent])).rows[0].card;
+          expect(await method()).toBe(expected.method);
+          await db.query('SAVEPOINT original');
+          // Simulate contradictory receipts on two signed success events for this attempt.
+          await db.query(`SELECT public.payment_method_ref_upsert($1,
+            (SELECT client_id FROM public.commerce_orders WHERE id=$2),NULL,$3,'card',$4,$5,NULL,
+            'active',true,NULL,'{}','{}')`, ['provider-webhook:' + referenceCardProvider + ':' + missingEvent + ':method-ref',
+            orderRef, referenceCardProvider, capture.customer, 'pm_test_conflicting']);
+          expect((await db.query("SELECT count(*)::int AS n FROM public.payment_method_refs WHERE provider_customer_ref=$1 AND active", [capture.customer])).rows[0].n).toBe(2);
+          expect(await method()).toBeNull();
+          await db.query('ROLLBACK TO original');
+          await db.query("UPDATE public.payment_method_refs SET active=false,status='revoked' WHERE provider_method_ref=$1", [expected.method]);
+          expect(await method()).toBeNull();
+          await db.query('ROLLBACK TO original');
+          await db.query('UPDATE public.payment_provider_states SET active_attempt_id=NULL WHERE id=$1', [intent]);
+          expect(await method()).toBeNull();
+        } finally { await db.query('ROLLBACK'); db.release(); }
+      }
+      return;
+    }
     delete config.offer.purchaseSelectionVersion;
     for (const field of ['paymentAccountRef', 'installationRef'] as const) {
       const prior = cfg[field], before = reads.length;
