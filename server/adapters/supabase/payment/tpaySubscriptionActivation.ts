@@ -286,7 +286,7 @@ async function upsertActiveTpayBlikMethodRefFromWebhook(
       // payer consented to one specific arrangement.
       recurringModel: await readRegisteredRecurringModel(client, input.candidate.paymentIntentId),
     },
-    p_raw_provider_payload: input.event.rawPayload,
+    p_raw_provider_payload: { ...input.event.rawPayload, _eventOccurredAt: input.event.occurredAt },
   });
   if (error) throw error instanceof Error ? error : new Error("tpay_method_ref_upsert_failed", { cause: error });
 }

@@ -188,4 +188,20 @@ describe("subscriptionActionAvailability with an open recovery case", () => {
       );
     }
   });
+
+  it("disables order_now cleanly when delivery alignment is protected without exposing internal review states", () => {
+    const protectedSub = {
+      ...editable,
+      deliveryAlignment: { state: "protected" },
+    } as unknown as Subscription;
+    const orderNow = subscriptionActionAvailability(protectedSub, "order_now");
+    expect(orderNow).toEqual({
+      visible: true,
+      enabled: false,
+      reason: "cycle_locked",
+      reasonKey: "account:dashboard.subscriptionV2.blocked.cycleLocked",
+      recoveryCta: false,
+    });
+    expect(subscriptionActionAvailability(protectedSub, "reschedule").enabled).toBe(true);
+  });
 });

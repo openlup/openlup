@@ -240,7 +240,7 @@ export function createSupabasePaymentWebhookMethodRefPort(
         // attached, and this is where they become the queryable column.
         p_expires_at: expiryForMethodRefWrite(method.consentSnapshot, input.occurredAt, active),
         p_consent_snapshot: method.consentSnapshot ?? {},
-        p_raw_provider_payload: input.rawPayload,
+        p_raw_provider_payload: { ...input.rawPayload, _eventOccurredAt: input.occurredAt },
       });
       if (error) throw error;
       const recoveryCaseId = readOptionalString(method.consentSnapshot, "recoveryCaseId");
