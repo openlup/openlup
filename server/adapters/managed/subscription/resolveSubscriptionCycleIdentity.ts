@@ -36,16 +36,27 @@ interface CycleIdentityRow {
   pricing_snapshot?: unknown;
 }
 
+interface CycleSnapshotRow {
+  cycle_number?: unknown;
+  retry_attempt?: unknown;
+  provider_attempt_sequence?: unknown;
+  template_snapshot?: unknown;
+  pricing_snapshot?: unknown;
+  order_snapshot?: unknown;
+}
+
 export interface SubscriptionCycleIdentity {
   cycleNumber: number;
   retryAttempt: number;
   providerAttemptSequence: number;
   /**
-   * The pricing snapshot a re-driven cycle was first priced with; absent for a
-   * new cycle. A retry must rebuild that snapshot byte for byte, so a price
-   * rule that changed since the first attempt reads it instead of recomputing.
+   * Persisted snapshots frozen when a re-driven cycle was first created.
+   * Reusing all three verbatim keeps retry cycle-order replays free of
+   * idempotency conflicts after later catalog, line, or price edits.
    */
+  templateSnapshot?: Record<string, unknown>;
   pricingSnapshot?: Record<string, unknown>;
+  orderSnapshot?: Record<string, unknown>;
 }
 
 export async function resolveSubscriptionCycleIdentity(
@@ -74,13 +85,26 @@ export async function resolveSubscriptionCycleIdentity(
           (r) => typeof r.cycle_number === "number" && toEpochMs(r.scheduled_at) === scheduledMs,
         );
   if (match) {
+    const persisted = await readPersistedCycleSnapshots(client, subscriptionId, scheduledAt);
+    const pricingSnapshot = nonEmptyRecord(persisted?.pricing_snapshot)
+      ?? (isRecord(match.pricing_snapshot) ? match.pricing_snapshot : undefined);
+    const templateSnapshot = nonEmptyRecord(persisted?.template_snapshot);
+    const orderSnapshot = nonEmptyRecord(persisted?.order_snapshot);
     return {
-      cycleNumber: match.cycle_number as number,
-      retryAttempt: typeof match.retry_attempt === "number" ? match.retry_attempt : 0,
-      providerAttemptSequence: typeof match.provider_attempt_sequence === "number"
-        ? match.provider_attempt_sequence
-        : 0,
-      ...(isRecord(match.pricing_snapshot) ? { pricingSnapshot: match.pricing_snapshot } : {}),
+      cycleNumber: typeof persisted?.cycle_number === "number"
+        ? persisted.cycle_number
+        : (match.cycle_number as number),
+      retryAttempt: typeof persisted?.retry_attempt === "number"
+        ? persisted.retry_attempt
+        : typeof match.retry_attempt === "number" ? match.retry_attempt : 0,
+      providerAttemptSequence: typeof persisted?.provider_attempt_sequence === "number"
+        ? persisted.provider_attempt_sequence
+        : typeof match.provider_attempt_sequence === "number"
+          ? match.provider_attempt_sequence
+          : 0,
+      ...(templateSnapshot ? { templateSnapshot } : {}),
+      ...(pricingSnapshot ? { pricingSnapshot } : {}),
+      ...(orderSnapshot ? { orderSnapshot } : {}),
     };
   }
   const top = rows[0]?.cycle_number;
@@ -89,6 +113,36 @@ export async function resolveSubscriptionCycleIdentity(
     retryAttempt: 0,
     providerAttemptSequence: 0,
   };
+}
+
+async function readPersistedCycleSnapshots(
+  client: SnapshotSupabaseClient,
+  subscriptionId: string,
+  scheduledAt: string,
+): Promise<CycleSnapshotRow | undefined> {
+  const result = await client.rpc("subscription_read_cycle_snapshots", {
+    p_subscription_id: subscriptionId,
+    p_scheduled_at: scheduledAt,
+  });
+  if (!result || typeof result !== "object") return undefined;
+  if (result.error) {
+    const code = result.error.code ?? "";
+    const message = result.error.message ?? "";
+    if (code === "PGRST202" || code === "42883" || message.includes("does not exist")) {
+      return undefined;
+    }
+    throw new SubscriptionCycleSnapshotError(
+      `subscription_read_cycle_snapshots failed: ${message || "unknown"}`,
+      subscriptionId,
+      { cause: result.error },
+    );
+  }
+  const rows = Array.isArray(result.data) ? (result.data as CycleSnapshotRow[]) : [];
+  return rows[0];
+}
+
+function nonEmptyRecord(value: unknown): Record<string, unknown> | undefined {
+  return isRecord(value) && Object.keys(value).length > 0 ? value : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

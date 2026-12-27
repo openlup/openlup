@@ -136,8 +136,28 @@ export async function buildSubscriptionCycleSnapshots(
   const firstLineRead = settledValue(linesResult);
   let lines = firstLineRead.lines;
   const listAnchorMinor = firstLineRead.listAnchorMinor;
-  const { cycleNumber, retryAttempt, providerAttemptSequence, pricingSnapshot: retriedPricing } =
-    settledValue(identityResult);
+  const {
+    cycleNumber,
+    retryAttempt,
+    providerAttemptSequence,
+    templateSnapshot: persistedTemplate,
+    pricingSnapshot: retriedPricing,
+    orderSnapshot: persistedOrder,
+  } = settledValue(identityResult);
+  if (
+    persistedTemplate && Object.keys(persistedTemplate).length > 0
+    && retriedPricing && Object.keys(retriedPricing).length > 0
+    && isCompleteOrderSnapshot(persistedOrder)
+  ) {
+    return {
+      cycleNumber,
+      retryAttempt,
+      providerAttemptSequence,
+      templateSnapshot: persistedTemplate,
+      pricingSnapshot: retriedPricing,
+      orderSnapshot: persistedOrder,
+    };
+  }
   const starterState = settledValue(starterStateResult);
 
   let starter: StarterPackCyclePreparation;
@@ -190,6 +210,19 @@ export async function buildSubscriptionCycleSnapshots(
     pricingSnapshot,
     orderSnapshot,
   };
+}
+
+function isCompleteOrderSnapshot(
+  value: Record<string, unknown> | undefined,
+): value is Record<string, unknown> {
+  return Boolean(
+    value
+    && Array.isArray(value.lines)
+    && value.lines.length > 0
+    && value.totals
+    && typeof value.totals === "object"
+    && !Array.isArray(value.totals),
+  );
 }
 
 function subtotalGrossMinor(lines: QuoteLine[]): number {

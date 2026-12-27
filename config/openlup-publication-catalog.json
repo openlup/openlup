@@ -31446,6 +31446,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261226120002_managed_renewal_pause_dunning_hardening.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -31811,6 +31815,10 @@
     },
     {
       "path": "supabase/tests/magic_link_limiter_execute_boundary_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/managed_renewal_pause_dunning_hardening_test.sql",
       "class": "public-output"
     },
     {
@@ -33751,6 +33759,10 @@
     },
     {
       "path": "tests/postgres/managed-compat/supabase.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/managedRenewalSnapshotDriftAndDueRetry.test.ts",
       "class": "public-output"
     },
     {

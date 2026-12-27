@@ -1297,6 +1297,7 @@ it("admits only approved adapter tokens for all three families in assembled rele
 
 const retryForward = "supabase/migrations/20261219231834_managed_retry_authority.sql";
 const terminalCycleForward = "supabase/migrations/20261225095200_managed_apply_result_terminal_cycle_guard.sql";
+const renewalPauseDunningForward = "supabase/migrations/20261226120002_managed_renewal_pause_dunning_hardening.sql";
 
 it("admits only the reviewed managed retry forward and its exact provider counts", () => {
   const bytes = readFileSync(join(sourceRoot, retryForward));
@@ -1333,10 +1334,28 @@ it("admits only the reviewed managed terminal cycle guard forward and its exact 
   expect(unreviewedPinnedIntroductionIncreases(extra, exact)).toEqual(extra);
 });
 
-it("keeps the payment and managed pins closed at exactly 29 paths and 41 tuples", () => {
-  expect(reviewedPinnedIntroductions).toHaveLength(29);
-  expect(new Set(reviewedPinnedIntroductions.map(([path]) => path)).size).toBe(29);
-  expect(reviewedPinnedIntroductions.flatMap(([, , counts]) => counts)).toHaveLength(41);
+it("admits only the reviewed managed renewal pause dunning hardening forward and its exact provider counts", () => {
+  const bytes = readFileSync(join(sourceRoot, renewalPauseDunningForward));
+  expect(hash(bytes)).toBe("902611fd49fecf09a65f02dbfaf7297aa0a35af7fd6a3c7e49041eaf8acad193");
+  const rows = [
+    { path: hash(renewalPauseDunningForward), category: "ui-13", before: 0, after: 4 },
+    { path: hash(renewalPauseDunningForward), category: "ui-14", before: 0, after: 5 },
+  ];
+  const exact = new Map([[renewalPauseDunningForward, bytes]]);
+  expect(unreviewedPinnedIntroductionIncreases(rows, exact)).toEqual([]);
+  const changed = Buffer.concat([bytes, Buffer.from(" ")]);
+  expect(unreviewedPinnedIntroductionIncreases(rows, new Map([[renewalPauseDunningForward, changed]]))).toEqual(rows);
+  const renamed = renewalPauseDunningForward.replace("hardening", "copy");
+  const copied = rows.map(row => ({ ...row, path: hash(renamed) }));
+  expect(unreviewedPinnedIntroductionIncreases(copied, new Map([[renamed, bytes]]))).toEqual(copied);
+  const extra = rows.map(row => ({ ...row, after: row.after + 1 }));
+  expect(unreviewedPinnedIntroductionIncreases(extra, exact)).toEqual(extra);
+});
+
+it("keeps the payment and managed pins closed at exactly 30 paths and 43 tuples", () => {
+  expect(reviewedPinnedIntroductions).toHaveLength(30);
+  expect(new Set(reviewedPinnedIntroductions.map(([path]) => path)).size).toBe(30);
+  expect(reviewedPinnedIntroductions.flatMap(([, , counts]) => counts)).toHaveLength(43);
   const portablePaymentWitness = "tests/postgres/stripePortableRail.test.ts";
   expect(reviewedPinnedIntroductions.filter(([path]) => path === portablePaymentWitness)).toEqual([
     [portablePaymentWitness, "98f85b2f79092329224af5771f83110884582276eb5679ead1d1cbc4e096e057", [["ui-13", 0, 3]]],
@@ -1348,7 +1367,7 @@ it("keeps the payment and managed pins closed at exactly 29 paths and 41 tuples"
   const methodPaths = methodPins.map(([path]) => path);
   expect(reviewedPinnedIntroductions.filter(([path]) => methodPaths.includes(path))).toEqual(methodPins);
   const reconciliationPaths = reconciliationPins.map(([path]) => path);
-  const c94 = reviewedPinnedIntroductions.filter(([path]) => path !== retryForward && path !== terminalCycleForward && !providerProfilePaths.includes(path) && path !== operationsSql && !paymentPaths.includes(path) && path !== paymentAttemptFixture && path !== portablePaymentWitness && !reconciliationPaths.includes(path) && !methodPaths.includes(path));
+  const c94 = reviewedPinnedIntroductions.filter(([path]) => path !== retryForward && path !== terminalCycleForward && path !== renewalPauseDunningForward && !providerProfilePaths.includes(path) && path !== operationsSql && !paymentPaths.includes(path) && path !== paymentAttemptFixture && path !== portablePaymentWitness && !reconciliationPaths.includes(path) && !methodPaths.includes(path));
   expect(c94).toHaveLength(13);
   expect(c94.flatMap(([, , counts]) => counts)).toHaveLength(15);
   const paymentPins = reviewedPinnedIntroductions.filter(([path]) => paymentPaths.includes(path));

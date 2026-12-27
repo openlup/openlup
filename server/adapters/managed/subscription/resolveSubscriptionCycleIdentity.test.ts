@@ -8,17 +8,17 @@ import {
 const SUB_ID = "00000000-0000-4000-8000-000000000001";
 const SCHEDULED_AT = "2026-06-09T12:00:00Z";
 
-function clientWithCycles(result: {
-  data: unknown;
-  error: { message?: string } | null;
-}): SnapshotSupabaseClient {
+function clientWithCycles(
+  result: { data: unknown; error: { message?: string } | null },
+  rpcResult?: { data: unknown; error: { code?: string; message?: string } | null },
+): SnapshotSupabaseClient {
   const builder: Record<string, unknown> = {};
   for (const fn of ["select", "eq", "order"] as const) {
     builder[fn] = vi.fn().mockReturnValue(builder);
   }
   builder.then = (resolve: (value: typeof result) => unknown) => resolve(result);
   return {
-    rpc: vi.fn(),
+    rpc: vi.fn().mockResolvedValue(rpcResult ?? { data: [], error: null }),
     from: vi.fn().mockImplementation((table: string) => {
       if (table !== "subscription_cycles") throw new Error(`unexpected from ${table}`);
       return builder as never;
@@ -85,6 +85,40 @@ describe("resolveSubscriptionCycleIdentity", () => {
     await expect(
       resolveSubscriptionCycleIdentity(client, SUB_ID, SCHEDULED_AT),
     ).resolves.toEqual({ cycleNumber: 5, retryAttempt: 1, providerAttemptSequence: 2 });
+  });
+
+  it("loads persisted cycle snapshots for a matching retry cycle when available", async () => {
+    const persistedTemplate = { cadence_days: 28, currency: "XTS" };
+    const persistedPricing = { cycleNumber: 5, version: 1 };
+    const persistedOrder = { lines: [{ sku: "SKU-1" }], totals: { totalGross: { amountMinor: 1000, currency: "XTS" } } };
+    const client = clientWithCycles(
+      {
+        data: [{ cycle_number: 5, scheduled_at: "2028-06-09T12:00:00Z", retry_attempt: 1 }],
+        error: null,
+      },
+      {
+        data: [{
+          cycle_number: 5,
+          retry_attempt: 1,
+          provider_attempt_sequence: 3,
+          template_snapshot: persistedTemplate,
+          pricing_snapshot: persistedPricing,
+          order_snapshot: persistedOrder,
+        }],
+        error: null,
+      },
+    );
+
+    await expect(
+      resolveSubscriptionCycleIdentity(client, SUB_ID, "2028-06-09T12:00:00Z"),
+    ).resolves.toEqual({
+      cycleNumber: 5,
+      retryAttempt: 1,
+      providerAttemptSequence: 3,
+      templateSnapshot: persistedTemplate,
+      pricingSnapshot: persistedPricing,
+      orderSnapshot: persistedOrder,
+    });
   });
 
   it("throws SubscriptionCycleSnapshotError when the read fails", async () => {
