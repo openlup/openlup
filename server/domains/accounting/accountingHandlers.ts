@@ -33,6 +33,12 @@ interface AccountingHandlerDeps {
   authorizeAdmin: (req: VercelRequest) => Promise<AdminAuthResult>;
   accountingPort: AccountingControlPort;
   mutationsEnabled: () => boolean;
+  /**
+   * Optional operator audit hook invoked after `requestInvoiceIssue` succeeds.
+   * Wire `recordAdminAuditEvent` at ONE composition boundary only (either here on
+   * the handler or on `SupabaseAccountingControlPortOptions`, never both) so a
+   * single issue request emits at most one audit event.
+   */
   recordAdminAuditEvent?: (event: AccountingInvoiceIssueAuditEvent) => Promise<void>;
 }
 

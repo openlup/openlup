@@ -129,13 +129,17 @@ describe("accounting provider payment readback", () => {
 
   it("classifies display title without session fallback as unavailable without mismatch retry", async () => {
     const readPayment = vi.fn();
-    const resolveReadbackId = vi.fn((snapshot: { providerSessionId?: string | null; providerPaymentId?: string | null }) =>
-      snapshot.providerSessionId ?? (snapshot.providerPaymentId && !/^TR-/i.test(snapshot.providerPaymentId) ? snapshot.providerPaymentId : null));
+    const resolveReadbackId = vi.fn((snapshot: { providerSessionId?: string | null; providerPaymentId?: string | null }) => {
+      const session = snapshot.providerSessionId && !/^TR-/i.test(snapshot.providerSessionId) ? snapshot.providerSessionId : null;
+      if (session) return session;
+      return snapshot.providerPaymentId && !/^TR-/i.test(snapshot.providerPaymentId) ? snapshot.providerPaymentId : null;
+    });
     const displayClaim = {
       payment: {
         ...claim.payment,
         intentId: "intent-1",
         providerPaymentId: "TR-7Y65-Z346CJX",
+        providerSessionId: "TR-SESSION-TITLE",
         currency: "XTS",
         localSettlementState: "unavailable",
       },
@@ -159,5 +163,27 @@ describe("accounting provider payment readback", () => {
       },
     });
     expect(readPayment).not.toHaveBeenCalled();
+
+    const recoveredClaim = {
+      ...displayClaim,
+      invoice: {
+        providerPaymentId: "TR-7Y65-Z346CJX",
+        metadata: { transactionId: "01KZTPM9SVY8C9C2R70FSA63AJ" },
+      },
+    } as unknown as ClaimedAccountingInvoiceIssue;
+    readPayment.mockResolvedValueOnce({
+      status: "succeeded",
+      providerStatus: "correct",
+      amountMinor: 2990,
+      currency: "XTS",
+    });
+    await expect(readAccountingPaymentProviderEvidence(recoveredClaim, {
+      [claim.payment.provider]: { readPayment, resolveReadbackId },
+    })).resolves.toMatchObject({
+      providerStatus: "succeeded",
+      providerAmountCents: 2990,
+      providerEvidence: { providerPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ" },
+    });
+    expect(readPayment).toHaveBeenCalledWith({ providerPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ" });
   });
 });

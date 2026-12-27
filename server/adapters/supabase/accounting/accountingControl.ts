@@ -20,6 +20,11 @@ export interface AccountingSupabaseClient {
 }
 
 export interface SupabaseAccountingControlPortOptions {
+  /**
+   * Optional operator audit hook invoked when `operatorUserId` is forwarded.
+   * Wire `recordAdminAuditEvent` at ONE composition boundary only (either here on
+   * the port or on `AccountingHandlerDeps`, never both) to avoid duplicate audit events.
+   */
   recordAdminAuditEvent?: (event: AccountingInvoiceIssueAuditEvent) => Promise<void>;
 }
 

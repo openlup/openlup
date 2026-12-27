@@ -49,7 +49,7 @@ export function readAccountingPaymentProviderEvidence(
     && isSessionTitledRail
     && payment.providerPaymentId
     && DISPLAY_TITLE_PATTERN.test(payment.providerPaymentId)
-    && !payment.providerSessionId
+    && (!payment.providerSessionId || DISPLAY_TITLE_PATTERN.test(payment.providerSessionId))
   ) {
     return Promise.resolve({
       providerStatus: "unavailable",
@@ -69,11 +69,12 @@ export function readAccountingPaymentProviderEvidence(
 
 function resolveClaimPaymentReadbackInput(claim: ClaimedAccountingInvoiceIssue, isSessionTitledRail: boolean) {
   const primaryId = normalizeRef(claim.payment.providerPaymentId);
+  const rawSessionId = normalizeRef(claim.payment.providerSessionId);
   const isUsableApiId = (value: string | null): value is string =>
-    value !== null && (!isSessionTitledRail || !DISPLAY_TITLE_PATTERN.test(value));
+    value !== null && !DISPLAY_TITLE_PATTERN.test(value);
 
   const fallbackApiId = [
-    normalizeRef(claim.payment.providerSessionId),
+    rawSessionId,
     ...SESSION_METADATA_KEYS.map((key) => normalizeRef(claim.invoice?.metadata?.[key])),
     normalizeRef(claim.invoice?.providerPaymentId),
   ].find((candidate) => isUsableApiId(candidate) && candidate !== primaryId) ?? null;
@@ -87,9 +88,10 @@ function resolveClaimPaymentReadbackInput(claim: ClaimedAccountingInvoiceIssue, 
     };
   }
 
+  const sanitizedSessionId = fallbackApiId ?? (isUsableApiId(rawSessionId) ? rawSessionId : null);
   return {
     ...claim.payment,
-    ...(fallbackApiId ? { providerSessionId: fallbackApiId } : {}),
+    providerSessionId: sanitizedSessionId,
   };
 }
 

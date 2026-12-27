@@ -164,6 +164,28 @@ describe("normalizeTpayTransaction", () => {
       providerAmountCents: null,
       providerEvidence: { providerPaymentId: "TR-7Y65-Z346CJX", unavailableReason: "provider_readback_id_unavailable" },
     });
+
+    await expect(readInvoicePaymentEvidence({
+      provider: "tpay",
+      providerPaymentId: "TR-7Y65-Z346CJX",
+      providerSessionId: "TR-SESSION-TITLE",
+      amountCents: 4238,
+    }, provider)).resolves.toMatchObject({
+      providerStatus: "unavailable",
+      providerAmountCents: null,
+      providerEvidence: { providerPaymentId: "TR-7Y65-Z346CJX", unavailableReason: "provider_readback_id_unavailable" },
+    });
+
+    await expect(readInvoicePaymentEvidence({
+      provider: "tpay",
+      providerPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ",
+      providerSessionId: "TR-SESSION-TITLE",
+      amountCents: 4238,
+    }, provider)).resolves.toMatchObject({
+      providerStatus: "succeeded",
+      providerAmountCents: 4238,
+      providerEvidence: { providerPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ" },
+    });
   });
 
   it("refuses a successful readback for a different provider transaction", async () => {
