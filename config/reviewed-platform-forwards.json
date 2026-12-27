@@ -19632,7 +19632,7 @@
     },
     {
       "path": "supabase/migrations/20261227120000_managed_payment_method_and_alignment_guards.sql",
-      "sha256": "e8425a82631723be179e2d2db460e281db84f233c2be263718d73f711fe8fa1d",
+      "sha256": "8064a68b99a3ce579d1ce5db6888202f919a994a5a325e2ef7c356912158c250",
       "prefixSha256": "8d9ff0c88d2d2ea595d5d0c0e1922e776fce5093430359856e3b369a8e959b71"
     }
   ]
