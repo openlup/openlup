@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import * as adminAuth from "../../../_lib/admin-domain/auth.js";
 import {
   authorizeFulfillmentAdmin,
+  createAuthorizedFulfillmentServiceContext,
   createFulfillmentAdminAuthContext,
   createRetiredDhlRoute,
   refuseRetiredDirectDhlAction,
@@ -103,6 +104,36 @@ describe("fulfillment admin BFF shared auth helpers", () => {
         },
       },
     });
+  });
+
+  it("constructs the service client only after verifying allowed distributor/admin role", async () => {
+    process.env.SUPABASE_URL = "https://example.supabase.co";
+    process.env.SUPABASE_ANON_KEY = "test-anon-key";
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role-key";
+    const serviceSpy = vi.spyOn(adminAuth, "createServiceRoleClient");
+    const authSpy = vi.spyOn(adminAuth, "authorizeAdminBooleanWithUser");
+
+    authSpy.mockResolvedValueOnce(false);
+    const denied = createAuthorizedFulfillmentServiceContext(
+      { headers: { authorization: "Bearer distributor-token" } } as never,
+      ["admin", "distributor"],
+    )!;
+    expect(serviceSpy).not.toHaveBeenCalled();
+    await expect(denied.authorizeAdmin()).resolves.toBe(false);
+    expect(serviceSpy).not.toHaveBeenCalled();
+    expect(() => denied.serviceClient.from("testers")).toThrow("before authorization");
+
+    authSpy.mockResolvedValueOnce(true);
+    const allowed = createAuthorizedFulfillmentServiceContext(
+      { headers: { authorization: "Bearer distributor-token" } } as never,
+      ["admin", "distributor"],
+    )!;
+    await expect(allowed.authorizeAdmin()).resolves.toBe(true);
+    expect(authSpy).toHaveBeenLastCalledWith(expect.anything(), "distributor-token", {
+      allowedRoles: ["admin", "distributor"],
+    });
+    expect(serviceSpy).toHaveBeenCalledTimes(1);
+    expect(allowed.serviceClient.from).toBeTypeOf("function");
   });
 });
 

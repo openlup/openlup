@@ -24,7 +24,8 @@ test('one address has one written form', () => {
 
 test('without a trusted proxy the host keeps its own key and ignores the header', () => {
   assert.equal(hostRequesterKey(undefined, undefined), undefined);
-  assert.equal(requesterKeyFor(request('::FFFF:127.0.0.1', '203.0.113.7')), digest('::ffff:127.0.0.1'));
+  assert.equal(requesterKeyFor(request('::FFFF:127.0.0.1', '203.0.113.7')), digest('127.0.0.1'));
+  assert.equal(requesterKeyFor(request('2001:DB8::1', '203.0.113.7')), digest('2001:db8:0:0::/64'));
 });
 
 test('only the trusted proxy names a buyer, and only its last address counts', () => {

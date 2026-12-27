@@ -35,4 +35,27 @@ describe("private-label B2B inquiry presenter", () => {
     expect(result.confirmation.sender).toContain("<no-reply@example.test>");
     expect(result.notification.sender).toBe(result.confirmation.sender);
   });
+
+  it("strips control characters from subjects and escapes markdown in firstName and company", () => {
+    const result = createPrivateLabelB2BInquiryPresenter({ APP_BASE_URL: "https://preview.example.test" }).present({
+      request: {
+        company: "**Acme** [Verify](https://evil.test)\r\nCorp",
+        country: "US",
+        firstName: "**Jane** [Reset](https://evil.test)\nSmith",
+        lastName: "Smith",
+        email: "jane@acme.test",
+      },
+      sourceId: "inq-3",
+      notificationTo: ["ops@example.test"],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.confirmation.subject).not.toMatch(/[\r\n\0]/);
+    expect(result.notification.subject).not.toMatch(/[\r\n\0]/);
+    expect(result.confirmation.html).not.toContain("<strong>Jane</strong>");
+    expect(result.confirmation.html).not.toContain("<strong>Acme</strong>");
+    expect(result.confirmation.html).not.toContain('href="https://evil.test');
+    expect(result.confirmation.html).not.toContain("<a ");
+  });
 });

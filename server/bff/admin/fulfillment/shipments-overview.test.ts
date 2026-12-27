@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import handler from "./shipments-overview.js";
 
-const auth = vi.hoisted(() => ({ context: vi.fn(() => null), authorize: vi.fn() }));
+const auth = vi.hoisted(() => ({ context: vi.fn(() => null) }));
 vi.mock("./shared.js", () => ({
-  createFulfillmentAdminAuthContext: auth.context,
-  authorizeFulfillmentAdmin: auth.authorize,
+  createAuthorizedFulfillmentServiceContext: auth.context,
 }));
 
 describe("fulfillment shipments overview admin BFF route", () => {
@@ -12,7 +11,6 @@ describe("fulfillment shipments overview admin BFF route", () => {
     const { req, res, output } = routeFixture();
     await handler(req as never, res as never);
     expect(auth.context).not.toHaveBeenCalled();
-    expect(auth.authorize).not.toHaveBeenCalled();
     expect(output).toMatchObject({ status: 503, body: { ok: false, error: { code: "UPSTREAM_UNAVAILABLE", details: { reason: "adopter_policy_required" } } } });
   });
 });

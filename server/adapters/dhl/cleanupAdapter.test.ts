@@ -95,7 +95,8 @@ describe("clear shipment state infrastructure adapter", () => {
   });
 
   it("clears legacy tester fields through the existing testers update", async () => {
-    const eq = vi.fn().mockResolvedValue({ error: null });
+    const select = vi.fn().mockResolvedValue({ data: [{ id: "tester-1" }], error: null });
+    const eq = vi.fn().mockReturnValue({ select });
     const update = vi.fn().mockReturnValue({ eq });
     const from = vi.fn().mockReturnValue({ update });
     const port = createStatePort({ from } as never);
@@ -108,10 +109,25 @@ describe("clear shipment state infrastructure adapter", () => {
     expect(from).toHaveBeenCalledWith("testers");
     expect(update).toHaveBeenCalledWith(clearShipmentStateUpdate());
     expect(eq).toHaveBeenCalledWith("id", "tester-1");
+    expect(select).toHaveBeenCalledWith("id");
+  });
+
+  it("returns cleared: false when 0 rows are affected by the update", async () => {
+    const select = vi.fn().mockResolvedValue({ data: [], error: null });
+    const eq = vi.fn().mockReturnValue({ select });
+    const update = vi.fn().mockReturnValue({ eq });
+    const from = vi.fn().mockReturnValue({ update });
+    const port = createStatePort({ from } as never);
+
+    await expect(port.clearDhlShipmentState({ testerId: "missing-tester" })).resolves.toEqual({
+      testerId: "missing-tester",
+      cleared: false,
+    });
   });
 
   it("throws clear-state update errors", async () => {
-    const eq = vi.fn().mockResolvedValue({ error: new Error("db down") });
+    const select = vi.fn().mockResolvedValue({ data: null, error: new Error("db down") });
+    const eq = vi.fn().mockReturnValue({ select });
     const update = vi.fn().mockReturnValue({ eq });
     const from = vi.fn().mockReturnValue({ update });
     const port = createStatePort({ from } as never);

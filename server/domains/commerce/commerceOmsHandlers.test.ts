@@ -260,6 +260,8 @@ describe("admin commerce OMS handlers", () => {
       expect(serialized).not.toContain("customer@example.com");
       expect(serialized).not.toContain("+48123456123");
       expect(serialized).not.toContain("+48666777888");
+      expect(serialized).not.toContain("Jan Kowalski");
+      expect(serialized).not.toContain("Testowa 1");
     });
   });
 

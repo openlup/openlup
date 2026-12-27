@@ -149,12 +149,25 @@ describe("customer support journey binding", () => {
   });
   it("opens the direct audited rail for an enabled machine actor without Supabase governance", async () => {
     const direct = port();
-    vi.mocked(direct.searchCustomerJourney).mockResolvedValue({ candidates: [{ email: "ada@example.test" }] } as never);
+    vi.mocked(direct.searchCustomerJourney).mockResolvedValue({ candidates: [{ displayName: "Ada", email: "ada@example.test" }] } as never);
+    vi.mocked(direct.getCustomerJourney).mockResolvedValue({
+      subject: { subjectId: "s1", displayName: "Ada", email: "ada@example.test", phone: "+48123" },
+      addresses: [{
+        addressId: "a1", label: "Home", recipientName: "Ada", line1: "Street 1", line2: "Apt 2",
+        postalCode: "00-001", city: "City", country: "PL", contactPhone: "+48123", isDefault: true, kind: "shipping",
+      }],
+    } as never);
     const createPostgresPort = vi.fn(() => direct);
     const resolved = resolveCustomerSupportJourneyBinding(DIRECT, { createPostgresPort });
-    const result = await resolved.binding!.run({ operatorId: "agent-1", isMachineActor: true, governance: { flagEnabled: true } },
+    const searchResult = await resolved.binding!.run({ operatorId: "agent-1", isMachineActor: true, governance: { flagEnabled: true } },
       (bound) => bound.searchCustomerJourney({ query: "ada@example.test", pageSize: 10 }));
-    expect(result.candidates[0]?.email).toBeNull();
+    expect(searchResult.candidates[0]).toMatchObject({ displayName: null, email: null });
+    const journeyResult = await resolved.binding!.run({ operatorId: "agent-1", isMachineActor: true, governance: { flagEnabled: true } },
+      (bound) => bound.getCustomerJourney({ subjectId: "s1", pageSize: 10 }));
+    expect(journeyResult?.subject).toMatchObject({ displayName: null, email: null, phone: null });
+    expect(journeyResult?.addresses?.[0]).toMatchObject({
+      label: null, recipientName: null, line1: "[redacted]", line2: null, postalCode: "[redacted]", contactPhone: null,
+    });
     expect(createPostgresPort).toHaveBeenCalledWith(expect.anything(), { isMachineActor: true });
   });
 });

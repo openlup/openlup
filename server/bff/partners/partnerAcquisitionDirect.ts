@@ -93,7 +93,12 @@ export function createPartnerAcquisitionListHandler(options: Options = {}) {
       cases: response.data.cases.map((e) => ({ ...e, contact: { ...e.contact, email: maskEmail(e.contact.email) ?? e.contact.email, phone: maskPhone(e.contact.phone) } })),
     };
     if (actor.isMachineActor) {
-      await auditBestEffortMachineCustomerRead(env, actor.principalId, "/api/bff/admin/partners/b2b-inquiries", request.data, payload.cases.map((e) => e.contactRef));
+      try {
+        await auditBestEffortMachineCustomerRead(env, actor.principalId, "/api/bff/admin/partners/b2b-inquiries", request.data, payload.cases.map((e) => e.contactRef));
+      } catch {
+        sendBffError(res, "UPSTREAM_UNAVAILABLE", "Partner acquisition audit failed");
+        return;
+      }
     }
     sendBffSuccess(res, payload);
   };

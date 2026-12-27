@@ -26,6 +26,8 @@ type Authorization = { ok: true; userId?: string; isMachineActor?: boolean };
 interface OmsOrderCustomer {
   email?: string | null;
   phone?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
 }
 
 /** Why the order matched the operator's search, plus a preview of the matched value. */
@@ -50,12 +52,27 @@ interface OmsOrderRow {
 }
 
 interface OmsDeliveryContact {
+  recipientName?: string | null;
   contactEmail?: string | null;
   contactPhone?: string | null;
+  line1?: string | null;
+  line2?: string | null;
+  postalCode?: string | null;
+  deliveryInstructions?: string | null;
+  courierInstructions?: string | null;
 }
 
 interface OmsOrderAddress {
+  label?: string | null;
+  recipientName?: string | null;
   contactPhone?: string | null;
+  line1?: string | null;
+  line2?: string | null;
+  postalCode?: string | null;
+  companyName?: string | null;
+  taxId?: string | null;
+  deliveryNotes?: string | null;
+  courierInstructions?: string | null;
 }
 
 export interface OmsAgentReadGate {
@@ -86,9 +103,9 @@ export function applyOmsAgentCustomerReadGate(input: {
     maskOrders: (result) => result,
   };
 
-  if (!governance || !isMachine) return passthrough;
+  if (!isMachine) return passthrough;
 
-  if (enforceAgentCustomerRead({ isMachineActor: true, flagEnabled: governance.flagEnabled }).blocked) {
+  if (!governance || enforceAgentCustomerRead({ isMachineActor: true, flagEnabled: governance.flagEnabled }).blocked) {
     sendBffError(res, "UPSTREAM_UNAVAILABLE", "Agent customer reads are disabled", {
       details: { reason: "feature_flag_disabled", featureFlag: AGENT_CUSTOMER_READ_FLAG },
     });
@@ -107,9 +124,7 @@ export function applyOmsAgentCustomerReadGate(input: {
     maskOrders: (result) => ({
       ...result,
       orders: result.orders.map((order) => {
-        const customer = order.customer
-          ? { ...order.customer, email: maskEmail(order.customer.email) ?? order.customer.email, phone: maskPhone(order.customer.phone) }
-          : order.customer;
+        const customer = maskOrderCustomer(order.customer);
         const match = order.match ? maskSearchMatch(order.match) : order.match;
         const deliveryContact = maskDeliveryContactProjection(order.deliveryContact);
         const shippingAddress = maskOrderAddress(order.shippingAddress);
@@ -127,11 +142,70 @@ export function applyOmsAgentCustomerReadGate(input: {
   };
 }
 
+const CUSTOMER_REDACT_KEYS = ["firstName", "lastName"] as const;
+const ADDRESS_REDACT_KEYS = [
+  "label",
+  "recipientName",
+  "line1",
+  "line2",
+  "postalCode",
+  "companyName",
+  "taxId",
+  "deliveryNotes",
+  "courierInstructions",
+] as const;
+const DELIVERY_CONTACT_REDACT_KEYS = [
+  "recipientName",
+  "line1",
+  "line2",
+  "postalCode",
+  "deliveryInstructions",
+  "courierInstructions",
+] as const;
+const NON_PII_MATCH_FIELDS = new Set([
+  "order_number",
+  "order_id",
+  "tracking",
+  "provider_order",
+  "invoice",
+  "payment",
+  "sku",
+]);
+
+function redactFields<T extends object>(record: T, keys: readonly string[]): T {
+  const source = record as Record<string, unknown>;
+  let next: Record<string, unknown> | null = null;
+  for (const key of keys) {
+    if (key in source && source[key] != null) {
+      next ??= { ...source };
+      next[key] = null;
+    }
+  }
+  return (next ?? record) as T;
+}
+
+function maskOrderCustomer<TCustomer extends OmsOrderCustomer | null | undefined>(
+  customer: TCustomer,
+): TCustomer {
+  if (!customer) return customer;
+  return redactFields(
+    {
+      ...customer,
+      email: maskEmail(customer.email) ?? customer.email,
+      phone: maskPhone(customer.phone),
+    },
+    CUSTOMER_REDACT_KEYS,
+  ) as TCustomer;
+}
+
 function maskOrderAddress<TAddress extends OmsOrderAddress | null | undefined>(
   address: TAddress,
 ): TAddress {
   if (!address) return address;
-  return { ...address, contactPhone: maskPhone(address.contactPhone) } as TAddress;
+  return redactFields(
+    { ...address, contactPhone: maskPhone(address.contactPhone) },
+    ADDRESS_REDACT_KEYS,
+  ) as TAddress;
 }
 
 function maskDeliveryContactProjection<TProjection extends OmsOrderRow["deliveryContact"]>(
@@ -156,22 +230,27 @@ function maskDeliveryContact<TContact extends OmsDeliveryContact | null | undefi
   contact: TContact,
 ): TContact {
   if (!contact) return contact;
-  return {
-    ...contact,
-    contactEmail: maskEmail(contact.contactEmail),
-    contactPhone: maskPhone(contact.contactPhone),
-  } as TContact;
+  return redactFields(
+    {
+      ...contact,
+      contactEmail: maskEmail(contact.contactEmail),
+      contactPhone: maskPhone(contact.contactPhone),
+    },
+    DELIVERY_CONTACT_REDACT_KEYS,
+  ) as TContact;
 }
 
 /**
  * The search preview is masked in SQL for EVERY caller, with a more revealing
  * algorithm than this gate's — so a gated agent used to read the same person's
  * address at two redaction levels in one response. Re-mask the two PII previews
- * with the gate's own maskers (idempotent over the SQL output). Every other match
- * field is an order/tracking/product locator and is left as the operator sees it.
+ * with the gate's own maskers (idempotent over the SQL output) and redact any
+ * other PII match preview (names, addresses, postal codes). Only known non-PII
+ * locator fields pass through unchanged.
  */
 function maskSearchMatch<TMatch extends OmsOrderSearchMatch>(match: TMatch): TMatch {
   if (match.field === "email") return { ...match, valuePreview: maskEmail(match.valuePreview) };
   if (match.field === "phone") return { ...match, valuePreview: maskPhone(match.valuePreview) };
-  return match;
+  if (match.field && NON_PII_MATCH_FIELDS.has(match.field)) return match;
+  return match.valuePreview == null ? match : { ...match, valuePreview: "[redacted]" };
 }

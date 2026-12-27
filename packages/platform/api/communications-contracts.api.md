@@ -1536,6 +1536,8 @@ export interface PublicIntakeDeliveryPort {
 
 ```ts
 import type { EmailRenderer } from "./email.js";
+/** Neutralize inline email markdown markers and control characters in untrusted text. */
+export declare function escapeEmailMarkdown(value: string): string;
 export declare const renderEmail: EmailRenderer;
 ```
 ## dist/communications/contracts/reorderReminder.d.ts

@@ -143,4 +143,110 @@ describe("applyOmsAgentCustomerReadGate", () => {
     expect(passed?.digest).toBe("0123456789abcdef0123456789abcdef");
     expect(passed?.correctionAllowed).toBe(true);
   });
+
+  it("machine + flag ON → redacts names, addresses, company/tax/notes, and non-masked match previews", () => {
+    const gate = applyOmsAgentCustomerReadGate({
+      ...base,
+      authorization: { ok: true, userId: "u1", isMachineActor: true },
+      governance: { flagEnabled: true, auditClient: { rpc: vi.fn() } },
+    });
+    const masked = gate.maskOrders({
+      orders: [
+        {
+          orderId: "o3",
+          clientId: "c1",
+          customer: { email: "jan@example.com", phone: "+48123456123", firstName: "Jan", lastName: "Kowalski" },
+          match: { field: "customer", label: "Customer", valuePreview: "Jan Kowalski" },
+          deliveryContact: {
+            baseline: {
+              recipientName: "Jan Kowalski",
+              contactEmail: "jan@example.com",
+              contactPhone: "+48123456123",
+              line1: "Prosta 1",
+              line2: "m. 2",
+              postalCode: "00-001",
+              deliveryInstructions: "Leave at door",
+              courierInstructions: "Call",
+            },
+            effective: null,
+            digest: "0123456789abcdef0123456789abcdef",
+            correctionAllowed: true,
+          },
+          shippingAddress: {
+            label: "Home",
+            recipientName: "Jan Kowalski",
+            contactPhone: "+48123456123",
+            line1: "Prosta 1",
+            line2: "m. 2",
+            postalCode: "00-001",
+            companyName: "Acme Sp. z o.o.",
+            taxId: "1234567890",
+            deliveryNotes: "Gate code 1234",
+            courierInstructions: "Ring twice",
+          },
+          billingAddress: {
+            companyName: "Acme Sp. z o.o.",
+            taxId: "1234567890",
+            line1: "Billing 9",
+            postalCode: "00-002",
+            contactPhone: "+48111222333",
+          },
+        },
+      ],
+    });
+    const order = masked.orders[0]!;
+    expect(order.customer).toEqual({ email: "j***@example.com", phone: "***123", firstName: null, lastName: null });
+    expect(order.match?.valuePreview).toBe("[redacted]");
+    expect(order.deliveryContact?.baseline).toEqual({
+      recipientName: null,
+      contactEmail: "j***@example.com",
+      contactPhone: "***123",
+      line1: null,
+      line2: null,
+      postalCode: null,
+      deliveryInstructions: null,
+      courierInstructions: null,
+    });
+    expect(order.shippingAddress).toEqual({
+      label: null,
+      recipientName: null,
+      contactPhone: "***123",
+      line1: null,
+      line2: null,
+      postalCode: null,
+      companyName: null,
+      taxId: null,
+      deliveryNotes: null,
+      courierInstructions: null,
+    });
+    expect(order.billingAddress).toEqual({
+      companyName: null,
+      taxId: null,
+      line1: null,
+      postalCode: null,
+      contactPhone: "***333",
+    });
+  });
+
+  it("machine + missing governance → fails closed with 503", () => {
+    const res = createResponse();
+    const gate = applyOmsAgentCustomerReadGate({
+      ...base,
+      res,
+      authorization: { ok: true, userId: "u1", isMachineActor: true },
+      governance: undefined,
+    });
+    expect(gate.blocked).toBe(true);
+    expect(res.status).toHaveBeenCalledWith(503);
+  });
+
+  it("machine audit failure throws instead of succeeding silently", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: "audit down" } });
+    const gate = applyOmsAgentCustomerReadGate({
+      ...base,
+      authorization: { ok: true, userId: "u1", isMachineActor: true },
+      governance: { flagEnabled: true, auditClient: { rpc }, onAuditError: vi.fn() },
+    });
+    await expect(gate.audit(["c1"])).rejects.toThrow("agent_customer_read_audit_failed");
+  });
 });

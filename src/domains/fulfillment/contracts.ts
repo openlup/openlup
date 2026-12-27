@@ -54,7 +54,7 @@ export const clearDhlShipmentStateRequestSchema = z.object({
 
 export const clearDhlShipmentStateResponseSchema = z.object({
   testerId: z.string().min(1),
-  cleared: z.literal(true),
+  cleared: z.boolean(),
 });
 
 export const createDhlShipmentRequestSchema = z.object({

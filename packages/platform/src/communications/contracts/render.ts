@@ -264,8 +264,22 @@ function renderText(input: RenderEmailInput): string {
   return footerLines.length ? `${body}\n\n${footerLines.join("\n")}` : body;
 }
 
+function stripEmailControlChars(value: string): string {
+  return Array.from(value, (character) => {
+    const code = character.charCodeAt(0);
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? "" : character;
+  }).join("");
+}
+
+/** Neutralize inline email markdown markers and control characters in untrusted text. */
+export function escapeEmailMarkdown(value: string): string {
+  return stripEmailControlChars(value.replace(/\r\n|\r|\n/g, " "))
+    .replace(/\*/g, "*\u200B")
+    .replace(/\]/g, "]\u200B");
+}
+
 export const renderEmail: EmailRenderer = (input) => ({
-  subject: input.subject,
+  subject: stripEmailControlChars(input.subject),
   html: renderHtml(input),
   text: renderText(input),
 });

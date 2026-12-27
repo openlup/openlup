@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
-import { isIP } from 'node:net';
-import { checkedRequesterKey, digestAddress, requesterKeyFor } from './bindings.ts';
+import { canonicalAddress, checkedRequesterKey, clientNetwork, digestAddress, requesterKeyFor } from './bindings.ts';
 import { fixtureRefusal, fixtureStartupError } from '../shared/config.ts';
 
+export { canonicalAddress };
 export type RequesterKey = (request: IncomingMessage) => string | undefined;
 
 const refuse = (code: string, observed: string, cause: string, fix: string): never => {
@@ -12,23 +12,6 @@ const refuse = (code: string, observed: string, cause: string, fix: string): nev
 const refuseProxy = (observed: string): never => refuse('starter_trusted_proxy_invalid', observed,
   'The host reads a buyer address only from one reverse proxy that the operator names.',
   'Name the one IP address from which the proxy connects. A Compose store also accepts OPENLUP_STARTER_TRUSTED_PROXY=gateway.');
-
-/** One written form for each address: a plain IPv4 text, also from its IPv6 mapping, or the short IPv6 text. */
-export function canonicalAddress(text: string): string | undefined {
-  if (isIP(text) !== 6) return isIP(text) === 4 ? text : undefined;
-  // The URL parser writes every spelling of a mapped address as ::ffff:hhhh:hhhh, and refuses a zone.
-  const short = URL.parse(`http://[${text}]/`)?.hostname.slice(1, -1);
-  const mapped = /^::ffff:([\da-f]+):([\da-f]+)$/u.exec(short ?? '');
-  return mapped ? mapped.slice(1).map(part => parseInt(part, 16)).flatMap(pair => [pair >> 8, pair & 255]).join('.') : short;
-}
-
-/** One client usually holds a whole IPv6 /64 network, so its addresses count together. */
-function clientNetwork(address: string): string {
-  if (!address.includes(':')) return address;
-  const [head = [], tail = []] = address.split('::').map(side => side.split(':').filter(Boolean));
-  const groups = [...head, ...Array<string>(8 - head.length - tail.length).fill('0'), ...tail];
-  return `${groups.slice(0, 4).join(':')}::/64`;
-}
 
 /** The key of a host behind one reverse proxy. Only that socket peer may name a client, and only
  * the last X-Forwarded-For address counts: the proxy added it, a client can write only before it.

@@ -5,21 +5,18 @@ import {
   createFulfillmentDhlClearShipmentStateHandler,
 } from "../../../domains/fulfillment/dhlShipmentHandler.js";
 import { createDhlClearShipmentStatePort } from "../../../adapters/dhl/cleanupAdapter.js";
-import {
-  authorizeFulfillmentAdmin,
-  createFulfillmentAdminAuthContext,
-} from "./shared.js";
+import { createAuthorizedFulfillmentServiceContext } from "./shared.js";
 
 async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
-  const auth = createFulfillmentAdminAuthContext(req);
-  if (!auth) {
+  const ctx = createAuthorizedFulfillmentServiceContext(req, ["admin", "distributor"]);
+  if (!ctx) {
     sendBffError(res, "INTERNAL", "Supabase environment is not configured");
     return;
   }
 
   return createFulfillmentDhlClearShipmentStateHandler({
-    shipmentPort: createDhlClearShipmentStatePort(auth.client),
-    authorizeAdmin: () => authorizeFulfillmentAdmin(auth.client, auth.accessToken, ["admin", "distributor"]),
+    shipmentPort: createDhlClearShipmentStatePort(ctx.serviceClient),
+    authorizeAdmin: ctx.authorizeAdmin,
   })(req, res);
 }
 
