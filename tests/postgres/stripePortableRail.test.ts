@@ -1389,11 +1389,29 @@ describe("reviewed native execution boundaries", () => {
       ["names another order", () => found({}, { localIntentId: randomUUID() }), "provider_payment_mismatch"],
       ["has part of the money", () => found({ amount_received: 100 }), "provider_capture_review"],
       ["is not finished", () => found({ status: "processing", amount_received: 0 }), "provider_payment_unfinished"],
+      ["failed without a saved attempt reference", () => found({ status: "requires_payment_method", amount_received: 0, last_payment_error: { code: "card_declined" } }), "refusal_not_supported_yet"],
     ])("leaves the retry as it is when the payment %s", async (_name, given, reason) => {
       await refuseRenewal("direct", "insufficient_funds");
       const before = [await state(), await recovery()];
       answer = given();
       expect(await record()).toEqual(refusedAs(reason));
+      expect([await state(), await recovery()]).toEqual(before); expect(await audits()).toEqual([]);
+    });
+    it("replays a failed readback only for the refused attempt's own reference and refuses mismatched or unfinished refs", async () => {
+      await refuseRenewal("webhook", "insufficient_funds");
+      const before = [await state(), await recovery()];
+      const failed = (id: string) => found({ id, status: "requires_payment_method", amount_received: 0, last_payment_error: { code: "card_declined" } });
+      const other = `pi_other_${f.operation}`;
+      answer = failed(`pi_${f.operation}`);
+      expect(await record()).toEqual({ kind: "recorded", result: "failed", replayed: true });
+      answer = failed(other);
+      expect(await record({ reference: other })).toEqual(refusedAs("another_reference_saved"));
+      answer = found({ id: other, status: "canceled", amount_received: 0 }, { chargedAt: null });
+      expect(await record({ reference: other })).toEqual(refusedAs("another_reference_saved"));
+      answer = found({ id: other, status: "processing", amount_received: 0 });
+      expect(await record({ reference: other })).toEqual(refusedAs("provider_payment_unfinished"));
+      answer = found({ id: `pi_${f.operation}`, status: "requires_action", amount_received: 0 });
+      expect(await record()).toEqual(refusedAs("provider_payment_unfinished"));
       expect([await state(), await recovery()]).toEqual(before); expect(await audits()).toEqual([]);
     });
   });

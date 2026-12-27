@@ -104,7 +104,11 @@ export function createPostgresProviderRenewalPaymentRecorder(input: ProviderRene
     const paid = read.kind === "succeeded";
     if (paid && read.capturedAmountBasis !== "provider_capture_v1") return refuse("provider_capture_review");
     const unfinished = read.kind === "pending" || read.unfinished === true;
-    if (!paid && refused) return unfinished ? refuse("provider_payment_unfinished") : { kind: "recorded", result: "failed", replayed: true };
+    if (!paid && refused) {
+      if (unfinished) return refuse("provider_payment_unfinished");
+      return row.attemptRef === reference ? { kind: "recorded", result: "failed", replayed: true }
+        : refuse(row.attemptRef ? "another_reference_saved" : "refusal_not_supported_yet");
+    }
     if (!paid && !unfinished) return refuse("refusal_not_supported_yet");
 
     const occurredAt = paid && read.providerOccurredAt ? nativeInstant(read.providerOccurredAt) : null;
