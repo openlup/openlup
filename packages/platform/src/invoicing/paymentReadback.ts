@@ -52,10 +52,13 @@ export async function readInvoicePaymentEvidence(
   if (!resolvedPaymentId) {
     return unavailable(
       providerName,
-      payment.providerPaymentId,
+      claimedId,
       claimedId || sessionId ? "provider_readback_id_unavailable" : "provider_payment_id_missing",
     );
   }
+
+  const evidencePaymentId = claimedId ?? resolvedPaymentId;
+  const readbackPaymentId = claimedId && resolvedPaymentId !== claimedId ? resolvedPaymentId : undefined;
 
   try {
     const readback = await provider.readPayment({
@@ -76,7 +79,8 @@ export async function readInvoicePaymentEvidence(
       providerEvidence: {
         source: "provider_api",
         provider: providerName,
-        providerPaymentId: resolvedPaymentId,
+        providerPaymentId: evidencePaymentId,
+        ...(readbackPaymentId ? { readbackPaymentId } : {}),
         providerStatus: readback.providerStatus.slice(0, 80),
         amountAvailable: capturedAmount !== null,
         ...(configuredAmount !== null ? { configuredComparisonAmountCents: configuredAmount } : {}),
@@ -87,11 +91,11 @@ export async function readInvoicePaymentEvidence(
   } catch (error) {
     if (isPaymentIdentityMismatch(error)) {
       return {
-        ...unavailable(providerName, resolvedPaymentId, "provider_payment_identity_mismatch"),
+        ...unavailable(providerName, evidencePaymentId, "provider_payment_identity_mismatch", readbackPaymentId),
         providerStatus: "unknown",
       };
     }
-    return unavailable(providerName, resolvedPaymentId, "provider_read_failed");
+    return unavailable(providerName, evidencePaymentId, "provider_read_failed", readbackPaymentId);
   }
 }
 
@@ -112,6 +116,7 @@ function unavailable(
   provider: string,
   providerPaymentId: string | null,
   reason: string,
+  readbackPaymentId?: string,
 ): PaymentEvidence {
   return {
     providerStatus: "unavailable",
@@ -121,6 +126,7 @@ function unavailable(
       source: "provider_api",
       provider,
       providerPaymentId,
+      ...(readbackPaymentId ? { readbackPaymentId } : {}),
       unavailableReason: reason,
     },
   };

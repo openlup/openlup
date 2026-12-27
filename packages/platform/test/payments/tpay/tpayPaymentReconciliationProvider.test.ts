@@ -130,16 +130,20 @@ describe("normalizeTpayTransaction", () => {
   });
 
   it("prefers providerSessionId over TR-* display titles in readInvoicePaymentEvidence and classifies TR-* alone as unavailable", async () => {
-    const getTransaction = async (id: string) => ({
-      transactionId: id,
-      title: "TR-7Y65-Z346CJX",
-      status: "correct",
-      transactionPaymentUrl: null,
-      amount: 42.38,
-      payments: { amountPaid: 42.38 },
-      currency: "PLN",
-      requestId: null,
-    });
+    const calledIds: string[] = [];
+    const getTransaction = async (id: string) => {
+      calledIds.push(id);
+      return {
+        transactionId: id,
+        title: "TR-7Y65-Z346CJX",
+        status: "correct",
+        transactionPaymentUrl: null,
+        amount: 42.38,
+        payments: { amountPaid: 42.38 },
+        currency: "PLN",
+        requestId: null,
+      };
+    };
     const provider = createTpayPaymentReconciliationProvider({ getTransaction });
 
     await expect(readInvoicePaymentEvidence({
@@ -151,8 +155,12 @@ describe("normalizeTpayTransaction", () => {
       providerStatus: "succeeded",
       providerAmountCents: 4238,
       providerCurrency: "PLN",
-      providerEvidence: { providerPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ" },
+      providerEvidence: {
+        providerPaymentId: "TR-7Y65-Z346CJX",
+        readbackPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ",
+      },
     });
+    expect(calledIds).toEqual(["01KZTPM9SVY8C9C2R70FSA63AJ"]);
 
     await expect(readInvoicePaymentEvidence({
       provider: "tpay",

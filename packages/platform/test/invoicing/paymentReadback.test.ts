@@ -69,9 +69,27 @@ it("consults provider.resolveReadbackId before reading and avoids querying displ
   )).resolves.toMatchObject({
     providerStatus: "succeeded",
     providerAmountCents: 1200,
-    providerEvidence: { providerPaymentId: "tx-api-1" },
+    providerEvidence: { providerPaymentId: "TR-123", readbackPaymentId: "tx-api-1" },
   });
   expect(readPayment).toHaveBeenCalledWith({ providerPaymentId: "tx-api-1" });
+
+  readPayment.mockRejectedValueOnce(new Error("unavailable"));
+  await expect(readInvoicePaymentEvidence(
+    { provider: "rail-a", providerPaymentId: "TR-123", providerSessionId: "tx-api-1" },
+    { readPayment, resolveReadbackId },
+  )).resolves.toMatchObject({
+    providerStatus: "unavailable",
+    providerEvidence: { providerPaymentId: "TR-123", readbackPaymentId: "tx-api-1", unavailableReason: "provider_read_failed" },
+  });
+
+  readPayment.mockRejectedValueOnce({ code: "provider_payment_identity_mismatch" } satisfies PaymentReadbackIdentityMismatch);
+  await expect(readInvoicePaymentEvidence(
+    { provider: "rail-a", providerPaymentId: "TR-123", providerSessionId: "tx-api-1" },
+    { readPayment, resolveReadbackId },
+  )).resolves.toMatchObject({
+    providerStatus: "unknown",
+    providerEvidence: { providerPaymentId: "TR-123", readbackPaymentId: "tx-api-1", unavailableReason: "provider_payment_identity_mismatch" },
+  });
 
   readPayment.mockClear();
   await expect(readInvoicePaymentEvidence(

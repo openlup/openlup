@@ -122,7 +122,11 @@ describe("accounting provider payment readback", () => {
       providerStatus: "succeeded",
       providerAmountCents: 2990,
       providerCurrency: "XTS",
-      providerEvidence: { provider: claim.payment.provider, providerPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ" },
+      providerEvidence: {
+        provider: claim.payment.provider,
+        providerPaymentId: "TR-7Y65-Z346CJX",
+        readbackPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ",
+      },
     });
     expect(readPayment).toHaveBeenCalledWith({ providerPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ" });
   });
@@ -182,7 +186,10 @@ describe("accounting provider payment readback", () => {
     })).resolves.toMatchObject({
       providerStatus: "succeeded",
       providerAmountCents: 2990,
-      providerEvidence: { providerPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ" },
+      providerEvidence: {
+        providerPaymentId: "TR-7Y65-Z346CJX",
+        readbackPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ",
+      },
     });
     expect(readPayment).toHaveBeenCalledWith({ providerPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ" });
   });

@@ -79,18 +79,12 @@ function resolveClaimPaymentReadbackInput(claim: ClaimedAccountingInvoiceIssue, 
     normalizeRef(claim.invoice?.providerPaymentId),
   ].find((candidate) => isUsableApiId(candidate) && candidate !== primaryId) ?? null;
 
-  if (isSessionTitledRail && primaryId && DISPLAY_TITLE_PATTERN.test(primaryId) && fallbackApiId) {
-    return {
-      ...claim.payment,
-      providerPaymentId: fallbackApiId,
-      providerSessionId: fallbackApiId,
-      providerAttemptId: primaryId,
-    };
-  }
-
   const sanitizedSessionId = fallbackApiId ?? (isUsableApiId(rawSessionId) ? rawSessionId : null);
   return {
     ...claim.payment,
+    // Keep claimed providerPaymentId intact so readback evidence satisfies SQL preflight ref matching.
+    providerPaymentId: primaryId,
+    ...(isSessionTitledRail && primaryId ? { intentProviderPaymentId: primaryId } : {}),
     providerSessionId: sanitizedSessionId,
   };
 }
