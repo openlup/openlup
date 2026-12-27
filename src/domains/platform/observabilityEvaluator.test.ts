@@ -797,12 +797,22 @@ describe("platform observability evaluator", () => {
     }];
     const fired = evaluateObservability({
       ...baseSnapshot(),
-      subscriptions: { ...baseSnapshot().subscriptions, renewalProgressGapCount: 1, renewalProgressGapEvidence: gapEvidence },
+      runtimeFlags: { COMMERCE_SUBSCRIPTION_RENEWAL_RUNTIME_ENABLED: false },
+      subscriptions: {
+        ...baseSnapshot().subscriptions,
+        renewalProgressGapCount: 12,
+        renewalProgressGapEvidence: gapEvidence,
+      },
     }, JOB_CATALOG, now);
     const alert = fired.find((d) => d.dedupeKey === "renewal_progress_gaps");
     expect(alert).toBeDefined();
     expect(alert?.severity).toBe("p1");
-    expect(alert?.payload).toMatchObject({ count: 1, evidence: gapEvidence });
+    expect(alert?.payload).toMatchObject({
+      count: 12,
+      evidence: gapEvidence,
+      evidenceLimit: 10,
+      droppedEvidenceCount: 11,
+    });
   });
 
   it("alerts on quarantined renewal rows regardless of runtime flags", () => {

@@ -348,7 +348,7 @@ function collectRenewalProgressGaps(
     let reason: SubscriptionRenewalProgressGapReason | null = null;
     if (!latestCycle) {
       reason = "due_without_cycle";
-    } else if (["payment_pending", "pending", "payment_failed"].includes(latestCycle.status)) {
+    } else if (["payment_pending", "payment_failed"].includes(latestCycle.status)) {
       const cycleIntents = [
         ...(latestCycle.id ? (intentsByCycle.get(latestCycle.id) ?? []) : []),
         ...(latestCycle.order_id ? (intentsByOrder.get(latestCycle.order_id) ?? []) : []),

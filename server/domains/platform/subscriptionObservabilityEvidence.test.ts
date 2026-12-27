@@ -422,4 +422,37 @@ describe("summarizeSubscriptionEvidence", () => {
       },
     ]);
   });
+
+  it("ignores payment_failed cycles that already have an intent and truncates renewal_progress_gaps evidence to 10 oldest rows", () => {
+    const subs = Array.from({ length: 12 }, (_, idx) => ({
+      id: `sub-gap-${String(idx + 1).padStart(2, "0")}`,
+      next_cycle_at: new Date(now.getTime() - (8 + idx) * 3600_000).toISOString(),
+    }));
+    const snapshot = summarizeSubscriptionEvidence(
+      [
+        ...subs,
+        { id: "sub-failed-with-intent", next_cycle_at: new Date(now.getTime() - 24 * 3600_000).toISOString() },
+      ],
+      [
+        {
+          id: "cyc-failed-with-intent",
+          subscription_id: "sub-failed-with-intent",
+          order_id: "ord-failed-with-intent",
+          status: "payment_failed",
+          scheduled_at: new Date(now.getTime() - 24 * 3600_000).toISOString(),
+        },
+      ],
+      [],
+      [],
+      [],
+      now,
+      [{ subscription_cycle_id: "cyc-failed-with-intent", order_id: "ord-failed-with-intent", status: "failed" }],
+    );
+
+    expect(snapshot.renewalProgressGapCount).toBe(12);
+    expect(snapshot.renewalProgressGapEvidence).toHaveLength(10);
+    expect(snapshot.renewalProgressGapEvidence?.[0]?.subscriptionId).toBe("sub-gap-12");
+    expect(snapshot.renewalProgressGapEvidence?.[9]?.subscriptionId).toBe("sub-gap-03");
+    expect(snapshot.renewalProgressGapEvidence?.some((row) => row.subscriptionId === "sub-failed-with-intent")).toBe(false);
+  });
 });

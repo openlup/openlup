@@ -341,11 +341,20 @@ describe("reconciliation provider absence probe", () => {
   });
 
   it("omits findPaymentByLocalIntent by default even when searchPaymentIntentsByMetadata is present", () => {
-    const provider = createStripePaymentReconciliationProvider({
+    const defaultProvider = createStripePaymentReconciliationProvider({
       retrievePaymentIntent: vi.fn(),
       searchPaymentIntentsByMetadata: vi.fn(async () => ({ ids: [] as string[] })),
     });
-    expect(provider.findPaymentByLocalIntent).toBeUndefined();
+    expect(defaultProvider.findPaymentByLocalIntent).toBeUndefined();
+
+    const optOutProvider = createStripePaymentReconciliationProvider(
+      {
+        retrievePaymentIntent: vi.fn(),
+        searchPaymentIntentsByMetadata: vi.fn(async () => ({ ids: [] as string[] })),
+      },
+      { allowEventuallyConsistentAbsenceSearch: false },
+    );
+    expect(optOutProvider.findPaymentByLocalIntent).toBeUndefined();
   });
 
   it("closes an incomplete intent when the client supports cancellation", async () => {
