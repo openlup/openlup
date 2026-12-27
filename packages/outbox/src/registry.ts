@@ -28,10 +28,10 @@ export function composeHandlers(first: OutboxHandler, second: OutboxHandler): Ou
   return {
     eventType: first.eventType,
     timeoutMs: first.timeoutMs + second.timeoutMs,
-    async handle(row, signal) {
-      const firstOutcome = await first.handle(row, signal);
+    async handle(row, signal, execution) {
+      const firstOutcome = await first.handle(row, signal, execution);
       if (firstOutcome.kind !== "processed") return firstOutcome;
-      const secondOutcome = await second.handle(row, signal);
+      const secondOutcome = await second.handle(row, signal, execution);
       if (secondOutcome.kind !== "processed") return secondOutcome;
       return {
         kind: "processed",

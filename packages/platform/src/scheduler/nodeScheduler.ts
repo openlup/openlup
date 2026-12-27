@@ -16,7 +16,7 @@ import type { ScheduledJobDeclaration } from "./jobRegistry.js";
 import { verifyCronAuth } from "./vercelScheduler.js";
 import { createNoopAdvisoryLock, type AdvisoryLock } from "./advisoryLock.js";
 
-type CronEnv = Record<string, string | undefined> & { CRON_SECRET?: string };
+type CronEnv = Record<string, string | undefined> & { CRON_SECRET?: string; CRON_SECRET_PREVIOUS?: string };
 
 /** Minimal node-cron surface we depend on (keeps the package optional at type level). */
 export interface CronScheduler {
@@ -55,7 +55,7 @@ export interface CreateNodeSchedulerOptions {
    * when `lock` is omitted; `"cluster"` fails closed unless `lock?.durability === "cluster"`.
    */
   lockMode?: SchedulerLockMode;
-  /** Environment whose CRON_SECRET verifies an invocation. */
+  /** Environment whose CRON_SECRET (and optional CRON_SECRET_PREVIOUS) verifies an invocation. */
   env: CronEnv;
   /** The deployment's declared jobs (see `loadJobRegistry`). */
   jobs: readonly ScheduledJobDeclaration[];

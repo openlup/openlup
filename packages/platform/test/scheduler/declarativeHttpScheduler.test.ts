@@ -22,6 +22,14 @@ describe("createDeclarativeHttpScheduler", () => {
     expect(scheduler.verifyInvocation(req("Bearer secret-1"))).toBe(true);
     expect(scheduler.verifyInvocation(req("Bearer wrong"))).toBe(false);
     expect(scheduler.verifyInvocation(req())).toBe(false);
+
+    const rotating = createDeclarativeHttpScheduler({
+      env: { CRON_SECRET: "secret-2", CRON_SECRET_PREVIOUS: "secret-1" },
+      jobs: JOBS,
+    });
+    expect(rotating.verifyInvocation(req("Bearer secret-2"))).toBe(true);
+    expect(rotating.verifyInvocation(req("Bearer secret-1"))).toBe(true);
+    expect(rotating.verifyInvocation(req("Bearer wrong"))).toBe(false);
   });
 
   it("keeps createVercelScheduler error message parity", () => {

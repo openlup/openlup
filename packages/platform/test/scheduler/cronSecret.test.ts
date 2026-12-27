@@ -76,3 +76,19 @@ it("refuses malformed host inputs before comparison", () => {
   expect(cronSecretMatches(Buffer.from("fixture") as unknown as string, "fixture")).toBe(false);
   expect(crypto.calls).toBe(0);
 });
+
+describe("CRON_SECRET_PREVIOUS rotation", () => {
+  it("accepts either CRON_SECRET or CRON_SECRET_PREVIOUS in constant time while rejecting blank/whitespace secrets fail-closed", () => {
+    expect(cronSecretMatches("secret-new", "secret-new", "secret-old")).toBe(true);
+    expect(cronSecretMatches("secret-old", "secret-new", "secret-old")).toBe(true);
+    expect(cronSecretMatches("secret-bad", "secret-new", "secret-old")).toBe(false);
+    expect(crypto.calls).toBe(6);
+
+    crypto.calls = 0;
+    expect(cronSecretMatches("secret-old", "", "secret-old")).toBe(false);
+    expect(cronSecretMatches("secret-old", "   ", "secret-old")).toBe(false);
+    expect(cronSecretMatches("   ", "secret-new", "   ")).toBe(false);
+    expect(cronSecretMatches("", "secret-new", "")).toBe(false);
+    expect(crypto.calls).toBe(0);
+  });
+});

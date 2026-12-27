@@ -167,10 +167,37 @@ describe("portable worker protocol", () => {
     const db = store([[a,b]]); const handler = { ...processed(), handle: async (row) => { effects.push(row.id); return { kind: "processed" as const }; } };
     await runOutboxDispatchWorker({ store: db, registry: uniqueRegistry([handler]), config }); expect(effects).toEqual(["b","a"]);
   });
-  it("retains storage exceptions and leaves the remaining claims unrefunded", async () => {
-    const db = store([[syntheticOutboxRow(), syntheticOutboxRow({id:"second"})]]); db.markProcessed.mockRejectedValueOnce(new Error("ack failed"));
-    const handler = processed(); await expect(runOutboxDispatchWorker({ store: db, registry: uniqueRegistry([handler]), config })).rejects.toThrow("ack failed");
-    expect(handler.handle).toHaveBeenCalledTimes(1); expect(db.releaseUnprocessed).not.toHaveBeenCalled();
+  it("isolates per-row markProcessed, markFailed, and releaseUnprocessed errors so healthy rows continue", async () => {
+    const row1 = syntheticOutboxRow({ id: "first", created_at: "2024-01-01T00:00:00.000001Z" });
+    const row2 = syntheticOutboxRow({ id: "second", created_at: "2024-01-01T00:00:00.000002Z" });
+    const row3 = syntheticOutboxRow({ id: "third", created_at: "2024-01-01T00:00:00.000003Z" });
+    const db = store([[row1, row2, row3]]);
+    db.markProcessed.mockRejectedValueOnce(new Error("ack failed"));
+    db.markFailed.mockRejectedValueOnce(new Error("fail mark failed"));
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const handler: OutboxHandler = {
+      ...processed(),
+      handle: vi.fn(async (row) => (row.id === "second" ? { kind: "retry", reason: "transient" } : { kind: "processed" })),
+    };
+    const result = await runOutboxDispatchWorker({ store: db, registry: uniqueRegistry([handler]), config, logger });
+    expect(handler.handle).toHaveBeenCalledTimes(3);
+    expect(result).toMatchObject({ ok: true, claimed: 3, processed: 1, failures: 2, markErrors: 2 });
+    expect(logger.error).toHaveBeenCalledWith("[outbox-dispatch] mark_processed_failed", "first", "ack failed");
+    expect(logger.error).toHaveBeenCalledWith("[outbox-dispatch] mark_failed_error", "second", "fail mark failed");
+
+    const dupDb = store([[row1, row2], [row1, row3]]);
+    dupDb.releaseUnprocessed.mockRejectedValueOnce(new Error("release failed"));
+    const dupHandler = processed();
+    const dupLogger = { warn: vi.fn(), error: vi.fn() };
+    const dupResult = await runOutboxDispatchWorker({
+      store: dupDb,
+      registry: uniqueRegistry([dupHandler]),
+      config: { ...config, batchSize: 2 },
+      logger: dupLogger,
+    });
+    expect(dupHandler.handle).toHaveBeenCalledTimes(3);
+    expect(dupResult).toMatchObject({ ok: true, processed: 3, duplicateInRun: 1, released: 0, failures: 1, markErrors: 1 });
+    expect(dupLogger.error).toHaveBeenCalledWith("[outbox-dispatch] release_unprocessed_failed", "release failed");
   });
   it("refunds the soft-budget tail and keeps the bare immediate configuration accepted", async () => {
     const db = store(); const handler = processed("example.created", 1000);
@@ -212,17 +239,18 @@ describe("portable worker protocol", () => {
     const db=store();const h:OutboxHandler={eventType:"example.created",timeoutMs:1,handle:async()=>new Promise(()=>{})};
     await runOutboxDispatchWorker({store:db,registry:uniqueRegistry([h]),config});expect(db.markFailed.mock.calls[0][0].error).toBe("outbox_handler_timeout");
   });
-  it("composes in order, sums timeouts, replays first after second retry, and retains context behavior",async()=>{
+  it("composes in order, sums timeouts, replays first after second retry, and forwards execution context",async()=>{
     const calls:string[]=[],contexts:unknown[]=[];let retry=true;
     const first:OutboxHandler={...processed(),handle:async(_,__,ctx)=>{calls.push("first");contexts.push(ctx);return {kind:"processed",detail:{resendId:"first",x:1}};}};
-    const second:OutboxHandler={...processed(),handle:async()=>{calls.push("second");if(retry){retry=false;return {kind:"retry",reason:"retry"};}return {kind:"processed",detail:{resendId:"second",dedupe:true}};}};
+    const second:OutboxHandler={...processed(),handle:async(_,__,ctx)=>{calls.push("second");contexts.push(ctx);if(retry){retry=false;return {kind:"retry",reason:"retry"};}return {kind:"processed",detail:{resendId:"second",dedupe:true}};}};
     const h=uniqueRegistry([first,second]).get(first.eventType)!;expect(h.timeoutMs).toBe(20);const signal=new AbortController().signal;
-    expect((await h.handle(syntheticOutboxRow(),signal,{setPhase:()=>{}})).kind).toBe("retry");
-    expect(await h.handle(syntheticOutboxRow(),signal)).toEqual({kind:"processed",detail:{resendId:"first",dedupe:true,first:{resendId:"first",x:1},second:{resendId:"second",dedupe:true}}});expect(calls).toEqual(["first","second","first","second"]);expect(contexts).toEqual([undefined,undefined]);
+    const execution={setPhase:()=>{}};
+    expect((await h.handle(syntheticOutboxRow(),signal,execution)).kind).toBe("retry");
+    expect(await h.handle(syntheticOutboxRow(),signal)).toEqual({kind:"processed",detail:{resendId:"first",dedupe:true,first:{resendId:"first",x:1},second:{resendId:"second",dedupe:true}}});expect(calls).toEqual(["first","second","first","second"]);expect(contexts).toEqual([execution,execution,undefined,undefined]);
   });
-  it("opt-in validation retries invalid payloads; config helper preserves parse/clamp",async()=>{
+  it("opt-in validation discards invalid payloads; config helper preserves parse/clamp",async()=>{
     const h=processed();const typed=withPayloadSchema(h,{"~standard":{version:1,vendor:"synthetic",validate:()=>({issues:[{message:"invalid"}]})}});
-    expect(await typed.handle(syntheticOutboxRow(),new AbortController().signal)).toEqual({kind:"retry",reason:"outbox_payload_invalid"});expect(h.handle).not.toHaveBeenCalled();
+    expect(await typed.handle(syntheticOutboxRow(),new AbortController().signal)).toEqual({kind:"discard",reason:"outbox_payload_invalid"});expect(h.handle).not.toHaveBeenCalled();
     expect(readOutboxDispatchConfig({X_BATCH_SIZE:"2.5"},"X_").batchSize).toBe(2);
   });
   it.each(["throw", "receiver"])("a %s logger cannot interrupt acknowledged work or its claimed tail",async(mode)=>{

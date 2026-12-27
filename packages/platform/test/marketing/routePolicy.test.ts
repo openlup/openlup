@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createAnalyticsRoutePolicy } from "../../src/marketing/index.js";
+import { createAnalyticsRoutePolicy, normalizeAnalyticsPathname } from "../../src/marketing/index.js";
 const policy = createAnalyticsRoutePolicy({
   publicPaths: ["/", "/contact", "/catalog/item-one", "/groups/group-one", "/privacy"],
   redirectSources: [], privatePathPrefixes: ["/admin", "/account"],
@@ -14,15 +14,31 @@ it("admits only exact additional public paths", () => {
   expect(policy.isDeploymentAnalyticsRouteEligible("/campaign-entry/private", extra)).toBe(false);
 });
 it.each(["/unknown", "/catalog/unknown", "/catalog/item-one/secret-tail", "/groups/unknown", "/reference-store",
-  "/admin", "/account/order/status", "/review/token", "/ACCESS/token"])("refuses unknown or sensitive path %s", path => {
+  "/admin", "/account/order/status", "/review/token", "/ACCESS/token", "/%61dmin", "/%61dmin/users", "/sign%2din/"])("refuses unknown or sensitive path %s", path => {
   expect(policy.isDeploymentAnalyticsRouteEligible(path)).toBe(false);
 });
-it("preserves broad optional eligibility and sensitive-path normalization asymmetry", () => {
+it("normalizes case, slashes, and percent-encoding before sensitive-path matching without throwing on malformed % sequences", () => {
   expect(policy.isOptionalAnalyticsRouteEligible("/unknown")).toBe(true);
   expect(policy.isOptionalAnalyticsRouteEligible("/login")).toBe(false);
   expect(policy.isOptionalAnalyticsRouteEligible("/review/token")).toBe(false);
-  expect(policy.isOptionalAnalyticsRouteEligible("/Admin")).toBe(true);
-  expect(policy.isOptionalAnalyticsRouteEligible("/sign-in/")).toBe(true);
+  expect(policy.isOptionalAnalyticsRouteEligible("/Admin")).toBe(false);
+  expect(policy.isOptionalAnalyticsRouteEligible("/sign-in/")).toBe(false);
+  expect(policy.isOptionalAnalyticsRouteEligible("/%61dmin")).toBe(false);
+  expect(policy.isOptionalAnalyticsRouteEligible("/%61dmin/orders")).toBe(false);
+  expect(policy.isOptionalAnalyticsRouteEligible("/%73ign-in/")).toBe(false);
+  expect(policy.isOptionalAnalyticsRouteEligible("/%2fadmin")).toBe(false);
+  expect(policy.isOptionalAnalyticsRouteEligible("/%ZZ")).toBe(true);
+  expect(policy.isOptionalAnalyticsRouteEligible("/%FF%61dmin")).toBe(true);
+  expect(policy.isOptionalAnalyticsRouteEligible("/%2561dmin")).toBe(true);
+  expect(policy.isDeploymentAnalyticsRouteEligible("/%2561dmin")).toBe(false);
+  expect(policy.isDeploymentAnalyticsRouteEligible("/%2563ontact")).toBe(false);
+  expect(policy.sanitizeDeploymentAnalyticsUrl("https://shop.example/%2563ontact", "https://shop.example")).toBeNull();
+  expect(policy.sanitizeDeploymentAnalyticsUrl("https://shop.example/%63ontact", "https://shop.example")).toBe("https://shop.example/contact");
+  expect(policy.isOptionalAnalyticsRouteEligible("/admin?next=/contact")).toBe(false);
+  expect(policy.isDeploymentAnalyticsRouteEligible("/contact?utm_source=1#hash")).toBe(true);
+  expect(normalizeAnalyticsPathname("/%FF%61dmin")).toBe("/%ffadmin");
+  expect(normalizeAnalyticsPathname("/%61dmin/%ZZ/")).toBe("/admin/%zz");
+  expect(normalizeAnalyticsPathname("/100%/safe")).toBe("/100%/safe");
   expect(policy.isDeploymentAnalyticsRouteEligible("/Admin")).toBe(false);
   expect(policy.isDeploymentAnalyticsRouteEligible("/sign-in/")).toBe(false);
 });

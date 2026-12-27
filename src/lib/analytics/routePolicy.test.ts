@@ -31,12 +31,13 @@ describe("analytics route policy", () => {
     expect(isDeploymentAnalyticsRouteEligible(path)).toBe(false);
   });
 
-  it("preserves GTM's old broad eligibility while sharing sensitive checks", () => {
+  it("preserves GTM's broad eligibility while normalizing sensitive path checks", () => {
     expect(isGtmAnalyticsRouteEligible("/not-a-real-page")).toBe(true);
     expect(isGtmAnalyticsRouteEligible("/zaloguj-sie")).toBe(false);
     expect(isGtmAnalyticsRouteEligible("/review/token")).toBe(false);
-    expect(isGtmAnalyticsRouteEligible("/Admin")).toBe(true);
-    expect(isGtmAnalyticsRouteEligible("/sign-in/")).toBe(true);
+    expect(isGtmAnalyticsRouteEligible("/Admin")).toBe(false);
+    expect(isGtmAnalyticsRouteEligible("/sign-in/")).toBe(false);
+    expect(isGtmAnalyticsRouteEligible("/%61dmin")).toBe(false);
     expect(isDeploymentAnalyticsRouteEligible("/Admin")).toBe(false);
     expect(isDeploymentAnalyticsRouteEligible("/sign-in/")).toBe(false);
   });

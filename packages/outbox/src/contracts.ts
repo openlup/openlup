@@ -105,6 +105,8 @@ export interface OutboxDispatchRunResult {
   runMs: number;
   byEventType: Record<string, Record<string, number>>;
   discardedEventIds: string[];
+  /** @experimental Count of per-row store mark or release errors isolated during the drain loop. */
+  markErrors?: number;
   queue?: Record<string, unknown>;
   /** @experimental Control configuration revision applied to this dispatch run. */
   configRevision?: number;

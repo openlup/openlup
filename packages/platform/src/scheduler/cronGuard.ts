@@ -16,7 +16,7 @@ export interface CronAuthDenied {
 // this guard but before any ledger write.
 export function authorizeCron(
   req: HttpRequest,
-  env: { CRON_SECRET?: string },
+  env: { CRON_SECRET?: string; CRON_SECRET_PREVIOUS?: string },
 ): CronAuthDenied | null {
   if (req.method !== "GET" && req.method !== "POST") {
     return { status: 405, body: { ok: false, error: "method_not_allowed" } };
@@ -25,7 +25,7 @@ export function authorizeCron(
   if (!hasCronSecret(secret)) {
     return { status: 503, body: { ok: false, error: "cron_secret_required" } };
   }
-  if (!cronSecretMatches(bearerToken(req), secret)) {
+  if (!cronSecretMatches(bearerToken(req), secret, env.CRON_SECRET_PREVIOUS)) {
     return { status: 401, body: { ok: false, error: "unauthorized" } };
   }
   return null;

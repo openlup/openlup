@@ -88,6 +88,7 @@ export async function runOutboxDrainLoop(
   };
   const byEventType: Record<string, Record<string, number>> = {};
   const discardedEventIds: string[] = [];
+  let markErrors = 0;
 
   const bump = (eventType: string, key: PerTypeCounter): void => {
     const bucket = (byEventType[eventType] ??= {});
@@ -123,13 +124,14 @@ export async function runOutboxDrainLoop(
         ok: true,
         checked: counters.claimed,
         updated: counters.processed,
-        failures: counters.retried + counters.discarded,
+        failures: counters.retried + counters.discarded + markErrors,
         skipped: input.skipped,
         ...(input.reason !== undefined ? { reason: input.reason } : {}),
         ...counters,
         runMs: clock.now() - startedAt,
         byEventType,
         discardedEventIds,
+        ...(markErrors > 0 ? { markErrors } : {}),
         ...(deps.configRevision !== undefined ? { configRevision: deps.configRevision } : {}),
         ...(queue !== undefined ? { queue } : {}),
       },
@@ -144,36 +146,52 @@ export async function runOutboxDrainLoop(
     outcome: "retry" | "discard" | "snooze",
     reason: string,
     benign = false,
-  ): Promise<"failed" | "discarded" | "snoozed" | "missed"> => {
-    const { status } = await store.markFailed({
-      eventId: row.id,
-      claimToken,
-      error: reason,
-      outcome,
-      baseDelaySeconds: config.backoffBaseSeconds,
-      maxDelaySeconds: config.backoffCapSeconds,
-      maxAttempts: config.maxAttempts,
-      snoozeSeconds: config.snoozeSeconds,
-    });
-    if (status === "failed") {
-      counters.retried += 1;
-      bump(row.event_type, "retried");
-    } else if (status === "discarded") {
-      counters.discarded += 1;
-      bump(row.event_type, "discarded");
-      if (discardedEventIds.length < DISCARDED_EVENT_IDS_CAP) discardedEventIds.push(row.id);
-      // Benign discard = expected terminal drop (deleted aggregate): same tag, logged at warn not error so it does not read as a failure.
-      const payload = { eventId: row.id, eventType: row.event_type, aggregateId: row.aggregate_id, attempts: row.attempts, reason, ...(benign ? { benign: true } : {}) };
-      (benign ? logger.warn : logger.error)("[outbox-dispatch] event_discarded", JSON.stringify(payload));
-    } else if (status === "missed") {
-      counters.leaseLost += 1;
-      bump(row.event_type, "leaseLost");
-      logger.warn("[outbox-dispatch] outbox_lease_lost", row.id);
-    } else {
-      counters.snoozed += 1;
-      bump(row.event_type, "snoozed");
+  ): Promise<"failed" | "discarded" | "snoozed" | "missed" | "error"> => {
+    try {
+      const { status } = await store.markFailed({
+        eventId: row.id,
+        claimToken,
+        error: reason,
+        outcome,
+        baseDelaySeconds: config.backoffBaseSeconds,
+        maxDelaySeconds: config.backoffCapSeconds,
+        maxAttempts: config.maxAttempts,
+        snoozeSeconds: config.snoozeSeconds,
+      });
+      if (status === "failed") {
+        counters.retried += 1;
+        bump(row.event_type, "retried");
+      } else if (status === "discarded") {
+        counters.discarded += 1;
+        bump(row.event_type, "discarded");
+        if (discardedEventIds.length < DISCARDED_EVENT_IDS_CAP) discardedEventIds.push(row.id);
+        // Benign discard = expected terminal drop (deleted aggregate): same tag, logged at warn not error so it does not read as a failure.
+        const payload = { eventId: row.id, eventType: row.event_type, aggregateId: row.aggregate_id, attempts: row.attempts, reason, ...(benign ? { benign: true } : {}) };
+        (benign ? logger.warn : logger.error)("[outbox-dispatch] event_discarded", JSON.stringify(payload));
+      } else if (status === "missed") {
+        counters.leaseLost += 1;
+        bump(row.event_type, "leaseLost");
+        logger.warn("[outbox-dispatch] outbox_lease_lost", row.id);
+      } else {
+        counters.snoozed += 1;
+        bump(row.event_type, "snoozed");
+      }
+      return status;
+    } catch (error) {
+      markErrors += 1;
+      logger.error("[outbox-dispatch] mark_failed_error", row.id, safeMessage(error));
+      return "error";
     }
-    return status;
+  };
+
+  const safeReleaseUnprocessed = async (items: ClaimedItem[], delaySeconds: number): Promise<void> => {
+    if (items.length === 0) return;
+    try {
+      counters.released += await store.releaseUnprocessed(items, delaySeconds);
+    } catch (error) {
+      markErrors += 1;
+      logger.error("[outbox-dispatch] release_unprocessed_failed", safeMessage(error));
+    }
   };
 
   const allowlist = [...registry.keys()];
@@ -263,7 +281,7 @@ export async function runOutboxDrainLoop(
 
       if (seen.has(row.id)) {
         // An in-process aborted orphan may still race — never re-execute in-run.
-        counters.released += await store.releaseUnprocessed(
+        await safeReleaseUnprocessed(
           [{ eventId: row.id, claimToken }],
           config.backoffBaseSeconds,
         );
@@ -293,19 +311,24 @@ export async function runOutboxDrainLoop(
       const outcome = await executeHandler(handler, row);
 
       if (outcome.kind === "processed") {
-        const { applied } = await store.markProcessed({
-          eventId: row.id,
-          claimToken,
-          metadata: outcome.detail,
-        });
-        if (applied) {
-          counters.processed += 1;
-          batchProgressed += 1;
-          bump(row.event_type, "processed");
-        } else {
-          counters.leaseLost += 1;
-          bump(row.event_type, "leaseLost");
-          logger.warn("[outbox-dispatch] outbox_lease_lost", row.id);
+        try {
+          const { applied } = await store.markProcessed({
+            eventId: row.id,
+            claimToken,
+            metadata: outcome.detail,
+          });
+          if (applied) {
+            counters.processed += 1;
+            batchProgressed += 1;
+            bump(row.event_type, "processed");
+          } else {
+            counters.leaseLost += 1;
+            bump(row.event_type, "leaseLost");
+            logger.warn("[outbox-dispatch] outbox_lease_lost", row.id);
+          }
+        } catch (error) {
+          markErrors += 1;
+          logger.error("[outbox-dispatch] mark_processed_failed", row.id, safeMessage(error));
         }
         continue;
       }
@@ -341,9 +364,7 @@ export async function runOutboxDrainLoop(
                 remainder.push({ eventId: batch[rest].id, claimToken: restToken });
               }
             }
-            if (remainder.length > 0) {
-              counters.released += await store.releaseUnprocessed(remainder, config.snoozeSeconds);
-            }
+            await safeReleaseUnprocessed(remainder, config.snoozeSeconds);
             circuitBroken = true;
             break drain;
           }
@@ -375,9 +396,7 @@ export async function runOutboxDrainLoop(
               }
             }
           }
-          if (toRelease.length > 0) {
-            counters.released += await store.releaseUnprocessed(toRelease, config.snoozeSeconds);
-          }
+          await safeReleaseUnprocessed(toRelease, config.snoozeSeconds);
           continue;
         }
         // Circuit-break: the provider is down — refund everything still
@@ -389,9 +408,7 @@ export async function runOutboxDrainLoop(
             remainder.push({ eventId: batch[rest].id, claimToken: restToken });
           }
         }
-        if (remainder.length > 0) {
-          counters.released += await store.releaseUnprocessed(remainder, config.snoozeSeconds);
-        }
+        await safeReleaseUnprocessed(remainder, config.snoozeSeconds);
         circuitBroken = true;
         break drain;
       }
@@ -401,12 +418,10 @@ export async function runOutboxDrainLoop(
       }
     }
 
-    if (unstarted.length > 0) {
-      counters.released += await store.releaseUnprocessed(
-        unstarted.map(({ eventId, claimToken: token }) => ({ eventId, claimToken: token })),
-        0,
-      );
-    }
+    await safeReleaseUnprocessed(
+      unstarted.map(({ eventId, claimToken: token }) => ({ eventId, claimToken: token })),
+      0,
+    );
     if (unstarted.length > 0 || hitSoftBudget) break;
     if (claimed.length < effectiveBatchSize && !(deps.continueOnProgress && batchProgressed > 0)) break;
   }

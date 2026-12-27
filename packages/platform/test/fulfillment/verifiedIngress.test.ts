@@ -59,6 +59,14 @@ it("retains contention, failed annotation, recovery receipt and superseding hand
   terminal.input.lifecycle.classifyFailure = () => "state_conflict";
   expect(await run(terminal.input)).toMatchObject({ kind: "superseded" });
   expect(terminal.trace).not.toContain("tracking"); expect(terminal.processed.size).toBe(1);
+
+  const nonHandover = ingressFixture(observation("packed"));
+  nonHandover.input.lifecycle.effects.markProviderStockConsumed = async () => { throw Object.assign(new Error("superseded"), { reason: "already_cancelled" }); };
+  nonHandover.input.lifecycle.classifyFailure = () => "state_conflict";
+  expect(await run(nonHandover.input)).toMatchObject({ kind: "superseded", supersededCause: "already_cancelled" });
+  expect(nonHandover.trace).not.toContain("handoff:false");
+  expect(nonHandover.trace).not.toContain("tracking");
+  expect(nonHandover.processed.size).toBe(1);
 });
 
 

@@ -85,6 +85,20 @@ describe("scheduled job HTTP entry", () => {
     expect([first.sent.status, second.sent.status, third.sent.status]).toEqual([200, 401, 200]);
   });
 
+  it("accepts CRON_SECRET_PREVIOUS during rotation when read per request", async () => {
+    let configured: { CRON_SECRET?: string; CRON_SECRET_PREVIOUS?: string } = {
+      CRON_SECRET: "second-secret",
+      CRON_SECRET_PREVIOUS: "first-secret",
+    };
+    const entry = createScheduledJobHttpEntry(job(), { env: () => configured, invocationSource: "hosted_cron" });
+    const duringRotation = response();
+    await entry(request("Bearer first-secret"), duringRotation.res);
+    configured = { CRON_SECRET: "second-secret" };
+    const afterRotation = response();
+    await entry(request("Bearer first-secret"), afterRotation.res);
+    expect([duringRotation.sent.status, afterRotation.sent.status]).toEqual([200, 401]);
+  });
+
   it("refuses malformed credentials and signature-only requests before resolving invocation", async () => {
     const target = job();
     const resolveInvocation = vi.fn();

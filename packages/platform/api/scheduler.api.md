@@ -76,6 +76,7 @@ export interface CronAuthDenied {
 }
 export declare function authorizeCron(req: HttpRequest, env: {
     CRON_SECRET?: string;
+    CRON_SECRET_PREVIOUS?: string;
 }): CronAuthDenied | null;
 ```
 ## dist/scheduler/cronSecret.d.ts
@@ -84,8 +85,8 @@ export declare function authorizeCron(req: HttpRequest, env: {
 import type { PlatformHttpRequest } from "@openlup/core/platform-runtime";
 /** Extract the Bearer token from a request Authorization header (case-insensitive). */
 export declare function bearerToken(req: PlatformHttpRequest): string | null;
-/** True when the presented token equals the configured secret, compared in constant time. */
-export declare function cronSecretMatches(presented: string | null, expected: string): boolean;
+/** True when the presented token equals the configured secret (or optional previous rotation secret), compared in constant time. */
+export declare function cronSecretMatches(presented: string | null, expected: string, previous?: string): boolean;
 ```
 ## dist/scheduler/declarativeHttpScheduler.d.ts
 
@@ -94,6 +95,7 @@ import type { SchedulerPort } from "@openlup/core/platform-runtime";
 import type { ScheduledJobDeclaration } from "./jobRegistry.js";
 type CronEnv = Record<string, string | undefined> & {
     CRON_SECRET?: string;
+    CRON_SECRET_PREVIOUS?: string;
 };
 /** @experimental Declarative HTTP cron adapter bound to a deployment's job declarations. */
 export interface DeclarativeHttpSchedulerAdapter extends SchedulerPort {
@@ -137,9 +139,10 @@ export interface ScheduledJobBackstopState {
     lastSuccessAt: string | null;
 }
 export interface ScheduledJobHttpEntryOptions {
-    /** Environment whose CRON_SECRET authenticates the caller, read on each request. */
+    /** Environment whose CRON_SECRET (and optional CRON_SECRET_PREVIOUS) authenticates the caller, read on each request. */
     env: () => {
         CRON_SECRET?: string;
+        CRON_SECRET_PREVIOUS?: string;
     };
     /** Evidence recorded for HTTP invocations, for example the hosting platform's cron. */
     invocationSource: string;
@@ -274,6 +277,7 @@ import type { ScheduledJobDeclaration } from "./jobRegistry.js";
 import { type AdvisoryLock } from "./advisoryLock.js";
 type CronEnv = Record<string, string | undefined> & {
     CRON_SECRET?: string;
+    CRON_SECRET_PREVIOUS?: string;
 };
 /** Minimal node-cron surface we depend on (keeps the package optional at type level). */
 export interface CronScheduler {
@@ -303,7 +307,7 @@ export interface CreateNodeSchedulerOptions {
      * when `lock` is omitted; `"cluster"` fails closed unless `lock?.durability === "cluster"`.
      */
     lockMode?: SchedulerLockMode;
-    /** Environment whose CRON_SECRET verifies an invocation. */
+    /** Environment whose CRON_SECRET (and optional CRON_SECRET_PREVIOUS) verifies an invocation. */
     env: CronEnv;
     /** The deployment's declared jobs (see `loadJobRegistry`). */
     jobs: readonly ScheduledJobDeclaration[];
@@ -362,13 +366,14 @@ import type { PlatformHttpRequest, SchedulerPort } from "@openlup/core/platform-
 import type { ScheduledJobDeclaration } from "./jobRegistry.js";
 type CronEnv = Record<string, string | undefined> & {
     CRON_SECRET?: string;
+    CRON_SECRET_PREVIOUS?: string;
 };
 export { bearerToken } from "./cronSecret.js";
 /**
  * Verify a cron invocation is authentic. Fail-CLOSED:
- *  - CRON_SECRET unset                         -> false (never authorize when no secret configured)
- *  - presented Bearer token != CRON_SECRET     -> false
- *  - presented Bearer token == CRON_SECRET     -> true
+ *  - CRON_SECRET unset                                                   -> false (never authorize when no secret configured)
+ *  - presented Bearer token matches CRON_SECRET or CRON_SECRET_PREVIOUS  -> true
+ *  - presented Bearer token mismatches                                   -> false
  * This is the single canonical check that replaces the per-handler inline comparisons.
  */
 export declare function verifyCronAuth(req: PlatformHttpRequest, env: CronEnv): boolean;

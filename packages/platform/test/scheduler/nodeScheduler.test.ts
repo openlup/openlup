@@ -310,6 +310,15 @@ describe("Node scheduler", () => {
     expect(createNodeScheduler({ cron, jobs, env: {} }).verifyInvocation(request("Bearer timer-key"))).toBe(false);
   });
 
+  it("verifies CRON_SECRET_PREVIOUS rotation and fails closed on blank primary secret", () => {
+    const { cron } = timers();
+    const request = (authorization?: string) => ({ headers: { authorization } }) as HttpRequest;
+    const adapter = createNodeScheduler({ cron, jobs, env: { CRON_SECRET: "timer-key", CRON_SECRET_PREVIOUS: "old-timer-key" } });
+    expect(adapter.verifyInvocation(request("Bearer timer-key"))).toBe(true);
+    expect(adapter.verifyInvocation(request("Bearer old-timer-key"))).toBe(true);
+    expect(createNodeScheduler({ cron, jobs, env: { CRON_SECRET: "   ", CRON_SECRET_PREVIOUS: "old-timer-key" } }).verifyInvocation(request("Bearer old-timer-key"))).toBe(false);
+  });
+
   it("enforces cluster lockMode fail-closed while preserving process default for direct callers", () => {
     const { cron } = timers();
     const clusterLock: AdvisoryLock = { ...mutex(), durability: "cluster" };

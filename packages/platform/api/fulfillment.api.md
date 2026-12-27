@@ -2391,6 +2391,16 @@ export declare function runFulfillmentDispatchWorker(input: {
 import type { FulfillmentProductSyncPort, FulfillmentProductSyncProvider } from "./contracts/index.js";
 type ReconciliationConflict = Parameters<FulfillmentProductSyncPort["recordReconciliationEvidence"]>[0]["conflictKind"];
 type SyncIdentity = Parameters<FulfillmentProductSyncPort["recordReconciliationEvidence"]>[0]["identity"];
+type ProductSyncFailureStage = "ensure_product" | "get_product_packs" | "add_product_pack" | "mark_pack_synced" | "upsert_pulled_pack" | "record_reconciliation_evidence" | "resolve_reconciliation_evidence";
+interface ProductSyncFailureDiagnostic {
+    mode: "push" | "pull";
+    skuRef: string | null;
+    stage: ProductSyncFailureStage;
+    status: number | null;
+    code: string | null;
+    reason: string;
+    retryable: boolean;
+}
 interface ProductSyncResult {
     ok: boolean;
     pushedProducts: number;
@@ -2404,6 +2414,7 @@ interface ProductSyncResult {
     providerCalls: number;
     syncRunId: string;
     reason?: string;
+    errors?: ProductSyncFailureDiagnostic[];
 }
 export declare function runFulfillmentProductSyncWorker(input: {
     port: FulfillmentProductSyncPort;

@@ -165,7 +165,8 @@ export async function prove(pool, observer) {
   // One accepted synthetic durable effect survives lost ack and immediate -> scheduled replay.
   await pool.query("create table public.synthetic_dedupe_effect (event_id uuid primary key)");
   replay.eventId=(await enqueue(pool,"accepted-ack-lost","example.effect","00000000-0000-4000-8000-000000000011")).rows[0].id;
-  await assert.rejects(admitted.immediate(),/synthetic_ack_lost_after_effect/);
+  const ackLostResult=await admitted.immediate();
+  assert.equal(ackLostResult.ok,true);assert.equal(ackLostResult.processed,0);assert.equal(ackLostResult.failures,1);assert.equal(ackLostResult.markErrors,1);
   const interrupted=(await observer.query("select status,attempts,metadata from public.outbox_events where id=$1",[replay.eventId])).rows[0];
   assert.equal(interrupted.status,"processing");assert.equal(interrupted.attempts,1);assert.equal(interrupted.metadata.claimToken,replay.token);
   assert.equal((await observer.query("select count(*)::integer n from public.synthetic_dedupe_effect where event_id=$1",[replay.eventId])).rows[0].n,1);
