@@ -468,6 +468,23 @@ SELECT public.commerce_return_approve('partial-last',(SELECT (r->>'returnRequest
 RESET ROLE;
 SELECT is((SELECT sum(refund_amount_cents) FROM public.commerce_return_requests
   WHERE order_id='f2b20000-0000-4000-8000-000000000001' AND status='approved'),3240::bigint,'exact budget remains available');
+SET LOCAL ROLE service_role;
+SELECT is((public.commerce_return_correct_amount('correct-amount-1',(SELECT (r->>'returnRequestId')::uuid FROM _w2a_ret_3),
+  'f2b90000-0000-4000-8000-000000000001',1080,0,1079,'Adjusted approval')->>'replayed')::boolean,false,'correct once');
+SELECT is((public.commerce_return_correct_amount('correct-amount-1',(SELECT (r->>'returnRequestId')::uuid FROM _w2a_ret_3),
+  'f2b90000-0000-4000-8000-000000000001',1080,0,1079,'Adjusted approval')->>'replayed')::boolean,true,'replay once');
+SELECT throws_ok($$SELECT public.commerce_return_correct_amount('correct-amount-2',(SELECT (r->>'returnRequestId')::uuid FROM _w2a_ret_3),
+  'f2b90000-0000-4000-8000-000000000001',1080,0,1078,'Old decision')$$,
+  '22023','commerce_return_correction_stale','stale correction refused');
+SELECT throws_ok($$SELECT public.commerce_return_correct_amount('correct-amount-2',(SELECT (r->>'returnRequestId')::uuid FROM _w2a_ret_3),
+  'f2b90000-0000-4000-8000-000000000001',1079,1,1081,'Excess')$$,
+  '22023','commerce_return_amount_exceeded','cannot correct beyond the paid share');
+SELECT is(public.commerce_return_amount_state((SELECT (r->>'returnRequestId')::uuid FROM _w2a_ret_3)),
+  '{"revision":1,"amountMinor":1079}'::jsonb,'amount and revision reflect only successful corrections');
+RESET ROLE;
+SELECT is((SELECT count(*) FROM public.commerce_return_amount_corrections WHERE command_key='correct-amount-1'),1::bigint,'one audit row');
+SELECT ok(NOT has_function_privilege('authenticated','public.commerce_return_correct_amount(text,uuid,uuid,bigint,integer,bigint,text)','EXECUTE')
+  AND NOT has_function_privilege('anon','public.commerce_return_amount_state(uuid)','EXECUTE'),'no browser correction authority');
 ROLLBACK TO SAVEPOINT partial_approval;
 
 RESET ROLE;

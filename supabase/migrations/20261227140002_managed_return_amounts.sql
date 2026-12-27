@@ -28,10 +28,12 @@ BEGIN
   END IF;
   SELECT * INTO STRICT purchase FROM public.commerce_orders WHERE id=NEW.order_id FOR UPDATE;
   available := purchase.total_cents;
-  IF available IS NULL OR purchase.status IN ('refunded','cancelled','disputed') THEN
+  IF available IS NULL OR purchase.status NOT IN ('paid','fulfilled') THEN
     RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023';
   END IF;
-  IF EXISTS (SELECT FROM public.commerce_payments p WHERE p.order_id=purchase.id
+  IF EXISTS (SELECT FROM public.commerce_return_requests sibling WHERE sibling.order_id=purchase.id
+      AND sibling.status IN ('refunded','exception'))
+    OR EXISTS (SELECT FROM public.commerce_payments p WHERE p.order_id=purchase.id
       AND (p.status IN ('partially_refunded','refunded','disputed')
         OR (p.status='succeeded' AND (p.amount_cents,p.currency) IS DISTINCT FROM (purchase.total_cents,purchase.currency))))
     OR EXISTS (SELECT FROM public.commerce_payment_intents i WHERE i.order_id=purchase.id
@@ -47,7 +49,7 @@ BEGIN
       coalesce(sum(l.quantity) FILTER (WHERE r.id<>NEW.id) OVER (PARTITION BY l.order_item_id),0) AS prior
     FROM public.commerce_return_requests r JOIN public.commerce_return_lines l ON l.return_request_id=r.id
     LEFT JOIN public.commerce_order_items i ON i.id=l.order_item_id AND i.order_id=r.order_id
-    WHERE r.order_id=NEW.order_id AND (r.id=NEW.id OR (r.status='approved' AND r.refund_mode<>'none'))
+    WHERE r.order_id=NEW.order_id AND (r.id=NEW.id OR (r.status NOT IN ('requested','rejected','cancelled') AND r.refund_mode<>'none'))
   ), shares AS (
     SELECT id,refund_mode,amount,
       bool_or(gross IS NULL OR units<=0 OR prior+CASE WHEN id=NEW.id THEN quantity ELSE 0 END>units) AS bad,
@@ -145,7 +147,6 @@ CREATE FUNCTION public.commerce_return_correct_amount(p_key text,p_request uuid,
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   prior public.commerce_return_amount_corrections;
-  current_request public.commerce_return_requests;
 BEGIN
   IF p_actor IS NULL OR p_request IS NULL OR coalesce(length(btrim(p_key)),0) NOT BETWEEN 8 AND 200
     OR coalesce(length(btrim(p_reason)),0) NOT BETWEEN 1 AND 500 OR p_expected IS NULL
@@ -154,7 +155,7 @@ BEGIN
   END IF;
   PERFORM 1 FROM public.commerce_orders o JOIN public.commerce_return_requests r ON r.order_id=o.id
     WHERE r.id=p_request FOR UPDATE OF o;
-  SELECT * INTO current_request FROM public.commerce_return_requests WHERE id=p_request FOR UPDATE;
+  PERFORM 1 FROM public.commerce_return_requests WHERE id=p_request FOR UPDATE;
   SELECT * INTO prior FROM public.commerce_return_amount_corrections WHERE command_key=btrim(p_key);
   IF FOUND THEN
     IF (prior.return_id,prior.actor_id,prior.previous_minor,prior.revision,prior.corrected_minor,prior.reason)

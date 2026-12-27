@@ -9,6 +9,8 @@ import type { BffResponder } from "../../bff/index.js";
 import type { z } from "zod";
 import {
   returnApproveSchema,
+  returnAmountCorrectionSchema,
+  type ReturnAmountCorrectionPort,
   returnRejectSchema,
   returnRequestCreateSchema,
   type CommerceReturnsPort,
@@ -26,7 +28,7 @@ type CustomerAuthResult =
   | { ok: false; code: "UNAUTHORIZED"; message: string };
 
 // RPC validation/state errors that map to a 400 (vs an unexpected 500).
-const CLIENT_ERROR = /_invalid_input|_invalid_state|_not_found|_not_returnable|_quantity_exceeds_ordered|_line_not_in_order|_duplicate_line/;
+const CLIENT_ERROR = /_invalid_input|_invalid_state|_not_found|_not_returnable|_quantity_exceeds_ordered|_line_not_in_order|_duplicate_line|^commerce_return_(amount_exceeded|payment_review|correction_(invalid|conflict|stale))$/;
 
 function methodGuard(req: HttpRequest, res: HttpResponse, responder: BffResponder): boolean {
   const { sendBffError } = responder;
@@ -139,5 +141,20 @@ export function createAdminReturnRejectHandler(deps: {
     requestSchema: returnRejectSchema,
     invalidMessage: "Invalid return reject request",
     execute: (request, actorUserId) => deps.port.reject({ ...request, actorUserId }),
+  });
+}
+
+/** Actor identity comes exclusively from the host's admin authorization. */
+export function createAdminReturnCorrectAmountHandler(deps: {
+  responder: BffResponder;
+  authorizeAdmin: (req: HttpRequest) => Promise<AdminAuthResult>;
+  port: Pick<ReturnAmountCorrectionPort, "correctAmount">;
+}) {
+  return createAdminReturnHandler({
+    responder: deps.responder,
+    authorizeAdmin: deps.authorizeAdmin,
+    requestSchema: returnAmountCorrectionSchema,
+    invalidMessage: "Invalid return amount correction",
+    execute: (request, actorUserId) => deps.port.correctAmount({ ...request, actorUserId }),
   });
 }

@@ -12633,6 +12633,10 @@
         ],
         "createdFunctions": [
           {
+            "signature": "public.commerce_validate_return_amount(uuid,bigint,boolean)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
             "signature": "public.commerce_check_return_amount()",
             "searchPath": "pg_catalog, pg_temp"
           },
@@ -12646,7 +12650,14 @@
           }
         ],
         "grantOnlyFunctions": [],
-        "dataStatements": []
+        "dataStatements": [],
+        "createdTriggers": [
+          {
+            "name": "commerce_check_return_amount",
+            "table": "public.commerce_return_requests",
+            "sha256": "29106fb05c52c8460c92d3034202a239748f59e762c13e1fd8e23cd068043fe8"
+          }
+        ]
       }
     ]
   },
@@ -19532,7 +19543,7 @@
     },
     {
       "path": "db/platform/migrations/20261227140001_return_amounts.sql",
-      "sha256": "d7cc67a80a082c79a1f070d5f663dae479b2c232b07fdab223e27f1cb1ce0a06",
+      "sha256": "b7d2e58e88cfe7544424df34eeddd9ec4b18ac3008a8808416993122e21e3040",
       "functions": [
         {
           "signature": "public.commerce_return_approve(text,uuid,uuid,text,bigint,text)",
@@ -19540,9 +19551,14 @@
           "afterSha256": "39fb1093d74e3fe63d68b6d3dee91fc204db83e20cd6e34a6b5193e43b26ffd7"
         },
         {
+          "signature": "public.commerce_validate_return_amount(uuid,bigint,boolean)",
+          "beforeSha256": null,
+          "afterSha256": "870feb295a0ba5bd4b3cef8875e2f6ac52af12f7077057617f7d3af7d3da9426"
+        },
+        {
           "signature": "public.commerce_check_return_amount()",
           "beforeSha256": null,
-          "afterSha256": "0df90513d972e38ed1dabd90cad390e246efd58c25019421e1581efcbcc1f0c9"
+          "afterSha256": "3f7d29a596f1b703a696b71a8e753175ae862b6446ff702f801456d0c7b73eaa"
         },
         {
           "signature": "public.commerce_return_amount_state(uuid)",
@@ -19552,7 +19568,7 @@
         {
           "signature": "public.commerce_return_correct_amount(text,uuid,uuid,bigint,integer,bigint,text)",
           "beforeSha256": null,
-          "afterSha256": "989e2222c833882228889be248917bfb47c704a70f03fd1433387deeaf552094"
+          "afterSha256": "77075fbcb8534c596899252239965a1b9f91371385776221bb08fabcf975faed"
         }
       ]
     }
@@ -19700,7 +19716,7 @@
     },
     {
       "path": "supabase/migrations/20261227140002_managed_return_amounts.sql",
-      "sha256": "33e090f58f19fab0310dcee492adbbe70571d88bdd51818b8f22207c4458500f",
+      "sha256": "e9f0379af902b223205415f3477dab385032a49ea5f11e3986dadf717f3e9552",
       "prefixSha256": "400fecd8e96308c60628e026e247b13ed750fb93c23cb454ae66cc5e46e839da"
     }
   ]

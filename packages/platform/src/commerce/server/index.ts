@@ -29,7 +29,7 @@ export { unprojectedOmsReadGate } from "./handlerSupport.js";
 export type { OmsHandlerRequest, OmsHandlerResponder, OmsAdminAuthResult, OmsReadGate, OmsHandlerDeps } from "./handlerSupport.js";
 export { emptyOmsManagedReadProjections } from "../adapters/managed/oms/readProjections.js";
 export type { OmsManagedReadProjections } from "../adapters/managed/oms/readProjections.js";
-export { createCustomerReturnRequestHandler, createAdminReturnApproveHandler, createAdminReturnRejectHandler } from "./commerceReturnsHandlers.js";
+export { createCustomerReturnRequestHandler, createAdminReturnApproveHandler, createAdminReturnCorrectAmountHandler, createAdminReturnRejectHandler } from "./commerceReturnsHandlers.js";
 export { createOrderReviewHandlers } from "./orderReviewHandlers.js";
 export { createOrderReviewAdminHandlers } from "./orderReviewAdminHandlers.js";
 export { createOrderReviewRawUploadHandler, inspectImageHeader } from "./orderReviewRawUploadHandler.js";

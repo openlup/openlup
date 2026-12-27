@@ -264,6 +264,33 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     expect(await approve(f, id, key, 'partial', 100)).toMatchObject({ replayed: true });
   });
 
+  it('serializes competing corrections, replays a receipt and refuses an obsolete version after ABA', async () => {
+    const f = await subject(), port = createPostgresCommerceReturnsPort(runtime);
+    const { returnRequestId: id } = await request(f);
+    expect(await port.amountState(id)).toBeNull();
+    await approve(f, id, randomUUID(), 'partial', 99);
+    const eventsBefore = await events(id), effectsBefore = await effects();
+    const first = { idempotencyKey: randomUUID(), returnRequestId: id, actorUserId: f.actor,
+      expectedMinor: 99, revision: 0, amountMinor: 100, reason: 'Correct paid share' };
+    expect(await port.amountState(id)).toEqual({ amountMinor: 99, revision: 0 });
+    await expect(port.correctAmount({ ...first, amountMinor: 201 })).rejects.toThrow('amount_exceeded');
+    const attempts = [first, { ...first, idempotencyKey: randomUUID(), amountMinor: 101 }];
+    const results = await Promise.allSettled(attempts.map(input => port.correctAmount(input)));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { message: 'commerce_return_correction_stale' } });
+    const winner = attempts[results.findIndex(result => result.status === 'fulfilled')];
+    await expect(port.correctAmount({ ...winner, reason: 'Changed' })).rejects.toThrow('correction_conflict');
+    await port.correctAmount({ ...first, idempotencyKey: randomUUID(), revision: 1, expectedMinor: winner.amountMinor, amountMinor: 99 });
+    await expect(port.correctAmount({ ...first, idempotencyKey: randomUUID() })).rejects.toThrow('correction_stale');
+    expect(await port.correctAmount(winner)).toMatchObject({ replayed: true });
+    expect(await port.amountState(id)).toEqual({ amountMinor: 99, revision: 2 });
+    expect((await owner.query('SELECT actor_id,reason,previous_minor::int,corrected_minor::int FROM public.commerce_return_amount_corrections WHERE return_id=$1 ORDER BY revision', [id])).rows)
+      .toEqual([[99,winner.amountMinor],[winner.amountMinor,99]].map(([previous_minor,corrected_minor]) =>
+        ({ actor_id: f.actor, reason: first.reason, previous_minor, corrected_minor })));
+    expect(await events(id)).toEqual(eventsBefore);
+    expect(await effects()).toEqual(effectsBefore);
+  });
+
   it('requires an amount for partial approval and emits exactly one decision with no financial or stock effect', async () => {
     const f = await subject(), made = await request(f), key: string = randomUUID(), before = await effects(), requested = await rows();
     for (const amount of [null, -1]) await expect(approve(f, made.returnRequestId, key, 'partial', amount)).rejects.toThrow('invalid_input');

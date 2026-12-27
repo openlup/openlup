@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { HttpRequest, HttpResponse } from "../../src/http/index.js";
 import {
   createAdminReturnApproveHandler,
+  createAdminReturnCorrectAmountHandler,
   createAdminReturnRejectHandler,
   createCustomerReturnRequestHandler,
 } from "../../src/commerce/server/commerceReturnsHandlers.js";
@@ -102,6 +103,17 @@ describe("admin return approve/reject handlers", () => {
     await handler(req("POST", { idempotencyKey: "appr-0001", returnRequestId: RID, refundMode: "full" }), res);
     expect(out.body).toMatchObject({ ok: true });
     expect(approve).toHaveBeenCalledWith(expect.objectContaining({ returnRequestId: RID, actorUserId: "admin-1" }));
+  });
+
+  it("binds correction to the authorized operator and refuses a supplied actor", async () => {
+    const correctAmount = vi.fn(async () => OK);
+    const input = { returnRequestId: RID, idempotencyKey: "correct-01", amountMinor: 100, expectedMinor: 101, revision: 0, reason: "Price" };
+    for (const [authorizeAdmin, body] of [[denyAuth, input], [okAuth, { ...input, actorUserId: "other" }], [okAuth, input]] as const) {
+      const handler = createAdminReturnCorrectAmountHandler({ responder, authorizeAdmin, port: { correctAmount } });
+      await handler(req("POST", body), mockRes().res);
+    }
+    expect(correctAmount).toHaveBeenCalledTimes(1);
+    expect(correctAmount).toHaveBeenCalledWith({ ...input, actorUserId: "admin-1" });
   });
 
   it("approve: blocks an unauthorized caller", async () => {

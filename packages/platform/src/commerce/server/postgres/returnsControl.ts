@@ -1,3 +1,4 @@
+import { returnAmountStateSchema, type ReturnAmountCorrectionPort } from "../../commerceReturnsPort.js";
 import type {
   CommerceReturnsPort,
   ReturnLifecycleResult,
@@ -6,7 +7,7 @@ import type { PgQueryExecutor } from "../../../data/index.js";
 
 export function createPostgresCommerceReturnsPort<Reason extends string = string>(
   executor: PgQueryExecutor,
-): CommerceReturnsPort<Reason> {
+): CommerceReturnsPort<Reason> & ReturnAmountCorrectionPort {
   const call = async (
     functionName: string,
     args: Record<string, unknown>,
@@ -51,6 +52,21 @@ export function createPostgresCommerceReturnsPort<Reason extends string = string
         p_reason_code: input.reasonCode,
         p_customer_note: input.customerNote ?? null,
         p_requested_by: input.requestedBy ?? null,
+      });
+    },
+    async amountState(returnRequestId) {
+      const { rows } = await executor.query("SELECT public.commerce_return_amount_state($1) AS value", [returnRequestId]);
+      return returnAmountStateSchema.parse(rows[0]?.value);
+    },
+    correctAmount(input) {
+      return call("commerce_return_correct_amount", {
+        p_key: input.idempotencyKey,
+        p_request: input.returnRequestId,
+        p_actor: input.actorUserId,
+        p_expected: input.expectedMinor,
+        p_revision: input.revision,
+        p_amount: input.amountMinor,
+        p_reason: input.reason,
       });
     },
     approve(input) {
