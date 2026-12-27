@@ -72,20 +72,31 @@ describe("scheduled job HTTP entry", () => {
     expect(onError).toHaveBeenCalledExactlyOnceWith("nightly-report", failure);
   });
 
-  it("reads the configured secret on every request and accepts CRON_SECRET_PREVIOUS during rotation", async () => {
-    let configured: { CRON_SECRET?: string; CRON_SECRET_PREVIOUS?: string } = { CRON_SECRET: "first-secret" };
+  it("reads the configured secret on every request", async () => {
+    let configured = { CRON_SECRET: "first-secret" };
     const entry = createScheduledJobHttpEntry(job(), { env: () => configured, invocationSource: "hosted_cron" });
     const first = response();
     await entry(request("Bearer first-secret"), first.res);
-    configured = { CRON_SECRET: "second-secret", CRON_SECRET_PREVIOUS: "first-secret" };
-    const overlapping = response();
-    await entry(request("Bearer first-secret"), overlapping.res);
     configured = { CRON_SECRET: "second-secret" };
     const second = response();
     await entry(request("Bearer first-secret"), second.res);
     const third = response();
     await entry(request("Bearer second-secret"), third.res);
-    expect([first.sent.status, overlapping.sent.status, second.sent.status, third.sent.status]).toEqual([200, 200, 401, 200]);
+    expect([first.sent.status, second.sent.status, third.sent.status]).toEqual([200, 401, 200]);
+  });
+
+  it("accepts CRON_SECRET_PREVIOUS during rotation when read per request", async () => {
+    let configured: { CRON_SECRET?: string; CRON_SECRET_PREVIOUS?: string } = {
+      CRON_SECRET: "second-secret",
+      CRON_SECRET_PREVIOUS: "first-secret",
+    };
+    const entry = createScheduledJobHttpEntry(job(), { env: () => configured, invocationSource: "hosted_cron" });
+    const duringRotation = response();
+    await entry(request("Bearer first-secret"), duringRotation.res);
+    configured = { CRON_SECRET: "second-secret" };
+    const afterRotation = response();
+    await entry(request("Bearer first-secret"), afterRotation.res);
+    expect([duringRotation.sent.status, afterRotation.sent.status]).toEqual([200, 401]);
   });
 
   it("refuses malformed credentials and signature-only requests before resolving invocation", async () => {

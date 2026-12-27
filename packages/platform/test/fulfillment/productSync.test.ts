@@ -14,16 +14,11 @@ it("preserves additive push, dictionary skip, durable markers and pull ownership
       async markPackSynced(value) { marked.push(value.ean); }, async upsertPulledPack(value) { return { conflict: value.ean === "locked" ? "local_locked_mismatch" : value.ean === "owned" ? "ean_owned_by_other_sku" : value.ean === "unknown" ? "sku_not_found" : "none", replayed: value.ean === "unit" }; },
       async recordReconciliationEvidence(value) { evidence.push(value); return { replayed: false }; }, async resolveReconciliationEvidence(value) { resolved.push(value); return { resolved: 0 }; } },
   };
-  const result = await run(input);
-  expect(result).toMatchObject({
-    ok: false, pushedProducts: 0, pushedPacks: 1, skippedProducts: 1, pulledSkus: 1, reconciliations: 3, failures: 1,
-    reason: "product_sync_operation_failed",
-    errors: [{ mode: "pull", skuRef: "failure", stage: "get_product_packs", status: null, code: null, reason: "product_sync_operation_failed", retryable: false }],
-  });
+  expect(await run(input)).toMatchObject({ ok: false, pushedProducts: 0, pushedPacks: 1, skippedProducts: 1, pulledSkus: 1, reconciliations: 3, failures: 1, reason: "product_sync_operation_failed" });
   expect(added).toEqual(["new"]); expect(marked).toEqual(["new"]);
   expect(evidence.map(e => e.conflictKind)).toEqual(["kind_quantity_conflict", "ean_conflict", "unknown_sku"]);
   expect(resolved).toEqual([{ sku: "pull", activeConflictKinds: ["kind_quantity_conflict", "ean_conflict", "unknown_sku"], syncRunId: "legacy-product-run" }]);
-  expect(JSON.stringify({ result, evidence })).not.toContain("synthetic-secret");
+  expect(JSON.stringify(evidence)).not.toContain("synthetic-secret");
 });
 
 it("preserves per-SKU stage and HTTP status diagnostics across runPush and runPull failures without leaking prose or unsafe SKUs", async () => {

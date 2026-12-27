@@ -168,9 +168,9 @@ describe("portable worker protocol", () => {
     await runOutboxDispatchWorker({ store: db, registry: uniqueRegistry([handler]), config }); expect(effects).toEqual(["b","a"]);
   });
   it("isolates per-row markProcessed, markFailed, and releaseUnprocessed errors so healthy rows continue", async () => {
-    const row1 = syntheticOutboxRow({ id: "first", created_at: "2026-01-01T00:00:00.000001Z" });
-    const row2 = syntheticOutboxRow({ id: "second", created_at: "2026-01-01T00:00:00.000002Z" });
-    const row3 = syntheticOutboxRow({ id: "third", created_at: "2026-01-01T00:00:00.000003Z" });
+    const row1 = syntheticOutboxRow({ id: "first", created_at: "2024-01-01T00:00:00.000001Z" });
+    const row2 = syntheticOutboxRow({ id: "second", created_at: "2024-01-01T00:00:00.000002Z" });
+    const row3 = syntheticOutboxRow({ id: "third", created_at: "2024-01-01T00:00:00.000003Z" });
     const db = store([[row1, row2, row3]]);
     db.markProcessed.mockRejectedValueOnce(new Error("ack failed"));
     db.markFailed.mockRejectedValueOnce(new Error("fail mark failed"));
