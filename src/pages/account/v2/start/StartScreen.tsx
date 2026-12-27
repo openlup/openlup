@@ -130,6 +130,7 @@ export function StartScreen({
         address={address}
         lang={lang}
         actions={actions}
+        blocked={blocked}
         inFlight={inFlight}
         onManage={() => onSelectTab("subscriptions")}
       />

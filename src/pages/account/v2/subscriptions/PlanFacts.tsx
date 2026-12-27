@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 
 import type { CustomerAccountV2Response } from "@/domains/customers/accountV2Contracts";
-import type { Subscription } from "../lib/subscriptionEditModel";
+import { subscriptionScheduleDisplay, type Subscription } from "../lib/subscriptionEditModel";
 import type { InFlightDelivery } from "../lib/orderFulfillment";
 import { stepLabelKey } from "@/domains/fulfillment/statusMap";
 import type { AccountLang } from "../lib/format";
@@ -65,11 +65,13 @@ export function PlanFacts({
   inFlight?: InFlightDelivery | null;
 }) {
   const { t } = useTranslation("account");
+  const schedule = subscriptionScheduleDisplay(subscription);
   // `nextCycleAt` is the charge instant; the delivery row shows the estimated
   // window derived from it, and the charge date moved into the payment row.
-  const delivery = subscription.nextCycleAt
-    ? estimateDeliveryWindow(subscription.nextCycleAt, DELIVERY_DISPATCH_POLICY)
+  const delivery = schedule.nextCycleAt
+    ? estimateDeliveryWindow(schedule.nextCycleAt, DELIVERY_DISPATCH_POLICY)
     : null;
+  const paymentDate = schedule.nextCycleAt ?? schedule.resumeNextCycleAt;
 
   const rows: Array<{ icon: LucideIcon; label: string; value: string }> = [
     {
@@ -89,12 +91,12 @@ export function PlanFacts({
         ? t(stepLabelKey(inFlight.step))
         : formatDeliveryWindowLong(delivery, lang),
     },
-    ...(inFlight
+    ...(inFlight && schedule.nextCycleAt
       ? [
           {
             icon: Repeat,
             label: t("account:dashboard.subscriptionV2.facts.nextRenewal"),
-            value: formatWeekdayDayMonth(subscription.nextCycleAt, lang),
+            value: formatWeekdayDayMonth(schedule.nextCycleAt, lang),
           },
         ]
       : []),
@@ -102,7 +104,7 @@ export function PlanFacts({
       icon: CreditCard,
       label: t("account:dashboard.subscriptionV2.facts.payment"),
       value: t("account:dashboard.subscriptionV2.facts.paymentValue", {
-        date: formatDayMonth(subscription.nextCycleAt, lang),
+        date: formatDayMonth(paymentDate, lang),
         method: paymentLabel(subscription.paymentMethodKind, t),
       }),
     },
@@ -123,7 +125,7 @@ export function PlanFacts({
     {
       icon: Clock,
       label: t("account:dashboard.subscriptionV2.facts.editCutoff"),
-      value: formatShortWeekdayDayMonth(subscription.editCutoffAt, lang),
+      value: formatShortWeekdayDayMonth(schedule.editCutoffAt, lang),
     },
     // A starter-pack delivery is charged a different amount than the package's
     // regular price, so that exact next charge gets its own row above it.

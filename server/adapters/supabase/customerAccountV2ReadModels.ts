@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { subscriptionScheduleState } from "@openlup/platform/account-support";
 import { subscriptionPausePresetSchema } from "../../../src/domains/subscription/contracts.js";
 import {
   CUSTOMER_ACCOUNT_V2_CONTRACT_VERSION,
@@ -170,6 +171,7 @@ async function assembleSubscriptions(
     );
     const lines = lineMap.get(text(row.id)) ?? [];
     const pauseWindow = pauseWindowMap.get(subscriptionId);
+    const nextCycleAt = nullableText(row.next_cycle_at);
     return {
       subscriptionId,
       petId: nullableText(row.pet_id),
@@ -179,7 +181,13 @@ async function assembleSubscriptions(
       pauseStartedAt: pauseWindow?.pauseStartedAt ?? null,
       pauseEndsAt: pauseWindow?.pauseEndsAt ?? null,
       cadenceDays: Number(row.cadence_days),
-      nextCycleAt: nullableText(row.next_cycle_at),
+      nextCycleAt,
+      ...subscriptionScheduleState({
+        status,
+        nextCycleAt,
+        pauseStartedAt: pauseWindow?.pauseStartedAt ?? null,
+        pauseEndsAt: pauseWindow?.pauseEndsAt ?? null,
+      }),
       ...(deliveryAlignmentMap.has(subscriptionId) ? { deliveryAlignment: deliveryAlignmentMap.get(subscriptionId) } : {}),
       ...retentionMap.get(subscriptionId),
       editCutoffAt,

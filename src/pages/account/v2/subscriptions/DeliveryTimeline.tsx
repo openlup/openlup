@@ -20,6 +20,7 @@ import { stepLabelKey, stepUsesTruckIcon } from "@/domains/fulfillment/statusMap
  */
 export function DeliveryTimeline({
   nextCycleAt,
+  hasScheduledCycle = true,
   cadenceDays,
   lang,
   count = 5,
@@ -27,6 +28,7 @@ export function DeliveryTimeline({
   onSkip,
 }: {
   nextCycleAt: string | null;
+  hasScheduledCycle?: boolean;
   cadenceDays: number;
   lang: AccountLang;
   count?: number;
@@ -34,7 +36,7 @@ export function DeliveryTimeline({
   onSkip?: () => void;
 }) {
   const { t } = useTranslation("account");
-  if (!nextCycleAt) return null;
+  if (!hasScheduledCycle || !nextCycleAt) return null;
 
   const hasInFlight = Boolean(inFlight);
   const projectedCount = hasInFlight ? Math.max(1, count - 1) : count;

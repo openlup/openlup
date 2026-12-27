@@ -6,6 +6,7 @@ export {
   CUSTOMER_ACCOUNT_V2_CONTRACT_VERSION,
   readAccountSnapshot,
   isCustomerVisibleSubscription,
+  subscriptionScheduleState,
   recurringPrice,
   computeEditState,
   editCutoff,

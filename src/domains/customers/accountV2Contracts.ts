@@ -125,6 +125,8 @@ export const customerAccountV2SubscriptionSchema = z
     pauseEndsAt: datetimeSchema.nullable(),
     cadenceDays: z.number().int().positive(),
     nextCycleAt: datetimeSchema.nullable(),
+    hasScheduledCycle: z.boolean().optional(),
+    scheduledResumeNextCycleAt: datetimeSchema.nullable().optional(),
     deliveryAlignment: customerDeliveryAlignmentSchema.optional(),
     retention: customerRetentionSchema.optional(),
     pauseResumePreview: customerPauseResumePreviewSchema.optional(),

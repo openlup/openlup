@@ -122,6 +122,8 @@ export interface AccountSubscription {
   pauseEndsAt: string | null;
   cadenceDays: number;
   nextCycleAt: string | null;
+  hasScheduledCycle?: boolean;
+  scheduledResumeNextCycleAt?: string | null;
   deliveryAlignment?: { state: "protected" | "aligned" };
   editCutoffAt: string | null;
   canEditUpcomingPackage: boolean;

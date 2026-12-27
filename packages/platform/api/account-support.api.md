@@ -85,6 +85,19 @@ export interface AccountReadProjectionPolicy<ChargeEvidence = AccountSubscriptio
 /** Two observation stages, including the original nested subscription fan-out. Auth/ownership precedes this call. */
 export declare function readAccountSnapshot<Extension, ChargeEvidence, PaymentEvidence>(sources: AccountReadSources<Extension, ChargeEvidence, PaymentEvidence>, policy: AccountReadProjectionPolicy<ChargeEvidence, PaymentEvidence>, client: Row): Promise<AccountSnapshot<Extension>>;
 export declare function isCustomerVisibleSubscription(row: Row): boolean;
+/**
+ * Reports whether `nextCycleAt` represents an active upcoming billing cycle and,
+ * for dated paused subscriptions, predicts the shifted post-pause cycle instant.
+ */
+export declare function subscriptionScheduleState(input: {
+    status: AccountSubscription["status"];
+    nextCycleAt: string | null;
+    pauseStartedAt: string | null;
+    pauseEndsAt: string | null;
+}): {
+    hasScheduledCycle: boolean;
+    scheduledResumeNextCycleAt: string | null;
+};
 export declare function recurringPrice(lines: AccountSubscriptionLine[]): AccountSubscription["recurringPrice"];
 export declare function editCutoff(nextCycleAt: string | null, editWindowHours: number | null): string | null;
 export declare function computeEditState(input: CustomerSubscriptionEligibilityInput, blockers: ReadonlyMap<string, NonNullable<AccountSubscription["editBlockedReason"]>>, canUse: AccountReadProjectionPolicy["canUsePaymentMethodForRenewal"]): CustomerSubscriptionEligibility;
@@ -245,6 +258,8 @@ export interface AccountSubscription {
     pauseEndsAt: string | null;
     cadenceDays: number;
     nextCycleAt: string | null;
+    hasScheduledCycle?: boolean;
+    scheduledResumeNextCycleAt?: string | null;
     deliveryAlignment?: {
         state: "protected" | "aligned";
     };
@@ -2029,7 +2044,7 @@ export { createAccountReadFacade } from "./accountReadFacade.js";
 export { CustomerAccountReadModelError, withCustomerAccountReadStage, customerAccountReadFailureDetails, logCustomerAccountReadFailure } from "./customerAccountReadDiagnostics.js";
 export type { CustomerAccountReadStage } from "./customerAccountReadDiagnostics.js";
 export type * from "./contracts/index.js";
-export { CUSTOMER_ACCOUNT_V2_CONTRACT_VERSION, readAccountSnapshot, isCustomerVisibleSubscription, recurringPrice, computeEditState, editCutoff, buildActionRequired } from "./accountReadModels.js";
+export { CUSTOMER_ACCOUNT_V2_CONTRACT_VERSION, readAccountSnapshot, isCustomerVisibleSubscription, subscriptionScheduleState, recurringPrice, computeEditState, editCutoff, buildActionRequired } from "./accountReadModels.js";
 export type { AccountReadSources, AccountReadProjectionPolicy, CustomerSubscriptionEligibilityInput, CustomerSubscriptionEligibility, SubscriptionActionState } from "./accountReadModels.js";
 export { CUSTOMER_ORDERS_CONTRACT_VERSION, encodeCustomerOrderCursor, decodeCustomerOrderCursor, orderPurchaseLines, readCustomerOrderSummaries, readCustomerOrderSummariesPage, readCustomerOrderDetail, customerOrderMoney, toOrderMoneyHeader, toOrderMoneyItem, mapCustomerOrderLines, lineListTotalMinor } from "./orderHistory.js";
 export type { CustomerOrderCursorPageInput, CustomerOrderCursorPage, CustomerOrderHistoryRow, CustomerOrderHistoryReadStore, CustomerOrderLinePresentationPort, CustomerOrderHistoryProjectionPort } from "./orderHistory.js";

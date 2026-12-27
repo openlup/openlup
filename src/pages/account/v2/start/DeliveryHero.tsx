@@ -5,6 +5,7 @@ import type { CustomerAccountV2Response } from "@/domains/customers/accountV2Con
 import {
   addonLines,
   recipeLines,
+  subscriptionScheduleDisplay,
   type Pet,
   type Subscription,
 } from "../lib/subscriptionEditModel";
@@ -57,6 +58,7 @@ export function DeliveryHero({
   address,
   lang,
   actions,
+  blocked = false,
   inFlight = null,
   onManage,
 }: {
@@ -65,6 +67,7 @@ export function DeliveryHero({
   address: Address | null;
   lang: AccountLang;
   actions: SubscriptionActions;
+  blocked?: boolean;
   inFlight?: InFlightDelivery | null;
   onManage: () => void;
 }) {
@@ -75,16 +78,18 @@ export function DeliveryHero({
   const recipes = recipeLines(subscription);
   const addons = addonLines(subscription);
   const cans = recipes.reduce((sum, line) => sum + line.qty, 0);
+  const schedule = subscriptionScheduleDisplay(subscription);
   // `nextCycleAt` is the CHARGE instant. The panel promises a DELIVERY, so both
   // the countdown and the date line come from the estimated delivery window.
-  const delivery = subscription.nextCycleAt
-    ? estimateDeliveryWindow(subscription.nextCycleAt, DELIVERY_DISPATCH_POLICY)
+  const delivery = schedule.nextCycleAt
+    ? estimateDeliveryWindow(schedule.nextCycleAt, DELIVERY_DISPATCH_POLICY)
     : null;
   const deliveryDays = daysUntil(delivery?.fromIso ?? null);
   // Absent unless a public holiday actually stretched the window.
   const holidayNote = deliveryWindowNote(delivery, t);
   const petName = pet?.name ?? "";
   const paused = subscription.status === "paused";
+  const pauseDisabled = statusTone === "blocked" || (!paused && blocked);
 
   const segments: MixSegment[] = recipes.map((line) => {
     const view = flavourView(line.flavourSlug ?? line.productSlug ?? line.recipeName ?? line.title, breed, lang);
@@ -155,6 +160,7 @@ export function DeliveryHero({
           <GhostButton
             icon={paused ? <Play size={16} /> : <Pause size={16} />}
             onClick={paused ? actions.onResume : actions.onPause}
+            disabled={pauseDisabled}
           >
             {t(`account:dashboard.subscriptionV2.quickActions.${paused ? "resume" : "pause"}`)}
           </GhostButton>
@@ -172,14 +178,16 @@ export function DeliveryHero({
             <p className="mt-1 text-sm text-offwhite/70">
               {t(stepLabelKey(inFlight.step))}
             </p>
-            <p className="mt-3 text-sm font-semibold">
-              <span className="font-normal text-offwhite/60">
-                {t("account:dashboard.subscriptionV2.schedule.nextRenewal")}:{" "}
-              </span>
-              {formatWeekdayDayMonth(subscription.nextCycleAt, lang)}
-            </p>
+            {schedule.nextCycleAt ? (
+              <p className="mt-3 text-sm font-semibold">
+                <span className="font-normal text-offwhite/60">
+                  {t("account:dashboard.subscriptionV2.schedule.nextRenewal")}:{" "}
+                </span>
+                {formatWeekdayDayMonth(schedule.nextCycleAt, lang)}
+              </p>
+            ) : null}
           </>
-        ) : (
+        ) : schedule.nextCycleAt ? (
           <>
             <div className="mt-3 flex items-end gap-2">
               <span className="font-display text-5xl font-bold leading-none">{deliveryDays ?? 0}</span>
@@ -191,11 +199,20 @@ export function DeliveryHero({
             </div>
             <p className="mt-3 text-sm font-semibold">{formatDeliveryWindowLong(delivery, lang)}</p>
             {holidayNote ? <p className="mt-1 text-sm text-offwhite/70">{holidayNote}</p> : null}
-            {subscription.editCutoffAt ? (
+            {schedule.editCutoffAt ? (
               <p className="mt-1 text-sm text-offwhite/70">
                 {t("account:dashboard.start.hero.editCutoff", {
-                  date: formatShortWeekdayDayMonth(subscription.editCutoffAt, lang),
+                  date: formatShortWeekdayDayMonth(schedule.editCutoffAt, lang),
                 })}
+              </p>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <p className="mt-3 text-sm font-semibold">–</p>
+            {schedule.resumeNextCycleAt ? (
+              <p className="mt-1 text-sm text-offwhite/70">
+                {formatWeekdayDayMonth(schedule.resumeNextCycleAt, lang)}
               </p>
             ) : null}
           </>

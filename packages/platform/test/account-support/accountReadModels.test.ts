@@ -417,3 +417,43 @@ it.each([
 it.each(["omitted state map"])("sweeps action evidence default: %s", () => {
   expect(buildActionRequired([{ ...subscription("s", "active"), paymentMethodStatus: undefined, paymentMethodKind: "card" }], [], undefined, policy.canUsePaymentMethodForRenewal)).toEqual([]);
 });
+
+it("computes hasScheduledCycle and post-pause cycle projection across active, cancelled, dated pause, and indefinite pause", async () => {
+  const input = sources();
+  input.readSubscriptionRows = async () => [
+    { id: "sub-active", status: "active", cadence_days: 14, template_version: 1, next_cycle_at: "2031-02-15T12:00:00.000Z" },
+    { id: "sub-cancelled", status: "cancelled", cancellation_source: "customer_self_service", cadence_days: 14, template_version: 1, next_cycle_at: "2031-02-01T12:00:00.000Z" },
+    { id: "sub-paused-dated", status: "paused", cadence_days: 14, template_version: 1, next_cycle_at: "2031-02-10T12:00:00.000Z" },
+    { id: "sub-paused-overdue", status: "paused", cadence_days: 14, template_version: 1, next_cycle_at: "2031-01-20T12:00:00.000Z" },
+    { id: "sub-paused-indef", status: "paused", cadence_days: 14, template_version: 1, next_cycle_at: "2031-02-10T12:00:00.000Z" },
+  ];
+  input.readPauseWindows = async () => new Map([
+    ["sub-paused-dated", { pausePreset: "2_weeks", pauseStartedAt: "2031-02-01T12:00:00.000Z", pauseEndsAt: "2031-02-15T12:00:00.000Z" }],
+    ["sub-paused-overdue", { pausePreset: "2_weeks", pauseStartedAt: "2031-02-01T12:00:00.000Z", pauseEndsAt: "2031-02-15T12:00:00.000Z" }],
+    ["sub-paused-indef", { pausePreset: "indefinite", pauseStartedAt: "2031-02-01T12:00:00.000Z", pauseEndsAt: null }],
+  ]);
+  const snapshot = await readAccountSnapshot(input, policy, { id: "owner" });
+  const byId = new Map(snapshot.subscriptions.map(item => [item.subscriptionId, item]));
+  expect(byId.get("sub-active")).toMatchObject({
+    hasScheduledCycle: true,
+    scheduledResumeNextCycleAt: null,
+  });
+  expect(byId.get("sub-cancelled")).toMatchObject({
+    hasScheduledCycle: false,
+    scheduledResumeNextCycleAt: null,
+  });
+  // next_cycle_at (Feb 10) + 14 days pause duration = Feb 24 (> pauseEndsAt Feb 15).
+  expect(byId.get("sub-paused-dated")).toMatchObject({
+    hasScheduledCycle: false,
+    scheduledResumeNextCycleAt: "2031-02-24T12:00:00.000Z",
+  });
+  // next_cycle_at (Jan 20) + 14 days = Feb 3 (< pauseEndsAt Feb 15), clamped to pauseEndsAt Feb 15.
+  expect(byId.get("sub-paused-overdue")).toMatchObject({
+    hasScheduledCycle: false,
+    scheduledResumeNextCycleAt: "2031-02-15T12:00:00.000Z",
+  });
+  expect(byId.get("sub-paused-indef")).toMatchObject({
+    hasScheduledCycle: false,
+    scheduledResumeNextCycleAt: null,
+  });
+});
