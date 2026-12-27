@@ -105,6 +105,7 @@ export {
 export type {
   CarrierTrackingSweepCandidate,
   CarrierTrackingSweepCandidateQuery,
+  CarrierTrackingSweepCursor,
   CarrierTrackingSweepDeliveryRecord,
   CarrierTrackingSweepAnomalyKind,
   CarrierTrackingSweepAnomaly,

@@ -85,9 +85,10 @@ export async function runCarrierTrackingSweepCron(
       const store = createSupabaseCarrierTrackingSweepStore(
         client as CarrierTrackingSweepSupabaseClient,
       );
+      const initialCursor = await store.readScanCursor();
       const result = await runCarrierTrackingSweep({
         trackingPort: prepared.trackingPort,
-        listCandidates: store.listCandidates,
+        listCandidates: (query) => store.listCandidates(query, initialCursor),
         recordDelivery: store.recordDelivery,
         recordAnomaly: async (anomaly: CarrierTrackingSweepAnomaly) => {
           console.warn("[cron/carrier-tracking-sweep] parcel anomaly", {
@@ -101,6 +102,8 @@ export async function runCarrierTrackingSweepCron(
         maxAgeDays: sweep.maxAgeDays,
         limit: BATCH_LIMIT,
       });
+      const scanStats = store.getScanStats();
+      const nextCursor = store.computeNextCursor(result.lastExamined);
       return {
         summary: {
           checked: result.examined,
@@ -117,6 +120,12 @@ export async function runCarrierTrackingSweepCron(
           stillInTransit: result.stillInTransit,
           skippedDelivered: result.skippedDelivered,
           skippedSuperseded: result.skippedSuperseded,
+          filteredSuperseded: scanStats.filteredSuperseded,
+          filteredUntracked: scanStats.filteredUntracked,
+          pagesScanned: scanStats.pagesScanned,
+          wrappedAround: scanStats.wrappedAround,
+          windowCompleted: scanStats.windowCompleted,
+          scanCursor: nextCursor,
           anomalyCount: result.anomalies.length,
         },
         response: {

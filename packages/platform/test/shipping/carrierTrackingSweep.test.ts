@@ -414,6 +414,44 @@ describe("carrierTrackingSweep", () => {
     ).rejects.toThrow(/carrier_tracking_lookup_unsupported/u);
   });
 
+  it("rejects candidates with missing-timezone or invalid dispatchedAtIso and tracks lastExamined", async () => {
+    const recordDelivery = vi.fn();
+    const result = await runCarrierTrackingSweep({
+      now: NOW_ISO,
+      trackingPort: createStubTrackingPort((trk) => ({
+        ok: true,
+        snapshot: makeSnapshot(trk, "in_transit"),
+      })),
+      listCandidates: async () => [
+        {
+          fulfillmentId: "bad-zone",
+          trackingNumber: "TRK-BAD-ZONE",
+          carrierCode: "parcel_post",
+          dispatchedAtIso: "2024-06-12T10:00:00", // missing timezone
+        },
+        {
+          fulfillmentId: "valid-parcel",
+          trackingNumber: "TRK-VALID",
+          carrierCode: "parcel_post",
+          dispatchedAtIso: "2024-06-12T10:00:00Z",
+        },
+      ],
+      recordDelivery,
+    });
+
+    expect(recordDelivery).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      examined: 1,
+      stillInTransit: 1,
+      errors: 1,
+      lastExamined: {
+        fulfillmentId: "valid-parcel",
+        dispatchedAtIso: "2024-06-12T10:00:00Z",
+      },
+    });
+    expect(result.anomalies.map((a) => a.kind)).toEqual(["invalid_dispatched_at"]);
+  });
+
   it("never references operator replacement attestation in the sweep module", () => {
     const source = readFileSync(
       new URL("../../src/shipping/carrierTrackingSweep.ts", import.meta.url),

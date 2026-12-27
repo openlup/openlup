@@ -68,6 +68,11 @@ export interface CarrierTrackingSweepAnomaly {
   readonly message: string;
 }
 
+export interface CarrierTrackingSweepCursor {
+  readonly fulfillmentId: string;
+  readonly dispatchedAtIso: string;
+}
+
 export interface CarrierTrackingSweepResult {
   readonly examined: number;
   readonly deliveredRecorded: number;
@@ -78,6 +83,7 @@ export interface CarrierTrackingSweepResult {
   readonly skippedSuperseded: number;
   readonly errors: number;
   readonly anomalies: readonly CarrierTrackingSweepAnomaly[];
+  readonly lastExamined: CarrierTrackingSweepCursor | null;
 }
 
 export interface RunCarrierTrackingSweepInput {
@@ -203,6 +209,7 @@ interface PreparedCandidate {
   readonly fulfillmentId: string;
   readonly trackingNumber: string;
   readonly carrierCode: string;
+  readonly dispatchedAtIso: string;
   readonly dispatchedMs: number;
   readonly lastCheckedMs: number | null;
 }
@@ -272,8 +279,9 @@ export async function runCarrierTrackingSweep(
       continue;
     }
 
-    const dispatchedMs = Date.parse(candidate.dispatchedAtIso);
-    if (!Number.isFinite(dispatchedMs)) {
+    const validDispatchedAtIso = parseTimezoneExplicitIsoTimestamp(candidate.dispatchedAtIso);
+    const dispatchedMs = validDispatchedAtIso ? Date.parse(validDispatchedAtIso) : Number.NaN;
+    if (!validDispatchedAtIso || !Number.isFinite(dispatchedMs)) {
       errors += 1;
       await emitAnomaly({
         kind: "invalid_dispatched_at",
@@ -281,7 +289,7 @@ export async function runCarrierTrackingSweep(
         orderId: candidate.orderId ?? null,
         trackingNumber,
         carrierCode,
-        message: "Candidate parcel has an invalid dispatchedAtIso timestamp.",
+        message: "Candidate parcel has an invalid or missing-timezone dispatchedAtIso timestamp.",
       });
       continue;
     }
@@ -295,6 +303,7 @@ export async function runCarrierTrackingSweep(
       fulfillmentId,
       trackingNumber,
       carrierCode,
+      dispatchedAtIso: validDispatchedAtIso,
       dispatchedMs,
       lastCheckedMs: Number.isFinite(parsedCheckedMs) ? parsedCheckedMs : null,
     });
@@ -308,10 +317,15 @@ export async function runCarrierTrackingSweep(
   let returnToSenderObserved = 0;
   let exceptionObserved = 0;
   let stillInTransit = 0;
+  let lastExamined: CarrierTrackingSweepCursor | null = null;
 
   for (const item of batch) {
     if (input.signal?.aborted) break;
     examined += 1;
+    lastExamined = {
+      fulfillmentId: item.fulfillmentId,
+      dispatchedAtIso: item.dispatchedAtIso,
+    };
 
     const { candidate, fulfillmentId, trackingNumber, carrierCode } = item;
     const orderId = candidate.orderId ?? null;
@@ -451,5 +465,6 @@ export async function runCarrierTrackingSweep(
     skippedSuperseded,
     errors,
     anomalies,
+    lastExamined,
   };
 }

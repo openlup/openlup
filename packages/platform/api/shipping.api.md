@@ -358,6 +358,10 @@ export interface CarrierTrackingSweepAnomaly {
     readonly retryable?: boolean;
     readonly message: string;
 }
+export interface CarrierTrackingSweepCursor {
+    readonly fulfillmentId: string;
+    readonly dispatchedAtIso: string;
+}
 export interface CarrierTrackingSweepResult {
     readonly examined: number;
     readonly deliveredRecorded: number;
@@ -368,6 +372,7 @@ export interface CarrierTrackingSweepResult {
     readonly skippedSuperseded: number;
     readonly errors: number;
     readonly anomalies: readonly CarrierTrackingSweepAnomaly[];
+    readonly lastExamined: CarrierTrackingSweepCursor | null;
 }
 export interface RunCarrierTrackingSweepInput {
     readonly trackingPort: CarrierTrackingPort;
@@ -1257,7 +1262,7 @@ export type { ShippingPaymentMethodPreferencesPolicy } from "./paymentMethodPref
 export type { CarrierTrackingStatus, CarrierTrackingCheckpoint, CarrierTrackingSnapshot, CarrierTrackingRegisterRequest, CarrierTrackingLookupRequest, CarrierTrackingFailureReason, CarrierTrackingResult, CarrierTrackingCapabilities, CarrierTrackingPort, } from "./contracts/carrierTracking.js";
 export type { AddressValidationInput, ValidatedPostalAddress, AddressDeliverability, AddressValidationFailureReason, AddressValidationResult, AddressValidationCapabilities, AddressValidationPort, } from "./contracts/addressValidation.js";
 export { DEFAULT_CARRIER_TRACKING_SWEEP_MIN_TRANSIT_HOURS, DEFAULT_CARRIER_TRACKING_SWEEP_MAX_AGE_DAYS, DEFAULT_CARRIER_TRACKING_SWEEP_BATCH_LIMIT, buildCarrierTrackingDeliveredIdempotencyKey, parseTimezoneExplicitIsoTimestamp, runCarrierTrackingSweep, } from "./carrierTrackingSweep.js";
-export type { CarrierTrackingSweepCandidate, CarrierTrackingSweepCandidateQuery, CarrierTrackingSweepDeliveryRecord, CarrierTrackingSweepAnomalyKind, CarrierTrackingSweepAnomaly, CarrierTrackingSweepResult, RunCarrierTrackingSweepInput, } from "./carrierTrackingSweep.js";
+export type { CarrierTrackingSweepCandidate, CarrierTrackingSweepCandidateQuery, CarrierTrackingSweepCursor, CarrierTrackingSweepDeliveryRecord, CarrierTrackingSweepAnomalyKind, CarrierTrackingSweepAnomaly, CarrierTrackingSweepResult, RunCarrierTrackingSweepInput, } from "./carrierTrackingSweep.js";
 ```
 ## dist/shipping/paymentMethodPreferencesPolicy.d.ts
 
