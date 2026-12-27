@@ -47,9 +47,13 @@ DECLARE
   v_meta jsonb := coalesce(p_metadata, '{}'::jsonb);
   v_event_id text := nullif(btrim(coalesce(v_meta->>'providerEventId', '')), '');
   fingerprint text;
+  v_is_revoked boolean := v_reason IN ('method_revoked', 'payment_method_detached', 'revoked')
+    OR COALESCE(v_meta->>'lifecycleKind', '') = 'method_revoked';
   receipt public.payment_method_ref_receipts;
   existing public.payment_method_refs;
   deactivated_id uuid;
+  v_sub record;
+  v_health jsonb;
   response jsonb;
 BEGIN
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = ''
@@ -57,7 +61,7 @@ BEGIN
     RAISE EXCEPTION 'payment_method_ref_tombstone_invalid_input' USING ERRCODE = '22023';
   END IF;
 
-  fingerprint := md5(concat_ws('|', v_provider_kind, v_provider_method_ref, v_occurred_at::text, v_reason));
+  fingerprint := md5(concat_ws('|', v_provider_kind, v_provider_method_ref, coalesce(p_occurred_at::text, ''), v_reason));
   SELECT * INTO receipt
     FROM public.payment_method_ref_receipts
    WHERE scope = scope_key AND idempotency_key = p_idempotency_key
@@ -98,6 +102,37 @@ BEGIN
            updated_at = now()
      WHERE id = existing.id
      RETURNING id INTO deactivated_id;
+
+    IF deactivated_id IS NOT NULL AND v_is_revoked THEN
+      FOR v_sub IN
+        SELECT s.id
+          FROM public.subscriptions s
+         WHERE s.client_id = existing.client_id
+           AND s.status = 'active'
+           AND (existing.subscription_id IS NULL OR s.id = existing.subscription_id)
+      LOOP
+        v_health := public.subscription_method_health_read(v_sub.id);
+        IF v_health->>'health_state' = 'method_missing'
+           AND NOT COALESCE((v_health->>'narrow_activation_gap')::boolean, false) THEN
+          INSERT INTO public.subscription_events (
+            subscription_id, event_type, idempotency_key, payload, occurred_at
+          )
+          VALUES (
+            v_sub.id,
+            'subscription.payment_method.revoked',
+            'method-revoked:' || deactivated_id::text || ':' || p_idempotency_key,
+            jsonb_build_object(
+              'methodRefId', deactivated_id,
+              'providerKind', v_provider_kind,
+              'providerMethodRef', v_provider_method_ref,
+              'reason', v_reason
+            ),
+            v_occurred_at
+          )
+          ON CONFLICT (subscription_id, idempotency_key) DO NOTHING;
+        END IF;
+      END LOOP;
+    END IF;
   END IF;
 
   response := jsonb_build_object(
@@ -223,25 +258,11 @@ BEGIN
   v_raw_payload := coalesce(p_raw_provider_payload, '{}'::jsonb);
   v_deactivated_at := CASE WHEN p_active THEN NULL ELSE coalesce(existing.deactivated_at, now()) END;
 
-  -- Tombstone guard: a detach arriving before or after an older registration blocks activation.
-  IF tombstone.provider_method_ref IS NOT NULL
-     AND (v_event_at IS NULL OR tombstone.revoked_at >= v_event_at) THEN
-    v_status := 'revoked';
-    v_active := false;
-    v_deactivated_at := COALESCE(existing.deactivated_at, tombstone.revoked_at);
-  -- CAS anti-revival: a revoked or deactivated row cannot be revived by upsert or late metadata refresh.
-  ELSIF existing.id IS NOT NULL
-        AND NOT existing.active
-        AND existing.status IN ('revoked', 'inactive')
-        AND (v_active OR v_status = 'active') THEN
-    v_status := existing.status;
-    v_active := false;
-    v_deactivated_at := COALESCE(existing.deactivated_at, now());
-  -- Event-time monotonicity on the same method row.
-  ELSIF existing.id IS NOT NULL
-        AND existing.last_event_at IS NOT NULL
-        AND v_event_at IS NOT NULL
-        AND v_event_at < existing.last_event_at THEN
+  -- Event-time monotonicity on the same method row: preserve newer metadata before terminal guards.
+  IF existing.id IS NOT NULL
+     AND existing.last_event_at IS NOT NULL
+     AND v_event_at IS NOT NULL
+     AND v_event_at < existing.last_event_at THEN
     v_stale := true;
     v_client_id := existing.client_id;
     v_subscription_id := existing.subscription_id;
@@ -255,14 +276,29 @@ BEGIN
     v_raw_payload := existing.raw_provider_payload;
   END IF;
 
-  -- Sibling event-time ordering: an older setup event must not displace a newer active method.
+  -- Tombstone guard: a detach arriving before or after an older registration blocks activation.
+  IF tombstone.provider_method_ref IS NOT NULL
+     AND (v_event_at IS NULL OR tombstone.revoked_at >= v_event_at) THEN
+    v_status := 'revoked';
+    v_active := false;
+    v_deactivated_at := COALESCE(v_deactivated_at, tombstone.revoked_at);
+  -- CAS anti-revival: a revoked or deactivated row cannot be revived by upsert or late metadata refresh.
+  ELSIF existing.id IS NOT NULL
+        AND NOT existing.active
+        AND existing.status IN ('revoked', 'inactive')
+        AND (v_active OR v_status = 'active') THEN
+    v_status := existing.status;
+    v_active := false;
+    v_deactivated_at := COALESCE(v_deactivated_at, now());
+  END IF;
+
+  -- Sibling event-time ordering: an older setup event must not displace or resurrect after a newer sibling transition.
   IF v_active AND v_event_at IS NOT NULL THEN
     IF (
       p_subscription_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM public.payment_method_refs sibling
          WHERE sibling.id IS DISTINCT FROM existing.id
            AND sibling.subscription_id = p_subscription_id
-           AND sibling.active
            AND sibling.last_event_at IS NOT NULL
            AND sibling.last_event_at > v_event_at
       )
@@ -272,7 +308,6 @@ BEGIN
          WHERE sibling.id IS DISTINCT FROM existing.id
            AND sibling.client_id = p_client_id
            AND sibling.subscription_id IS NULL
-           AND sibling.active
            AND sibling.last_event_at IS NOT NULL
            AND sibling.last_event_at > v_event_at
            AND NOT EXISTS (

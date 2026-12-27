@@ -1043,5 +1043,57 @@ it("orders payment method registrations by event time, tombstones absent revocat
       .some(row => row.subscription_id === f.subscription)).toBe(false);
     expect((await db.query("SELECT * FROM public.dunning_lifecycle_scan_revoked_method_notices_service(50,NULL,NULL)")).rows
       .some(row => row.subscription_id === f.subscription && row.health_state === "method_missing")).toBe(true);
+
+    // Delayed older sibling after a newer sibling was revoked stays inactive; replacement after revocation activates.
+    const delayedOldRef = `pm-delayed-${randomUUID()}`;
+    await store().upsert({
+      key: `delayed-after-revoked-sibling:${randomUUID()}`, clientId: f.client, subscriptionId: f.subscription, provider: "card_rail",
+      methodKind: "card", customer: `customer:${f.client}`, reference: delayedOldRef, mandate: null,
+      status: "active", active: true, expiresAt: null, consent: { recurringModel: "O" }, payload: { _eventOccurredAt: olderAt },
+    });
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE provider_method_ref=$1", [delayedOldRef])).rows[0])
+      .toEqual({ active: false, status: "inactive" });
+
+    const replacementRef = `pm-replacement-${randomUUID()}`;
+    await store().upsert({
+      key: `replacement-after-revoked:${randomUUID()}`, clientId: f.client, subscriptionId: f.subscription, provider: "card_rail",
+      methodKind: "card", customer: `customer:${f.client}`, reference: replacementRef, mandate: null,
+      status: "active", active: true, expiresAt: null, consent: { recurringModel: "O" }, payload: { _eventOccurredAt: "2029-05-05T12:00:00.000Z" },
+    });
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE provider_method_ref=$1", [replacementRef])).rows[0])
+      .toEqual({ active: true, status: "active" });
+
+    // Stale upsert against a revoked row preserves its newer metadata.
+    await store().upsert({
+      key: `stale-on-revoked:${randomUUID()}`, clientId: f.client, subscriptionId: f.subscription, provider: "card_rail",
+      methodKind: "card", customer: `customer:${f.client}`, reference: (await db.query("SELECT provider_method_ref FROM public.payment_method_refs WHERE id=$1", [newer.id])).rows[0].provider_method_ref,
+      mandate: null, status: "active", active: true, expiresAt: null,
+      consent: { recurringModel: "C", staleMarker: true }, payload: { _eventOccurredAt: olderAt, staleOverwrite: true },
+    });
+    const preserved = (await db.query("SELECT active, status, consent_snapshot, raw_provider_payload FROM public.payment_method_refs WHERE id=$1", [newer.id])).rows[0];
+    expect(preserved.active).toBe(false);
+    expect(preserved.status).toBe("revoked");
+    expect(preserved.consent_snapshot.staleMarker).toBeUndefined();
+    expect(preserved.raw_provider_payload.staleOverwrite).toBeUndefined();
   } finally { await db.query("ROLLBACK"); }
+});
+
+it("replays payment_method_ref_record_tombstone when p_occurred_at is null across transactions while rejecting key mismatches", async () => {
+  const key = `tombstone-null-at:${randomUUID()}`;
+  const ref = `pm-null-at-${randomUUID()}`;
+  const first = (await db.query(
+    "SELECT public.payment_method_ref_record_tombstone($1, 'card_rail', $2, NULL, 'method_revoked', '{}'::jsonb) AS r",
+    [key, ref],
+  )).rows[0].r;
+  expect(first.tombstone.replayed).toBe(false);
+  await db.query("SELECT pg_sleep(0.01)");
+  const second = (await db.query(
+    "SELECT public.payment_method_ref_record_tombstone($1, 'card_rail', $2, NULL, 'method_revoked', '{}'::jsonb) AS r",
+    [key, ref],
+  )).rows[0].r;
+  expect(second.tombstone.replayed).toBe(true);
+  await expect(db.query(
+    "SELECT public.payment_method_ref_record_tombstone($1, 'card_rail', $2, NULL, 'payment_method_detached', '{}'::jsonb) AS r",
+    [key, ref],
+  )).rejects.toThrow(/payment_method_ref_idempotency_conflict/);
 });
