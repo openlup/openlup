@@ -53,6 +53,7 @@ interface DueSubscriptionRow {
   method_active?: boolean | null;
   method_expires_at?: string | null;
   method_client_id?: string | null;
+  retry_attempt?: number | null;
 }
 
 export function createManagedSubscriptionRenewalDuePort(client: DueSubscriptionRpcClient) {
@@ -139,5 +140,6 @@ function toDueSubscription(row: DueSubscriptionRow): DueSubscription {
     methodActive: typeof row.method_active === "boolean" ? row.method_active : null,
     methodExpiresAt: row.method_expires_at ?? null,
     methodClientId: row.method_client_id ?? null,
+    ...(typeof row.retry_attempt === "number" ? { retryAttempt: row.retry_attempt } : {}),
   };
 }

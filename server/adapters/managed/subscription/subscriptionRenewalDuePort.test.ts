@@ -66,6 +66,38 @@ describe("createManagedSubscriptionRenewalDuePort", () => {
     });
   });
 
+  it("maps retry_attempt into retryAttempt when returned by the due RPC", async () => {
+    const { port } = harness({
+      data: [
+        {
+          subscription_id: "sub-retry",
+          client_id: "client-retry",
+          next_cycle_at: "2028-07-20T08:00:00.000Z",
+          currency: "XTS",
+          provider_kind: "stripe",
+          provider_customer_ref: "cus_retry",
+          provider_method_ref: "pm_retry",
+          method_kind: "card",
+          payer_email: "retry@example.invalid",
+          payer_name: "Retry Customer",
+          method_status: "active",
+          method_active: true,
+          method_expires_at: "2030-08-01T00:00:00.000Z",
+          method_client_id: "client-retry",
+          retry_attempt: 2,
+        },
+      ],
+      error: null,
+    });
+
+    await expect(port.listDue(50)).resolves.toEqual([
+      expect.objectContaining({
+        subscriptionId: "sub-retry",
+        retryAttempt: 2,
+      }),
+    ]);
+  });
+
   it("fails with an RPC-scoped reason when the renewal RPC errors", async () => {
     const { port } = harness({
       data: null,

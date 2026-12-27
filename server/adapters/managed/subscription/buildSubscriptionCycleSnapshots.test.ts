@@ -64,6 +64,7 @@ function makeClient(opts: {
   subscriptionsData?: unknown;
   graduationTemplateData?: unknown;
   graduationLinesData?: unknown;
+  persistedCycleSnapshots?: unknown;
   // The graduation RPC's RAISE arrives here as a transport error carrying the
   // raised condition in its message, which is the only place the condition
   // exists on this side of PostgREST.
@@ -72,6 +73,12 @@ function makeClient(opts: {
   let templateReads = 0;
   let lineReads = 0;
   const rpc = vi.fn().mockImplementation((name: string) => {
+    if (name === "subscription_read_cycle_snapshots") {
+      return Promise.resolve({
+        data: opts.persistedCycleSnapshots ?? [],
+        error: null,
+      });
+    }
     if (name === "subscription_current_template_snapshot") {
       templateReads += 1;
       const graduated = templateReads > 1 ? opts.graduationTemplateData : undefined;
@@ -327,6 +334,76 @@ describe("buildSubscriptionCycleSnapshots", () => {
       }],
     }), due);
     expect(retry).toEqual({ ...first, retryAttempt: 1 });
+  });
+
+  it("reuses persisted template, pricing, and order snapshots verbatim when live lines drift on retry", async () => {
+    const persistedTemplate = {
+      cadence_days: 28,
+      currency: "XTS",
+      region_code: "XX",
+      edit_window_hours: 72,
+      size_constraint: {},
+      lines: [{ variant_id: "v-original", qty: 2, sort_order: 0, is_addon: false }],
+    };
+    const persistedPricing = {
+      contractVersion: "commerce.v0",
+      source: "subscription.own_engine.v0",
+      subscriptionId: SUB_ID,
+      scheduledAt: "2028-06-09T12:00:00Z",
+      cycleNumber: 2,
+    };
+    const persistedOrder = {
+      contractVersion: "commerce.v0",
+      source: "subscription.own_engine.v0",
+      status: "pending_payment",
+      paymentStatus: "pending",
+      currency: "XTS",
+      taxIncluded: true,
+      lines: [{ sku: "ORIG-SKU", quantity: 2 }],
+      totals: { totalGross: { amountMinor: 9800, currency: "XTS" } },
+    };
+
+    const driftedLines = [
+      renewalLine("v-drifted", 4, 0, "DRIFTED-SKU", 7700),
+    ];
+    const client = makeClient({
+      templateData: {
+        ...templateRpcReturn(),
+        currency: "XTS",
+        region_code: "XX",
+        lines: [{ variant_id: "v-drifted", qty: 4, sort_order: 0, is_addon: false }],
+      },
+      subscriptionLinesData: driftedLines,
+      subscriptionCyclesData: [{
+        cycle_number: 2,
+        scheduled_at: "2028-06-09T12:00:00Z",
+        retry_attempt: 1,
+        provider_attempt_sequence: 0,
+        pricing_snapshot: persistedPricing,
+      }],
+      persistedCycleSnapshots: [{
+        cycle_number: 2,
+        retry_attempt: 1,
+        provider_attempt_sequence: 0,
+        template_snapshot: persistedTemplate,
+        pricing_snapshot: persistedPricing,
+        order_snapshot: persistedOrder,
+      }],
+    });
+
+    const result = await buildSubscriptionCycleSnapshots(client, {
+      subscriptionId: SUB_ID,
+      scheduledAt: "2028-06-09T12:00:00Z",
+    });
+
+    expect(result).toEqual({
+      cycleNumber: 2,
+      retryAttempt: 1,
+      providerAttemptSequence: 0,
+      templateSnapshot: persistedTemplate,
+      pricingSnapshot: persistedPricing,
+      orderSnapshot: persistedOrder,
+    });
   });
 
   it("matches the retry cycle by scheduled_at even under a different timestamp serialization", async () => {
