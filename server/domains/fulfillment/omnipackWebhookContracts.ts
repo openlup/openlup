@@ -3,7 +3,10 @@ import type {
   OmnipackDispatchAcceptanceInput,
   OmnipackDispatchAcceptanceResult,
 } from "./omnipackDispatchAcceptance.js";
-import type { NormalizedProviderStatus } from "./omnipackStatusVocabulary.js";
+import type {
+  FulfillmentEffectTrackingReference,
+  NormalizedProviderStatus,
+} from "./omnipackStatusVocabulary.js";
 import type { OmnipackTrackingReferenceEvidence } from "./omnipackTrackingReferences.js";
 
 export type OmnipackWebhookRouteEvent =
@@ -79,6 +82,10 @@ export interface OmnipackWebhookPort {
     inboundProviderEventId: string;
     sanitizedPayload: Record<string, unknown>;
   }): Promise<OmnipackWebhookStatusEvidence>;
+  findActiveTrackingWitness?(input: {
+    orderId: string;
+    fulfillmentOrderId: string;
+  }): Promise<readonly FulfillmentEffectTrackingReference[]>;
   recordTrackingReference(input: {
     idempotencyKey: string;
     orderId: string;

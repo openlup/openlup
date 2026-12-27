@@ -157,10 +157,33 @@ export function stockConsumedFor(localStatus: string): boolean {
   return STOCK_CONSUMED_LOCAL_STATUSES.has(localStatus);
 }
 
+/**
+ * Thrown when a `delivered` observation arrives without tracking references
+ * and the parcel has 0 or >1 active tracking references in `shipment_external_refs`.
+ */
+export class OmnipackDeliveredWithoutTrackingWitnessError extends Error {
+  constructor(readonly witnessStatus: "none" | "ambiguous", readonly count: number) {
+    super(
+      witnessStatus === "none"
+        ? "omnipack_delivered_without_tracking_witness"
+        : "omnipack_delivered_ambiguous_tracking_witness",
+    );
+    this.name = "OmnipackDeliveredWithoutTrackingWitnessError";
+  }
+
+  get reason(): string {
+    return this.message;
+  }
+}
+
 /** The four writes both ingestion paths perform, in the one order they perform them. */
 export interface FulfillmentEffectPort {
   markProviderStockConsumed(input: { idempotencyKey: string; fulfillmentOrderId: string }): Promise<{ replayed: boolean }>;
   markHandedOver(input: { idempotencyKey: string; fulfillmentOrderId: string; suppressDispatched: boolean }): Promise<{ replayed: boolean }>;
+  findActiveTrackingWitness?(input: {
+    orderId: string;
+    fulfillmentOrderId: string;
+  }): Promise<readonly FulfillmentEffectTrackingReference[]>;
   recordTrackingReference(input: {
     idempotencyKey: string;
     orderId: string;
@@ -222,7 +245,24 @@ export async function applyFulfillmentEffects(input: {
   });
   if (handoff.replayed) input.onReplayed?.();
 
-  for (const trackingRef of input.trackingRefs) {
+  let effectiveTrackingRefs = input.trackingRefs;
+  if (
+    input.localStatus === "delivered"
+    && effectiveTrackingRefs.length === 0
+    && input.port.findActiveTrackingWitness
+  ) {
+    const witnesses = await input.port.findActiveTrackingWitness({ orderId, fulfillmentOrderId });
+    if (witnesses.length === 1) {
+      effectiveTrackingRefs = [witnesses[0]!];
+    } else {
+      throw new OmnipackDeliveredWithoutTrackingWitnessError(
+        witnesses.length === 0 ? "none" : "ambiguous",
+        witnesses.length,
+      );
+    }
+  }
+
+  for (const trackingRef of effectiveTrackingRefs) {
     const tracking = await input.port.recordTrackingReference({
       idempotencyKey: input.trackingIdempotencyKey(trackingRef.trackingNumber),
       orderId,

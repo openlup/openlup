@@ -1,10 +1,16 @@
 import type { AccountingInvoiceIssuePort } from "../../../src/domains/accounting/ports.js";
 import { parseOmnipackDispatchAcceptanceResult } from "../../domains/fulfillment/omnipackDispatchAcceptance.js";
-import { findOmnipackDispatchRef } from "./omnipackDispatchRefLookup.js";
+import {
+  OmnipackDispatchRefAmbiguousError,
+  findOmnipackDispatchRef,
+} from "./omnipackDispatchRefLookup.js";
+import {
+  findActiveFulfillmentTrackingWitness,
+  recordFulfillmentTrackingReference,
+} from "./fulfillmentTrackingRefStore.js";
 import {
   OmnipackFulfillmentStateConflict,
   type OmnipackWebhookDispatchRef,
-  type OmnipackWebhookEvidence,
   type OmnipackWebhookInboundEvent,
   type OmnipackWebhookPort,
   type OmnipackWebhookStatusEvidence,
@@ -24,11 +30,14 @@ export interface OmnipackWebhookPortOptions {
 // state (an at-least-once redelivery / out-of-order event). These must NOT 5xx
 // — the handler settles them as processed. "requires_label"/"before_handoff"
 // are deliberately excluded: they are "not ready yet" and should retry.
+const PROVIDER_KIND = "omnipack";
 const STATE_SUPERSEDED_MARKER = /tracking_after_delivered_forbidden/;
+const TRACKING_EVENT_CONFLICT_MARKER =
+  /tracking_after_delivered_forbidden|commerce_fulfillment_tracking_ref_conflict|commerce_fulfillment_not_found/;
 
-function asStateConflict(error: RpcError | null): OmnipackFulfillmentStateConflict | null {
+function asStateConflict(error: RpcError | null, marker = STATE_SUPERSEDED_MARKER): OmnipackFulfillmentStateConflict | null {
   const message = error?.message ?? "";
-  return STATE_SUPERSEDED_MARKER.test(message) ? new OmnipackFulfillmentStateConflict(message) : null;
+  return marker.test(message) ? new OmnipackFulfillmentStateConflict(message) : null;
 }
 
 export interface OmnipackWebhookSupabaseClient {
@@ -44,6 +53,7 @@ interface SupabaseQueryBuilder extends PromiseLike<SupabaseQueryResult> {
   insert(values: Record<string, unknown>): SupabaseQueryBuilder;
   upsert(values: Record<string, unknown>, options?: Record<string, unknown>): SupabaseQueryBuilder;
   update(values: Record<string, unknown>): SupabaseQueryBuilder;
+  delete?(): SupabaseQueryBuilder;
   maybeSingle(): PromiseLike<SupabaseQueryResult>;
 }
 
@@ -66,7 +76,7 @@ export function createSupabaseOmnipackWebhookPort(
       const existing = await client
         .from("inbound_provider_events")
         .select("id")
-        .eq("provider", "omnipack")
+        .eq("provider", PROVIDER_KIND)
         .eq("provider_event_id", input.providerEventId)
         .maybeSingle();
       if (existing.error) throw new Error(`omnipack_webhook_inbound_read_failed:${existing.error.code ?? "unknown"}`);
@@ -77,7 +87,7 @@ export function createSupabaseOmnipackWebhookPort(
       const inserted = await client
         .from("inbound_provider_events")
         .insert({
-          provider: "omnipack",
+          provider: PROVIDER_KIND,
           provider_event_id: input.providerEventId,
           event_type: input.eventType,
           processing_status: input.processingStatus,
@@ -93,7 +103,14 @@ export function createSupabaseOmnipackWebhookPort(
     },
 
     async findDispatchRef(evidence): Promise<OmnipackWebhookDispatchRef | null> {
-      return findOmnipackDispatchRef(client, evidence, "webhook");
+      try {
+        return await findOmnipackDispatchRef(client, evidence, "webhook");
+      } catch (error) {
+        if (error instanceof OmnipackDispatchRefAmbiguousError) {
+          throw new OmnipackFulfillmentStateConflict(error.message);
+        }
+        throw error;
+      }
     },
 
     async acknowledgeDispatchAcceptance(input) {
@@ -134,53 +151,26 @@ export function createSupabaseOmnipackWebhookPort(
       };
     },
 
+    async findActiveTrackingWitness(input) {
+      return findActiveFulfillmentTrackingWitness(client, input, PROVIDER_KIND, "omnipack_webhook");
+    },
+
     async recordTrackingReference(input): Promise<{ replayed: boolean; readBack: boolean }> {
-      const ref = await client
-        .from("shipment_external_refs")
-        .upsert({
-          order_id: input.orderId,
-          // The reference belongs to the parcel this event is about, not to the order: an
-          // order with a replacement carries one per parcel and readers resolve by parcel.
-          fulfillment_order_id: input.fulfillmentOrderId,
-          provider_kind: "omnipack",
-          provider_tracking_id: input.trackingNumber,
-          tracking_url: input.trackingUrl,
-          carrier_kind: input.carrierKind,
-          service: input.service,
-          active: true,
-        }, { onConflict: "provider_kind,provider_tracking_id" })
-        .select("order_id, provider_kind, provider_tracking_id, tracking_url, carrier_kind, service, active")
-        .maybeSingle();
-      if (ref.error) throw new Error(`omnipack_webhook_tracking_ref_write_failed:${ref.error.code ?? "unknown"}`);
-
-      const readBack = await client
-        .from("shipment_external_refs")
-        .select("order_id, provider_kind, provider_tracking_id, tracking_url, carrier_kind, service, active")
-        .eq("provider_kind", "omnipack")
-        .eq("provider_tracking_id", input.trackingNumber)
-        .maybeSingle();
-      if (readBack.error) throw new Error(`omnipack_webhook_tracking_ref_readback_failed:${readBack.error.code ?? "unknown"}`);
-      const row = readBack.data as Record<string, unknown> | null;
-
-      const { data, error } = await client.rpc("commerce_fulfillment_record_tracking_event", {
-        p_idempotency_key: input.idempotencyKey,
-        p_fulfillment_order_id: input.fulfillmentOrderId,
-        p_status: input.status,
-        p_provider_tracking_id: input.trackingNumber,
-        p_raw_event: input.rawEvent,
-        p_actor_user_id: null,
-        p_metadata: { source: "omnipack_webhook" },
+      return recordFulfillmentTrackingReference({
+        client,
+        input,
+        providerKind: PROVIDER_KIND,
+        errorPrefix: "omnipack_webhook",
+        rpcSource: "omnipack_webhook",
+        onOwnershipConflict: (reason) => {
+          throw new OmnipackFulfillmentStateConflict(reason);
+        },
+        onRpcError: (error) => {
+          const conflict = asStateConflict(error, TRACKING_EVENT_CONFLICT_MARKER);
+          if (conflict) throw conflict;
+          throw new Error(`omnipack_webhook_tracking_event_write_failed:${error.code ?? "unknown"}`);
+        },
       });
-      if (error) {
-        const conflict = asStateConflict(error);
-        if (conflict) throw conflict;
-        throw new Error(`omnipack_webhook_tracking_event_write_failed:${error.code ?? "unknown"}`);
-      }
-
-      return {
-        replayed: (data as Record<string, unknown> | null)?.replayed === true,
-        readBack: row?.order_id === input.orderId && row.provider_tracking_id === input.trackingNumber && row.active === true,
-      };
     },
 
     async markHandedOver(input): Promise<{ status: string; replayed: boolean }> {

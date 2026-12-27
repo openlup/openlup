@@ -1080,6 +1080,81 @@ describe("OmniPack reconciliation worker", () => {
 
     expect(port.acknowledgeDispatchAcceptance).toHaveBeenCalledOnce();
   });
+
+  it("uses unique active tracking witness when DELIVERED arrives without tracking numbers", async () => {
+    const port = fakePort({
+      findActiveTrackingWitness: vi.fn(async () => [{
+        trackingNumber: "TRK-WITNESS-1",
+        trackingUrl: "https://inpost.example/track/TRK-WITNESS-1",
+        carrierKind: "inpost",
+        service: "INPOST_PACZKOMAT",
+      }]),
+    });
+
+    await expect(runOmnipackReconciliationWorker({
+      port,
+      provider: fakeProvider([fulfilment({ status: "DELIVERED", trackingNumbers: [] })]),
+      batchSize: 50,
+    })).resolves.toMatchObject({ ok: true, updated: 1, trackingRefs: 1, readBacks: 1, stateConflicts: 0 });
+
+    expect(port.findActiveTrackingWitness).toHaveBeenCalledWith({
+      orderId: "order-1",
+      fulfillmentOrderId: "ful-1",
+    });
+    expect(port.recordTrackingReference).toHaveBeenCalledWith(expect.objectContaining({
+      trackingNumber: "TRK-WITNESS-1",
+      status: "delivered",
+    }));
+  });
+
+  it("quarantines unwitnessed DELIVERED observations and tracking/dispatch conflicts without failing the batch", async () => {
+    const unwitnessedPort = fakePort({
+      findActiveTrackingWitness: vi.fn(async () => []),
+    });
+
+    await expect(runOmnipackReconciliationWorker({
+      port: unwitnessedPort,
+      provider: fakeProvider([fulfilment({ status: "DELIVERED", trackingNumbers: [] })]),
+      batchSize: 50,
+    })).resolves.toMatchObject({ ok: true, checked: 1, stateConflicts: 1, quarantined: 1, failures: 0, trackingRefs: 0 });
+
+    expect(unwitnessedPort.recordTrackingReference).not.toHaveBeenCalled();
+    expect(unwitnessedPort.recordQuarantine).toHaveBeenCalledWith(expect.objectContaining({
+      reason: "omnipack_reconciliation_state_conflict:omnipack_delivered_without_tracking_witness",
+    }));
+
+    const trackingConflictPort = fakePort({
+      recordTrackingReference: vi.fn(async () => {
+        throw new OmnipackReconciliationWriteError("tracking_reference", "23505", "tracking_reference_owned_by_another_order");
+      }),
+    });
+
+    await expect(runOmnipackReconciliationWorker({
+      port: trackingConflictPort,
+      provider: fakeProvider([fulfilment({ status: "SHIPPING", trackingNumbers: ["TRK-CONFLICT"] })]),
+      batchSize: 50,
+    })).resolves.toMatchObject({ ok: true, checked: 1, stateConflicts: 1, quarantined: 1, failures: 0 });
+
+    expect(trackingConflictPort.recordQuarantine).toHaveBeenCalledWith(expect.objectContaining({
+      reason: "omnipack_reconciliation_state_conflict:tracking_reference_owned_by_another_order",
+    }));
+
+    const ambiguousDispatchPort = fakePort({
+      findDispatchRef: vi.fn(async () => {
+        throw new OmnipackReconciliationWriteError("dispatch_ref_lookup", "23505", "omnipack_dispatch_ref_ambiguous_parcel");
+      }),
+    });
+
+    await expect(runOmnipackReconciliationWorker({
+      port: ambiguousDispatchPort,
+      provider: fakeProvider([fulfilment({ status: "DELIVERED", trackingNumbers: [] })]),
+      batchSize: 50,
+    })).resolves.toMatchObject({ ok: true, checked: 1, stateConflicts: 1, quarantined: 1, failures: 0 });
+
+    expect(ambiguousDispatchPort.recordQuarantine).toHaveBeenCalledWith(expect.objectContaining({
+      reason: "omnipack_reconciliation_state_conflict:omnipack_dispatch_ref_ambiguous_parcel",
+    }));
+  });
 });
 
 const PERSISTENCE_MESSAGE = "Accounting invoice issue request failed";

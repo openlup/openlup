@@ -11,7 +11,12 @@ import {
   type ParsedOmnipackWebhookPayload,
   type OmnipackWebhookHandlerDeps,
 } from "./omnipackWebhookContracts.js";
-import { applyFulfillmentEffects, handsOverFor, localStatusFor } from "./omnipackStatusVocabulary.js";
+import {
+  OmnipackDeliveredWithoutTrackingWitnessError,
+  applyFulfillmentEffects,
+  handsOverFor,
+  localStatusFor,
+} from "./omnipackStatusVocabulary.js";
 import {
   EVENT_TO_STATUS,
   buildProviderEventId,
@@ -87,7 +92,27 @@ export function createOmnipackWebhookHandler({
       error: {},
     });
 
-    const dispatchRef = await port.findDispatchRef(evidence);
+    let dispatchRef;
+    try {
+      dispatchRef = await port.findDispatchRef(evidence);
+    } catch (error) {
+      if (error instanceof OmnipackFulfillmentStateConflict) {
+        await port.markInboundEventProcessed({
+          inboundProviderEventId: inbound.inboundProviderEventId,
+          processingStatus: "ignored",
+          error: { stateConflict: error.reason },
+        });
+        sendBffSuccess(res, {
+          provider: evidence.provider,
+          status: "state_conflict",
+          inboundProviderEventId: inbound.inboundProviderEventId,
+          reason: error.reason,
+          replayed: inbound.replayed,
+        });
+        return;
+      }
+      throw error;
+    }
     if (!dispatchRef) {
       await port.markInboundEventProcessed({
         inboundProviderEventId: inbound.inboundProviderEventId,
@@ -164,18 +189,37 @@ export function createOmnipackWebhookHandler({
         // commerce.shipment.dispatched notification.
         await applyFulfillmentEffects(effects(localStatus, uniqueTrackingReferences(evidence)));
       } catch (error) {
-        if (error instanceof OmnipackFulfillmentStateConflict) {
-          // Out-of-order / superseded terminal event. The status evidence above
-          // is already persisted; settle as processed so OmniPack stops retrying
-          // (at-least-once delivery makes ordering inversions normal).
+        if (error instanceof OmnipackDeliveredWithoutTrackingWitnessError) {
+          // Never fabricate delivery_at when neither the payload nor
+          // shipment_external_refs provides an unambiguous tracking witness.
           await port.markInboundEventProcessed({
             inboundProviderEventId: inbound.inboundProviderEventId,
-            processingStatus: "processed",
-            error: { superseded: error.reason },
+            processingStatus: "ignored",
+            error: { reason: error.reason },
           });
           sendBffSuccess(res, {
-            provider: "omnipack",
-            status: "superseded",
+            provider: evidence.provider,
+            status: "unwitnessed_delivery",
+            inboundProviderEventId: inbound.inboundProviderEventId,
+            statusEvidenceId: statusEvidence.statusEvidenceId,
+            reason: error.reason,
+            replayed: inbound.replayed || statusEvidence.replayed,
+          });
+          return;
+        }
+        if (error instanceof OmnipackFulfillmentStateConflict) {
+          // Out-of-order / superseded terminal event or ownership conflict.
+          // The status evidence above is already persisted; settle cleanly so
+          // the provider stops retrying forever.
+          const isSuperseded = error.reason.includes("tracking_after_delivered_forbidden");
+          await port.markInboundEventProcessed({
+            inboundProviderEventId: inbound.inboundProviderEventId,
+            processingStatus: isSuperseded ? "processed" : "ignored",
+            error: isSuperseded ? { superseded: error.reason } : { stateConflict: error.reason },
+          });
+          sendBffSuccess(res, {
+            provider: evidence.provider,
+            status: isSuperseded ? "superseded" : "state_conflict",
             inboundProviderEventId: inbound.inboundProviderEventId,
             statusEvidenceId: statusEvidence.statusEvidenceId,
             reason: error.reason,
