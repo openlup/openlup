@@ -346,6 +346,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261225220101_checkout_reconciled_card.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.20.0/packages/platform/sql/20261225220101_checkout_reconciled_card.sql) |
 | [`20261225220102_reconciled_reversals.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.20.0/packages/platform/sql/20261225220102_reconciled_reversals.sql) |
 | [`20261225220103_cancelled_contact.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.20.0/packages/platform/sql/20261225220103_cancelled_contact.sql) |
+| [`20261226120001_portable_renewal_pause_fairness_and_escalation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.20.0/packages/platform/sql/20261226120001_portable_renewal_pause_fairness_and_escalation.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.20.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.20.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.20.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |

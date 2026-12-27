@@ -509,6 +509,12 @@ it("escalates a crashed prepared retry past preparedTimeoutMs out of the 30s loo
   expect(await driver.run(beforeTimeoutAt, 1, { diagnostics: true })).toEqual([
     { operationId: f.operation, status: "error", reason: "provider_attempt_missing" },
   ]);
+  const obligationId = (await h.pool.query(
+    "SELECT id FROM public.subscription_retry_obligations WHERE renewal_operation_id = $1",
+    [f.operation],
+  )).rows[0].id as string;
+  expect((await h.pool.query("SELECT public.subscription_retry_decision($1, $2::timestamptz) AS decision", [obligationId, beforeTimeoutAt])).rows[0].decision)
+    .toEqual({ route: "reconcile", reconcileReason: "prepared" });
   expect(execute).toHaveBeenCalledTimes(1);
   expect(readOutcome).toHaveBeenCalledTimes(1);
   expect(alerts).toEqual([]);
@@ -526,8 +532,19 @@ it("escalates a crashed prepared retry past preparedTimeoutMs out of the 30s loo
     reason: "provider_attempt_missing",
   })]);
 
-  // 4. Financial dispatch fence remains prepared, lease records escalation, and subsequent polls never re-select the row.
+  // 4. Financial dispatch fence remains prepared, read decision surfaces prepared_timeout_escalated, and subsequent polls never re-select the row.
   expect(await createPostgresRetryStore(h.pool).read(f.operation)).toMatchObject({ state: "prepared", externalAttemptSequence: 1 });
+  const escalatedDecision = (await h.pool.query(
+    "SELECT public.subscription_retry_decision($1, $2::timestamptz) AS decision",
+    [obligationId, afterEscalationAt],
+  )).rows[0].decision;
+  expect(escalatedDecision).toMatchObject({
+    route: "reconcile",
+    reconcileReason: "prepared_timeout_escalated",
+    escalationReason: "provider_attempt_missing",
+  });
+  expect(new Date(escalatedDecision.escalatedAt).toISOString()).toBe(timeoutAt);
+  expect(Date.parse(escalatedDecision.preparedAt)).not.toBeNaN();
   const lease = (await h.pool.query(
     `SELECT e.escalated_at, e.escalation_reason
      FROM public.subscription_retry_prepared_escalations e

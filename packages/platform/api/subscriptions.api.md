@@ -1500,6 +1500,14 @@ export declare function createPostgresSubscriptionAutoResume(executor: Subscript
         skippedRows: number;
         failed: number;
     }>;
+    runWithDiagnostics(limit?: number, now?: string): Promise<{
+        ok: boolean;
+        scanned: number;
+        resumed: number;
+        skippedRows: number;
+        failed: number;
+        blockReasons: Record<string, number>;
+    }>;
 };
 ```
 ## dist/subscriptions/postgresCommandStore.d.ts

@@ -67,6 +67,26 @@ it("admits fresh renewals alongside a full page of expired claims", async () => 
     .toMatchObject({acquired:true,state:"claimed"});
   expect(await page(4)).toEqual([expired[1].subscription,expired[2].subscription,fresh[1].subscription,fresh[2].subscription]);
 }));
+
+it("interleaves fresh and expired due renewals in subscription_list_due_renewals under limit", async () => scoped(async () => {
+  await db.query("UPDATE public.subscriptions SET status='paused' WHERE status='active'");
+  const expired: Renewal[] = [];
+  for (let index = 0; index < 4; index++) {
+    expired.push(await renewal(db, 10, 1, `00000000-0000-4000-9000-${String(index + 1).padStart(12, "0")}`));
+  }
+  const fresh: Renewal[] = [];
+  const scheduled = later(0.25);
+  for (let index = 0; index < 2; index++) {
+    const f = await renewal(db, 10, 1, `00000000-0000-4000-9000-${String(index + 10).padStart(12, "0")}`);
+    await db.query("DELETE FROM public.subscription_renewal_operations WHERE id=$1", [f.operation]);
+    await db.query("UPDATE public.subscriptions SET next_cycle_at=$2 WHERE id=$1", [f.subscription, scheduled]);
+    fresh.push(f);
+  }
+  const at = later(1);
+  const rows = (await db.query("SELECT subscription_id FROM public.subscription_list_due_renewals($1::timestamptz, $2::integer)", [at, 4])).rows
+    .map((row: { subscription_id: string }) => row.subscription_id);
+  expect(rows).toEqual([expired[0].subscription, expired[1].subscription, fresh[0].subscription, fresh[1].subscription]);
+}));
 it.skipIf(processEnvironment.OPENLUP_BENCH_NATIVE_RENEWAL_DUE !== "1")(
   "benchmarks native renewal selection at 10,000 and 100,000 cycles", async () => {
     const original = sqlStatements(readFileSync("db/platform/migrations/20261024180000_subscription_stock_wait.sql","utf8"))

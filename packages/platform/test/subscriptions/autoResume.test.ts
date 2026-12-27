@@ -21,3 +21,24 @@ it("refuses malformed maintenance readback", async () => {
   const job = createPostgresSubscriptionAutoResume({ query: async () => ({ rows: [{ response: { ok: true, resumed: "2" } }] }) });
   await expect(job.run()).rejects.toThrow("response_invalid");
 });
+it("exposes validated blockReasons through runWithDiagnostics and rejects invalid blockReasons", async () => {
+  const valid = createPostgresSubscriptionAutoResume({
+    query: async () => ({
+      rows: [{ response: { ok: true, scanned: 3, resumed: 1, skippedRows: 2, failed: 0, blockReasons: { open_dunning: 2 } } }],
+    }),
+  });
+  expect(await valid.runWithDiagnostics(10, "2026-09-01T12:00:00Z")).toEqual({
+    ok: true,
+    scanned: 3,
+    resumed: 1,
+    skippedRows: 2,
+    failed: 0,
+    blockReasons: { open_dunning: 2 },
+  });
+  const invalid = createPostgresSubscriptionAutoResume({
+    query: async () => ({
+      rows: [{ response: { ok: true, scanned: 1, resumed: 0, skippedRows: 1, failed: 0, blockReasons: { open_dunning: -1 } } }],
+    }),
+  });
+  await expect(invalid.runWithDiagnostics()).rejects.toThrow("response_invalid");
+});

@@ -12591,6 +12591,35 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "portable-renewal-pause-fairness-and-escalation",
+        "path": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.dunning_lifecycle_pause_reminder_dispatch(integer,integer)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "c3d75569ce79fbc2bb9a6512eb501894b86b3d258a334edbe489ce464358d178"
+          },
+          {
+            "signature": "public.subscription_auto_resume_due(integer,timestamptz)",
+            "searchPath": "public, pg_catalog, pg_temp",
+            "beforeSha256": "f350a7726624a5e2296b38c03de52a29266717e59fc99c4b964a9e2b60c55656"
+          },
+          {
+            "signature": "public.subscription_list_due_renewals(timestamptz,integer)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "d662b348a47935a3e6f7170b92722f13f8df737977757c653ed52488a493ecd2"
+          },
+          {
+            "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "e32a0a4777644b80b6f0dbe1deed685c39ec22dd94c1d5a04a58ee51db7c81eb"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19445,6 +19474,32 @@
           "signature": "public.commerce_oms_update_shipping_address(text,uuid,jsonb,uuid,jsonb)",
           "beforeSha256": "d3ddf50d72dbbe1a30be83a8c2e77726bfd00263e3efe7f70141684403e40e19",
           "afterSha256": "a00e0bd24935693fb31534efe742aa4ff94c654fc652b4d42c9d24e8b82ab5ab"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
+      "sha256": "6099782eca31d807dbc8c30f362eee1e4254e804dcfdaf7689fff88acd76cb7e",
+      "functions": [
+        {
+          "signature": "public.dunning_lifecycle_pause_reminder_dispatch(integer,integer)",
+          "beforeSha256": "c3d75569ce79fbc2bb9a6512eb501894b86b3d258a334edbe489ce464358d178",
+          "afterSha256": "6b24f80573ce84647cc3831246e68ad7663969fe22b5d5a5fb9a7f0d6a9f2bee"
+        },
+        {
+          "signature": "public.subscription_auto_resume_due(integer,timestamptz)",
+          "beforeSha256": "f350a7726624a5e2296b38c03de52a29266717e59fc99c4b964a9e2b60c55656",
+          "afterSha256": "1c2cc7a22536ea4bdc9b04c29afb621c2693e57afb33366f012bee33c3a302e7"
+        },
+        {
+          "signature": "public.subscription_list_due_renewals(timestamptz,integer)",
+          "beforeSha256": "d662b348a47935a3e6f7170b92722f13f8df737977757c653ed52488a493ecd2",
+          "afterSha256": "d5634421ba9261fa2f1277a0dff74259202b947b1d0422cc90e4ec52b11f387d"
+        },
+        {
+          "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+          "beforeSha256": "e32a0a4777644b80b6f0dbe1deed685c39ec22dd94c1d5a04a58ee51db7c81eb",
+          "afterSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e"
         }
       ]
     }

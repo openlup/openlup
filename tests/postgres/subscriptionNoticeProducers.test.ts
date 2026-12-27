@@ -1057,6 +1057,40 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
     expect((await admin.query("SELECT id FROM public.subscription_events WHERE id=ANY($1::uuid[]) ORDER BY id", [[priorRisk, priorPause]])).rows)
       .toEqual([priorRisk, priorPause].sort().map(id => ({ id })));
   }, 30000);
+  it("queues a later uncovered pause reminder when earlier pause windows are already covered", async () => {
+    const first = await subscription("healthy", "paused");
+    const second = await subscription("healthy", "paused");
+    const third = await subscription("healthy", "paused");
+    const firstWindow = randomUUID(), secondWindow = randomUUID(), thirdWindow = randomUUID();
+    await admin.query(
+      `INSERT INTO public.subscription_pause_windows(id,subscription_id,pause_preset,starts_at,ends_at,idempotency_key)
+       VALUES
+         ($1,$2,'2_weeks',now()-interval '1 day',now()+interval '1 day',$7),
+         ($3,$4,'2_weeks',now()-interval '1 day',now()+interval '2 days',$8),
+         ($5,$6,'2_weeks',now()-interval '1 day',now()+interval '3 days',$9)`,
+      [firstWindow, first.id, secondWindow, second.id, thirdWindow, third.id,
+        `cov:${firstWindow}`, `cov:${secondWindow}`, `uncov:${thirdWindow}`],
+    );
+    await admin.query(
+      `INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+       VALUES('subscription_notice',$1,'subscription.pause_reminder_due',$2,$3)`,
+      [first.id, `subscription_pause_reminder:${firstWindow}`, JSON.stringify({ pauseWindowId: firstWindow })],
+    );
+    await admin.query(
+      `INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
+       VALUES($1,'subscription.pause_reminder_due',$2,$3)`,
+      [second.id, `pause-reminder:${secondWindow}`, JSON.stringify({ pauseWindowId: secondWindow })],
+    );
+    const result = (await runtime.query(
+      "SELECT public.dunning_lifecycle_pause_reminder_dispatch(1, $1) AS result",
+      [5 * 86400],
+    )).rows[0].result;
+    expect(result).toMatchObject({ ok: true, scanned: 3, queued: 1, skipped: 2, failed: 0 });
+    expect((await admin.query(
+      "SELECT aggregate_id FROM public.outbox_events WHERE event_type='subscription.pause_reminder_due' AND aggregate_id = ANY($1::uuid[]) AND idempotency_key <> $2",
+      [[first.id, second.id, third.id], `subscription_pause_reminder:${firstWindow}`],
+    )).rows).toEqual([{ aggregate_id: third.id }]);
+  }, 30000);
 
 
 });
