@@ -116,7 +116,7 @@ const recordFix: Record<Extract<RecordAnswer, { kind: 'refused' }>['reason'] | E
   provider_time_missing: 'The provider gave no time for this payment, so the store records no result yet. The renewal job asks again.',
 };
 
-const retryNextStep = {
+export const retryNextStep = {
   provider_pending: 'wait_for_provider_result',
   provider_evidence_unavailable: 'none_the_store_asks_the_provider_again',
   provider_attempt_missing: 'none_the_store_asks_the_provider_again',
@@ -124,7 +124,7 @@ const retryNextStep = {
   provider_money_mismatch: 'check_payment_identity_and_amount',
   prepared_receipt_missing: 'review_preparation_receipt',
   prepared_attempt_mismatch: 'review_attempt_identity',
-  prepared_timeout_escalated: 'none_the_store_asks_the_provider_again',
+  prepared_timeout_escalated: 'reconcile_payment_at_provider',
   recovery_requires_review: 'review_recovery',
   retry_row_failed: 'inspect_renewal_job_error',
 } satisfies Record<NativeRetryDiagnosticReason, string>;

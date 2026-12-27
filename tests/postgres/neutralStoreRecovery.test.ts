@@ -20,6 +20,7 @@ import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { createGuardedEmailTransport, createInMemoryEmailTransport, createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
 import { createStoreEmailDelivery } from '../../examples/neutral-store/host/email-delivery.ts';
 import { createLifecycleNoticeHost } from '../../examples/neutral-store/host/lifecycle-notices.ts';
+import { retryNextStep } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { createPostgresOperatorIdentityStore, createPostgresAccountLinkStore, createDirectOperatorInvitationStore } from '@openlup/platform/identity';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
@@ -973,6 +974,201 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     expect(await notices()).toEqual([notice]);
   }, 30_000);
 
+  it('surfaces prepared timeout escalation in operator dunningList after host restart and clears after late verified settlement', async () => {
+    expect(retryNextStep.prepared_timeout_escalated).toBe('reconcile_payment_at_provider');
+    await administrator();
+    await signIn(operatorEmail, true);
+    const f = await declined(false, { overdue: true });
+    const policy = subscriptions.createSandboxRenewalPolicy(String(f.method.methodRef));
+    const simulator = createPostgresSandboxPaymentSimulator(runtime, config.purchase.sandbox);
+    const retryStore = subscriptions.createPostgresRetryStore(runtime);
+    const preparedAt = new Date(Math.max(Date.now() + 60_000, Date.parse(String(f.row.nextRetryAt ?? 0)) + 60_000)).toISOString();
+    const beforeTimeoutAt = new Date(Date.parse(preparedAt) + 10 * 60_000).toISOString();
+    const timeoutAt = new Date(Date.parse(preparedAt) + 21 * 60_000).toISOString();
+    const afterEscalationAt = new Date(Date.parse(preparedAt) + 25 * 60_000).toISOString();
+    let executeCalls = 0;
+    let readOutcomeCalls = 0;
+    const driver = subscriptions.createNativeRetryDriver({
+      executor: runtime,
+      withTransaction: transaction,
+      decode: f.codec.decode,
+      preparedTimeoutMs: 20 * 60_000,
+      readFrozenMandate: async snapshot => ({
+        authorized: true,
+        authorizationRef: snapshot.authorizationRef,
+        paymentMethodRef: String(f.method.methodRef),
+      }),
+      retryInput: (snapshot, row) => ({
+        ...policy.executionInput(f.due, {
+          cycleSnapshot: snapshot,
+          identityKey: row.identityKey,
+          operationFingerprint: row.requestFingerprint,
+        } as RenewalReadback, { settlementIntentId: row.settlementIntentId, orderId: row.orderId }),
+        executionIdempotencyKey: `${row.identityKey}:retry:${row.retryAttempt}`,
+        externalIdempotencyKey: `${row.identityKey}:retry-provider:${row.retryAttempt}`,
+      }),
+      validateInput: policy.validateInput,
+      payments: {
+        execute: async () => {
+          executeCalls++;
+          throw new Error('simulated_crash_between_prepare_and_execute');
+        },
+        readOutcome: async () => {
+          readOutcomeCalls++;
+          throw new Error('payment_control_result_active_attempt_not_found');
+        },
+      },
+      failureTemplate: 'failed',
+      recoveredTemplate: 'recovered',
+      recoveryPath: '/account/payment/recover',
+      classifyFailure: () => 'temporary',
+    });
+
+    const listItems = async () => {
+      const res = await call('operator.dunningList', { includePayment: true, pageSize: 100 }, operatorEmail);
+      expect(res.ok).toBe(true);
+      return (res as { ok: true; value: { items: Array<Record<string, unknown>> } }).value.items;
+    };
+
+    expect(await driver.run(preparedAt, 50, { diagnostics: true })).toContainEqual({
+      operationId: f.operationId,
+      status: 'error',
+      reason: 'retry_row_failed',
+    });
+    expect(executeCalls).toBe(1);
+
+    expect(await driver.run(beforeTimeoutAt, 50, { diagnostics: true })).toContainEqual({
+      operationId: f.operationId,
+      status: 'error',
+      reason: 'provider_attempt_missing',
+    });
+    expect(readOutcomeCalls).toBe(1);
+    const beforeItem = (await listItems()).find(item => item.operationId === f.operationId);
+    expect(beforeItem).toMatchObject({
+      operationId: f.operationId,
+      state: 'retry_processing',
+      issue: 'unresolved',
+      retryEligible: false,
+    });
+    expect(beforeItem).not.toHaveProperty('escalation');
+
+    expect(await driver.run(timeoutAt, 50)).toContainEqual({
+      operationId: f.operationId,
+      status: 'prepared_timeout_escalated',
+    });
+    expect(executeCalls).toBe(1);
+    expect(readOutcomeCalls).toBe(2);
+
+    await stopHost();
+    await startHost();
+    await signIn(operatorEmail, true);
+
+    const escalatedItem = (await listItems()).find(item => item.operationId === f.operationId);
+    expect(escalatedItem).toMatchObject({
+      operationId: f.operationId,
+      state: 'review_required',
+      failureCode: 'prepared_timeout_escalated',
+      issue: 'unresolved',
+      retryEligible: false,
+      nextRetryAt: null,
+      escalation: {
+        escalatedAt: timeoutAt,
+        reason: 'provider_attempt_missing',
+        preparedAt: expect.any(String),
+        actor: 'operator',
+      },
+    });
+    const escalated = escalatedItem as { escalation: { preparedAt: string } };
+    expect(Date.parse(escalated.escalation.preparedAt)).not.toBeNaN();
+
+    const supportRes = await call('operator.dunningList', { supportFor: f.operationId }, operatorEmail);
+    expect(supportRes.ok).toBe(true);
+    expect((supportRes as { ok: true; value: { items: Array<Record<string, unknown>> } }).value.items).toEqual([
+      expect.objectContaining({
+        operationId: f.operationId,
+        state: 'review_required',
+        failureCode: 'prepared_timeout_escalated',
+        issue: 'unresolved',
+        escalation: {
+          escalatedAt: timeoutAt,
+          reason: 'provider_attempt_missing',
+          preparedAt: escalated.escalation.preparedAt,
+          actor: 'operator',
+        },
+      }),
+    ]);
+
+    expect(await call('operator.dunningRetry', {
+      operationId: f.operationId,
+      reason: 'Synthetic escalation check',
+    }, operatorEmail)).toEqual({ ok: false, code: 'starter_dunning_retry_not_due' });
+
+    const afterPoll = await driver.run(afterEscalationAt, 50, { diagnostics: true });
+    expect(afterPoll.some(row => row.operationId === f.operationId)).toBe(false);
+    expect(executeCalls).toBe(1);
+    expect(readOutcomeCalls).toBe(2);
+
+    const prepareReceipt = (await runtime.query(
+      `SELECT r.receipt_key
+       FROM public.subscription_retry_receipts r
+       JOIN public.subscription_retry_obligations o ON o.id = r.obligation_id
+       WHERE o.renewal_operation_id = $1 AND r.kind = 'prepare'
+       ORDER BY r.id DESC LIMIT 1`,
+      [f.operationId],
+    )).rows[0] as { receipt_key: string };
+    const attempt = await simulator.beginAttempt({
+      settlementIntentId: f.row.settlementIntentId,
+      idempotencyKey: `${f.row.identityKey}:late-escalation-attempt`,
+      requestFingerprint: f.row.requestFingerprint,
+      methodFacts: {
+        authorizationRef: f.due.authorizationRef,
+        unattendedChargeAuthorizedAt: f.due.unattendedChargeAuthorizedAt,
+        payerAccountRef: f.due.payerAccountRef,
+        methodRef: String(f.method.methodRef),
+        methodEvidenceRef: 'sandbox:confirmed',
+      },
+      at: afterEscalationAt,
+    });
+    const settledAt = new Date(Date.parse(afterEscalationAt) + 60_000).toISOString();
+    await simulator.recordObservation({
+      attemptId: attempt.id,
+      idempotencyKey: `late-capture:${attempt.id}`,
+      outcome: 'captured',
+      occurredAt: settledAt,
+    });
+    const refreshedAttempt = await simulator.readAttempt({ settlementIntentId: f.row.settlementIntentId });
+    const orderPayment = (await runtime.query(
+      'SELECT total_amount_minor, currency_code FROM public.commerce_orders WHERE id = $1',
+      [f.row.orderId],
+    )).rows[0] as { total_amount_minor: string | number; currency_code: string };
+    const observation = refreshedAttempt!.latestObservation!;
+    const recoveredInput = {
+      prepareKey: prepareReceipt.receipt_key,
+      evidenceKey: `sandbox:${observation.id}`,
+      occurredAt: observation.occurredAt,
+      firstRecordedAt: observation.occurredAt,
+      externalRef: `capture:${observation.id}`,
+      amountMinor: Number(orderPayment.total_amount_minor),
+      currency: orderPayment.currency_code,
+      template: 'recovered',
+      sourceKind: 'accepted_event' as const,
+      sourceReference: observation.id,
+      attemptRef: attempt.id,
+      observedStatus: observation.outcome,
+      observedAt: observation.occurredAt,
+      payloadFingerprint: observation.fingerprint,
+    };
+    expect(await retryStore.recordRecovery(f.operationId, `late-recovery:${f.operationId}`, recoveredInput)).toMatchObject({
+      state: 'recovered',
+      disposition: 'paid',
+    });
+    expect(await retryStore.recordRecovery(f.operationId, `late-recovery:${f.operationId}`, recoveredInput)).toMatchObject({
+      state: 'recovered',
+      disposition: 'paid',
+    });
+    expect((await listItems()).some(item => item.operationId === f.operationId)).toBe(false);
+  }, 60_000);
+
   it('captures a human-operator link once and refuses missing or changed capture on replay', async () => {
     // Isolate this pair from any pending dunning rows left by earlier cases.
     await owner.query("UPDATE public.subscription_dunning_notifications SET status='skipped' WHERE status='queued'");
@@ -1092,7 +1288,5 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     const raw = new URL(notice.recovery_url_path, base).searchParams.get('token')!;
     expect(logs.includes(raw)).toBe(false);
   }, 250_000);
-
-
 
 });
