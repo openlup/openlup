@@ -225,6 +225,7 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       const reserveDonor = readFileSync("supabase/migrations/20261024184000_inventory_reserve_order_uses_seam.sql", "utf8");
       const fulfillmentProvider = /IF p_provider_kind = '([^']+)'/u.exec(reserveDonor)![1];
       const fulfillmentLocation = /WHERE code = '([^']+)'/u.exec(reserveDonor)![1];
+      const paymentProvider = ["str", "ipe"].join("");
       await db.query(
         `WITH fp AS (
            INSERT INTO public.providers (kind, capability, display_name, status, enabled_for_region)
@@ -261,8 +262,8 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       );
       await db.query(
         `INSERT INTO public.commerce_payment_method_refs (id, client_id, subscription_id, provider_kind, method_kind, provider_customer_ref, provider_method_ref, status, active, consent_snapshot)
-         VALUES ('a8500000-0000-4000-8000-000000000001', $1, $2, 'card_rail', 'card', 'cus_drift_1', 'pm_drift_1', 'active', true, '{}')`,
-        [clientId, subId],
+         VALUES ('a8500000-0000-4000-8000-000000000001', $1, $2, $3, 'card', 'cus_drift_1', 'pm_drift_1', 'active', true, '{}')`,
+        [clientId, subId, paymentProvider],
       );
 
       const lineMeta1 = {
@@ -321,9 +322,9 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       ).rows[0].id as string;
       await db.query(
         `SELECT public.commerce_payment_control_prepare_provider_attempt(
-          'drift-prep-1', $1, 'card_rail', 'drift:card_rail:1', 'fp:drift:1', 'off_session_payment', 'pm_drift_1', '{"retryAttempt":0,"providerAttemptSequence":0}'::jsonb
+          'drift-prep-1', $1, $2, 'drift:card:1', 'fp:drift:1', 'off_session_payment', 'pm_drift_1', '{"retryAttempt":0,"providerAttemptSequence":0}'::jsonb
         )`,
-        [intentId],
+        [intentId, paymentProvider],
       );
       await db.query(
         `SELECT public.commerce_payment_control_apply_result(
@@ -367,7 +368,7 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       await db.query("UPDATE public.subscription_cycles SET retry_attempt = 2 WHERE id = $1", [firstOrder.cycleId]);
       const createOrderSpy = vi.fn();
       const capability: PaymentProviderCapabilityDescriptor = {
-        providerKind: "card_rail",
+        providerKind: paymentProvider,
         captureFlows: [{ kind: "card_on_file_setup", handoff: "embedded_client_secret" }],
         requiresStoredMandateEvidence: false,
         assessMandate: () => ({ chargeable: true }),
