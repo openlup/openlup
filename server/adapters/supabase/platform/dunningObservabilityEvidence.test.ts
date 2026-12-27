@@ -100,7 +100,7 @@ describe("dunning summarizers", () => {
     expect(dunning.expiredCount24h).toBe(2);
   });
 
-  it("excludes recovered and cancelled cases from failureWithoutAdminAlertCount and skipped notice counts", () => {
+  it("leaves every signal's meaning unchanged when cancelled cases flow through the terminal read", () => {
     const cancelledCase = caseRow({
       id: "case-cancelled",
       status: "cancelled",
@@ -109,53 +109,72 @@ describe("dunning summarizers", () => {
       expired_at: null,
       recovered_at: null,
     });
-    const recoveredCase = caseRow({
-      id: "case-recovered",
-      status: "recovered",
-      opened_at: "2026-06-05T00:00:00.000Z",
-      recovered_at: "2026-06-06T09:00:00.000Z",
-      next_retry_at: null,
-    });
-    const openCase = caseRow({
-      id: "case-open",
-      status: "open",
-      opened_at: "2026-06-02T00:00:00.000Z",
-      next_retry_at: "2026-06-06T09:45:00.000Z",
-    });
     const cases = [
       caseRow({ id: "case-expired", status: "expired", opened_at: "2026-06-01T00:00:00.000Z", expired_at: "2026-06-06T09:00:00.000Z" }),
-      openCase,
+      caseRow({ id: "case-open", status: "open", opened_at: "2026-06-02T00:00:00.000Z", next_retry_at: "2026-06-06T09:45:00.000Z" }),
     ];
     const notices = [
       notificationRow({ id: "n-1", case_id: "case-expired", status: "sent", template_slug: "subscription-payment-expired" }),
       notificationRow({ id: "n-2", case_id: "case-expired", status: "sent", recipient_kind: "admin" }),
       notificationRow({ id: "n-3", case_id: "case-open", status: "sent", recipient_kind: "admin" }),
-      notificationRow({ id: "n-4", case_id: "case-cancelled", status: "skipped", recipient_kind: "admin", template_slug: "subscription-payment-failed-admin" }),
-      notificationRow({ id: "n-5", case_id: "case-recovered", status: "skipped", recipient_kind: "customer" }),
     ];
 
-    const without = summarizeDunning(cases, notices.slice(0, 3), NOW);
-    const with_ = summarizeDunning([...cases, cancelledCase, recoveredCase], notices, NOW);
+    const without = summarizeDunning(cases, notices, NOW);
+    const with_ = summarizeDunning([...cases, cancelledCase], notices, NOW);
 
+    // Status-filtered signals: byte-identical with the cancelled case present.
     expect(with_.expiredCount24h).toBe(without.expiredCount24h);
-    expect(with_.recoveredCount24h).toBe(1);
+    expect(with_.recoveredCount24h).toBe(without.recoveredCount24h);
     expect(with_.overdueRetryCount).toBe(without.overdueRetryCount);
     expect(with_.expiredWithoutCustomerNoticeCount).toBe(without.expiredWithoutCustomerNoticeCount);
     expect(with_.failedAdminNotificationCount).toBe(without.failedAdminNotificationCount);
-    expect(with_.skippedAdminNotificationCount).toBe(0);
+    expect(with_.skippedAdminNotificationCount).toBe(without.skippedAdminNotificationCount);
+    // Cancelled cases are excluded from failureWithoutAdminAlertCount.
+    expect(without.failureWithoutAdminAlertCount).toBe(0);
     expect(with_.failureWithoutAdminAlertCount).toBe(0);
+    // And the notice-window bound still widens to cover it.
+    expect(oldestCaseOpenedAt([...cases, cancelledCase])).toBe("2026-05-01T00:00:00.000Z");
+  });
 
-    const queue = summarizeDunningQueue(
-      [
-        ...notices,
-        notificationRow({ id: "n-open-skip", case_id: "case-open", status: "skipped", recipient_kind: "admin", template_slug: "subscription-payment-failed-admin" }),
-      ],
-      [...cases, cancelledCase, recoveredCase],
-    );
+  it("excludes recovered and cancelled cases from failureWithoutAdminAlertCount and skipped notice counts", () => {
+    const farNow = new Date("2024-06-06T10:00:00.000Z");
+    const cancelledCase = caseRow({
+      id: "case-cancelled",
+      status: "cancelled",
+      opened_at: "2024-05-01T00:00:00.000Z",
+      next_retry_at: null,
+      expired_at: null,
+      recovered_at: null,
+    });
+    const recoveredCase = caseRow({
+      id: "case-recovered",
+      status: "recovered",
+      opened_at: "2024-06-05T00:00:00.000Z",
+      recovered_at: "2024-06-06T09:00:00.000Z",
+      next_retry_at: null,
+    });
+    const openCase = caseRow({
+      id: "case-open",
+      status: "open",
+      opened_at: "2024-06-02T00:00:00.000Z",
+      next_retry_at: "2024-06-06T09:45:00.000Z",
+    });
+    const cases = [openCase, cancelledCase, recoveredCase];
+    const notices = [
+      notificationRow({ id: "n-open", case_id: "case-open", status: "sent", recipient_kind: "admin", created_at: "2024-06-06T09:00:00.000Z" }),
+      notificationRow({ id: "n-cancelled-skip", case_id: "case-cancelled", status: "skipped", recipient_kind: "admin", template_slug: "subscription-payment-failed-admin", created_at: "2024-06-06T09:00:00.000Z" }),
+      notificationRow({ id: "n-recovered-skip", case_id: "case-recovered", status: "skipped", recipient_kind: "customer", created_at: "2024-06-06T09:00:00.000Z" }),
+      notificationRow({ id: "n-open-skip", case_id: "case-open", status: "skipped", recipient_kind: "admin", template_slug: "subscription-payment-failed-admin", created_at: "2024-06-06T09:00:00.000Z" }),
+    ];
+
+    const summary = summarizeDunning(cases, notices, farNow);
+    expect(summary.recoveredCount24h).toBe(1);
+    expect(summary.failureWithoutAdminAlertCount).toBe(0);
+    expect(summary.skippedAdminNotificationCount).toBe(1);
+
+    const queue = summarizeDunningQueue(notices, cases);
     expect(queue.skippedCount).toBe(1);
     expect(queue.criticalSkippedCount).toBe(1);
-
-    expect(oldestCaseOpenedAt([...cases, cancelledCase])).toBe("2026-05-01T00:00:00.000Z");
   });
 
   it("counts overdue retries and the 24h transitions off the merged case set", () => {

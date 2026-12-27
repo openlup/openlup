@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AlertDecision, OpenAlert } from "../../src/domains/platform/observabilityContracts.js";
 import { createBatchedAlertLedgerPort, type BatchCapableAlertLedgerPort } from "./watchdogAlertBatch.js";
 
-const now = new Date("2026-06-06T10:00:00.000Z");
+const now = new Date("2024-06-06T10:00:00.000Z");
 
 function decision(dedupeKey: string): AlertDecision {
   return {

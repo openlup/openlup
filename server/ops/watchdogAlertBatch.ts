@@ -2,7 +2,7 @@ import {
   createBatchedWatchdogAlertUpsert,
   type WatchdogAlertBatchOutcome,
 } from "@openlup/platform/operations/server";
-import type { AlertDecision } from "../../src/domains/platform/observabilityContracts.js";
+import type { AlertChannel, AlertDecision } from "../../src/domains/platform/observabilityContracts.js";
 import type { AlertLedgerPort } from "../../src/domains/platform/observabilityPorts.js";
 
 export type BatchCapableAlertLedgerPort = AlertLedgerPort & {
@@ -23,7 +23,7 @@ type DetachedUpsertInput = {
 export function createBatchedAlertLedgerPort(
   ledgerPort: BatchCapableAlertLedgerPort,
 ): AlertLedgerPort {
-  const upsertOpenAlert = createBatchedWatchdogAlertUpsert<DetachedUpsertInput>({
+  const upsertOpenAlert = createBatchedWatchdogAlertUpsert<DetachedUpsertInput, AlertChannel>({
     prepare(decision, now) {
       return {
         decision: {

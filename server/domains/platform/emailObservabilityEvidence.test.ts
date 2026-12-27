@@ -272,7 +272,7 @@ describe("email observability evidence", () => {
 
   it("excludes marketing and newsletter bounces from transactional customerTimelineFailedCount", () => {
     const health = summarizeEmailEvidence({
-      now,
+      now: new Date("2024-06-06T10:00:00.000Z"),
       emailEvents: [],
       emailSends: [],
       outboxEvents: [],
@@ -280,27 +280,27 @@ describe("email observability evidence", () => {
         {
           status: "bounced",
           purpose: "marketing_newsletter",
-          terminal_at: "2026-06-06T09:30:00.000Z",
+          terminal_at: "2024-06-06T09:30:00.000Z",
         },
         {
           status: "bounced",
           purpose: "marketing_launch_offer",
-          terminal_at: "2026-06-06T09:30:00.000Z",
+          terminal_at: "2024-06-06T09:30:00.000Z",
         },
         {
           status: "bounced",
           purpose: "marketing",
-          terminal_at: "2026-06-06T09:30:00.000Z",
+          terminal_at: "2024-06-06T09:30:00.000Z",
         },
         {
           status: "bounced",
           purpose: "transactional",
-          terminal_at: "2026-06-06T09:30:00.000Z",
+          terminal_at: "2024-06-06T09:30:00.000Z",
         },
         {
           status: "failed",
           purpose: "marketing_newsletter",
-          terminal_at: "2026-06-06T09:30:00.000Z",
+          terminal_at: "2024-06-06T09:30:00.000Z",
         },
       ],
     });

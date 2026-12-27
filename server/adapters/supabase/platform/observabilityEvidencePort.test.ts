@@ -6,16 +6,16 @@ import { createSupabaseObservabilityEvidencePort as createEvidencePort } from ".
 import { DUNNING_CASE_COLUMNS } from "./dunningObservabilityEvidence.js";
 
 describe("supabase observability evidence port", () => {
-  it("reads only event evidence fields while retaining the 24-hour window and paginated range reads", async () => {
+  it("reads only event evidence fields while retaining the 24-hour window and row cap", async () => {
     const calls: Array<{ operation: string; args: unknown[] }> = [];
     const client = fakeClient({
       subscriptions: [
-        { id: "old-notice", status: "active", next_cycle_at: "2026-06-07T10:00:00Z" },
-        { id: "recent-notice", status: "active", next_cycle_at: "2026-06-07T10:00:00Z" },
+        { id: "old-notice", status: "active", next_cycle_at: "2024-06-07T10:00:00Z" },
+        { id: "recent-notice", status: "active", next_cycle_at: "2024-06-07T10:00:00Z" },
       ],
       subscription_events: [
-        { id: "evt-1", subscription_id: "old-notice", event_type: "subscription.delivery_reminder_queued", occurred_at: "2026-06-05T09:59:59Z" },
-        { id: "evt-2", subscription_id: "recent-notice", event_type: "subscription.delivery_reminder_queued", occurred_at: "2026-06-06T09:00:00Z" },
+        { id: "evt-1", subscription_id: "old-notice", event_type: "subscription.delivery_reminder_queued", occurred_at: "2024-06-05T09:59:59Z" },
+        { id: "evt-2", subscription_id: "recent-notice", event_type: "subscription.delivery_reminder_queued", occurred_at: "2024-06-06T09:00:00Z" },
       ],
     });
     const observed = {
@@ -34,10 +34,10 @@ describe("supabase observability evidence port", () => {
         return builder;
       },
     };
-    const snapshot = await createEvidencePort(observed as never, {}).collectSnapshot(new Date("2026-06-06T10:00:00Z"));
+    const snapshot = await createEvidencePort(observed as never, {}).collectSnapshot(new Date("2024-06-06T10:00:00Z"));
     expect(calls).toEqual([
       { operation: "select", args: ["subscription_id,event_type"] },
-      { operation: "gte", args: ["occurred_at", "2026-06-05T10:00:00.000Z"] },
+      { operation: "gte", args: ["occurred_at", "2024-06-05T10:00:00.000Z"] },
       { operation: "order", args: ["id", { ascending: true }] },
       { operation: "range", args: [0, 499] },
     ]);
@@ -492,7 +492,7 @@ describe("supabase observability evidence port", () => {
     expect(snapshot.payments.providerPaidLocalUnpaidCount).toBe(1);
     expect(snapshot.payments.webhookMissingCount).toBe(0);
   });
-  it("paginates past 2000 rows while excluding recovered/cancelled cases from unalerted failure counts", async () => {
+  it("keeps the dunning signals whole once the case table outgrows a single 2000-row slice", async () => {
     const closedLongAgo = Array.from({ length: 2_400 }, (_, index) => ({
       id: `case-closed-${index}`,
       status: "expired",
@@ -551,7 +551,7 @@ describe("supabase observability evidence port", () => {
           status: "skipped",
           recipient_kind: "admin",
           template_slug: "subscription-payment-failed-admin",
-          created_at: "2026-06-06T09:41:00.000Z",
+          created_at: "2024-06-06T09:41:00.000Z",
         },
       ],
     }) as never, {});
@@ -562,12 +562,8 @@ describe("supabase observability evidence port", () => {
     expect(snapshot.dunning.recoveredCount24h).toBe(1);
     expect(snapshot.dunning.overdueRetryCount).toBe(1);
     expect(snapshot.dunning.skippedAdminNotificationCount).toBe(0);
-    expect(snapshot.queues[0]).toMatchObject({
-      queuedCount: 1,
-      skippedCount: 0,
-      criticalSkippedCount: 0,
-      oldestQueuedAt: "2026-06-06T09:46:00.000Z",
-    });
+    expect(snapshot.queues[0]).toMatchObject({ queuedCount: 1, oldestQueuedAt: "2026-06-06T09:46:00.000Z" });
+    expect(snapshot.queues[0]).toMatchObject({ skippedCount: 0, criticalSkippedCount: 0 });
     // Paginated terminal read retains all 2,400 backlog expired cases + 1 expired today;
     // recovered and cancelled cases are excluded from failureWithoutAdminAlertCount.
     expect(snapshot.dunning.failureWithoutAdminAlertCount).toBe(2_401);
@@ -578,13 +574,13 @@ describe("supabase observability evidence port", () => {
     const activeSubs = Array.from({ length: 10_500 }, (_, index) => ({
       id: `sub-${String(index).padStart(5, "0")}`,
       status: "active",
-      next_cycle_at: "2026-06-08T00:00:00.000Z",
+      next_cycle_at: "2024-06-08T00:00:00.000Z",
     }));
     const port = createEvidencePort(fakeClient({
       subscriptions: activeSubs,
     }) as never, {});
 
-    const snapshot = await port.collectSnapshot(new Date("2026-06-06T10:00:00.000Z"));
+    const snapshot = await port.collectSnapshot(new Date("2024-06-06T10:00:00.000Z"));
     expect(snapshot.subscriptions.activeWithoutPaymentMethodCount).toBe(10_000);
   });
 

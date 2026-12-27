@@ -266,8 +266,8 @@ describe("supabase alert ledger port", () => {
           dedupe_key: decision().dedupeKey,
           status: "acknowledged",
           severity: "p1",
-          last_notified_at: "2026-06-06T09:00:00.000Z",
-          snoozed_until: "2026-06-06T12:00:00.000Z",
+          last_notified_at: "2024-06-06T09:00:00.000Z",
+          snoozed_until: "2024-06-06T12:00:00.000Z",
         },
         error: null,
       },
@@ -277,8 +277,8 @@ describe("supabase alert ledger port", () => {
           dedupe_key: decision().dedupeKey,
           status: "acknowledged",
           severity: "p1",
-          last_notified_at: "2026-06-06T09:00:00.000Z",
-          snoozed_until: "2026-06-06T12:00:00.000Z",
+          last_notified_at: "2024-06-06T09:00:00.000Z",
+          snoozed_until: "2024-06-06T12:00:00.000Z",
         },
         error: null,
       },
@@ -286,7 +286,7 @@ describe("supabase alert ledger port", () => {
 
     const alert = await createSupabaseAlertLedgerPort(client).upsertOpenAlert(decision(), now);
 
-    expect(alert).toMatchObject({ id: "a1", status: "acknowledged", snoozedUntil: "2026-06-06T12:00:00.000Z" });
+    expect(alert).toMatchObject({ id: "a1", status: "acknowledged", snoozedUntil: "2024-06-06T12:00:00.000Z" });
     expect(calls.some((c) => c.method === "upsert")).toBe(true);
     expect(calls.some((c) => c.method === "update")).toBe(true);
   });
