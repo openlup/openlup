@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  OmnipackFulfillmentLockTimeoutError,
   OmnipackFulfillmentStateConflict,
   type OmnipackWebhookEvidence,
   type OmnipackWebhookRouteEvent,
@@ -7,13 +8,26 @@ import {
 
 describe("OmniPack webhook contracts", () => {
   it("exposes a typed conflict that preserves a safe machine-readable reason", () => {
-    const error = new OmnipackFulfillmentStateConflict("tracking_reference_owned_by_another_order");
+    const error = new OmnipackFulfillmentStateConflict("tracking_reference_owned_by_another_order", "23505");
 
     expect(error).toBeInstanceOf(Error);
     expect(error).toBeInstanceOf(OmnipackFulfillmentStateConflict);
     expect(error.name).toBe("OmnipackFulfillmentStateConflict");
     expect(error.message).toBe("tracking_reference_owned_by_another_order");
     expect(error.reason).toBe("tracking_reference_owned_by_another_order");
+    expect(error.code).toBe("23505");
+  });
+
+  it("exposes a retryable 55P03 lock-timeout error preserving the operation", () => {
+    const error = new OmnipackFulfillmentLockTimeoutError("omnipack_webhook_handoff_write_failed", "lock_timeout");
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(OmnipackFulfillmentLockTimeoutError);
+    expect(error.name).toBe("OmnipackFulfillmentLockTimeoutError");
+    expect(error.code).toBe("55P03");
+    expect(error.retryable).toBe(true);
+    expect(error.operation).toBe("omnipack_webhook_handoff_write_failed");
+    expect(error.reason).toBe("lock_timeout");
   });
 
   it("keeps route events and provider evidence structurally distinct", () => {

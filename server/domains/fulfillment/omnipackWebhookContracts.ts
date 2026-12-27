@@ -51,9 +51,25 @@ export interface OmnipackWebhookStatusEvidence {
 }
 
 export class OmnipackFulfillmentStateConflict extends Error {
-  constructor(readonly reason: string) {
+  constructor(
+    readonly reason: string,
+    readonly code?: string,
+  ) {
     super(reason);
     this.name = "OmnipackFulfillmentStateConflict";
+  }
+}
+
+export class OmnipackFulfillmentLockTimeoutError extends Error {
+  readonly code = "55P03";
+  readonly retryable = true;
+
+  constructor(
+    readonly operation: string,
+    readonly reason: "lock_not_available" | "lock_timeout" = "lock_not_available",
+  ) {
+    super(`${operation}:55P03`);
+    this.name = "OmnipackFulfillmentLockTimeoutError";
   }
 }
 

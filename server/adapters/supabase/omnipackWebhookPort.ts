@@ -9,6 +9,7 @@ import {
   recordFulfillmentTrackingReference,
 } from "./fulfillmentTrackingRefStore.js";
 import {
+  OmnipackFulfillmentLockTimeoutError,
   OmnipackFulfillmentStateConflict,
   type OmnipackWebhookDispatchRef,
   type OmnipackWebhookInboundEvent,
@@ -31,13 +32,49 @@ export interface OmnipackWebhookPortOptions {
 // — the handler settles them as processed. "requires_label"/"before_handoff"
 // are deliberately excluded: they are "not ready yet" and should retry.
 const PROVIDER_KIND = "omnipack";
+const LOCK_TIMEOUT_SQLSTATE = "55P03";
 const STATE_SUPERSEDED_MARKER = /tracking_after_delivered_forbidden/;
-const TRACKING_EVENT_CONFLICT_MARKER =
-  /tracking_after_delivered_forbidden|commerce_fulfillment_tracking_ref_conflict|commerce_fulfillment_not_found/;
+const CORRELATION_CONFLICT_MARKER =
+  /omnipack_webhook_dispatch_ref_correlation_conflict|commerce_fulfillment_correlation_conflict|fulfillment_observation_correlation_conflict|omnipack_dispatch_(?:ref_fulfillment|provider_order|fulfillment_provider|provider_attempt)_conflict|omnipack_dispatch_fulfillment_mismatch/;
+const HANDOFF_CONFLICT_MARKER = new RegExp(
+  `${STATE_SUPERSEDED_MARKER.source}|${CORRELATION_CONFLICT_MARKER.source}|commerce_fulfillment_not_found`,
+);
+const TRACKING_EVENT_CONFLICT_MARKER = new RegExp(
+  `${HANDOFF_CONFLICT_MARKER.source}|commerce_fulfillment_tracking_ref_conflict|commerce_fulfillment_tracking_idempotency_conflict|tracking_reference_owned_by_another_(?:order|parcel)`,
+);
+const STOCK_CONSUME_CONFLICT_MARKER = new RegExp(`${CORRELATION_CONFLICT_MARKER.source}|commerce_fulfillment_not_found`);
 
-function asStateConflict(error: RpcError | null, marker = STATE_SUPERSEDED_MARKER): OmnipackFulfillmentStateConflict | null {
-  const message = error?.message ?? "";
-  return marker.test(message) ? new OmnipackFulfillmentStateConflict(message) : null;
+function lockTimeoutReason(message: string | undefined): "lock_timeout" | "lock_not_available" {
+  return /lock[ _]timeout/i.test(message ?? "") ? "lock_timeout" : "lock_not_available";
+}
+
+function throwWebhookRpcError(operation: string, error: RpcError, conflictMarker?: RegExp): never {
+  // Classify 55P03 lock contention before any conflict/23505 check so transient
+  // lock waits always surface as retryable 503 rather than 200/409/422.
+  if (error.code === LOCK_TIMEOUT_SQLSTATE) {
+    throw new OmnipackFulfillmentLockTimeoutError(operation, lockTimeoutReason(error.message));
+  }
+  const message = error.message?.trim() ?? "";
+  if (conflictMarker?.test(message)) throw new OmnipackFulfillmentStateConflict(message, error.code);
+  if (conflictMarker && error.code === "23505") {
+    throw new OmnipackFulfillmentStateConflict(`${operation}_conflict:23505`, error.code);
+  }
+  throw new Error(`${operation}:${error.code ?? "unknown"}`);
+}
+
+function reclassifyThrownWebhookError(error: unknown, conflictMarker?: RegExp): unknown {
+  if (error instanceof OmnipackFulfillmentLockTimeoutError || error instanceof OmnipackFulfillmentStateConflict) {
+    return error;
+  }
+  if (!(error instanceof Error)) return error;
+  if (/:55P03\b/.test(error.message)) {
+    return new OmnipackFulfillmentLockTimeoutError(error.message.replace(/:55P03\b.*$/, ""));
+  }
+  if (conflictMarker?.test(error.message)) return new OmnipackFulfillmentStateConflict(error.message);
+  if (conflictMarker && /:23505\b/.test(error.message)) {
+    return new OmnipackFulfillmentStateConflict(error.message, "23505");
+  }
+  return error;
 }
 
 export interface OmnipackWebhookSupabaseClient {
@@ -79,7 +116,7 @@ export function createSupabaseOmnipackWebhookPort(
         .eq("provider", PROVIDER_KIND)
         .eq("provider_event_id", input.providerEventId)
         .maybeSingle();
-      if (existing.error) throw new Error(`omnipack_webhook_inbound_read_failed:${existing.error.code ?? "unknown"}`);
+      if (existing.error) throwWebhookRpcError("omnipack_webhook_inbound_read_failed", existing.error);
       if (existing.data) {
         return { inboundProviderEventId: text((existing.data as Record<string, unknown>).id), replayed: true };
       }
@@ -98,7 +135,7 @@ export function createSupabaseOmnipackWebhookPort(
         })
         .select("id")
         .maybeSingle();
-      if (inserted.error) throw new Error(`omnipack_webhook_inbound_insert_failed:${inserted.error.code ?? "unknown"}`);
+      if (inserted.error) throwWebhookRpcError("omnipack_webhook_inbound_insert_failed", inserted.error);
       return { inboundProviderEventId: text((inserted.data as Record<string, unknown> | null)?.id), replayed: false };
     },
 
@@ -109,7 +146,7 @@ export function createSupabaseOmnipackWebhookPort(
         if (error instanceof OmnipackDispatchRefAmbiguousError) {
           throw new OmnipackFulfillmentStateConflict(error.message);
         }
-        throw error;
+        throw reclassifyThrownWebhookError(error, CORRELATION_CONFLICT_MARKER);
       }
     },
 
@@ -123,7 +160,9 @@ export function createSupabaseOmnipackWebhookPort(
         p_sanitized_response: input.sanitizedProviderProof,
         p_metadata: { source: "omnipack_webhook", evidenceKind: "webhook" },
       });
-      if (error) throw new Error(`omnipack_webhook_dispatch_acknowledgement_failed:${error.code ?? "unknown"}`);
+      if (error) {
+        throwWebhookRpcError("omnipack_webhook_dispatch_acknowledgement_failed", error, CORRELATION_CONFLICT_MARKER);
+      }
       return parseOmnipackDispatchAcceptanceResult(
         data,
         "omnipack_webhook_dispatch_acknowledgement_readback_invalid",
@@ -143,7 +182,9 @@ export function createSupabaseOmnipackWebhookPort(
         p_inbound_provider_event_id: input.inboundProviderEventId,
         p_sanitized_payload: input.sanitizedPayload,
       });
-      if (error) throw new Error(`omnipack_webhook_status_evidence_write_failed:${error.code ?? "unknown"}`);
+      if (error) {
+        throwWebhookRpcError("omnipack_webhook_status_evidence_write_failed", error, CORRELATION_CONFLICT_MARKER);
+      }
       const row = data as Record<string, unknown>;
       return {
         statusEvidenceId: text(row.statusEvidenceId),
@@ -152,25 +193,31 @@ export function createSupabaseOmnipackWebhookPort(
     },
 
     async findActiveTrackingWitness(input) {
-      return findActiveFulfillmentTrackingWitness(client, input, PROVIDER_KIND, "omnipack_webhook");
+      try {
+        return await findActiveFulfillmentTrackingWitness(client, input, PROVIDER_KIND, "omnipack_webhook");
+      } catch (error) {
+        throw reclassifyThrownWebhookError(error);
+      }
     },
 
     async recordTrackingReference(input): Promise<{ replayed: boolean; readBack: boolean }> {
-      return recordFulfillmentTrackingReference({
-        client,
-        input,
-        providerKind: PROVIDER_KIND,
-        errorPrefix: "omnipack_webhook",
-        rpcSource: "omnipack_webhook",
-        onOwnershipConflict: (reason) => {
-          throw new OmnipackFulfillmentStateConflict(reason);
-        },
-        onRpcError: (error) => {
-          const conflict = asStateConflict(error, TRACKING_EVENT_CONFLICT_MARKER);
-          if (conflict) throw conflict;
-          throw new Error(`omnipack_webhook_tracking_event_write_failed:${error.code ?? "unknown"}`);
-        },
-      });
+      try {
+        return await recordFulfillmentTrackingReference({
+          client,
+          input,
+          providerKind: PROVIDER_KIND,
+          errorPrefix: "omnipack_webhook",
+          rpcSource: "omnipack_webhook",
+          onOwnershipConflict: (reason, code) => { throw new OmnipackFulfillmentStateConflict(reason, code); },
+          onRpcError: (error) => throwWebhookRpcError(
+            "omnipack_webhook_tracking_event_write_failed",
+            error,
+            TRACKING_EVENT_CONFLICT_MARKER,
+          ),
+        });
+      } catch (error) {
+        throw reclassifyThrownWebhookError(error);
+      }
     },
 
     async markHandedOver(input): Promise<{ status: string; replayed: boolean }> {
@@ -178,16 +225,9 @@ export function createSupabaseOmnipackWebhookPort(
         p_idempotency_key: input.idempotencyKey,
         p_fulfillment_order_id: input.fulfillmentOrderId,
         p_actor_user_id: null,
-        p_metadata: {
-          source: "omnipack_webhook",
-          suppressShipmentDispatched: input.suppressDispatched,
-        },
+        p_metadata: { source: "omnipack_webhook", suppressShipmentDispatched: input.suppressDispatched },
       });
-      if (error) {
-        const conflict = asStateConflict(error);
-        if (conflict) throw conflict;
-        throw new Error(`omnipack_webhook_handoff_write_failed:${error.code ?? "unknown"}`);
-      }
+      if (error) throwWebhookRpcError("omnipack_webhook_handoff_write_failed", error, HANDOFF_CONFLICT_MARKER);
       const row = (data ?? {}) as Record<string, unknown>;
       return { status: text(row.status), replayed: row.replayed === true };
     },
@@ -199,7 +239,7 @@ export function createSupabaseOmnipackWebhookPort(
         p_actor_user_id: null,
         p_metadata: { source: "omnipack_webhook", providerEvent: "finished_picking" },
       });
-      if (error) throw new Error(`omnipack_webhook_provider_stock_consumed_write_failed:${error.code ?? "unknown"}`);
+      if (error) throwWebhookRpcError("omnipack_webhook_provider_stock_consumed_write_failed", error, STOCK_CONSUME_CONFLICT_MARKER);
       const row = (data ?? {}) as Record<string, unknown>;
       return { status: text(row.status), replayed: row.replayed === true };
     },
@@ -215,7 +255,7 @@ export function createSupabaseOmnipackWebhookPort(
         .eq("id", input.inboundProviderEventId)
         .select("id")
         .maybeSingle();
-      if (result.error) throw new Error(`omnipack_webhook_inbound_update_failed:${result.error.code ?? "unknown"}`);
+      if (result.error) throwWebhookRpcError("omnipack_webhook_inbound_update_failed", result.error);
     },
   };
 
