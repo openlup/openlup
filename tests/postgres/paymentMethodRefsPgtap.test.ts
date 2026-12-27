@@ -1097,3 +1097,54 @@ it("replays payment_method_ref_record_tombstone when p_occurred_at is null acros
     [key, ref],
   )).rejects.toThrow(/payment_method_ref_idempotency_conflict/);
 });
+
+it("keeps active replacement methods active across stale refreshes and detachment of superseded siblings (subscription and account scopes)", async () => {
+  await db.query("BEGIN");
+  try {
+    for (const subscriptionScoped of [true, false] as const) {
+      const f = await subject();
+      const subId = subscriptionScoped ? f.subscription : null;
+      const oldRef = `pm-sub-old-${randomUUID()}`;
+      const newRef = `pm-sub-new-${randomUUID()}`;
+      const oldRow = await store().upsert({
+        key: `old-init:${randomUUID()}`, clientId: f.client, subscriptionId: subId, provider: "card_rail",
+        methodKind: "card", customer: `customer:${f.client}`, reference: oldRef, mandate: null,
+        status: "active", active: true, expiresAt: null, consent: { recurringModel: "O" }, payload: { _eventOccurredAt: "2029-05-01T12:00:00.000Z" },
+      });
+      const newRow = await store().upsert({
+        key: `new-replace:${randomUUID()}`, clientId: f.client, subscriptionId: subId, provider: "card_rail",
+        methodKind: "card", customer: `customer:${f.client}`, reference: newRef, mandate: null,
+        status: "active", active: true, expiresAt: null, consent: { recurringModel: "O" }, payload: { _eventOccurredAt: "2029-05-02T12:00:00.000Z" },
+      });
+      // Detach previously superseded old card at T4 > T2.
+      expect(await applyPostgresPaymentMethodLifecycleEvent(db, {
+        providerKind: "card_rail", providerMethodRef: oldRef, providerEventId: randomUUID(),
+        occurredAt: "2029-05-04T12:00:00.000Z", kind: "method_revoked",
+      })).toEqual({ outcome: "deactivated", reason: null });
+      // Non-stale refresh on replacement at T3 (T2 < T3 < T4) must keep replacement active.
+      await store().upsert({
+        key: `new-refresh-after-old-detach:${randomUUID()}`, clientId: f.client, subscriptionId: subId, provider: "card_rail",
+        methodKind: "card", customer: `customer:${f.client}`, reference: newRef, mandate: null,
+        status: "active", active: true, expiresAt: null, consent: { recurringModel: "O", refreshed: true }, payload: { _eventOccurredAt: "2029-05-03T12:00:00.000Z" },
+      });
+      const afterNonStale = (await db.query("SELECT active, status, consent_snapshot, last_event_at FROM public.payment_method_refs WHERE id=$1", [newRow.id])).rows[0];
+      expect(afterNonStale.active).toBe(true);
+      expect(afterNonStale.status).toBe("active");
+      expect(afterNonStale.consent_snapshot.refreshed).toBe(true);
+
+      // Stale event for replacement at T0 < T3 (even though oldRef was revoked at T4 > T0) must preserve active replacement and T3 state.
+      await store().upsert({
+        key: `stale-on-active-replacement:${randomUUID()}`, clientId: f.client, subscriptionId: subId, provider: "card_rail",
+        methodKind: "card", customer: `customer:${f.client}`, reference: newRef, mandate: null,
+        status: "active", active: true, expiresAt: null, consent: { recurringModel: "C", staleOverwrite: true }, payload: { _eventOccurredAt: "2029-04-30T12:00:00.000Z" },
+      });
+      const afterStale = (await db.query("SELECT active, status, consent_snapshot, last_event_at FROM public.payment_method_refs WHERE id=$1", [newRow.id])).rows[0];
+      expect(afterStale.active).toBe(true);
+      expect(afterStale.status).toBe("active");
+      expect(afterStale.consent_snapshot.staleOverwrite).toBeUndefined();
+      expect(afterStale.last_event_at.toISOString()).toBe("2029-05-03T12:00:00.000Z");
+      expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE id=$1", [oldRow.id])).rows[0])
+        .toEqual({ active: false, status: "revoked" });
+    }
+  } finally { await db.query("ROLLBACK"); }
+});

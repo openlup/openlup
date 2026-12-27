@@ -2,6 +2,7 @@
 -- event-driven revocation notice scanning for stored payment methods.
 
 ALTER TABLE public.payment_method_refs ADD COLUMN last_event_at timestamptz;
+ALTER TABLE public.payment_method_refs ADD COLUMN activated_event_at timestamptz;
 
 CREATE TABLE public.payment_method_ref_tombstones (
   provider_kind text NOT NULL CHECK (char_length(btrim(provider_kind)) BETWEEN 1 AND 2147483647),
@@ -276,71 +277,78 @@ BEGIN
     v_raw_payload := existing.raw_provider_payload;
   END IF;
 
-  -- Tombstone guard: a detach arriving before or after an older registration blocks activation.
-  IF tombstone.provider_method_ref IS NOT NULL
-     AND (v_event_at IS NULL OR tombstone.revoked_at >= v_event_at) THEN
-    v_status := 'revoked';
-    v_active := false;
-    v_deactivated_at := COALESCE(v_deactivated_at, tombstone.revoked_at);
-  -- CAS anti-revival: a revoked or deactivated row cannot be revived by upsert or late metadata refresh.
-  ELSIF existing.id IS NOT NULL
-        AND NOT existing.active
-        AND existing.status IN ('revoked', 'inactive')
-        AND (v_active OR v_status = 'active') THEN
-    v_status := existing.status;
-    v_active := false;
-    v_deactivated_at := COALESCE(v_deactivated_at, now());
-  END IF;
-
-  -- Sibling event-time ordering: an older setup event must not displace or resurrect after a newer sibling transition.
-  IF v_active AND v_event_at IS NOT NULL THEN
-    IF (
-      p_subscription_id IS NOT NULL AND EXISTS (
-        SELECT 1 FROM public.payment_method_refs sibling
-         WHERE sibling.id IS DISTINCT FROM existing.id
-           AND sibling.subscription_id = p_subscription_id
-           AND sibling.last_event_at IS NOT NULL
-           AND sibling.last_event_at > v_event_at
-      )
-    ) OR (
-      p_subscription_id IS NULL AND EXISTS (
-        SELECT 1 FROM public.payment_method_refs sibling
-         WHERE sibling.id IS DISTINCT FROM existing.id
-           AND sibling.client_id = p_client_id
-           AND sibling.subscription_id IS NULL
-           AND sibling.last_event_at IS NOT NULL
-           AND sibling.last_event_at > v_event_at
-           AND NOT EXISTS (
-             SELECT 1 FROM public.subscription_purchase_groups g
-              WHERE g.payment_method_ref_id = sibling.id
-           )
-      )
-    ) THEN
-      v_status := 'inactive';
+  -- Guards, sibling ordering, and subscription rotation run only when this event is not stale.
+  IF NOT v_stale THEN
+    -- Tombstone guard: a detach arriving before or after an older registration blocks activation.
+    IF tombstone.provider_method_ref IS NOT NULL
+       AND (v_event_at IS NULL OR tombstone.revoked_at >= v_event_at) THEN
+      v_status := 'revoked';
+      v_active := false;
+      v_deactivated_at := COALESCE(v_deactivated_at, tombstone.revoked_at);
+    -- CAS anti-revival: a revoked or deactivated row cannot be revived by upsert or late metadata refresh.
+    ELSIF existing.id IS NOT NULL
+          AND NOT existing.active
+          AND existing.status IN ('revoked', 'inactive')
+          AND (v_active OR v_status = 'active') THEN
+      v_status := existing.status;
       v_active := false;
       v_deactivated_at := COALESCE(v_deactivated_at, now());
     END IF;
-  END IF;
 
-  IF v_active AND v_subscription_id IS NOT NULL THEN
-    -- The unique active subscription index requires rotating before insert.
-    UPDATE public.payment_method_refs
-       SET active = false,
-           deactivated_at = COALESCE(deactivated_at, now()),
-           updated_at = now()
-     WHERE id IS DISTINCT FROM existing.id
-       AND subscription_id = v_subscription_id;
+    -- Sibling event-time ordering: an older setup event must not displace or resurrect after a newer active/activated sibling.
+    IF v_active AND v_event_at IS NOT NULL THEN
+      IF (
+        p_subscription_id IS NOT NULL AND EXISTS (
+          SELECT 1 FROM public.payment_method_refs sibling
+           WHERE sibling.id IS DISTINCT FROM existing.id
+             AND sibling.subscription_id = p_subscription_id
+             AND (
+               (sibling.active AND sibling.last_event_at IS NOT NULL AND sibling.last_event_at > v_event_at)
+               OR (sibling.activated_event_at IS NOT NULL AND sibling.activated_event_at > v_event_at)
+             )
+        )
+      ) OR (
+        p_subscription_id IS NULL AND EXISTS (
+          SELECT 1 FROM public.payment_method_refs sibling
+           WHERE sibling.id IS DISTINCT FROM existing.id
+             AND sibling.client_id = p_client_id
+             AND sibling.subscription_id IS NULL
+             AND (
+               (sibling.active AND sibling.last_event_at IS NOT NULL AND sibling.last_event_at > v_event_at)
+               OR (sibling.activated_event_at IS NOT NULL AND sibling.activated_event_at > v_event_at)
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM public.subscription_purchase_groups g
+                WHERE g.payment_method_ref_id = sibling.id
+             )
+        )
+      ) THEN
+        v_status := 'inactive';
+        v_active := false;
+        v_deactivated_at := COALESCE(v_deactivated_at, now());
+      END IF;
+    END IF;
+
+    IF v_active AND v_subscription_id IS NOT NULL THEN
+      -- The unique active subscription index requires rotating before insert.
+      UPDATE public.payment_method_refs
+         SET active = false,
+             deactivated_at = COALESCE(deactivated_at, now()),
+             updated_at = now()
+       WHERE id IS DISTINCT FROM existing.id
+         AND subscription_id = v_subscription_id;
+    END IF;
   END IF;
 
   INSERT INTO public.payment_method_refs (
     client_id, subscription_id, provider_kind, method_kind, provider_customer_ref, provider_method_ref,
     provider_mandate_ref, status, active, expires_at, consent_snapshot, raw_provider_payload,
-    deactivated_at, last_event_at
+    deactivated_at, last_event_at, activated_event_at
   )
   VALUES (
     v_client_id, v_subscription_id, btrim(p_provider_kind), v_method_kind, v_customer_ref, btrim(p_provider_method_ref),
     v_mandate_ref, v_status, v_active, v_expires_at, coalesce(p_consent_snapshot, '{}'::jsonb), v_raw_payload,
-    v_deactivated_at, v_event_at
+    v_deactivated_at, v_event_at, CASE WHEN NOT v_stale AND v_active THEN v_event_at ELSE NULL END
   )
   ON CONFLICT (provider_kind, provider_method_ref) DO UPDATE SET
     client_id = excluded.client_id,
@@ -361,7 +369,12 @@ BEGIN
       WHEN excluded.active THEN NULL
       ELSE COALESCE(public.payment_method_refs.deactivated_at, excluded.deactivated_at)
     END,
-    last_event_at = GREATEST(public.payment_method_refs.last_event_at, excluded.last_event_at)
+    last_event_at = GREATEST(public.payment_method_refs.last_event_at, excluded.last_event_at),
+    activated_event_at = CASE
+      WHEN v_stale THEN public.payment_method_refs.activated_event_at
+      WHEN excluded.active THEN GREATEST(public.payment_method_refs.activated_event_at, excluded.activated_event_at)
+      ELSE public.payment_method_refs.activated_event_at
+    END
   RETURNING xmax = 0 INTO inserted;
 
   SELECT * INTO method
@@ -385,7 +398,7 @@ BEGIN
   INSERT INTO public.payment_method_ref_receipts (scope, idempotency_key, request_fingerprint, response_payload)
   VALUES (scope_key, p_idempotency_key, fingerprint, response);
 
-  IF method.active AND method.subscription_id IS NULL THEN
+  IF NOT v_stale AND method.active AND method.subscription_id IS NULL THEN
     -- Bind the captured method in the same transaction as its verified receipt.
     IF method.method_kind = 'card' AND starts_with(p_idempotency_key, 'provider-webhook:' || method.provider_kind || ':')
        AND right(p_idempotency_key, length(':method-ref')) = ':method-ref' THEN

@@ -1287,10 +1287,10 @@
     },
     {
       "file": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
-      "sha256": "e6dc156c8874bc0df151f8d9a89dd915226a1ae39bee0db253935e75e5e8a81d"
+      "sha256": "2af00274606cfc7a1fe12dc4478182f31d7e970e2b3c48b3d538be14051cde5b"
     }
   ],
-  "objectInventorySha256": "45bb34f05b913763bda68fc4c991dacb38e0d8556786af90c7e99ed7327a08f1",
+  "objectInventorySha256": "3217543003c58cad35503fa3627c25589d8ab054702ada037c297cfc4f0de902",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2603,15 +2603,15 @@
       },
       {
         "file": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
-        "sha256": "e6dc156c8874bc0df151f8d9a89dd915226a1ae39bee0db253935e75e5e8a81d"
+        "sha256": "2af00274606cfc7a1fe12dc4478182f31d7e970e2b3c48b3d538be14051cde5b"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "114579611864ca62c9cec106f8de98de1c4e2ace1a49991b2e4d98049de9f9a9"
+        "withRestore": "a43ac45dec653ce71c0fc1a804a1e138259616f22e808590d60e8d8121b95a52"
       },
       "separateMigrator": {
-        "withRestore": "8ca470dc355e17d8672b93973bfbf0a7aecb154fbc9a9b02ce0798d0896f5c94"
+        "withRestore": "8c1a1dcf8b9095f0b332ab4fab76ed4d53e1f8cf608d9b47ec82d530be262d3d"
       }
     }
   },
@@ -3919,12 +3919,12 @@
       },
       {
         "file": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
-        "sha256": "e6dc156c8874bc0df151f8d9a89dd915226a1ae39bee0db253935e75e5e8a81d"
+        "sha256": "2af00274606cfc7a1fe12dc4478182f31d7e970e2b3c48b3d538be14051cde5b"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "0eca465e6fd7f7e0b99a9dc48c8cda20277c2bbcbb1eb7a12d1f489f71bf93f8",
-      "operatorProvisioned": "f39f0eedde03bc9cd5a199242ea4ef6ee6bb4b10bb26cabf4b673d27442f2ff0"
+      "installerManaged": "902fa407dafaffa6d51fc86aee978f2c55dad3159b9dafc0c7402f80deefcfab",
+      "operatorProvisioned": "9d893c591aeb9edbe8e1ae373778de4238cff4949ee4fdc061d419d3a9c5a9bd"
     }
   }
 }

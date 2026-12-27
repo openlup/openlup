@@ -12649,7 +12649,8 @@
         "grantOnlyFunctions": [],
         "dataStatements": [],
         "existingTableStatements": [
-          "ALTER TABLE public.payment_method_refs ADD COLUMN last_event_at timestamptz;"
+          "ALTER TABLE public.payment_method_refs ADD COLUMN last_event_at timestamptz;",
+          "ALTER TABLE public.payment_method_refs ADD COLUMN activated_event_at timestamptz;"
         ]
       }
     ]
@@ -19536,12 +19537,12 @@
     },
     {
       "path": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
-      "sha256": "e6dc156c8874bc0df151f8d9a89dd915226a1ae39bee0db253935e75e5e8a81d",
+      "sha256": "2af00274606cfc7a1fe12dc4478182f31d7e970e2b3c48b3d538be14051cde5b",
       "functions": [
         {
           "signature": "public.payment_method_ref_upsert(text,uuid,uuid,text,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb)",
           "beforeSha256": "9bf4f3cef74dbb5bc7686201ae1fb7bc731b6d91b42cc2c5a00b0cdf26fbf7cc",
-          "afterSha256": "431120b2512266ae0f7aba45242448a9d044fbcce5fab2f3d7009371f9762f0c"
+          "afterSha256": "b2075dec6a2f01c90a2b058b9a33de55f8ad2fca0856042945c9ee4cb0b5662e"
         },
         {
           "signature": "public.payment_method_ref_deactivate(text,uuid,text,jsonb)",
