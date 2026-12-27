@@ -1288,3 +1288,107 @@ it("keeps group-bound account methods independent of newer account-default sibli
       .toEqual({ active: true, status: "active" });
   } finally { await db.query("ROLLBACK"); }
 });
+
+it("serializes concurrent absent-row tombstone vs upsert races without leaving a revoked credential active", async () => {
+  const f = await subject();
+  const raceRef = `pm-tomb-race-${randomUUID()}`;
+  const tombKey = `tombstone-race:${randomUUID()}`;
+  const upsertKey = `upsert-race:${randomUUID()}`;
+  const sessionA = await pool.connect();
+  const sessionB = await pool.connect();
+  let pending: Promise<unknown> | undefined;
+  try {
+    const pidA = (await sessionA.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
+    const pidB = (await sessionB.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
+
+    await sessionA.query("BEGIN");
+    await call(sessionA, "payment_method_ref_record_tombstone", [
+      tombKey, "card_rail", raceRef, "2029-05-02T12:00:00.000Z", "method_revoked", "{}",
+    ]);
+
+    await sessionB.query("BEGIN");
+    pending = call(sessionB, "payment_method_ref_upsert", [
+      upsertKey, f.client, f.subscription, "card_rail", "card", null, raceRef, null,
+      "active", true, null, JSON.stringify({ recurringModel: "O" }), JSON.stringify({ _eventOccurredAt: "2029-05-01T12:00:00.000Z" }),
+    ]);
+
+    let blockers: number[] = [];
+    for (let n = 0; n < 300 && !blockers.includes(pidA); n++) {
+      blockers = (await db.query("SELECT pg_blocking_pids($1) AS pids", [pidB])).rows[0].pids as number[];
+    }
+    expect(blockers).toContain(pidA);
+
+    await sessionA.query("COMMIT");
+    const upsertResult = (await pending) as { paymentMethodRef: { active: boolean; status: string } };
+    await sessionB.query("COMMIT");
+
+    expect(upsertResult.paymentMethodRef).toMatchObject({ active: false, status: "revoked" });
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE provider_kind='card_rail' AND provider_method_ref=$1", [raceRef])).rows[0])
+      .toEqual({ active: false, status: "revoked" });
+  } finally {
+    await Promise.all([sessionA.query("ROLLBACK").catch(() => {}), sessionB.query("ROLLBACK").catch(() => {})]);
+    await pending?.catch(() => {});
+    sessionA.release();
+    sessionB.release();
+    await db.query("DELETE FROM public.payment_method_ref_receipts WHERE idempotency_key IN ($1, $2)", [tombKey, upsertKey]);
+    await db.query("DELETE FROM public.payment_method_ref_tombstones WHERE provider_kind='card_rail' AND provider_method_ref=$1", [raceRef]);
+    await db.query("DELETE FROM public.payment_method_refs WHERE provider_kind='card_rail' AND provider_method_ref=$1", [raceRef]);
+  }
+});
+
+it("serializes concurrent first-time subscription active upserts without 23505 across arrival orders", async () => {
+  for (const newerFirst of [true, false]) {
+    const f = await subject();
+    const olderRef = `pm-sub-old-${randomUUID()}`;
+    const newerRef = `pm-sub-new-${randomUUID()}`;
+    const olderKey = `first-old:${randomUUID()}`;
+    const newerKey = `first-new:${randomUUID()}`;
+    const firstArgs = newerFirst
+      ? [newerKey, f.client, f.subscription, "card_rail", "card", null, newerRef, null, "active", true, null, JSON.stringify({ recurringModel: "O" }), JSON.stringify({ _eventOccurredAt: "2029-05-02T12:00:00.000Z" })]
+      : [olderKey, f.client, f.subscription, "card_rail", "card", null, olderRef, null, "active", true, null, JSON.stringify({ recurringModel: "O" }), JSON.stringify({ _eventOccurredAt: "2029-05-01T12:00:00.000Z" })];
+    const secondArgs = newerFirst
+      ? [olderKey, f.client, f.subscription, "card_rail", "card", null, olderRef, null, "active", true, null, JSON.stringify({ recurringModel: "O" }), JSON.stringify({ _eventOccurredAt: "2029-05-01T12:00:00.000Z" })]
+      : [newerKey, f.client, f.subscription, "card_rail", "card", null, newerRef, null, "active", true, null, JSON.stringify({ recurringModel: "O" }), JSON.stringify({ _eventOccurredAt: "2029-05-02T12:00:00.000Z" })];
+
+    const sessionA = await pool.connect();
+    const sessionB = await pool.connect();
+    let pending: Promise<unknown> | undefined;
+    try {
+      const pidA = (await sessionA.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
+      const pidB = (await sessionB.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
+
+      expect((await db.query("SELECT count(*)::int AS n FROM public.payment_method_refs WHERE subscription_id=$1", [f.subscription])).rows[0].n).toBe(0);
+
+      await sessionA.query("BEGIN");
+      await call(sessionA, "payment_method_ref_upsert", firstArgs);
+
+      await sessionB.query("BEGIN");
+      pending = call(sessionB, "payment_method_ref_upsert", secondArgs);
+
+      let blockers: number[] = [];
+      for (let n = 0; n < 300 && !blockers.includes(pidA); n++) {
+        blockers = (await db.query("SELECT pg_blocking_pids($1) AS pids", [pidB])).rows[0].pids as number[];
+      }
+      expect(blockers).toContain(pidA);
+
+      await sessionA.query("COMMIT");
+      await pending;
+      await sessionB.query("COMMIT");
+
+      const rows = (await db.query("SELECT provider_method_ref, active, status FROM public.payment_method_refs WHERE subscription_id=$1", [f.subscription])).rows;
+      expect(rows.find(r => r.provider_method_ref === newerRef)).toEqual({ provider_method_ref: newerRef, active: true, status: "active" });
+      expect(rows.find(r => r.provider_method_ref === olderRef)).toEqual({
+        provider_method_ref: olderRef,
+        active: false,
+        status: newerFirst ? "inactive" : "active",
+      });
+    } finally {
+      await Promise.all([sessionA.query("ROLLBACK").catch(() => {}), sessionB.query("ROLLBACK").catch(() => {})]);
+      await pending?.catch(() => {});
+      sessionA.release();
+      sessionB.release();
+      await db.query("DELETE FROM public.payment_method_ref_receipts WHERE idempotency_key IN ($1, $2)", [olderKey, newerKey]);
+      await db.query("DELETE FROM public.payment_method_refs WHERE subscription_id=$1", [f.subscription]);
+    }
+  }
+});

@@ -19537,22 +19537,22 @@
     },
     {
       "path": "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
-      "sha256": "84b7dfe45f54a5ad0b524aefebfcf8c3f7d9419fd694b1d7cb8ca84031ef1d27",
+      "sha256": "ac656818b411b2bdbf8cb4ac99eff0a31e1b2047195d910eab62d75dffdf572b",
       "functions": [
         {
           "signature": "public.payment_method_ref_upsert(text,uuid,uuid,text,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb)",
           "beforeSha256": "9bf4f3cef74dbb5bc7686201ae1fb7bc731b6d91b42cc2c5a00b0cdf26fbf7cc",
-          "afterSha256": "f146479043d0a6a09871cdc7ede4f9a2e1880af854881ba0d3e10d67caf12013"
+          "afterSha256": "18143f27dad73cb77864eb2940c25438f2ad2947a59b6806fadce041efa1e679"
         },
         {
           "signature": "public.payment_method_ref_deactivate(text,uuid,text,jsonb)",
           "beforeSha256": "55429742d4d9652fefcf3e1e1fcfab99f928fb943f746cd6b55e3e75ed56d0e6",
-          "afterSha256": "900e54d8cd82814330f052652ec08094465e3054468596a6e1ade9e78e2abd76"
+          "afterSha256": "5fafdc081de183f1fe3bc8c7e1abe213298a503edbe5f90657c84d7e9995c865"
         },
         {
           "signature": "public.payment_method_ref_record_tombstone(text,text,text,timestamptz,text,jsonb)",
           "beforeSha256": null,
-          "afterSha256": "73dae8b7361a1d118d7d8bf00e77f38fcd0faa3c6f4b6ff2decdf851ae6de78d"
+          "afterSha256": "be930f8fd075b21d52fea9e73363f3b5fc951564dd0a6bb75c5efb2d9729735c"
         },
         {
           "signature": "public.dunning_lifecycle_scan_revoked_method_notices_service(integer,timestamptz,uuid)",

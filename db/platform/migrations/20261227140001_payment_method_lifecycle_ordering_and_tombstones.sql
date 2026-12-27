@@ -74,6 +74,11 @@ BEGIN
     RETURN jsonb_set(receipt.response_payload, '{tombstone,replayed}', 'true'::jsonb, true);
   END IF;
 
+  -- Level 2 lifecycle lock precedes row/tombstone mutations for this credential.
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended('payment-method-lifecycle:' || v_provider_kind || ':' || v_provider_method_ref, 0)
+  );
+
   INSERT INTO public.payment_method_ref_tombstones (
     provider_kind, provider_method_ref, revoked_at, reason, provider_event_id, metadata
   )
@@ -234,10 +239,22 @@ BEGIN
   END IF;
 
   IF p_active AND p_subscription_id IS NULL THEN
-    -- Serialize account rotations and capture binding before locking methods.
+    -- Level 1 scope lock: serialize account rotations and capture binding before method locks.
     PERFORM 1 FROM public.clients WHERE id = p_client_id FOR NO KEY UPDATE;
   ELSIF p_active AND p_subscription_id IS NOT NULL THEN
-    -- Serialize concurrent active upserts on the same subscription in primary-key order.
+    -- Level 1 scope lock: serialize concurrent first-time or rotating upserts on the subscription.
+    PERFORM pg_advisory_xact_lock(
+      hashtextextended('payment-method-subscription:' || p_subscription_id::text, 0)
+    );
+  END IF;
+
+  -- Level 2 lifecycle lock: serialize with tombstones/deactivations even before a method row exists.
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended('payment-method-lifecycle:' || btrim(p_provider_kind) || ':' || btrim(p_provider_method_ref), 0)
+  );
+
+  IF p_active AND p_subscription_id IS NOT NULL THEN
+    -- Level 3 row locks: lock existing subscription siblings in primary-key order.
     PERFORM 1 FROM public.payment_method_refs WHERE subscription_id = p_subscription_id ORDER BY id FOR UPDATE;
   END IF;
 
@@ -503,6 +520,18 @@ BEGIN
 
   v_is_revoked := COALESCE(p_reason, '') IN ('method_revoked', 'payment_method_detached', 'revoked')
     OR COALESCE(v_meta->>'lifecycleKind', '') = 'method_revoked';
+
+  SELECT * INTO method
+    FROM public.payment_method_refs
+   WHERE id = p_method_ref_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'payment_method_ref_not_found' USING ERRCODE = '22023';
+  END IF;
+
+  -- Level 2 lifecycle lock precedes Level 3 UPDATE on payment_method_refs.
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended('payment-method-lifecycle:' || method.provider_kind || ':' || method.provider_method_ref, 0)
+  );
 
   UPDATE public.payment_method_refs
      SET active = false,
