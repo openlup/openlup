@@ -745,6 +745,35 @@ test('demo journey: fixture returns Quote V2 money for both modes with and witho
   }
 });
 
+test('the largest delivery threshold means never, and no order can reach it', async () => {
+  const { estimateOffer, neverFreeFromMinor } = await import('../shared/offer-estimate.ts');
+  assert.equal(neverFreeFromMinor, 2_147_483_647);
+  const owned = { ...structuredClone(config), soleStore: '0123456789abcdef' }, product = owned.offer.products[0]!, clock = Date.now();
+  product.permittedPurchaseModes = ['one_time'];
+  Object.assign(owned.offer, { shippingMinor: 500, minUnits: 1 });
+  const cart = { schemaVersion: 1, configuration: owned.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: product.sku, quantity: 1 }] };
+  for (const [threshold, price, shipping] of [
+    [neverFreeFromMinor, neverFreeFromMinor - 1, 500], [neverFreeFromMinor, neverFreeFromMinor, null], [neverFreeFromMinor, 100, 500],
+    [neverFreeFromMinor - 1, neverFreeFromMinor - 2, 500], [neverFreeFromMinor - 1, neverFreeFromMinor - 1, 0], [neverFreeFromMinor - 1, neverFreeFromMinor, 0],
+  ] as const) {
+    owned.offer.freeShippingFromMinor = threshold;
+    product.unitPrice.amountMinor = price;
+    assert.equal(estimateOffer(owned, 'one_time', cart.lines).shippingMinor, shipping ?? 500, `estimate of ${price} from ${threshold}`);
+    const quote = await fixtureQuote(owned, cart, clock);
+    assert.deepEqual(quote.ok ? quote.value.shippingMinor : quote.code, shipping ?? 'starter_quote_unavailable', `quote of ${price} from ${threshold}`);
+  }
+  // A multi-unit subtotal above MAX_INT32 also never receives free delivery when free shipping is disabled.
+  owned.offer.freeShippingFromMinor = neverFreeFromMinor;
+  product.unitPrice.amountMinor = 1_073_741_824;
+  const overflowCart = { ...cart, lines: [{ sku: product.sku, quantity: 2 }] };
+  assert.equal(estimateOffer(owned, 'one_time', overflowCart.lines).shippingMinor, 500);
+  assert.deepEqual(await fixtureQuote(owned, overflowCart, clock), { ok: false, code: 'starter_quote_unavailable' });
+  // Without a delivery fee there is nothing to lose.
+  Object.assign(owned.offer, { freeShippingFromMinor: neverFreeFromMinor, shippingMinor: 0 });
+  product.unitPrice.amountMinor = neverFreeFromMinor;
+  assert.equal((await fixtureQuote(owned, cart, clock)).ok, true);
+});
+
 test('demo journey: fixture quotes add a requested checkout scope only for an active session', async () => {
   const host = await defaultFixtureHost();
   const { cart } = purchase();

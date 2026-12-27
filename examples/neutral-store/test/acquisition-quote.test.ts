@@ -1085,6 +1085,40 @@ test('fixture and native subscription quotes refuse a subtotal below the minimum
   assert.equal(fixture.value.discountMinor, native.projection.discountMinor);
 });
 
+test('native inclusive quotes refuse reaching the never-free threshold while preserving explicit thresholds at equality', async () => {
+  const { db, reprice } = freshQuoteFixture();
+  const never = 2_147_483_647;
+  const owned = structuredClone(config);
+  owned.offer.shippingMinor = 500;
+  owned.offer.minUnits = 1;
+  owned.quote.acquisition.enabled = false;
+  const once = { ...cart, mode: 'one_time' as const, cadenceDays: null, lines: [{ sku: cart.lines[0]!.sku, quantity: 1 }] };
+  const atTime = '2035-01-01T00:00:00.000Z';
+  const quotes = createNativeQuoteService(db, unavailable);
+
+  owned.offer.freeShippingFromMinor = never;
+  reprice(never - 1);
+  const below = await quotes.quote({ cart: once }, { ...context, config: owned }, undefined, atTime);
+  assert.equal(below.projection.shippingMinor, 500);
+
+  reprice(never);
+  await assert.rejects(quotes.quote({ cart: once }, { ...context, config: owned }, undefined, atTime),
+    (error: unknown) => quoteFailure(error) === 'starter_quote_unavailable');
+
+  // Explicit threshold at equality grants free delivery.
+  owned.offer.freeShippingFromMinor = never - 1;
+  reprice(never - 1);
+  const explicit = await quotes.quote({ cart: once }, { ...context, config: owned }, undefined, atTime);
+  assert.equal(explicit.projection.shippingMinor, 0);
+
+  // Zero flat shipping at MAX_MINOR succeeds with 0 shipping.
+  owned.offer.freeShippingFromMinor = never;
+  owned.offer.shippingMinor = 0;
+  reprice(never);
+  const freeFlat = await quotes.quote({ cart: once }, { ...context, config: owned }, undefined, atTime);
+  assert.equal(freeFlat.projection.shippingMinor, 0);
+});
+
 test('one-time coupon review survives V2 scheduling limits but refuses stale, recurring and net submissions before payment', async () => {
   const { db, actor, setCoupon, reprice } = freshQuoteFixture();
   const owned = structuredClone(config);

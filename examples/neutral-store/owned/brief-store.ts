@@ -4,7 +4,7 @@ import type { SubscriptionOffers } from '../shared/subscription-offer.ts';
 import { range, set } from '../shared/policy.ts';
 
 type StoreInput = Omit<StoreConfig, 'offer'> & { offer: Omit<StoreConfig['offer'], 'cadenceDays' | 'defaultCadenceDays'> };
-/** The browser accepts no empty threshold, so a store without free delivery uses an amount that no order reaches. */
+/** The browser accepts no empty threshold. The largest one means that delivery is never free (`shared/offer-estimate.ts`). */
 const neverFree = 2_147_483_647;
 const portion = 40;
 /** The type follows the languages in `owned/market.config.ts`, and a brief has English only. */

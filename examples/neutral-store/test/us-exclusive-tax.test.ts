@@ -464,6 +464,24 @@ test('discount acceptance survives a fresh provider observation but binds tax ru
   assert.notEqual(digest(0, 'local', 'coverage-1', 'table-1'), digest(0, 'local', 'coverage-1', 'table-2'));
 });
 
+test('a US order cannot reach the threshold that means delivery is never free', async () => {
+  const config = makeUsConfig(), sku = config.offer.products[0]!.sku, never = 2_147_483_647;
+  const list = randomUUID(), entry = randomUUID();
+  const quoted = async (unitPriceMinor: number, threshold: number, shippingMinor = 500, quantity = 1) => executeUsExclusiveQuote({
+    bindings: {} as never,
+    db: { async query<Row>() { return { rows: [{ sku, line_key: 'line-1', price_entry_id: entry, price_list_id: list, unit_price_minor: unitPriceMinor }] as unknown as Row[] }; } },
+    config: { ...config, offer: { ...config.offer, shippingMinor, freeShippingFromMinor: threshold } },
+    cart: { schemaVersion: 1, configuration: config.id, lines: [{ sku, quantity }], mode: 'one_time', cadenceDays: null },
+    products: [], payload: {}, actor: { customerRef: null }, requestIdentity: 'a'.repeat(64), atTime: new Date().toISOString(),
+  });
+  for (const amount of [7500, never - 1]) assert.equal((await quoted(amount, never)).quote.shippingGross?.amountMinor, 500, String(amount));
+  await assert.rejects(quoted(never, never), /starter_quote_unavailable/u);
+  await assert.rejects(quoted(1_073_741_824, never, 500, 2), /starter_quote_unavailable/u);
+  assert.equal((await quoted(never - 1, never - 1)).quote.shippingGross?.amountMinor ?? 0, 0);
+  assert.equal((await quoted(never, never - 1)).quote.shippingGross?.amountMinor ?? 0, 0);
+  assert.equal((await quoted(never, never, 0)).quote.shippingGross?.amountMinor ?? 0, 0);
+});
+
 test('US estimates use one store threshold across SKUs after the order discount, in either cart order', async () => {
   const config = makeUsConfig();
   const list = randomUUID();

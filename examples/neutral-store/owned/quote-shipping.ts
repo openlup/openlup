@@ -19,6 +19,20 @@ export function createQuoteShipping<Request extends CreateQuoteRequest & { visit
     commerceSettingsPort: { getShippingSettings: async () => ({ legacyFlatMinor: 0, policy: { version: 'shipping-policy.v1',
       current: { enabled: true, flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor,
         effectiveFrom: config.quote.policy.effectiveFrom } } }) } });
-  defaultResolvers.set(shipping.resolveQuoteShippingPromotions, config);
-  return shipping;
+  const resolveQuoteShippingPromotions: typeof shipping.resolveQuoteShippingPromotions = async input => {
+    // Saved delivery terms compare with "from this amount". Refuse orders that reach the "never free" sentinel (`shared/offer-estimate.ts`).
+    const neverFree = 2_147_483_647;
+    if (config.offer.shippingMinor > 0 && config.offer.freeShippingFromMinor === neverFree
+      && input.subtotalGrossMinor >= neverFree && Date.parse(input.atTime) >= Date.parse(config.quote.policy.effectiveFrom)) {
+      throw new Error('starter_quote_unavailable');
+    }
+    const result = await shipping.resolveQuoteShippingPromotions(input);
+    const terms = result.shippingTerms;
+    if (terms && terms.flatMinor > 0 && terms.freeThresholdMinor === neverFree && input.subtotalGrossMinor >= neverFree) {
+      throw new Error('starter_quote_unavailable');
+    }
+    return result;
+  };
+  defaultResolvers.set(resolveQuoteShippingPromotions, config);
+  return { resolveQuoteShippingPromotions };
 }

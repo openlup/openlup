@@ -82,6 +82,7 @@ import {
 } from '@openlup/platform/tax/contracts';
 import type { StarterExclusiveTaxConfig, StoreConfig } from '../shared/config.ts';
 import type { Cart, PurchaseSelection } from '../shared/offer.ts';
+import { reachesNeverFree } from '../shared/offer-estimate.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 
 export const SUBDIVISION_CODE_PATTERN = /^[A-Z0-9-]{1,16}$/;
@@ -1355,6 +1356,7 @@ export async function executeUsExclusiveQuote(input: {
     0,
   );
   const threshold = { flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor };
+  if (reachesNeverFree(threshold, subtotalMinor)) throw new Error('starter_quote_unavailable');
   const baselineMinor = subtotalMinor >= threshold.freeThresholdMinor ? 0 : threshold.flatMinor;
   const extra = cart.mode === 'subscription' && once.length === 1 && once[0]!.quantity === 1 ? once[0] : undefined;
   const resolved = bundle?.edit ? undefined : await input.resolvePromotions?.(subtotalMinor, extra
