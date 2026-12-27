@@ -254,6 +254,16 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     } finally { await db.query('ROLLBACK'); db.release(); }
   });
 
+  it('caps a partial approval at the returned share before writing a decision', async () => {
+    const f = await subject(), key = randomUUID();
+    const { returnRequestId: id } = await request(f, randomUUID(), [f.lines[0]]);
+    const before = await rows();
+    await expect(approve(f, id, key, 'partial', 101)).rejects.toThrow('commerce_return_amount_exceeded');
+    expect(await rows()).toEqual(before);
+    expect(await approve(f, id, key, 'partial', 100)).toMatchObject({ replayed: false });
+    expect(await approve(f, id, key, 'partial', 100)).toMatchObject({ replayed: true });
+  });
+
   it('requires an amount for partial approval and emits exactly one decision with no financial or stock effect', async () => {
     const f = await subject(), made = await request(f), key: string = randomUUID(), before = await effects(), requested = await rows();
     for (const amount of [null, -1]) await expect(approve(f, made.returnRequestId, key, 'partial', amount)).rejects.toThrow('invalid_input');

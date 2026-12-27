@@ -361,8 +361,8 @@ VALUES ('f2b00000-0000-4000-8000-000000000001', 'wave2a-return@example.invalid')
 INSERT INTO public.clients (id, email, auth_user_id)
 VALUES ('f2b10000-0000-4000-8000-000000000001', 'wave2a-return@example.invalid', 'f2b00000-0000-4000-8000-000000000001');
 
-INSERT INTO public.commerce_orders (id, client_id, status, currency, metadata)
-VALUES ('f2b20000-0000-4000-8000-000000000001', 'f2b10000-0000-4000-8000-000000000001', 'paid', 'XTS', '{}'::jsonb);
+INSERT INTO public.commerce_orders (id, client_id, status, currency, subtotal_cents, total_cents, metadata)
+VALUES ('f2b20000-0000-4000-8000-000000000001', 'f2b10000-0000-4000-8000-000000000001', 'paid', 'XTS', 3240, 3240, '{}'::jsonb);
 
 INSERT INTO public.commerce_order_items (
   id, order_id, quantity, unit_price_cents, total_cents,
@@ -454,6 +454,22 @@ SELECT public.commerce_return_request_create(
   'other', NULL, 'f2b00000-0000-4000-8000-000000000001'
 ) AS r;
 SELECT is((SELECT r->>'status' FROM _w2a_ret_3), 'requested', 'rejected request quantity is excluded from cumulative cap');
+SAVEPOINT partial_approval;
+SELECT throws_ok($$SELECT public.commerce_return_approve('partial-last',(SELECT (r->>'returnRequestId')::uuid FROM _w2a_ret_3),
+  'f2b90000-0000-4000-8000-000000000001','partial',1081,NULL)$$,
+  '22023','commerce_return_amount_exceeded','reject one extra cent before the sibling approval');
+SELECT public.commerce_return_approve('partial-first',(SELECT (r->>'returnRequestId')::uuid FROM _w2a_ret_1),
+  'f2b90000-0000-4000-8000-000000000001','partial',2160,NULL);
+SELECT throws_ok($$SELECT public.commerce_return_approve('partial-last',(SELECT (r->>'returnRequestId')::uuid FROM _w2a_ret_3),
+  'f2b90000-0000-4000-8000-000000000001','partial',1081,NULL)$$,
+  '22023','commerce_return_amount_exceeded','reject one extra cent after the sibling approval');
+SELECT public.commerce_return_approve('partial-last',(SELECT (r->>'returnRequestId')::uuid FROM _w2a_ret_3),
+  'f2b90000-0000-4000-8000-000000000001','partial',1080,NULL);
+RESET ROLE;
+SELECT is((SELECT sum(refund_amount_cents) FROM public.commerce_return_requests
+  WHERE order_id='f2b20000-0000-4000-8000-000000000001' AND status='approved'),3240::bigint,'exact budget remains available');
+ROLLBACK TO SAVEPOINT partial_approval;
+
 RESET ROLE;
 
 -- Concurrent FOR UPDATE locking test via dblink for commerce_return_approve / commerce_return_reject.

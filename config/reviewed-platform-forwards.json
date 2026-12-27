@@ -12620,6 +12620,33 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "return-amounts",
+        "path": "db/platform/migrations/20261227140001_return_amounts.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_return_approve(text,uuid,uuid,text,bigint,text)",
+            "searchPath": "public, pg_catalog, pg_temp",
+            "beforeSha256": "349bc5b75bc45c4e134201ff90b41e026d2ff4d5370f2ed354bf1c12ac75fe4a"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.commerce_check_return_amount()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_return_amount_state(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_return_correct_amount(text,uuid,uuid,bigint,integer,bigint,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19502,6 +19529,32 @@
           "afterSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e"
         }
       ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140001_return_amounts.sql",
+      "sha256": "d7cc67a80a082c79a1f070d5f663dae479b2c232b07fdab223e27f1cb1ce0a06",
+      "functions": [
+        {
+          "signature": "public.commerce_return_approve(text,uuid,uuid,text,bigint,text)",
+          "beforeSha256": "349bc5b75bc45c4e134201ff90b41e026d2ff4d5370f2ed354bf1c12ac75fe4a",
+          "afterSha256": "39fb1093d74e3fe63d68b6d3dee91fc204db83e20cd6e34a6b5193e43b26ffd7"
+        },
+        {
+          "signature": "public.commerce_check_return_amount()",
+          "beforeSha256": null,
+          "afterSha256": "0df90513d972e38ed1dabd90cad390e246efd58c25019421e1581efcbcc1f0c9"
+        },
+        {
+          "signature": "public.commerce_return_amount_state(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "388a4b082488d06b3d9f4a2195eb3fd51545d7c02e0b1a13752bbccb0a442d86"
+        },
+        {
+          "signature": "public.commerce_return_correct_amount(text,uuid,uuid,bigint,integer,bigint,text)",
+          "beforeSha256": null,
+          "afterSha256": "989e2222c833882228889be248917bfb47c704a70f03fd1433387deeaf552094"
+        }
+      ]
     }
   ],
   "managedExactForwards": [
@@ -19644,6 +19697,11 @@
       "path": "supabase/migrations/20261227140000_managed_security_rls_and_guards.sql",
       "sha256": "0b9b62767a5eb32547b2b9525201141358197ce339a8d9cd070cc7ee3cd8c58e",
       "prefixSha256": "e1f583aa93b1b35755175c28f86c3c6f62068017f3085da13579277b3592b416"
+    },
+    {
+      "path": "supabase/migrations/20261227140002_managed_return_amounts.sql",
+      "sha256": "33e090f58f19fab0310dcee492adbbe70571d88bdd51818b8f22207c4458500f",
+      "prefixSha256": "400fecd8e96308c60628e026e247b13ed750fb93c23cb454ae66cc5e46e839da"
     }
   ]
 }

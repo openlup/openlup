@@ -1286,6 +1286,10 @@
       {
         "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
         "sha256": "6099782eca31d807dbc8c30f362eee1e4254e804dcfdaf7689fff88acd76cb7e"
+      },
+      {
+        "file": "db/platform/migrations/20261227140001_return_amounts.sql",
+        "sha256": "d7cc67a80a082c79a1f070d5f663dae479b2c232b07fdab223e27f1cb1ce0a06"
       }
     ],
     "objectInventorySha256": "d01fba1a2e05e11dbbcc791459876819c88f93f2b04cdb56324237d861513788",
@@ -2598,6 +2602,10 @@
         {
           "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
           "sha256": "6099782eca31d807dbc8c30f362eee1e4254e804dcfdaf7689fff88acd76cb7e"
+        },
+        {
+          "file": "db/platform/migrations/20261227140001_return_amounts.sql",
+          "sha256": "d7cc67a80a082c79a1f070d5f663dae479b2c232b07fdab223e27f1cb1ce0a06"
         }
       ],
       "objectInventorySha256": {
@@ -3910,6 +3918,10 @@
         {
           "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
           "sha256": "6099782eca31d807dbc8c30f362eee1e4254e804dcfdaf7689fff88acd76cb7e"
+        },
+        {
+          "file": "db/platform/migrations/20261227140001_return_amounts.sql",
+          "sha256": "d7cc67a80a082c79a1f070d5f663dae479b2c232b07fdab223e27f1cb1ce0a06"
         }
       ],
       "objectInventorySha256": {
@@ -5523,6 +5535,11 @@
       "file": "20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
       "source": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
       "sha256": "6099782eca31d807dbc8c30f362eee1e4254e804dcfdaf7689fff88acd76cb7e"
+    },
+    {
+      "file": "20261227140001_return_amounts.sql",
+      "source": "db/platform/migrations/20261227140001_return_amounts.sql",
+      "sha256": "d7cc67a80a082c79a1f070d5f663dae479b2c232b07fdab223e27f1cb1ce0a06"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",
