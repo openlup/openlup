@@ -456,3 +456,22 @@ it("surfaces non-blocking manual-review diagnostic when payment.refunded has ref
     warnSpy.mockRestore();
   }
 });
+
+it("returns 503 for bare SQLSTATE 23505 errors outside method_reference and 409 inside method_reference", async () => {
+  for (const thrown of [
+    Object.assign(new Error("duplicate key value violates unique constraint"), { code: "23505" }),
+    { code: "23505", message: "duplicate key value violates unique constraint", details: null, hint: null },
+  ]) {
+    const ingestF = fixture();
+    ingestF.ingest.mockRejectedValueOnce(thrown);
+    expect((await ingestF.receive(input)).status).toBe(503);
+
+    const applyF = fixture();
+    applyF.apply.mockRejectedValueOnce(thrown);
+    expect((await applyF.receive(input)).status).toBe(503);
+
+    const methodRefF = fixture();
+    methodRefF.upsertFromWebhook.mockRejectedValueOnce(thrown);
+    expect((await methodRefF.receive(input)).status).toBe(409);
+  }
+});

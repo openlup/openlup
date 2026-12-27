@@ -408,7 +408,6 @@ describe("provider payment webhook handlers", () => {
   it("maps a downstream idempotency conflict (SQLSTATE 23505) to 409, not a retryable 5xx", async () => {
     for (const thrown of [
       new Error("rpc: payment_method_ref_idempotency_conflict (23505)"),
-      { code: "23505", message: "duplicate key value", details: null, hint: null },
       { code: "P0001", message: "rpc failed", details: "commerce_idempotency_conflict" },
     ]) {
       const handler = createProviderPaymentWebhookHandler({
@@ -427,6 +426,36 @@ describe("provider payment webhook handlers", () => {
 
       expect(res.statusCode).toBe(409);
     }
+
+    // Bare SQLSTATE 23505 returns 409 during method_ref upsert and 503 during ingest.
+    const bare23505 = { code: "23505", message: "duplicate key value", details: null, hint: null };
+    const methodRefHandler = createProviderPaymentWebhookHandler({
+      provider: "stripe",
+      webhooksEnabled: () => true,
+      verifyAndNormalize: vi.fn().mockResolvedValue(stripeSucceededEvent()),
+      paymentControlPort: {
+        ingestPaymentEvent: vi.fn().mockResolvedValue({
+          paymentEventId: "11111111-1111-4111-8111-111111111111",
+          paymentIntentId: null,
+          paymentAttemptId: null,
+          replayed: false,
+        }),
+      },
+      methodRefPort: { upsertFromWebhook: vi.fn().mockRejectedValue(bare23505) },
+    });
+    const methodRefRes = createResponse();
+    await methodRefHandler({ method: "POST", body: {} } as never, methodRefRes as never);
+    expect(methodRefRes.statusCode).toBe(409);
+
+    const ingestHandler = createProviderPaymentWebhookHandler({
+      provider: "stripe",
+      webhooksEnabled: () => true,
+      verifyAndNormalize: vi.fn().mockResolvedValue(stripeSucceededEvent()),
+      paymentControlPort: { ingestPaymentEvent: vi.fn().mockRejectedValue(bare23505) },
+    });
+    const ingestRes = createResponse();
+    await ingestHandler({ method: "POST", body: {} } as never, ingestRes as never);
+    expect(ingestRes.statusCode).toBe(503);
   });
 
   it("acknowledges a succeeded result that lost the race to the sweep (terminal intent) with 200, not a retryable 503", async () => {

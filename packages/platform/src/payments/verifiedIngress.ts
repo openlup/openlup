@@ -372,8 +372,12 @@ export function createVerifiedPaymentIngress({
       // A genuine idempotency conflict (same key, different payload) is a client
       // 409, not a transient 5xx — a 503 would make the provider retry a request
       // that can never succeed. The method-ref RPC raises this on a fingerprint
-      // mismatch (SQLSTATE 23505).
-      if (/payment_method_ref_idempotency_conflict|commerce_idempotency_conflict|\b23505\b/.test(message)) {
+      // mismatch (SQLSTATE 23505); in ingest/apply stages, bare SQLSTATE 23505
+      // indicates a corrupted evidence constraint and must stay 503 for retry/alerting.
+      const idempotencyConflict = stage === "method_reference" || (raised !== undefined && extra === "")
+        ? /payment_method_ref_idempotency_conflict|commerce_idempotency_conflict|\b23505\b/.test(message)
+        : /payment_method_ref_idempotency_conflict|commerce_idempotency_conflict/.test(message);
+      if (idempotencyConflict) {
         sendBffError(res, "CONFLICT", "Webhook idempotency conflict");
         return;
       }
