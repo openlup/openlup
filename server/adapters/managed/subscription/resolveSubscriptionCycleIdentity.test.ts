@@ -87,6 +87,35 @@ describe("resolveSubscriptionCycleIdentity", () => {
     ).resolves.toEqual({ cycleNumber: 5, retryAttempt: 1, providerAttemptSequence: 2 });
   });
 
+  it("returns persisted template_snapshot, pricing_snapshot, and order_snapshot when present on a retried cycle", async () => {
+    const templateSnapshot = { cadence_days: 28, lines: [{ variant_id: "v-1", qty: 2 }] };
+    const pricingSnapshot = { totalMinor: 9800, currency: "XTS" };
+    const orderSnapshot = { totals: { totalGross: { amountMinor: 9800, currency: "XTS" } } };
+    const client = clientWithCycles({
+      data: [{
+        cycle_number: 4,
+        scheduled_at: SCHEDULED_AT,
+        retry_attempt: 1,
+        provider_attempt_sequence: 1,
+        template_snapshot: templateSnapshot,
+        pricing_snapshot: pricingSnapshot,
+        order_snapshot: orderSnapshot,
+      }],
+      error: null,
+    });
+
+    await expect(
+      resolveSubscriptionCycleIdentity(client, SUB_ID, SCHEDULED_AT),
+    ).resolves.toEqual({
+      cycleNumber: 4,
+      retryAttempt: 1,
+      providerAttemptSequence: 1,
+      templateSnapshot,
+      pricingSnapshot,
+      orderSnapshot,
+    });
+  });
+
   it("throws SubscriptionCycleSnapshotError when the read fails", async () => {
     const client = clientWithCycles({ data: null, error: { message: "boom" } });
 

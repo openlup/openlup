@@ -231,6 +231,7 @@ export interface DueSubscription {
   subscriptionId: string; clientId: string; nextCycleAt: string; currency: string; providerKind: string;
   providerCustomerRef: string | null; providerMethodRef: string | null; methodKind: string;
   payerEmail: string | null; payerName: string | null;
+  retryAttempt?: number;
   methodStatus?: string | null; methodActive?: boolean | null; methodExpiresAt?: string | null; methodClientId?: string | null;
 }
 export interface SubscriptionRenewalChargeResult {

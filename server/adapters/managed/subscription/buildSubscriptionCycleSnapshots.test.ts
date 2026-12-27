@@ -628,6 +628,71 @@ describe("buildSubscriptionCycleSnapshots", () => {
     ]);
     expect(rpcNames).not.toContain("subscription_create_cycle_order_with_outbox");
   });
+
+  it("reuses persisted template, pricing, and order snapshots verbatim on retry even after live template drift", async () => {
+    const frozenTemplate = {
+      cadence_days: 28,
+      currency: "XTS",
+      region_code: "XX",
+      edit_window_hours: 72,
+      size_constraint: {},
+      lines: [{ variant_id: "v-original", qty: 2, sort_order: 0, is_addon: false }],
+    };
+    const frozenPricing = {
+      subscriptionId: SUB_ID,
+      scheduledAt: SCHEDULED_AT,
+      cycleNumber: 2,
+      totalMinor: 9800,
+    };
+    const frozenOrder = {
+      contractVersion: "commerce.v0",
+      source: "subscription.own_engine.v0",
+      status: "pending_payment",
+      paymentStatus: "pending",
+      currency: "XTS",
+      taxIncluded: true,
+      totals: { totalGross: { amountMinor: 9800, currency: "XTS" } },
+    };
+    const client = makeClient({
+      templateData: {
+        cadence_days: 45,
+        currency: "XTS",
+        region_code: "XX",
+        edit_window_hours: 72,
+        size_constraint: {},
+        lines: [{ variant_id: "v-drifted", qty: 4, sort_order: 0, is_addon: false }],
+      },
+      subscriptionLinesData: [
+        { variant_id: "v-drifted", qty: 4, sort_order: 0, is_addon: false, list_unit_price_gross_minor: 5900 },
+      ],
+      subscriptionCyclesData: [
+        {
+          cycle_number: 2,
+          scheduled_at: SCHEDULED_AT,
+          retry_attempt: 1,
+          provider_attempt_sequence: 1,
+          template_snapshot: frozenTemplate,
+          pricing_snapshot: frozenPricing,
+          order_snapshot: frozenOrder,
+        },
+        { cycle_number: 1, scheduled_at: "2028-05-19T12:00:00Z", retry_attempt: 0 },
+      ],
+    });
+
+    const result = await buildSubscriptionCycleSnapshots(client, {
+      subscriptionId: SUB_ID,
+      scheduledAt: SCHEDULED_AT,
+    });
+
+    expect(result).toEqual({
+      cycleNumber: 2,
+      retryAttempt: 1,
+      providerAttemptSequence: 1,
+      templateSnapshot: frozenTemplate,
+      pricingSnapshot: frozenPricing,
+      orderSnapshot: frozenOrder,
+    });
+  });
 });
 
 function starterMarker() {

@@ -33,7 +33,9 @@ interface CycleIdentityRow {
   scheduled_at?: unknown;
   retry_attempt?: unknown;
   provider_attempt_sequence?: unknown;
+  template_snapshot?: unknown;
   pricing_snapshot?: unknown;
+  order_snapshot?: unknown;
 }
 
 export interface SubscriptionCycleIdentity {
@@ -41,11 +43,13 @@ export interface SubscriptionCycleIdentity {
   retryAttempt: number;
   providerAttemptSequence: number;
   /**
-   * The pricing snapshot a re-driven cycle was first priced with; absent for a
-   * new cycle. A retry must rebuild that snapshot byte for byte, so a price
-   * rule that changed since the first attempt reads it instead of recomputing.
+   * Persisted cycle snapshots from the first attempt of a re-driven cycle;
+   * absent for a brand-new cycle. Reusing all three guarantees idempotent retry
+   * replay even when template or catalogue rules change between attempts.
    */
+  templateSnapshot?: Record<string, unknown>;
   pricingSnapshot?: Record<string, unknown>;
+  orderSnapshot?: Record<string, unknown>;
 }
 
 export async function resolveSubscriptionCycleIdentity(
@@ -55,7 +59,7 @@ export async function resolveSubscriptionCycleIdentity(
 ): Promise<SubscriptionCycleIdentity> {
   const { data, error } = await client
     .from("subscription_cycles")
-    .select("cycle_number, scheduled_at, retry_attempt, provider_attempt_sequence, pricing_snapshot")
+    .select("cycle_number, scheduled_at, retry_attempt, provider_attempt_sequence, template_snapshot, pricing_snapshot, order_snapshot")
     .eq("subscription_id", subscriptionId)
     .order("cycle_number", { ascending: false });
   if (error) {
@@ -80,7 +84,9 @@ export async function resolveSubscriptionCycleIdentity(
       providerAttemptSequence: typeof match.provider_attempt_sequence === "number"
         ? match.provider_attempt_sequence
         : 0,
+      ...(isRecord(match.template_snapshot) ? { templateSnapshot: match.template_snapshot } : {}),
       ...(isRecord(match.pricing_snapshot) ? { pricingSnapshot: match.pricing_snapshot } : {}),
+      ...(isRecord(match.order_snapshot) ? { orderSnapshot: match.order_snapshot } : {}),
     };
   }
   const top = rows[0]?.cycle_number;

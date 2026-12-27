@@ -14,7 +14,7 @@ import {
 } from "./chargeSubscriptionCycleOffSessionHelpers.js";
 import { isPaymentControlSubscriptionNotChargeable } from "../../../src/domains/commerce/paymentAttemptAdmission.js";
 import { classifyDecline, declineFailureReason } from "../../shared/finalizeDeclinedAttempt.js";
-import { isOperatorOnlyPreflightReason } from "./recordSubscriptionRenewalPreflightBlock.js";
+import { buildRenewalCycleIntentInput, isOperatorOnlyPreflightReason } from "./recordSubscriptionRenewalPreflightBlock.js";
 import { renewalFailurePolicy } from "./propagateSubscriptionCycleChargeFailure.js";
 import type { DueSubscription, SubscriptionRenewalChargeDeps, SubscriptionRenewalChargeResult } from "./automaticRenewalPorts.js";
 export type { DueSubscription, SubscriptionRenewalChargeResult, SubscriptionRenewalPersistencePort } from "./automaticRenewalPorts.js";
@@ -27,11 +27,9 @@ const identity = (due: DueSubscription, key: string, intent: Intent, order: { or
     paymentIntentId: intent.paymentIntentId, amountMinor: total, currency: due.currency,
     mode: "subscription_cycle", orderRef: order.orderRef });
 const intentInput = (due: DueSubscription, key: string, snapshots: { cycleNumber: number }, order: { orderUuid: string; cycleId: string }, total: number): IntentInput => ({
-  idempotencyKey: `${key}:payment-intent`, targetKind: "subscription_cycle", orderId: order.orderUuid,
-  subscriptionId: due.subscriptionId, subscriptionCycleId: order.cycleId,
-  amountMinor: total, currency: acceptedCycleCurrency(due.currency),
-  metadata: { source: "subscription.renewal.cron.v0", runtimeIdempotencyKey: key,
-    cycleNumber: snapshots.cycleNumber, scheduledAt: due.nextCycleAt },
+  ...buildRenewalCycleIntentInput(due, key, snapshots.cycleNumber, total),
+  orderId: order.orderUuid,
+  subscriptionCycleId: order.cycleId,
 });
 const policy: RenewalCyclePolicy<DueSubscription, IntentInput, Intent, PaymentExecutionProvider, PaymentExecutionInput, "O" | "M" | undefined, PaymentProviderFlow> =
   createDefaultRenewalCyclePolicy({
@@ -64,9 +62,7 @@ const policy: RenewalCyclePolicy<DueSubscription, IntentInput, Intent, PaymentEx
     preflight: createDefaultRenewalPreflightPolicy({
       isOperatorOnly: isOperatorOnlyPreflightReason,
       logOperatorBlock: fields => console.warn("[subscription-renewal] operator-only preflight block; skipping customer dunning", fields),
-      intentInput: (due, key, snapshots, order, total, reason) => ({ ...intentInput(due, key, snapshots, order, total),
-        metadata: { source: "subscription.renewal.preflight.v0", runtimeIdempotencyKey: key,
-          cycleNumber: snapshots.cycleNumber, scheduledAt: due.nextCycleAt, preflightBlockReason: reason } }),
+      intentInput: (due, key, snapshots, order, total) => intentInput(due, key, snapshots, order, total),
       identity: (due, key, intent, order, total) =>
         identity({ ...due, providerKind: due.providerKind?.trim() || "unknown" }, key, intent, order, total),
       failure: renewalFailurePolicy,
