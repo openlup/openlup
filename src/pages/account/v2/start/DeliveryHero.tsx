@@ -12,6 +12,7 @@ import {
 import { flavourView } from "../lib/flavour";
 import type { InFlightDelivery } from "../lib/orderFulfillment";
 import { stepLabelKey } from "@/domains/fulfillment/statusMap";
+import { subscriptionActionAvailability } from "../lib/subscriptionActionAvailability";
 import type { AccountLang } from "../lib/format";
 import {
   daysUntil,
@@ -59,6 +60,8 @@ export function DeliveryHero({
   lang,
   actions,
   blocked = false,
+  paymentBlocked,
+  paymentExpired,
   inFlight = null,
   onManage,
 }: {
@@ -68,6 +71,8 @@ export function DeliveryHero({
   lang: AccountLang;
   actions: SubscriptionActions;
   blocked?: boolean;
+  paymentBlocked?: boolean;
+  paymentExpired?: boolean;
   inFlight?: InFlightDelivery | null;
   onManage: () => void;
 }) {
@@ -89,7 +94,17 @@ export function DeliveryHero({
   const holidayNote = deliveryWindowNote(delivery, t);
   const petName = pet?.name ?? "";
   const paused = subscription.status === "paused";
-  const pauseDisabled = statusTone === "blocked" || (!paused && blocked);
+  const effectivePaymentExpired = Boolean(paymentExpired);
+  const effectivePaymentBlocked =
+    paymentBlocked ?? ((statusTone === "blocked" || blocked) && !effectivePaymentExpired);
+  const pauseDisabled = !subscriptionActionAvailability(
+    subscription,
+    paused ? "resume" : "pause",
+    {
+      paymentBlocked: effectivePaymentBlocked,
+      paymentExpired: effectivePaymentExpired,
+    },
+  ).enabled;
 
   const segments: MixSegment[] = recipes.map((line) => {
     const view = flavourView(line.flavourSlug ?? line.productSlug ?? line.recipeName ?? line.title, breed, lang);

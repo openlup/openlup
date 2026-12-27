@@ -38,9 +38,10 @@ export function DeliveryTimeline({
   const { t } = useTranslation("account");
   if (!hasScheduledCycle || !nextCycleAt) return null;
 
+  const base = new Date(nextCycleAt);
+  if (Number.isNaN(base.getTime())) return null;
   const hasInFlight = Boolean(inFlight);
   const projectedCount = hasInFlight ? Math.max(1, count - 1) : count;
-  const base = new Date(nextCycleAt);
   const nodes = Array.from({ length: projectedCount }).flatMap((_, index) => {
     const date = new Date(base);
     date.setUTCDate(date.getUTCDate() + index * cadenceDays);

@@ -198,7 +198,10 @@ export function subscriptionScheduleState(input: {
   hasScheduledCycle: boolean;
   scheduledResumeNextCycleAt: string | null;
 } {
-  const hasScheduledCycle = input.status === "active" && Boolean(input.nextCycleAt);
+  const hasScheduledCycle =
+    input.status === "active" &&
+    Boolean(input.nextCycleAt) &&
+    Number.isFinite(Date.parse(input.nextCycleAt as string));
   let scheduledResumeNextCycleAt: string | null = null;
   if (input.status === "paused" && input.nextCycleAt && input.pauseStartedAt && input.pauseEndsAt) {
     const nextMs = Date.parse(input.nextCycleAt);

@@ -4,6 +4,7 @@ import { Pencil } from "lucide-react";
 import {
   addonLines,
   recipeLines,
+  subscriptionScheduleDisplay,
   type Pet,
   type Subscription,
 } from "../lib/subscriptionEditModel";
@@ -41,6 +42,7 @@ export function PackageCard({
   const recipes = recipeLines(subscription);
   const addons = addonLines(subscription);
   const cans = recipes.reduce((sum, line) => sum + line.qty, 0);
+  const schedule = subscriptionScheduleDisplay(subscription);
 
   const segments: MixSegment[] = recipes.map((line) => {
     const view = flavourView(line.flavourSlug ?? line.productSlug ?? line.recipeName ?? line.title, breed, lang);
@@ -121,9 +123,9 @@ export function PackageCard({
                   : "editWindowPending"
               }`,
             )
-          : subscription.editCutoffAt
+          : schedule.editCutoffAt
             ? t("account:dashboard.subscriptionV2.package.editWindow", {
-                date: formatDayMonth(subscription.editCutoffAt, lang),
+                date: formatDayMonth(schedule.editCutoffAt, lang),
               })
             : t("account:dashboard.subscriptionV2.package.editWindowClosed")}
       </p>

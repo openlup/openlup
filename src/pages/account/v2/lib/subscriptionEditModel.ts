@@ -201,14 +201,18 @@ export function subscriptionScheduleDisplay(
 ) {
   const hasScheduledCycle =
     subscription.hasScheduledCycle ??
-    (subscription.status === "active" && Boolean(subscription.nextCycleAt));
+    (subscription.status === "active" &&
+      Boolean(subscription.nextCycleAt) &&
+      Number.isFinite(Date.parse(subscription.nextCycleAt as string)));
   return {
     hasScheduledCycle,
     nextCycleAt: hasScheduledCycle ? subscription.nextCycleAt : null,
     editCutoffAt: hasScheduledCycle ? subscription.editCutoffAt : null,
     resumeNextCycleAt:
       subscription.status === "paused"
-        ? (subscription.scheduledResumeNextCycleAt ?? subscription.pauseEndsAt ?? null)
+        ? (subscription.scheduledResumeNextCycleAt !== undefined
+            ? subscription.scheduledResumeNextCycleAt
+            : (subscription.pauseEndsAt ?? null))
         : null,
   };
 }

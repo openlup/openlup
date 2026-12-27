@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { I18nextProvider } from "react-i18next";
+import i18next from "i18next";
+import { I18nextProvider, initReactI18next } from "react-i18next";
 import { createReferenceI18n } from "@/public-reference/subscriptionMessages";
 import type { CustomerAccountV2Response } from "@/domains/customers/accountV2Contracts";
 import type { Subscription } from "./lib/subscriptionEditModel";
@@ -10,6 +11,7 @@ import { SubscriptionHeaderSchedule } from "./subscriptions/SubscriptionHeaderSc
 import { PlanFacts } from "./subscriptions/PlanFacts";
 import { DeliveryTimeline } from "./subscriptions/DeliveryTimeline";
 import { SubscriptionScreen } from "./subscriptions/SubscriptionScreen";
+import { PackageCard } from "./subscriptions/PackageCard";
 import { DeliveryHero } from "./start/DeliveryHero";
 import { StatusTiles } from "./start/StatusTiles";
 
@@ -120,8 +122,40 @@ const noopActions = {
   onRepair: vi.fn(),
 };
 
+const scheduleTestI18n = i18next.createInstance();
+void scheduleTestI18n.use(initReactI18next).init({
+  lng: "en",
+  fallbackLng: "en",
+  initAsync: false,
+  interpolation: { escapeValue: false },
+  resources: {
+    en: {
+      account: {
+        dashboard: {
+          start: {
+            hero: { editCutoff: "Edit until {{date}}" },
+            tiles: { editCutoffSub: "Cutoff {{date}}", renewalSub: "Renewal {{date}}" },
+          },
+          subscriptionV2: {
+            estimatedDeliveryValue: "{{range}} ({{days}}d)",
+            nextRenewalValue: "Next {{date}}",
+            chargeAndEditLine: "Charge {{charge}} · cutoff {{cutoff}}",
+            facts: { paymentValue: "{{date}} · {{method}}" },
+            package: {
+              editWindow: "Editable until {{date}}",
+              editWindowClosed: "Edit window closed",
+            },
+            quickActions: { pause: "Pause", resume: "Resume" },
+            schedule: { title: "Upcoming schedule", inDays: "In {{days}} days" },
+          },
+        },
+      },
+    },
+  },
+});
+
 describe("Account V2 schedule truthfulness", () => {
-  it("hides stale pre-pause delivery windows and cutoffs on cancelled subscriptions across all schedule surfaces", () => {
+  it("hides stale pre-pause delivery windows and cutoffs on cancelled subscriptions across all schedule surfaces including PackageCard", () => {
     const cancelled = makeSubscription({
       status: "cancelled",
       hasScheduledCycle: false,
@@ -130,9 +164,10 @@ describe("Account V2 schedule truthfulness", () => {
       editBlockedReason: "not_active",
     });
     const { container } = render(
-      <I18nextProvider i18n={testI18n}>
+      <I18nextProvider i18n={scheduleTestI18n}>
         <SubscriptionHeaderSchedule subscription={cancelled} lang="en" inFlight={null} />
         <PlanFacts subscription={cancelled} address={null} lang="en" inFlight={null} />
+        <PackageCard subscription={cancelled} pet={null} lang="en" canEdit={false} onEdit={vi.fn()} />
         <DeliveryTimeline nextCycleAt={cancelled.nextCycleAt} hasScheduledCycle={cancelled.hasScheduledCycle} cadenceDays={14} lang="en" />
         <DeliveryHero subscription={cancelled} pet={null} address={null} lang="en" actions={noopActions} onManage={vi.fn()} />
         <StatusTiles subscription={cancelled} recentOrder={null} lang="en" blocked={false} onSelectTab={vi.fn()} onRepair={vi.fn()} />
@@ -143,7 +178,8 @@ describe("Account V2 schedule truthfulness", () => {
     expect(container.textContent).not.toContain(formatDayMonth(STALE_CUTOFF, "en"));
     expect(container.textContent).not.toContain(formatDayMonthShort(STALE_NEXT, "en"));
     expect(container.textContent).not.toContain(formatDayMonthShort(STALE_CUTOFF, "en"));
-    expect(container.textContent).not.toContain("dashboard.subscriptionV2.schedule.title");
+    expect(container.textContent).not.toContain("Upcoming schedule");
+    expect(container.textContent).toContain("Edit window closed");
   });
 
   it("shows projected post-pause cycle date instead of stale pre-pause dates on dated paused subscriptions", () => {
@@ -158,33 +194,43 @@ describe("Account V2 schedule truthfulness", () => {
       editBlockedReason: "not_active",
     });
     const { container } = render(
-      <I18nextProvider i18n={testI18n}>
+      <I18nextProvider i18n={scheduleTestI18n}>
         <SubscriptionHeaderSchedule subscription={paused} lang="en" inFlight={null} />
         <PlanFacts subscription={paused} address={null} lang="en" inFlight={null} />
         <DeliveryTimeline nextCycleAt={paused.nextCycleAt} hasScheduledCycle={paused.hasScheduledCycle} cadenceDays={14} lang="en" />
         <DeliveryHero subscription={paused} pet={null} address={null} lang="en" actions={noopActions} onManage={vi.fn()} />
         <StatusTiles subscription={paused} recentOrder={null} lang="en" blocked={false} onSelectTab={vi.fn()} onRepair={vi.fn()} />
+        <SubscriptionScreen account={makeAccount(paused)} subscription={paused} pet={null} lang="en" actions={noopActions} />
       </I18nextProvider>,
     );
     expect(container.textContent).not.toContain(formatDayMonth(STALE_NEXT, "en"));
     expect(container.textContent).not.toContain(formatDayMonth(STALE_CUTOFF, "en"));
-    expect(container.textContent).not.toContain("dashboard.subscriptionV2.schedule.inDays");
+    expect(container.textContent).not.toContain(formatDayMonthShort(STALE_CUTOFF, "en"));
+    expect(container.textContent).not.toContain("days");
     expect(container.textContent).toContain(formatDayMonth(RESUME_NEXT, "en"));
   });
 
-  it("disables the DeliveryHero Pause quick action when payment is blocked", () => {
-    const blocked = makeSubscription({
+  it("disables the DeliveryHero Pause and open-dunning Resume quick actions when payment is blocked", () => {
+    const blockedActive = makeSubscription({
       status: "active",
       hasScheduledCycle: true,
       canEditUpcomingPackage: false,
       editBlockedReason: "payment_blocked",
     });
+    const blockedPaused = makeSubscription({
+      status: "paused",
+      hasScheduledCycle: false,
+      scheduledResumeNextCycleAt: null,
+      canEditUpcomingPackage: false,
+      editBlockedReason: "not_active",
+    });
     render(
-      <I18nextProvider i18n={testI18n}>
-        <DeliveryHero subscription={blocked} pet={null} address={null} lang="en" blocked actions={noopActions} onManage={vi.fn()} />
+      <I18nextProvider i18n={scheduleTestI18n}>
+        <DeliveryHero subscription={blockedActive} pet={null} address={null} lang="en" blocked actions={noopActions} onManage={vi.fn()} />
+        <DeliveryHero subscription={blockedPaused} pet={null} address={null} lang="en" blocked paymentBlocked actions={noopActions} onManage={vi.fn()} />
       </I18nextProvider>,
     );
-    const pauseButton = screen.getByRole("button", { name: "dashboard.subscriptionV2.quickActions.pause" });
-    expect(pauseButton).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
   });
 });
