@@ -1,4 +1,5 @@
 import type { OmniPackHealthSnapshot } from "../../../src/domains/platform/observabilityContracts.js";
+import { currentParcelPerOrder } from "../../../src/lib/currentFulfillmentParcel.js";
 import {
   collectFulfillmentHealthAttentionEvidence,
   maxFulfillmentHealthAge,
@@ -101,13 +102,10 @@ export function summarizeOmniPackEvidence(input: {
   const latestStatusEvidenceAt = latest(input.statusEvidence.map((row) => row.occurred_at ?? row.created_at));
   const latestStockSyncAt = latest(input.stockCursors.map((row) => row.last_stock_synced_at ?? row.updated_at));
   const dispatchRefsByFulfillment = latestDispatchRefsByFulfillment(input.dispatchRefs);
-  const fulfillmentByOrder = groupFulfillmentByOrder(input.fulfillmentOrders ?? []);
+  const currentFulfillmentByOrder = currentParcelPerOrder(input.fulfillmentOrders ?? []);
   const activeFulfillmentIds = new Set(
-    [...fulfillmentByOrder.values()]
-      .map(newestFulfillment)
-      .filter((row): row is OmniPackFulfillmentOrderEvidenceRow =>
-        row !== null && ["created", "label_pending"].includes(text(row.status))
-      )
+    [...currentFulfillmentByOrder.values()]
+      .filter((row) => ["created", "label_pending"].includes(text(row.status)))
       .map((row) => row.id),
   );
   const activeDispatchRefs = [...dispatchRefsByFulfillment.values()].filter((row) =>
@@ -121,11 +119,11 @@ export function summarizeOmniPackEvidence(input: {
   return {
     dispatchFailureCount: activeDispatchRefs.filter((row) => text(row.status) === "failed").length,
     paidOrderMissingDispatchRefCount: paidProviderOrders.filter((order) => {
-      const fulfillment = newestFulfillment(fulfillmentByOrder.get(order.id) ?? []);
+      const fulfillment = currentFulfillmentByOrder.get(order.id) ?? null;
       return !fulfillment || !dispatchRefsByFulfillment.has(fulfillment.id);
     }).length,
     wrongFulfillmentProviderCount: paidProviderOrders.filter((order) => {
-      const fulfillment = newestFulfillment(fulfillmentByOrder.get(order.id) ?? []);
+      const fulfillment = currentFulfillmentByOrder.get(order.id) ?? null;
       return Boolean(fulfillment && text(fulfillment.provider_kind) && text(fulfillment.provider_kind) !== "omnipack");
     }).length,
     staleDispatchRefCount: activeDispatchRefs.filter((row) => {
@@ -216,22 +214,6 @@ function dispatchPayloadMismatchesDictionary(row: OmniPackDispatchEvidenceRow): 
   if (service.includes("locker") && !pickUpPoint) return true;
   if (itemCount !== null && itemCount <= 0) return true;
   return false;
-}
-
-function groupFulfillmentByOrder(rows: OmniPackFulfillmentOrderEvidenceRow[]) {
-  const grouped = new Map<string, OmniPackFulfillmentOrderEvidenceRow[]>();
-  for (const row of rows) {
-    const current = grouped.get(row.order_id) ?? [];
-    current.push(row);
-    grouped.set(row.order_id, current);
-  }
-  return grouped;
-}
-
-function newestFulfillment(rows: OmniPackFulfillmentOrderEvidenceRow[]): OmniPackFulfillmentOrderEvidenceRow | null {
-  return [...rows].sort((a, b) =>
-    timestamp(b.updated_at ?? b.created_at) - timestamp(a.updated_at ?? a.created_at)
-  )[0] ?? null;
 }
 
 function latestDispatchRefsByFulfillment(rows: OmniPackDispatchEvidenceRow[]): Map<string, OmniPackDispatchEvidenceRow> {

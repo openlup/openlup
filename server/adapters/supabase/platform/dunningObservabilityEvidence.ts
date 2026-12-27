@@ -1,4 +1,4 @@
-import { selectRows, type ObservabilityEvidenceClient } from "./observabilityEvidenceQueries.js";
+import { selectAllRows, type ObservabilityEvidenceClient } from "./observabilityEvidenceQueries.js";
 
 // Dunning evidence rows, the column/status constants the evidence reads are
 // shaped from, and the two summarizers the watchdog snapshot folds them into.
@@ -30,8 +30,9 @@ export const DUNNING_ATTENTION_NOTIFICATION_STATUSES = ["failed", "skipped"] as 
  */
 export const DUNNING_TERMINAL_CASE_STATUSES = ["recovered", "expired", "cancelled"] as const;
 const SUPPRESSED_DUNNING_CASE_STATUSES = new Set<string>(["recovered", "cancelled"]);
-/** Row cap for the case-linked notice read: a case carries a handful of notices, and both case reads are capped at 2000. */
-const DUNNING_CASE_NOTIFICATION_LIMIT = 4000;
+/** Page size and generous safety bound for the case-linked notice read across up to 20,000 retained cases. */
+const DUNNING_CASE_NOTIFICATION_PAGE_SIZE = 500;
+const DUNNING_CASE_NOTIFICATION_MAX_ROWS = 50_000;
 
 export type DunningNotificationEvidenceRow = Record<string, unknown> & {
   id: string;
@@ -92,11 +93,18 @@ export function selectDunningCaseNotifications(
 ): Promise<DunningNotificationEvidenceRow[]> {
   if (cases.length === 0) return Promise.resolve([]);
   const openedAt = oldestCaseOpenedAt(cases);
-  const base = client.from<DunningNotificationEvidenceRow>("subscription_dunning_notifications").select(DUNNING_NOTIFICATION_COLUMNS);
-  const windowed = openedAt === null ? base : base.gte("created_at", openedAt);
-  return selectRows<DunningNotificationEvidenceRow>(
-    windowed.order("created_at", { ascending: false }).limit(DUNNING_CASE_NOTIFICATION_LIMIT),
+  return selectAllRows<DunningNotificationEvidenceRow>(
+    (from, to) => {
+      const base = client.from<DunningNotificationEvidenceRow>("subscription_dunning_notifications").select(DUNNING_NOTIFICATION_COLUMNS);
+      const windowed = openedAt === null ? base : base.gte("created_at", openedAt);
+      return windowed
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, to);
+    },
     "subscription_dunning_notifications_by_case",
+    DUNNING_CASE_NOTIFICATION_PAGE_SIZE,
+    DUNNING_CASE_NOTIFICATION_MAX_ROWS,
   );
 }
 

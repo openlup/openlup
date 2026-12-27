@@ -40,25 +40,63 @@ describe("dunning evidence read scopes", () => {
   it("windows, orders and caps the case-linked notice read", async () => {
     const calls: Array<[string, unknown[]]> = [];
     await selectDunningCaseNotifications(fakeClient(calls, []), [
-      caseRow({ id: "case-1", opened_at: "2026-04-01T00:00:00.000Z" }),
+      caseRow({ id: "case-1", opened_at: "2024-04-01T00:00:00.000Z" }),
     ]);
     expect(calls).toEqual([
       ["from", ["subscription_dunning_notifications"]],
       ["select", ["id,case_id,status,recipient_kind,template_slug,scheduled_at,created_at"]],
-      ["gte", ["created_at", "2026-04-01T00:00:00.000Z"]],
+      ["gte", ["created_at", "2024-04-01T00:00:00.000Z"]],
       ["order", ["created_at", { ascending: false }]],
-      ["limit", [4000]],
+      ["order", ["id", { ascending: false }]],
+      ["range", [0, 499]],
     ]);
   });
 
   it("reads unwindowed when the bound cannot be computed, and not at all with no cases", async () => {
     const undatedCalls: Array<[string, unknown[]]> = [];
     await selectDunningCaseNotifications(fakeClient(undatedCalls, []), [caseRow({ id: "case-1", opened_at: null })]);
-    expect(undatedCalls.map(([method]) => method)).toEqual(["from", "select", "order", "limit"]);
+    expect(undatedCalls.map(([method]) => method)).toEqual(["from", "select", "order", "order", "range"]);
 
     const emptyCalls: Array<[string, unknown[]]> = [];
     expect(await selectDunningCaseNotifications(fakeClient(emptyCalls, []), [])).toEqual([]);
     expect(emptyCalls).toEqual([]);
+  });
+
+  it("paginates past 4000 notifications across 2000+ cases without false-positive missing-notice alerts", async () => {
+    const cases = Array.from({ length: 2_250 }, (_, index) =>
+      caseRow({
+        id: `case-${index}`,
+        status: "expired",
+        opened_at: "2024-05-01T00:00:00.000Z",
+        expired_at: "2024-06-01T00:00:00.000Z",
+      }),
+    );
+    const allNotices = cases.flatMap((c, index) => [
+      notificationRow({
+        id: `notice-cust-${index}`,
+        case_id: c.id,
+        status: "sent",
+        recipient_kind: "customer",
+        template_slug: "subscription-payment-expired",
+        created_at: `2024-06-01T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000Z`,
+      }),
+      notificationRow({
+        id: `notice-admin-${index}`,
+        case_id: c.id,
+        status: "sent",
+        recipient_kind: "admin",
+        template_slug: "subscription-payment-failed-admin",
+        created_at: `2024-06-01T01:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000Z`,
+      }),
+    ]);
+
+    const calls: Array<[string, unknown[]]> = [];
+    const notifications = await selectDunningCaseNotifications(fakeClient(calls, allNotices), cases);
+    expect(notifications).toHaveLength(4_500);
+
+    const summary = summarizeDunning(cases, notifications, new Date("2024-06-06T10:00:00.000Z"));
+    expect(summary.expiredWithoutCustomerNoticeCount).toBe(0);
+    expect(summary.failureWithoutAdminAlertCount).toBe(0);
   });
 });
 
@@ -211,19 +249,23 @@ function notificationRow(
 }
 
 function fakeClient(calls: Array<[string, unknown[]]>, rows: Array<Record<string, unknown>>) {
+  let rangeBounds: [number, number] | null = null;
   const builder: Record<string, unknown> = {
     then(resolve: (value: { data: unknown[]; error: null }) => void) {
-      resolve({ data: rows, error: null });
+      const sliced = rangeBounds ? rows.slice(rangeBounds[0], rangeBounds[1] + 1) : rows;
+      resolve({ data: sliced, error: null });
     },
   };
   for (const method of ["select", "eq", "gte", "in", "limit", "lte", "not", "order", "range"]) {
     builder[method] = (...args: unknown[]) => {
       calls.push([method, args]);
+      if (method === "range") rangeBounds = [Number(args[0]), Number(args[1])];
       return builder;
     };
   }
   return {
     from: (table: string) => {
+      rangeBounds = null;
       calls.push(["from", [table]]);
       return builder;
     },

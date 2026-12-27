@@ -74,8 +74,6 @@ export type UnsubscribeClient = {
 export interface UnsubscribeRouteDeps {
   createClient: () => UnsubscribeClient;
   tokenSecret?: string;
-  /** GET always renders a POST confirmation form to prevent prefetch/CSRF mutations. */
-  getMode?: "confirm_post";
 }
 
 function escapeHtmlValue(value: string): string {

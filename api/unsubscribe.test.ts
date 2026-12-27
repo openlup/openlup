@@ -555,7 +555,6 @@ describe("unsubscribe route - confirm_post GET mode", () => {
     const route = createUnsubscribeRouteHandler({
       createClient: () => tokenOnlyClient(rpc),
       tokenSecret: TOKEN_SECRET,
-      getMode: "confirm_post",
     });
     const token = await signedMarketingToken("reader@example.com");
     const getOut = capture();
@@ -587,7 +586,6 @@ describe("unsubscribe route - confirm_post GET mode", () => {
     const route = createUnsubscribeRouteHandler({
       createClient: () => tokenOnlyClient(rpc),
       tokenSecret: TOKEN_SECRET,
-      getMode: "confirm_post",
     });
     const out = capture();
 
@@ -604,7 +602,6 @@ describe("unsubscribe route - confirm_post GET mode", () => {
     });
     const route = createUnsubscribeRouteHandler({
       createClient: () => client,
-      getMode: "confirm_post",
     });
     const getOut = capture();
 
@@ -657,11 +654,12 @@ describe("unsubscribe route - confirm_post GET mode", () => {
     }
   });
 
-  it("renders POST confirmation on GET by default when UNSUBSCRIBE_GET_MODE is unset", async () => {
+  it("ignores legacy UNSUBSCRIBE_GET_MODE=immediate and renders POST confirmation on GET without touching storage", async () => {
     const { default: handler } = await import("./unsubscribe.js");
     vi.stubEnv("PLATFORM_BUNDLE", "node-postgres");
     vi.stubEnv("DATABASE_URL", "");
     vi.stubEnv("UNSUBSCRIBE_TOKEN_SECRET", TOKEN_SECRET);
+    vi.stubEnv("UNSUBSCRIBE_GET_MODE", "immediate");
     try {
       const token = await signedMarketingToken("default@example.com");
       const out = capture();

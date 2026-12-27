@@ -86,7 +86,7 @@ export function createSupabaseObservabilityEvidencePort(
       const [jobControls, recentJobRuns, queuedDunningNotifications, attentionDunningNotifications, openDunningCases, terminalDunningCases, outboxEvents, orderPaidOutboxEvents, skippedNoticeOutboxEvents, outboxDueCount, outboxFailedCount, recipients, emailSends, emailEvents, communicationEmailDeliveries, subscriptions, paymentMethodRefs, cycles, events, paymentIntents, paymentAttempts, paymentEvents, checkoutRecoveryTokens, paymentReconciliationRuns, leakedCheckoutReservationCount, leakedSubscriptionRetryReservationCount, pendingActivationOverdueCount, zeroLineActiveCount, inventoryBalances, reservedLeases, invoices, invoiceOutbox, correctionOutbox, deliveryOutbox, fulfillmentOrders, omnipackOrders, omnipackDispatchRefs, omnipackStatusEvidence, omnipackStockCursors, omnipackProviderStockCurrent, omnipackLowStockEvidence, omnipackInboundEvents, methodHealthRows, pendingPaymentOrders] = await Promise.all([
         selectRows<JobControlRow>(client.from<JobControlRow>("platform_job_controls").select("*").limit(200), "platform_job_controls"),
         selectBoundedRows<JobRunRow>(
-          () => client.from<JobRunRow>("platform_job_runs").select("*").gte("started_at", since24h).order("started_at", { ascending: false }).order("id", { ascending: true }),
+          () => client.from<JobRunRow>("platform_job_runs").select("*").gte("started_at", since24h).order("started_at", { ascending: false }).order("id", { ascending: false }),
           "platform_job_runs",
         ),
         // Queue health reads the live queue oldest-first, so the longest-waiting notice survives truncation.
@@ -96,7 +96,7 @@ export function createSupabaseObservabilityEvidencePort(
         ),
         // Failed/skipped notices are never pruned, so they are read recency-first and kept out of the queued read.
         selectBoundedRows<DunningNotificationEvidenceRow>(
-          () => client.from<DunningNotificationEvidenceRow>("subscription_dunning_notifications").select(DUNNING_NOTIFICATION_COLUMNS).in("status", DUNNING_ATTENTION_NOTIFICATION_STATUSES).order("created_at", { ascending: false }).order("id", { ascending: true }),
+          () => client.from<DunningNotificationEvidenceRow>("subscription_dunning_notifications").select(DUNNING_NOTIFICATION_COLUMNS).in("status", DUNNING_ATTENTION_NOTIFICATION_STATUSES).order("created_at", { ascending: false }).order("id", { ascending: false }),
           "subscription_dunning_notifications_attention",
         ),
         // Open cases are the live set: bounded by the retry ladder, ordered so the most overdue is never the row that falls off.
@@ -106,12 +106,12 @@ export function createSupabaseObservabilityEvidencePort(
         ),
         // Closed cases accumulate forever; every writer that closes one also touches updated_at, so recency-first keeps the 24h counters whole.
         selectBoundedRows<DunningCaseEvidenceRow>(
-          () => client.from<DunningCaseEvidenceRow>("subscription_dunning_cases").select(DUNNING_CASE_COLUMNS).in("status", DUNNING_TERMINAL_CASE_STATUSES).order("updated_at", { ascending: false }).order("id", { ascending: true }),
+          () => client.from<DunningCaseEvidenceRow>("subscription_dunning_cases").select(DUNNING_CASE_COLUMNS).in("status", DUNNING_TERMINAL_CASE_STATUSES).order("updated_at", { ascending: false }).order("id", { ascending: false }),
           "subscription_dunning_cases_terminal",
         ),
         selectBoundedRows<OutboxEventEvidenceRow>(() => excludeDormantOutboxEvents(client.from<OutboxEventEvidenceRow>("outbox_events").select("id,status,event_type,aggregate_type,aggregate_id,available_at,created_at,processed_at,attempts").in("status", ["pending", "failed", "processing"]).lte("available_at", now.toISOString())).order("available_at", { ascending: true }).order("id", { ascending: true }), "outbox_events"),
-        selectBoundedRows<OutboxEventEvidenceRow>(() => client.from<OutboxEventEvidenceRow>("outbox_events").select("id,status,event_type,aggregate_type,aggregate_id,available_at,created_at,processed_at,attempts").eq("event_type", "commerce.order.paid").order("created_at", { ascending: false }).order("id", { ascending: true }), "outbox_events_order_paid"),
-        selectBoundedRows<OutboxEventEvidenceRow>(() => client.from<OutboxEventEvidenceRow>("outbox_events").select("id,status,event_type,created_at,metadata").eq("status", "processed").in("event_type", [...SKIPPABLE_CUSTOMER_NOTICE_EVENT_TYPES]).not("metadata->>skipped", "is", null).gte("created_at", since24h).order("created_at", { ascending: false }).order("id", { ascending: true }), "outbox_events_skipped_notices"),
+        selectBoundedRows<OutboxEventEvidenceRow>(() => client.from<OutboxEventEvidenceRow>("outbox_events").select("id,status,event_type,aggregate_type,aggregate_id,available_at,created_at,processed_at,attempts").eq("event_type", "commerce.order.paid").order("created_at", { ascending: false }).order("id", { ascending: false }), "outbox_events_order_paid"),
+        selectBoundedRows<OutboxEventEvidenceRow>(() => client.from<OutboxEventEvidenceRow>("outbox_events").select("id,status,event_type,created_at,metadata").eq("status", "processed").in("event_type", [...SKIPPABLE_CUSTOMER_NOTICE_EVENT_TYPES]).not("metadata->>skipped", "is", null).gte("created_at", since24h).order("created_at", { ascending: false }).order("id", { ascending: false }), "outbox_events_skipped_notices"),
         selectCount(
           excludeDormantOutboxEvents(client.from("outbox_events").select("id", { count: "exact", head: true }).in("status", ["pending", "failed", "processing"]).lte("available_at", now.toISOString())),
           "outbox_events_due_count",
@@ -120,30 +120,30 @@ export function createSupabaseObservabilityEvidencePort(
           excludeDormantOutboxEvents(client.from("outbox_events").select("id", { count: "exact", head: true }).eq("status", "failed").lte("available_at", now.toISOString())),
           "outbox_events_failed_count",
         ),
-        selectBoundedRows<RecipientRow>(() => client.from<RecipientRow>("notification_recipients").select("*").eq("active", true).order("id", { ascending: true }), "notification_recipients"),
+        selectBoundedRows<RecipientRow>(() => client.from<RecipientRow>("notification_recipients").select("*").eq("active", true).order("created_at", { ascending: false }).order("id", { ascending: false }), "notification_recipients"),
         // Window on created_at, not sent_at: failed sends carry sent_at=NULL and
         // would otherwise drop out of the window entirely (invisible failures).
-        selectBoundedRows<EmailSendEvidenceRow>(() => client.from<EmailSendEvidenceRow>("email_sends").select("*").gte("created_at", since24h).order("created_at", { ascending: false }).order("id", { ascending: true }), "email_sends"),
+        selectBoundedRows<EmailSendEvidenceRow>(() => client.from<EmailSendEvidenceRow>("email_sends").select("*").gte("created_at", since24h).order("created_at", { ascending: false }).order("id", { ascending: false }), "email_sends"),
         selectBoundedRows<EmailEventEvidenceRow>(
-          () => client.from<EmailEventEvidenceRow>("email_events").select("send_id,event_type,timestamp").gte("timestamp", since24h).order("timestamp", { ascending: false }).order("id", { ascending: true }),
+          () => client.from<EmailEventEvidenceRow>("email_events").select("send_id,event_type,timestamp").gte("timestamp", since24h).order("timestamp", { ascending: false }).order("id", { ascending: false }),
           "email_events",
         ),
         selectBoundedRows<CommunicationEmailDeliveryEvidenceRow>(
-          () => client.from<CommunicationEmailDeliveryEvidenceRow>("communication_email_deliveries").select("*").in("status", ["planned", "queued", "processing", "delivery_delayed", "bounced", "complained", "failed", "missed"]).order("id", { ascending: true }),
+          () => client.from<CommunicationEmailDeliveryEvidenceRow>("communication_email_deliveries").select("*").in("status", ["planned", "queued", "processing", "delivery_delayed", "bounced", "complained", "failed", "missed"]).order("updated_at", { ascending: false }).order("id", { ascending: false }),
           "communication_email_deliveries",
         ),
-        selectBoundedRows<SubscriptionEvidenceRow>(() => client.from<SubscriptionEvidenceRow>("subscriptions").select("*").eq("status", "active").order("id", { ascending: true }), "subscriptions"),
+        selectBoundedRows<SubscriptionEvidenceRow>(() => client.from<SubscriptionEvidenceRow>("subscriptions").select("*").eq("status", "active").order("updated_at", { ascending: false }).order("id", { ascending: false }), "subscriptions"),
         // Chargeable-mandate evidence, pre-filtered to the renewal due-RPC's shape (countActiveWithoutPaymentMethod documents the predicate).
-        selectBoundedRows<PaymentMethodRefEvidenceRow>(() => client.from<PaymentMethodRefEvidenceRow>("commerce_payment_method_refs").select("subscription_id,client_id,status,active").not("subscription_id", "is", null).eq("active", true).eq("status", "active").order("id", { ascending: true }), "commerce_payment_method_refs"),
-        selectBoundedRows<SubscriptionCycleEvidenceRow>(() => client.from<SubscriptionCycleEvidenceRow>("subscription_cycles").select("*").in("status", ["payment_pending", "paid", "payment_failed", "retry_scheduled"]).order("scheduled_at", { ascending: false }).order("id", { ascending: true }), "subscription_cycles"),
-        selectBoundedRows<SubscriptionEventEvidenceRow>(() => client.from<SubscriptionEventEvidenceRow>("subscription_events").select("subscription_id,event_type").gte("occurred_at", since24h).order("id", { ascending: true }), "subscription_events"),
-        selectBoundedRows<PaymentIntentEvidenceRow>(() => client.from<PaymentIntentEvidenceRow>("commerce_payment_intents").select("*").order("updated_at", { ascending: false }).order("id", { ascending: true }), "commerce_payment_intents"),
-        selectBoundedRows<PaymentAttemptEvidenceRow>(() => client.from<PaymentAttemptEvidenceRow>("commerce_payment_attempts").select("*").order("updated_at", { ascending: false }).order("id", { ascending: true }), "commerce_payment_attempts"),
-        selectBoundedRows<PaymentEventEvidenceRow>(() => client.from<PaymentEventEvidenceRow>("inbound_provider_events").select("*").in("provider", ["stripe", "tpay"]).order("received_at", { ascending: false }).order("id", { ascending: true }), "inbound_provider_events"),
+        selectBoundedRows<PaymentMethodRefEvidenceRow>(() => client.from<PaymentMethodRefEvidenceRow>("commerce_payment_method_refs").select("subscription_id,client_id,status,active").not("subscription_id", "is", null).eq("active", true).eq("status", "active").order("updated_at", { ascending: false }).order("id", { ascending: false }), "commerce_payment_method_refs"),
+        selectBoundedRows<SubscriptionCycleEvidenceRow>(() => client.from<SubscriptionCycleEvidenceRow>("subscription_cycles").select("*").in("status", ["payment_pending", "paid", "payment_failed", "retry_scheduled"]).order("scheduled_at", { ascending: false }).order("id", { ascending: false }), "subscription_cycles"),
+        selectBoundedRows<SubscriptionEventEvidenceRow>(() => client.from<SubscriptionEventEvidenceRow>("subscription_events").select("subscription_id,event_type").gte("occurred_at", since24h).order("occurred_at", { ascending: false }).order("id", { ascending: false }), "subscription_events"),
+        selectBoundedRows<PaymentIntentEvidenceRow>(() => client.from<PaymentIntentEvidenceRow>("commerce_payment_intents").select("*").order("updated_at", { ascending: false }).order("id", { ascending: false }), "commerce_payment_intents"),
+        selectBoundedRows<PaymentAttemptEvidenceRow>(() => client.from<PaymentAttemptEvidenceRow>("commerce_payment_attempts").select("*").order("updated_at", { ascending: false }).order("id", { ascending: false }), "commerce_payment_attempts"),
+        selectBoundedRows<PaymentEventEvidenceRow>(() => client.from<PaymentEventEvidenceRow>("inbound_provider_events").select("*").in("provider", ["stripe", "tpay"]).order("received_at", { ascending: false }).order("id", { ascending: false }), "inbound_provider_events"),
         // Orders offered a way back into an unfinished checkout; any token state counts.
         // Windowed because rows are never pruned; `collectRecoveryMissingEvidence` carries
         // the matching 24h bound so truncation cannot invent a missing path.
-        selectBoundedRows<CheckoutRecoveryTokenEvidenceRow>(() => client.from<CheckoutRecoveryTokenEvidenceRow>("commerce_checkout_recovery_tokens").select("order_id").gte("created_at", since24h).order("created_at", { ascending: false }).order("id", { ascending: true }), "commerce_checkout_recovery_tokens"),
+        selectBoundedRows<CheckoutRecoveryTokenEvidenceRow>(() => client.from<CheckoutRecoveryTokenEvidenceRow>("commerce_checkout_recovery_tokens").select("order_id").gte("created_at", since24h).order("created_at", { ascending: false }).order("id", { ascending: false }), "commerce_checkout_recovery_tokens"),
         selectRecentPaymentReconciliationRuns(client, since24h),
         // Checkout holds reserved >1h past expiry (sweep runs ~15m): a non-zero count means the sweep is disabled/stalled.
         selectCount(client.from("inventory_reservations").select("order_id", { count: "exact", head: true }).eq("status", "reserved").eq("kind", "checkout_payment_window").lte("expires_at", new Date(now.getTime() - 60 * 60 * 1000).toISOString()), "inventory_reservations_leaked_count"),
@@ -152,27 +152,27 @@ export function createSupabaseObservabilityEvidencePort(
         // Two precise P1 probes, both view-backed. Paid-activation gap: paid first cycle + succeeded Tpay Model O active attempt + no active subscription method (unpaid checkout ghosts are excluded).
         // Zero-line active: a guard-bypass signal, not a drift counter — migration 20260801120100 blocks every UPDATE into that state, so a row means a service-role INSERT or manual SQL wrote it. No time window: one row is one subscription that can never renew and cannot self-heal.
         selectCount(client.from("subscription_paid_activation_gaps").select("subscription_id", { count: "exact", head: true }).lte("paid_at", new Date(now.getTime() - 4 * 60 * 60 * 1000).toISOString()), "subscriptions_paid_activation_missing_mandate_overdue"), selectCount(client.from("subscription_zero_line_active").select("subscription_id", { count: "exact", head: true }), "subscriptions_zero_line_active"),
-        selectBoundedRows<InventoryBalanceEvidenceRow>(() => client.from<InventoryBalanceEvidenceRow>("inventory_balances").select("sku_id,location_id,lot_key,reserved").order("id", { ascending: true }), "inventory_balances"),
-        selectBoundedRows<ReservedLeaseEvidenceRow>(() => client.from<ReservedLeaseEvidenceRow>("inventory_reservations").select("sku_id,location_id,lot_key,quantity,expires_at").eq("status", "reserved").order("id", { ascending: true }), "inventory_reservations_reserved"),
-        selectBoundedRows<AccountingInvoiceEvidenceRow>(() => client.from<AccountingInvoiceEvidenceRow>("accounting_invoices").select("*").order("id", { ascending: true }), "accounting_invoices"),
-        selectBoundedRows<AccountingInvoiceOutboxEvidenceRow>(() => client.from<AccountingInvoiceOutboxEvidenceRow>("accounting_invoice_issue_outbox").select("*").order("id", { ascending: true }), "accounting_invoice_issue_outbox"),
-        selectBoundedRows<AccountingCorrectionOutboxEvidenceRow>(() => client.from<AccountingCorrectionOutboxEvidenceRow>("accounting_invoice_correction_outbox").select("*").order("id", { ascending: true }), "accounting_invoice_correction_outbox"),
-        selectBoundedRows<AccountingDeliveryOutboxEvidenceRow>(() => client.from<AccountingDeliveryOutboxEvidenceRow>("accounting_invoice_delivery_outbox").select("*").order("id", { ascending: true }), "accounting_invoice_delivery_outbox"),
+        selectBoundedRows<InventoryBalanceEvidenceRow>(() => client.from<InventoryBalanceEvidenceRow>("inventory_balances").select("sku_id,location_id,lot_key,reserved").order("updated_at", { ascending: false }).order("id", { ascending: false }), "inventory_balances"),
+        selectBoundedRows<ReservedLeaseEvidenceRow>(() => client.from<ReservedLeaseEvidenceRow>("inventory_reservations").select("sku_id,location_id,lot_key,quantity,expires_at").eq("status", "reserved").order("created_at", { ascending: false }).order("id", { ascending: false }), "inventory_reservations_reserved"),
+        selectBoundedRows<AccountingInvoiceEvidenceRow>(() => client.from<AccountingInvoiceEvidenceRow>("accounting_invoices").select("*").order("created_at", { ascending: false }).order("id", { ascending: false }), "accounting_invoices"),
+        selectBoundedRows<AccountingInvoiceOutboxEvidenceRow>(() => client.from<AccountingInvoiceOutboxEvidenceRow>("accounting_invoice_issue_outbox").select("*").order("created_at", { ascending: false }).order("id", { ascending: false }), "accounting_invoice_issue_outbox"),
+        selectBoundedRows<AccountingCorrectionOutboxEvidenceRow>(() => client.from<AccountingCorrectionOutboxEvidenceRow>("accounting_invoice_correction_outbox").select("*").order("created_at", { ascending: false }).order("id", { ascending: false }), "accounting_invoice_correction_outbox"),
+        selectBoundedRows<AccountingDeliveryOutboxEvidenceRow>(() => client.from<AccountingDeliveryOutboxEvidenceRow>("accounting_invoice_delivery_outbox").select("*").order("created_at", { ascending: false }).order("id", { ascending: false }), "accounting_invoice_delivery_outbox"),
         selectBoundedRows<FulfillmentOrderEvidenceRow>(
-          () => client.from<FulfillmentOrderEvidenceRow>("commerce_fulfillment_orders").select("*").order("updated_at", { ascending: false }).order("id", { ascending: true }),
+          () => client.from<FulfillmentOrderEvidenceRow>("commerce_fulfillment_orders").select("*").order("updated_at", { ascending: false }).order("id", { ascending: false }),
           "commerce_fulfillment_orders",
         ),
         selectBoundedRows<OmniPackOrderEvidenceRow>(
           () => client.from<OmniPackOrderEvidenceRow>("commerce_orders")
             .select("id,status,metadata,mode,subscription_id,subscription_cycle_id,created_at,updated_at")
-            .in("status", ["paid", "fulfillment_pending", "fulfilled"]).order("updated_at", { ascending: false }).order("id", { ascending: true }),
+            .in("status", ["paid", "fulfillment_pending", "fulfilled"]).order("updated_at", { ascending: false }).order("id", { ascending: false }),
           "commerce_orders_omnipack_health",
         ),
         selectBoundedRows<OmniPackDispatchEvidenceRow>(
-          () => client.from<OmniPackDispatchEvidenceRow>("omnipack_dispatch_refs").select("*").order("updated_at", { ascending: false }).order("id", { ascending: true }),
+          () => client.from<OmniPackDispatchEvidenceRow>("omnipack_dispatch_refs").select("*").order("updated_at", { ascending: false }).order("id", { ascending: false }),
           "omnipack_dispatch_refs",
         ),
-        selectBoundedRows<OmniPackStatusEvidenceRow>(() => client.from<OmniPackStatusEvidenceRow>("omnipack_status_evidence").select("*").order("id", { ascending: true }), "omnipack_status_evidence"),
+        selectBoundedRows<OmniPackStatusEvidenceRow>(() => client.from<OmniPackStatusEvidenceRow>("omnipack_status_evidence").select("*").order("created_at", { ascending: false }).order("id", { ascending: false }), "omnipack_status_evidence"),
         selectRows<OmniPackStockCursorEvidenceRow>(client.from<OmniPackStockCursorEvidenceRow>("omnipack_stock_sync_cursors").select("*").limit(50), "omnipack_stock_sync_cursors"),
         selectBoundedRows<OmniPackProviderStockCurrentEvidenceRow>(
           () => client.from<OmniPackProviderStockCurrentEvidenceRow>("fulfillment_provider_stock_current")
@@ -181,7 +181,7 @@ export function createSupabaseObservabilityEvidencePort(
             .order("sku", { ascending: true }),
           "fulfillment_provider_stock_current_omnipack_observability",
         ),
-        selectBoundedRows<OmniPackLowStockEvidenceRow>(() => client.from<OmniPackLowStockEvidenceRow>("omnipack_low_stock_evidence").select("*").order("id", { ascending: true }), "omnipack_low_stock_evidence"),
+        selectBoundedRows<OmniPackLowStockEvidenceRow>(() => client.from<OmniPackLowStockEvidenceRow>("omnipack_low_stock_evidence").select("*").order("last_seen_at", { ascending: false }).order("id", { ascending: false }), "omnipack_low_stock_evidence"),
         selectRecentOmniPackQuarantine(client, since24h),
         // Standing method health: the two states that mean a renewal cannot be charged when it comes due. Two bounded reads (the view carries no age); all three counters fold out of them.
         selectMethodHealthRows(client),
@@ -190,7 +190,7 @@ export function createSupabaseObservabilityEvidencePort(
       ]);
       // Window healthy rows separately so they do not compete with the actionable CED query budget.
       const successfulCommunicationEmailDeliveries = await selectBoundedRows<CommunicationEmailDeliveryEvidenceRow>(
-        () => client.from<CommunicationEmailDeliveryEvidenceRow>("communication_email_deliveries").select("id,status,purpose,template_slug,recipient_fingerprint,aggregate_type,aggregate_id,email_send_id,provider_message_id,sent_at,delivered_at,updated_at,created_at").in("status", ["sent", "delivered"]).gte("sent_at", since24h).order("sent_at", { ascending: false }).order("id", { ascending: true }),
+        () => client.from<CommunicationEmailDeliveryEvidenceRow>("communication_email_deliveries").select("id,status,purpose,template_slug,recipient_fingerprint,aggregate_type,aggregate_id,email_send_id,provider_message_id,sent_at,delivered_at,updated_at,created_at").in("status", ["sent", "delivered"]).gte("sent_at", since24h).order("sent_at", { ascending: false }).order("id", { ascending: false }),
         "communication_email_deliveries_successful",
       );
       const deliveryAlignmentCases = await (options.readOpenDeliveryAlignmentCases?.() ?? Promise.resolve([]));

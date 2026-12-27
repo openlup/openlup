@@ -85,9 +85,9 @@ non-local `http` origin or a path that fails the return-path rules. Behind a
 proxy, pass `extractClientIp` to `createCustomerVerifyOtpHandler` so its
 attempt budget counts the client address rather than the proxy.
 
-In the reference application, set `UNSUBSCRIBE_GET_MODE=confirm_post` to make an
-unsubscribe link open a confirmation page instead of unsubscribing at once;
-links already sent keep working. Set `COMMERCE_ORDER_RECAP_REQUIRE_TOKEN=true`
+In the reference application, `GET /api/unsubscribe` opens a confirmation page
+and applies the opt-out only on `POST` (including RFC 8058 one-click `POST`
+requests); links already sent keep working. Set `COMMERCE_ORDER_RECAP_REQUIRE_TOKEN=true`
 to answer an order recap only for a signed `recapToken`, and only after your
 application adds one, made with `createOrderRecapToken` and
 `COMMERCE_ORDER_RECAP_TOKEN_SECRET` (at least 32 bytes), to its thank-you links:

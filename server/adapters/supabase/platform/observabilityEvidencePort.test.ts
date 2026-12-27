@@ -38,7 +38,8 @@ describe("supabase observability evidence port", () => {
     expect(calls).toEqual([
       { operation: "select", args: ["subscription_id,event_type"] },
       { operation: "gte", args: ["occurred_at", "2024-06-05T10:00:00.000Z"] },
-      { operation: "order", args: ["id", { ascending: true }] },
+      { operation: "order", args: ["occurred_at", { ascending: false }] },
+      { operation: "order", args: ["id", { ascending: false }] },
       { operation: "range", args: [0, 499] },
     ]);
     expect(snapshot.subscriptions.upcomingDeliveryReminderMissingCount).toBe(1);
@@ -575,13 +576,32 @@ describe("supabase observability evidence port", () => {
       id: `sub-${String(index).padStart(5, "0")}`,
       status: "active",
       next_cycle_at: "2024-06-08T00:00:00.000Z",
+      updated_at: `2024-06-${String((index % 20) + 1).padStart(2, "0")}T00:00:00.000Z`,
     }));
     const port = createEvidencePort(fakeClient({
       subscriptions: activeSubs,
+      communication_email_deliveries: [
+        ...Array.from({ length: 10_000 }, (_, index) => ({
+          id: `ced-old-${String(index).padStart(5, "0")}`,
+          status: "planned",
+          purpose: "transactional",
+          expected_send_at: "2024-06-06T09:59:00.000Z",
+          updated_at: "2024-06-01T00:00:00.000Z",
+        })),
+        {
+          id: "ced-newest-failed",
+          status: "failed",
+          purpose: "transactional",
+          terminal_at: "2024-06-06T09:30:00.000Z",
+          updated_at: "2024-06-06T09:30:00.000Z",
+        },
+      ],
     }) as never, {});
 
     const snapshot = await port.collectSnapshot(new Date("2024-06-06T10:00:00.000Z"));
     expect(snapshot.subscriptions.activeWithoutPaymentMethodCount).toBe(10_000);
+    // Ordering by updated_at DESC ensures the newest failure survives a 10,000-row cap.
+    expect(snapshot.emails.customerTimelineFailedCount).toBe(1);
   });
 
   // The predicate is proved in the domain suite; what only the adapter can prove
