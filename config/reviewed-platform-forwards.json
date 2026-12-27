@@ -12620,6 +12620,38 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "payment-method-lifecycle-ordering-and-tombstones",
+        "path": "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.payment_method_ref_upsert(text,uuid,uuid,text,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "9bf4f3cef74dbb5bc7686201ae1fb7bc731b6d91b42cc2c5a00b0cdf26fbf7cc"
+          },
+          {
+            "signature": "public.payment_method_ref_deactivate(text,uuid,text,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "55429742d4d9652fefcf3e1e1fcfab99f928fb943f746cd6b55e3e75ed56d0e6"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.payment_method_ref_record_tombstone(text,text,text,timestamptz,text,jsonb)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.dunning_lifecycle_scan_revoked_method_notices_service(integer,timestamptz,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "existingTableStatements": [
+          "ALTER TABLE public.payment_method_refs ADD COLUMN last_event_at timestamptz;",
+          "ALTER TABLE public.payment_method_refs ADD COLUMN activated_event_at timestamptz;"
+        ]
       }
     ]
   },
@@ -19500,6 +19532,32 @@
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": "e32a0a4777644b80b6f0dbe1deed685c39ec22dd94c1d5a04a58ee51db7c81eb",
           "afterSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
+      "sha256": "ac656818b411b2bdbf8cb4ac99eff0a31e1b2047195d910eab62d75dffdf572b",
+      "functions": [
+        {
+          "signature": "public.payment_method_ref_upsert(text,uuid,uuid,text,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb)",
+          "beforeSha256": "9bf4f3cef74dbb5bc7686201ae1fb7bc731b6d91b42cc2c5a00b0cdf26fbf7cc",
+          "afterSha256": "18143f27dad73cb77864eb2940c25438f2ad2947a59b6806fadce041efa1e679"
+        },
+        {
+          "signature": "public.payment_method_ref_deactivate(text,uuid,text,jsonb)",
+          "beforeSha256": "55429742d4d9652fefcf3e1e1fcfab99f928fb943f746cd6b55e3e75ed56d0e6",
+          "afterSha256": "5fafdc081de183f1fe3bc8c7e1abe213298a503edbe5f90657c84d7e9995c865"
+        },
+        {
+          "signature": "public.payment_method_ref_record_tombstone(text,text,text,timestamptz,text,jsonb)",
+          "beforeSha256": null,
+          "afterSha256": "be930f8fd075b21d52fea9e73363f3b5fc951564dd0a6bb75c5efb2d9729735c"
+        },
+        {
+          "signature": "public.dunning_lifecycle_scan_revoked_method_notices_service(integer,timestamptz,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "e0263cee0d9478f9f6c1488f032dfd4a975d367b48c71bdea5994d584737cac7"
         }
       ]
     }

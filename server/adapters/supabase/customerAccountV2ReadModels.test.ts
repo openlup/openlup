@@ -71,7 +71,7 @@ describe("customer account v2 read model actionRequired", () => {
       messageCode: "missing_payment_method",
       failureCause: "unknown" as const,
       blockedReason: "missing_payment_method",
-      cta: "contact_support",
+      cta: "add_payment_method",
       recoveryEligible: false,
     });
   });
@@ -82,7 +82,7 @@ describe("customer account v2 read model actionRequired", () => {
     expect(actions[0]).toMatchObject({
       kind: "payment_method_missing",
       messageCode: "missing_payment_method",
-      cta: "contact_support",
+      cta: "add_payment_method",
     });
   });
 

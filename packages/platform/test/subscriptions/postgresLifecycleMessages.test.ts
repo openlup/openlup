@@ -467,4 +467,66 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     expect([delivery.readReceipt, delivery.send, bind].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
     expect(texts.filter((text) => text.includes("pg_try_advisory_lock"))).toEqual([]);
   });
+
+  it("drains revoked-method notices outside the at-risk window when installed and skips already-notified renewal days", async () => {
+    const subId = "50000000-0000-4000-8000-000000000099";
+    const clientId = "60000000-0000-4000-8000-000000000099";
+    const sentDays = new Set<string>();
+    const send = vi.fn(async () => ({ state: "accepted" as const, deliveryReference: "ref-revoked-1" }));
+    const querySpy = vi.fn(async (text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> => {
+      if (text.includes("dunning_lifecycle_scan_revoked_method_notices_service") && text.includes("EXISTS")) {
+        return { rows: [{ installed: true }] };
+      }
+      if (text.includes("dunning_lifecycle_scan_revoked_method_notices_service")) {
+        return {
+          rows: values?.[1] === null
+            ? [{ subscription_id: subId, client_id: clientId, health_state: "method_missing", renewal_at: "2029-11-10T10:00:00.000000Z" }]
+            : [],
+        };
+      }
+      if (text.includes("dunning_lifecycle_scan_at_risk_page_service")) {
+        return {
+          rows: values?.[3] === null
+            ? [{ subscription_id: subId, client_id: clientId, health_state: "method_missing", renewal_at: "2029-11-10T10:00:00.000000Z" }]
+            : [],
+        };
+      }
+      if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+      if (text.includes("SELECT DISTINCT n.payload->>'renewalDay'")) {
+        return { rows: [...sentDays].map((day) => ({ day })) };
+      }
+      if (text.includes("dunning_lifecycle_recipient")) {
+        return { rows: [{ recipient: { email: "customer@example.test", firstName: "Alex", country: null } }] };
+      }
+      if (text.includes("FROM public.subscription_events")) {
+        sentDays.add("2029-11-10");
+        return { rows: [{ id: "evt-revoked-1" }] };
+      }
+      if (text.includes("communications_notification_control_enabled")) return { rows: [{ enabled: true }] };
+      return { rows: [] };
+    });
+
+    const result = { sent: 0, replayed: 0, requeued: 0, failed: 0, skipped: 0, busy: 0, stale: 0 };
+    await runAtRiskNotices({
+      withSession: (work) => work({ query: querySpy }),
+      delivery: { readReceipt: vi.fn(async () => null), send },
+      bind: vi.fn(async () => ({ recipientReference: "cli", templateReference: "subscription-renewal-at-risk" })),
+    }, { query: querySpy }, 5, {
+      upcomingLeadHours: 72,
+      retryLeadHours: 0,
+      pauseReminderLeadHours: 72,
+      pauseWindowSeconds: 86400,
+      atRiskMinDays: 2,
+      atRiskMaxDays: 5,
+      atRiskMaxDaysPerCause: 3,
+      operatorLeaseSeconds: 60,
+      operatorMaxAttempts: 3,
+      operatorHorizonSeconds: 3600,
+      operatorTransientBackoffSeconds: 60,
+    }, result);
+
+    expect(result.sent).toBe(1);
+    expect(result.skipped).toBe(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
 });

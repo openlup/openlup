@@ -43,6 +43,10 @@ function lifecycleClient(row: Record<string, unknown> | null) {
       rpc("commerce_payment_method_ref_deactivate", named(["idempotency_key", "method_ref_id", "reason", "metadata"], values));
       return { rows: [{ response: {} }] };
     }
+    if (sql.includes("public.payment_method_ref_record_tombstone(")) {
+      rpc("commerce_payment_method_ref_record_tombstone", named(["idempotency_key", "provider_kind", "provider_method_ref", "occurred_at", "reason", "metadata"], values));
+      return { rows: [{ response: {} }] };
+    }
     throw new Error(`Unexpected lifecycle SQL: ${sql}`);
   } };
   return { client, rpc };
@@ -113,7 +117,7 @@ describe("consuming a lifecycle transition", () => {
         methodLastDigits: "8210",
         methodExpiresAt: "2029-11-30T23:59:59.999Z",
       },
-      p_raw_provider_payload: { eventId: "evt_origin" },
+      p_raw_provider_payload: { eventId: "evt_origin", _eventOccurredAt: "2026-08-07T10:00:00.000Z" },
     });
   });
 
@@ -149,10 +153,35 @@ describe("consuming a lifecycle transition", () => {
 
   it("is a no-op when the transition outran the registration it belongs to", async () => {
     const { client, rpc } = lifecycleClient(null);
-    const result = await applyPaymentMethodLifecycleEvent(client, event());
+    const result = await applyPaymentMethodLifecycleEvent(client, event({
+      kind: "method_updated",
+      replacement: { schemeLabel: "visa", lastDigits: "8210", expiresAt: "2029-11-30T23:59:59.999Z" },
+    }));
 
     expect(result).toEqual({ outcome: "skipped", reason: "method_ref_absent" });
     expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("records a tombstone when a method revocation outruns registration", async () => {
+    const { client, rpc } = lifecycleClient(null);
+    const result = await applyPaymentMethodLifecycleEvent(client, event({
+      kind: "method_revoked",
+      occurredAt: "2025-06-07T10:00:00.000Z",
+    }));
+
+    expect(result).toEqual({ outcome: "tombstoned", reason: "method_ref_absent" });
+    expect(rpc).toHaveBeenCalledWith("commerce_payment_method_ref_record_tombstone", {
+      p_idempotency_key: "provider-webhook:rail-a:evt_1:method-lifecycle",
+      p_provider_kind: "rail-a",
+      p_provider_method_ref: "ref_1",
+      p_occurred_at: "2025-06-07T10:00:00.000Z",
+      p_reason: "method_revoked",
+      p_metadata: {
+        lifecycleKind: "method_revoked",
+        providerEventId: "evt_1",
+        occurredAt: "2025-06-07T10:00:00.000Z",
+      },
+    });
   });
 
   // Redelivery safety: the rail retries for days, and a second deactivation
