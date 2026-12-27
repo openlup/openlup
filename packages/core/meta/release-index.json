@@ -1,7 +1,38 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.20.0",
+  "currentVersion": "1.21.0",
   "releases": [
+    {
+      "version": "1.21.0",
+      "previousVersion": "1.20.0",
+      "actionRequired": true,
+      "subpathsAdded": [],
+      "symbolsAdded": [
+        "StripePaymentReconciliationProviderOptions",
+        "subscriptionScheduleState"
+      ],
+      "symbolsDeprecated": [
+        "StripePaymentReconciliationProviderOptions"
+      ],
+      "sqlAdded": [
+        "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments/stripe",
+          "summary": "Require explicit `allowEventuallyConsistentAbsenceSearch: true` opt-in on `@openlup/platform/payments/stripe` reconciliation provider construction before exposing `findPaymentByLocalIntent`,...",
+          "migration": "Calls passing `searchPaymentIntentsByMetadata` to `@openlup/platform/payments/stripe` previously exposed `findPaymentByLocalIntent` automatically. Keep the omitted default unless you explicitly want search-based absence reopening by..."
+        }
+      ]
+    },
     {
       "version": "1.20.0",
       "previousVersion": "1.19.0",
@@ -23,31 +54,31 @@
       "changes": [
         {
           "kind": "action_required",
-          "audience": "npm",
           "summary": "Finish activation when reconciliation settles a test card first",
+          "audience": "npm",
           "migration": "Apply the updated platform migration catalogue. Inspect pending paid orders with `activation-gaps`. Retry activation on the original order only after verified card evidence arrives. The migration does not replay orders or charge customers."
         },
         {
           "kind": "action_required",
-          "audience": "npm",
           "summary": "Process verified reversals after a reconciled initial card payment",
+          "audience": "npm",
           "migration": "Apply the updated platform migration catalogue. Review previously refused events against the original payment before redelivery. The migration does not replay events or issue refunds."
         },
         {
           "kind": "action_required",
-          "audience": "npm",
           "summary": "Stop delivery contact changes on cancelled orders",
+          "audience": "npm",
           "migration": "Apply the updated platform migration catalogue before using the updated order and fulfillment readers. Existing contacts and receipts remain in place."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Read an order after a delivery contact correction"
+          "summary": "Read an order after a delivery contact correction",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Reserve managed automatic promotion capacity before payment"
+          "summary": "Reserve managed automatic promotion capacity before payment",
+          "audience": "npm"
         }
       ]
     },
@@ -1656,127 +1687,6 @@
           "summary": "Native renewal retry scheduling shares one bounded batch between due retries, prepared-attempt readbacks and retained failure handoffs. If the batch has fewer slots than eligible work types, the...",
           "audience": "npm",
           "migration": "Apply the new native subscription retry queue forward before starting the updated renewal worker. Existing payment, retry and recovery receipts are unchanged. An older worker can still use the migrated schema after rollback."
-        }
-      ]
-    },
-    {
-      "version": "1.12.0",
-      "previousVersion": "1.11.0",
-      "actionRequired": false,
-      "subpathsAdded": [],
-      "symbolsAdded": [
-        "AllConfigurationsCheckDocument",
-        "AppSetting",
-        "AppValidation",
-        "ApplyDocument",
-        "CheckDocument",
-        "DiffDocument",
-        "DiffRowDocument",
-        "FileBinding",
-        "FileValue",
-        "LoadedAppBindings",
-        "SettingWriter",
-        "StorefrontPublishGateFinding",
-        "StorefrontPublishGateInput",
-        "StorefrontPublishGateReport",
-        "Validation",
-        "admitDatabaseUrl",
-        "allConfigurationsCheckResultSchema",
-        "appFileValue",
-        "appUnavailable",
-        "applyResultSchema",
-        "bindInstalledSettings",
-        "bindSettingsPasswordDescriptor",
-        "checkApp",
-        "checkDocument",
-        "checkErrorMessage",
-        "checkResultSchema",
-        "declaredSettings",
-        "defineAppSetting",
-        "diffResultSchema",
-        "errorMessage",
-        "evaluateStorefrontPublishGate",
-        "hasNonfiniteNumber",
-        "loadAppBindings",
-        "refuseCoverageRead",
-        "refuseMoneyLimitsRead",
-        "reportedFileValue",
-        "validateFileValue"
-      ],
-      "symbolsDeprecated": [],
-      "sqlAdded": [],
-      "settingsDelta": {
-        "added": [
-          "identity.operatorInvitationTtlSeconds",
-          "subscriptions.renewalTaxDeferralCapHours"
-        ],
-        "removed": [],
-        "changed": []
-      },
-      "starterEntriesCount": 0,
-      "changes": [
-        {
-          "kind": "feature",
-          "summary": "Add the experimental `evaluateStorefrontPublishGate` verifier on `@openlup/platform/lifecycle` to evaluate externally collected browser proof verdicts against expected build digests, `ci` build...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/lifecycle"
-        },
-        {
-          "kind": "feature",
-          "summary": "Promote `@openlup/platform/storefront` display-amount (`DisplayAmount`, `toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `formatDecimalAmount`, `toReportingNumber`), quote (`QuoteView`,...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/marketing"
-        },
-        {
-          "kind": "feature",
-          "summary": "Updated the reader guide (`configure-settings.md`, `settings-catalogue.md`, `cli.md`, `maturity.md`, `adopt-from-npm.md`, `customize-the-starter.md`, `resume-checkout-in-the-browser.md`) for...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/marketing"
-        },
-        {
-          "kind": "feature",
-          "summary": "`@openlup/platform`: Added `@experimental` settings binding helpers `defineAppSetting` and `bindInstalledSettings` (`@openlup/platform/operations/server`), added `@experimental` `taxDeferralCapMs`...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/operations/server",
-          "migration": "All additions are backward-compatible. Consumers switching exhaustively over `SubscriptionSaveOfferPresentation` `pausePreset` (`Before: \"2_weeks\" | \"1_month\" | \"indefinite\"`; `After: \"2_weeks\" | \"1_month\" | \"2_months\" | \"indefinite\"`)..."
-        },
-        {
-          "kind": "feature",
-          "summary": "`@openlup/platform`: Added `openlup settings diff`, CLI-only `openlup settings apply` (`--dry-run`, `--expected-revision`, and `--export-sql --rail native|managed`), `--database-url-file <path>`,...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/operations/server",
-          "migration": "All `@openlup/platform/operations/server` additions (`SettingWriter`, `writers`, `diff`, `apply`, `--database-url-file`, and `check --all-configurations`) are backward-compatible; existing `runSettingsCommand` and `SettingsAppBindings`..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Promote `@openlup/platform/storefront` display-amount (`DisplayAmount`, `toDisplayAmount`, `displayAmountSchema`, `formatAmount`, `formatDecimalAmount`, `toReportingNumber`), quote (`QuoteView`,...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront"
-        },
-        {
-          "kind": "feature",
-          "summary": "Updated the reader guide (`configure-settings.md`, `settings-catalogue.md`, `cli.md`, `maturity.md`, `adopt-from-npm.md`, `customize-the-starter.md`, `resume-checkout-in-the-browser.md`) for...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/storefront"
-        },
-        {
-          "kind": "feature",
-          "summary": "`@openlup/platform`: Added `@experimental` settings binding helpers `defineAppSetting` and `bindInstalledSettings` (`@openlup/platform/operations/server`), added `@experimental` `taxDeferralCapMs`...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/subscriptions",
-          "migration": "All additions are backward-compatible. Consumers switching exhaustively over `SubscriptionSaveOfferPresentation` `pausePreset` (`Before: \"2_weeks\" | \"1_month\" | \"indefinite\"`; `After: \"2_weeks\" | \"1_month\" | \"2_months\" | \"indefinite\"`)..."
-        },
-        {
-          "kind": "feature",
-          "summary": "`@openlup/platform`: Added `@experimental` settings binding helpers `defineAppSetting` and `bindInstalledSettings` (`@openlup/platform/operations/server`), added `@experimental` `taxDeferralCapMs`...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/subscriptions/contracts",
-          "migration": "All additions are backward-compatible. Consumers switching exhaustively over `SubscriptionSaveOfferPresentation` `pausePreset` (`Before: \"2_weeks\" | \"1_month\" | \"indefinite\"`; `After: \"2_weeks\" | \"1_month\" | \"2_months\" | \"indefinite\"`)..."
-        },
-        {
-          "kind": "fix",
-          "summary": "Admit optional declared channel widths alongside tier-required widths when evaluating storefront readiness verdicts in `evaluateStorefrontFlow`, while keeping unsupported widths refused and...",
-          "audience": "npm"
         }
       ]
     }
