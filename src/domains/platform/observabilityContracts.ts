@@ -58,6 +58,19 @@ export type SubscriptionDeliveryAlignmentOverdueEvidence = {
   subscriptionId: string; nextCycleAt: string; ageSeconds: number;
 };
 
+export type SubscriptionRenewalProgressGapReason =
+  | "due_without_cycle"
+  | "cycle_without_payment_intent"
+  | "intent_never_attempted";
+
+export type SubscriptionRenewalProgressGapEvidence = {
+  subscriptionId: string;
+  cycleId: string | null;
+  nextCycleAt: string;
+  ageSeconds: number;
+  reason: SubscriptionRenewalProgressGapReason;
+};
+
 export type SubscriptionHealthSnapshot = {
   dueCycleWithoutOrderCount: number;
   // Pageable escalation of dueCycleWithoutOrderCount, on the same rows: real
@@ -66,6 +79,8 @@ export type SubscriptionHealthSnapshot = {
   // Both optional so older fixtures stay valid.
   dueCycleUnattemptedCount?: number;
   dueCycleUnattemptedEvidence?: SubscriptionDeliveryAlignmentOverdueEvidence[];
+  renewalProgressGapCount?: number;
+  renewalProgressGapEvidence?: SubscriptionRenewalProgressGapEvidence[];
   upcomingDeliveryReminderMissingCount: number;
   paidRenewalWithoutFulfillmentCount?: number;
   // Active subscriptions with no chargeable payment_method_ref (the renewal

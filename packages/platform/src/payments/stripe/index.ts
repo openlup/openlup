@@ -497,7 +497,7 @@ export { createStripeSandboxPaymentExecutionAdapter } from "./stripeSandboxPayme
  * @deprecated Scheduled for removal in 2.0.0; compose via `PaymentAdapter` / `PaymentProviderRegistry` from `@openlup/platform/payments/contracts` and `createPaymentProviderRegistry` from `@openlup/platform/payments`.
  * Reference consumer: `server/runtime/paymentProviderReadbackRegistry.ts`.
  */
-export { createStripePaymentReconciliationProvider } from "./stripePaymentReconciliationProvider.js";
+export { createStripePaymentReconciliationProvider, type StripePaymentReconciliationProviderOptions } from "./stripePaymentReconciliationProvider.js";
 
 /**
  * @experimental Reference-application support surface; may change.

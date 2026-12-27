@@ -37,8 +37,19 @@ export interface StripePaymentIntentSearcher {
   }): Promise<{ ids: string[] }>;
 }
 
+export interface StripePaymentReconciliationProviderOptions {
+  /**
+   * Stripe's PaymentIntent Search API (`GET /v1/payment_intents/search`) is
+   * eventually consistent, so an empty search cannot prove payment absence.
+   * Keep `false` (default) to leave stranded attempts in operator review; set
+   * `true` only for explicit caller opt-in.
+   */
+  readonly allowEventuallyConsistentAbsenceSearch?: boolean;
+}
+
 export function createStripePaymentReconciliationProvider(
   client: StripePaymentIntentReader & Partial<StripePaymentIntentSearcher>,
+  options: StripePaymentReconciliationProviderOptions = {},
 ): PaymentProviderRecoveryProvider {
   const search = client.searchPaymentIntentsByMetadata?.bind(client);
   const cancel = client.cancelPaymentIntent?.bind(client);
@@ -95,7 +106,7 @@ export function createStripePaymentReconciliationProvider(
         },
       }
       : {}),
-    ...(search
+    ...(search && options.allowEventuallyConsistentAbsenceSearch === true
       ? {
         async findPaymentByLocalIntent(input): Promise<"found" | "absent"> {
           const result = await search({

@@ -781,6 +781,30 @@ describe("platform observability evaluator", () => {
     }
   });
 
+  it("alerts p1 on renewal_progress_gaps with bounded evidence when present and stays silent when zero", () => {
+    const clean = evaluateObservability({
+      ...baseSnapshot(),
+      subscriptions: { ...baseSnapshot().subscriptions, renewalProgressGapCount: 0, renewalProgressGapEvidence: [] },
+    }, JOB_CATALOG, now);
+    expect(clean.map((d) => d.dedupeKey)).not.toContain("renewal_progress_gaps");
+
+    const gapEvidence = [{
+      subscriptionId: "sub-gap",
+      cycleId: "cyc-gap",
+      nextCycleAt: new Date(now.getTime() - 48 * 3600_000).toISOString(),
+      ageSeconds: 172800,
+      reason: "intent_never_attempted" as const,
+    }];
+    const fired = evaluateObservability({
+      ...baseSnapshot(),
+      subscriptions: { ...baseSnapshot().subscriptions, renewalProgressGapCount: 1, renewalProgressGapEvidence: gapEvidence },
+    }, JOB_CATALOG, now);
+    const alert = fired.find((d) => d.dedupeKey === "renewal_progress_gaps");
+    expect(alert).toBeDefined();
+    expect(alert?.severity).toBe("p1");
+    expect(alert?.payload).toMatchObject({ count: 1, evidence: gapEvidence });
+  });
+
   it("alerts on quarantined renewal rows regardless of runtime flags", () => {
     const quiet = evaluateObservability({
       ...baseSnapshot(),

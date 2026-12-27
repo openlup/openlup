@@ -260,7 +260,7 @@ export { createStripeSandboxPaymentExecutionAdapter } from "./stripeSandboxPayme
  * @deprecated Scheduled for removal in 2.0.0; compose via `PaymentAdapter` / `PaymentProviderRegistry` from `@openlup/platform/payments/contracts` and `createPaymentProviderRegistry` from `@openlup/platform/payments`.
  * Reference consumer: `server/runtime/paymentProviderReadbackRegistry.ts`.
  */
-export { createStripePaymentReconciliationProvider } from "./stripePaymentReconciliationProvider.js";
+export { createStripePaymentReconciliationProvider, type StripePaymentReconciliationProviderOptions } from "./stripePaymentReconciliationProvider.js";
 /**
  * @experimental Reference-application support surface; may change.
  * @deprecated Scheduled for removal in 2.0.0; compose via `PaymentAdapter` / `PaymentProviderRegistry` from `@openlup/platform/payments/contracts` and `createPaymentProviderRegistry` from `@openlup/platform/payments`.
@@ -392,7 +392,16 @@ export interface StripePaymentIntentSearcher {
         ids: string[];
     }>;
 }
-export declare function createStripePaymentReconciliationProvider(client: StripePaymentIntentReader & Partial<StripePaymentIntentSearcher>): PaymentProviderRecoveryProvider;
+export interface StripePaymentReconciliationProviderOptions {
+    /**
+     * Stripe's PaymentIntent Search API (`GET /v1/payment_intents/search`) is
+     * eventually consistent, so an empty search cannot prove payment absence.
+     * Keep `false` (default) to leave stranded attempts in operator review; set
+     * `true` only for explicit caller opt-in.
+     */
+    readonly allowEventuallyConsistentAbsenceSearch?: boolean;
+}
+export declare function createStripePaymentReconciliationProvider(client: StripePaymentIntentReader & Partial<StripePaymentIntentSearcher>, options?: StripePaymentReconciliationProviderOptions): PaymentProviderRecoveryProvider;
 export declare function readStripeIntentStatus(intent: StripeIntentLike, providerPaymentId: string, purpose?: string): ProviderReconciliationStatus;
 export declare function normalizeStripeIntent(intent: StripeIntentLike): ProviderReconciliationStatus;
 /**

@@ -307,10 +307,13 @@ describe("reconciliation provider absence probe", () => {
 
   it("exposes findPaymentByLocalIntent when the client can search, querying metadata.paymentIntentId", async () => {
     const searchPaymentIntentsByMetadata = vi.fn(async () => ({ ids: [] as string[] }));
-    const provider = createStripePaymentReconciliationProvider({
-      retrievePaymentIntent: vi.fn(),
-      searchPaymentIntentsByMetadata,
-    });
+    const provider = createStripePaymentReconciliationProvider(
+      {
+        retrievePaymentIntent: vi.fn(),
+        searchPaymentIntentsByMetadata,
+      },
+      { allowEventuallyConsistentAbsenceSearch: true },
+    );
 
     await expect(provider.findPaymentByLocalIntent?.({ attempt })).resolves.toBe("absent");
     expect(searchPaymentIntentsByMetadata).toHaveBeenCalledWith({
@@ -321,16 +324,27 @@ describe("reconciliation provider absence probe", () => {
   });
 
   it("returns found when Stripe has a payment intent correlated to the local intent", async () => {
-    const provider = createStripePaymentReconciliationProvider({
-      retrievePaymentIntent: vi.fn(),
-      searchPaymentIntentsByMetadata: vi.fn(async () => ({ ids: ["pi_live_1"] })),
-    });
+    const provider = createStripePaymentReconciliationProvider(
+      {
+        retrievePaymentIntent: vi.fn(),
+        searchPaymentIntentsByMetadata: vi.fn(async () => ({ ids: ["pi_live_1"] })),
+      },
+      { allowEventuallyConsistentAbsenceSearch: true },
+    );
 
     await expect(provider.findPaymentByLocalIntent?.({ attempt })).resolves.toBe("found");
   });
 
   it("does not expose the probe when the client cannot search", () => {
     const provider = createStripePaymentReconciliationProvider({ retrievePaymentIntent: vi.fn() });
+    expect(provider.findPaymentByLocalIntent).toBeUndefined();
+  });
+
+  it("omits findPaymentByLocalIntent by default even when searchPaymentIntentsByMetadata is present", () => {
+    const provider = createStripePaymentReconciliationProvider({
+      retrievePaymentIntent: vi.fn(),
+      searchPaymentIntentsByMetadata: vi.fn(async () => ({ ids: [] as string[] })),
+    });
     expect(provider.findPaymentByLocalIntent).toBeUndefined();
   });
 
