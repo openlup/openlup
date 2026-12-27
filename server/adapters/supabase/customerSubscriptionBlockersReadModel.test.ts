@@ -49,6 +49,24 @@ describe("customer subscription blockers read model", () => {
 
     expect(result.has(subscriptionId)).toBe(false);
   });
+
+  it.each(["protected", "manual_review"])(
+    "maps active %s delivery alignment cases to cycle_locked without leaking internal state",
+    async (state) => {
+      const result = await readSubscriptionBlockers(
+        serviceClient({
+          subscription_dunning_cases: [],
+          subscription_cycles: [],
+          commerce_orders: [],
+          subscription_delivery_alignment_cases: [{ subscription_id: subscriptionId, state }],
+        }),
+        [subscriptionId],
+        new Map([[subscriptionId, nextCycleAt]]),
+      );
+
+      expect(result.get(subscriptionId)).toBe("cycle_locked");
+    },
+  );
 });
 
 function serviceClient(rows: Record<string, Record<string, unknown>[]>): SupabaseClient {

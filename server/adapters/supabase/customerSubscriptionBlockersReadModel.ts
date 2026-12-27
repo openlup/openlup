@@ -19,6 +19,7 @@ export async function readSubscriptionBlockers(
     { data: dunningRows, error: dunningError },
     { data: cycleRows, error: cycleError },
     { data: orderRows, error: orderError },
+    { data: alignmentRows, error: alignmentError },
   ] = await Promise.all([
     serviceClient
       .from("subscription_dunning_cases")
@@ -35,14 +36,27 @@ export async function readSubscriptionBlockers(
       .select("subscription_id, subscription_cycle_id, status")
       .in("subscription_id", ids)
       .in("status", ["paid", "fulfillment_pending", "fulfilled"]),
+    serviceClient
+      .from("subscription_delivery_alignment_cases")
+      .select("subscription_id")
+      .in("subscription_id", ids)
+      .in("state", ["protected", "manual_review"]),
   ]);
   if (dunningError) throw dunningError;
   if (cycleError) throw cycleError;
   if (orderError) throw orderError;
+  if (alignmentError) throw alignmentError;
 
   for (const row of (dunningRows ?? []) as Row[]) {
     const subscriptionId = text(row.subscription_id);
     if (subscriptionId) map.set(subscriptionId, "payment_blocked");
+  }
+
+  for (const row of (alignmentRows ?? []) as Row[]) {
+    const subscriptionId = text(row.subscription_id);
+    // Project open delivery alignment protection and manual review as cycle_locked
+    // so internal review states stay server-only while customer write controls lock.
+    if (subscriptionId && !map.has(subscriptionId)) map.set(subscriptionId, "cycle_locked");
   }
 
   const lockedCycleIds = new Set<string>();

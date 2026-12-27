@@ -131,7 +131,11 @@ export function subscriptionActionAvailability(
     return { visible, enabled: visible, reason: null, reasonKey: null, recoveryCta: false };
   }
 
-  const reason = subscription.canEditUpcomingPackage ? null : subscription.editBlockedReason;
+  const alignmentBlocksOrderNow =
+    action === "order_now" && subscription.deliveryAlignment?.state === "protected";
+  const reason = subscription.canEditUpcomingPackage
+    ? (alignmentBlocksOrderNow ? "cycle_locked" : null)
+    : (subscription.editBlockedReason ?? (alignmentBlocksOrderNow ? "cycle_locked" : null));
   const enabled = visible && subscription.canEditUpcomingPackage && !reason;
   return {
     visible,

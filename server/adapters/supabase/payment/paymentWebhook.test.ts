@@ -349,7 +349,7 @@ describe("supabase payment webhook port", () => {
       p_active: true,
       p_expires_at: null,
       p_consent_snapshot: { acceptedAt: "2026-06-06T12:00:00.000Z" },
-      p_raw_provider_payload: { payid: "payid_123" },
+      p_raw_provider_payload: { payid: "payid_123", _eventOccurredAt: "2026-06-06T12:00:00.000Z" },
     });
   });
 

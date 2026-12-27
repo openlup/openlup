@@ -43,7 +43,7 @@ export function mapSubscriptionRpcError(
       "CONFLICT", "Customer subscription action is not allowed", { reason },
     );
   }
-  const matched = /(customer_self_service_(?:not_found|forbidden|conflict|edit_window_closed|payment_blocked|payment_method_not_chargeable|invalid|stale_edit|quote_not_accepted|quote_expired|quote_already_used|quote_drift|charge_timing_not_confirmed|recipe_total_mismatch|below_minimum_order_units|not_a_recipe_variant)[a-z_]*)/.exec(text);
+  const matched = /(customer_self_service_(?:not_found|forbidden|conflict|edit_window_closed|payment_blocked|payment_method_not_chargeable|delivery_alignment_blocked|invalid|stale_edit|quote_not_accepted|quote_expired|quote_already_used|quote_drift|charge_timing_not_confirmed|recipe_total_mismatch|below_minimum_order_units|not_a_recipe_variant)[a-z_]*)/.exec(text);
   if (matched) {
     if (context.action === "pause" && (
       matched[1] === "customer_self_service_not_found"

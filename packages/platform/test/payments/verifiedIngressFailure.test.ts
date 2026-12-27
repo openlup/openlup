@@ -580,10 +580,14 @@ describe("a verified webhook that ends in the generic 503", () => {
     }
     expect(codes).toContain("missing_client_id");
     expect(codes).toContain("commerce_webhook_confirm_failed");
+    expect(codes).toContain("method_ref_tombstone_failed");
     for (const code of codes) {
       const f = applyFails(new Error(code));
       if ((await f.receive()).status === 503) expect(f.recorded.mock.calls[0][0].details.reason).toBe(reported(code));
     }
+    const sqlRefusal = applyFails(Object.assign(new Error("payment_method_ref_tombstone_invalid_input"), { code: "22023" }));
+    expect(await sqlRefusal.receive()).toEqual(FAILED);
+    expect(sqlRefusal.recorded.mock.calls[0][0].details.reason).toBe("payment_method_ref_tombstone_invalid_input");
   });
 
   it("knows every fixed code the native rail, renewals and the starter's own steps throw", async () => {

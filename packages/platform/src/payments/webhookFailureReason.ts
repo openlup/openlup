@@ -84,8 +84,9 @@ const REASONS = new Set([
   "subscription_recovery_retry_invalid_input",
   // Stored method changes and the managed webhook adapters.
   "commerce_webhook_confirm_failed", "method_ref_deactivate_failed", "method_ref_lookup_failed", "method_ref_refresh_failed",
-  "method_update_retry_lookup_failed", "paid_email_dispatch_scope_lookup_failed", "payment_method_delivery_consumer_unavailable",
+  "method_ref_tombstone_failed", "method_update_retry_lookup_failed", "paid_email_dispatch_scope_lookup_failed", "payment_method_delivery_consumer_unavailable",
   "payment_method_ref_deactivate_invalid_input", "payment_method_ref_link_failed", "payment_method_ref_not_found",
+  "payment_method_ref_tombstone_invalid_input",
   "payment_provider_attempt_record_readback_invalid", "payment_provider_intent_readback_invalid",
   "payment_webhook_apply_result_unavailable", "payment_webhook_mark_setup_event_processed_unavailable",
   "payment_webhook_paid_activation_card_recovery_unavailable", "payment_webhook_subscription_confirmation_unavailable",

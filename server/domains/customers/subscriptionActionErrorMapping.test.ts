@@ -60,6 +60,17 @@ describe("mapSubscriptionRpcError", () => {
     });
   });
 
+  it("maps the delivery alignment order_now refusal to CONFLICT", () => {
+    const mapped = mapSubscriptionRpcError({
+      message: "customer_self_service_delivery_alignment_blocked",
+    });
+    expect(mapped).toBeInstanceOf(CustomerSubscriptionActionConflictError);
+    expect((mapped as CustomerSubscriptionActionConflictError).code).toBe("CONFLICT");
+    expect((mapped as CustomerSubscriptionActionConflictError).details).toEqual({
+      reason: "customer_self_service_delivery_alignment_blocked",
+    });
+  });
+
   it("captures the whole token, not just the matched alternative", () => {
     for (const reason of [
       "customer_self_service_invalid_transition",

@@ -127,7 +127,7 @@ describe("consuming a lifecycle transition", () => {
         methodLastDigits: "8210",
         methodExpiresAt: "2029-11-30T23:59:59.999Z",
       },
-      p_raw_provider_payload: { eventId: "evt_origin" },
+      p_raw_provider_payload: { eventId: "evt_origin", _eventOccurredAt: "2026-08-07T10:00:00.000Z" },
     });
   });
 
@@ -161,12 +161,34 @@ describe("consuming a lifecycle transition", () => {
     );
   });
 
-  it("is a no-op when the transition outran the registration it belongs to", async () => {
+  it("is a no-op when a non-ending transition outran the registration it belongs to", async () => {
     const { client, rpc } = lifecycleClient(null);
-    const result = await applyPaymentMethodLifecycleEvent(client, event());
+    const result = await applyPaymentMethodLifecycleEvent(client, event({
+      kind: "method_updated",
+      replacement: { schemeLabel: "visa", lastDigits: "8210", expiresAt: "2029-11-30T23:59:59.999Z" },
+    }));
 
     expect(result).toEqual({ outcome: "skipped", reason: "method_ref_absent" });
     expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("records a tombstone when a revocation outruns the registration it belongs to", async () => {
+    const { client, rpc } = lifecycleClient(null);
+    const result = await applyPaymentMethodLifecycleEvent(client, event({ kind: "method_revoked" }));
+
+    expect(result).toEqual({ outcome: "tombstoned", reason: "method_ref_absent" });
+    expect(rpc).toHaveBeenCalledWith("commerce_payment_method_ref_record_tombstone", {
+      p_idempotency_key: "provider-webhook:rail-a:evt_1:method-lifecycle",
+      p_provider_kind: "rail-a",
+      p_provider_method_ref: "ref_1",
+      p_occurred_at: "2026-08-07T10:00:00.000Z",
+      p_reason: "method_revoked",
+      p_metadata: {
+        lifecycleKind: "method_revoked",
+        providerEventId: "evt_1",
+        occurredAt: "2026-08-07T10:00:00.000Z",
+      },
+    });
   });
 
   // Redelivery safety: the rail retries for days, and a second deactivation

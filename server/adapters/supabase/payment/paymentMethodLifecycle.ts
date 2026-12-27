@@ -19,7 +19,7 @@ export interface PaymentMethodLifecycleClient {
   from(table: string): PaymentMethodLifecycleQueryBuilder;
 }
 
-export type PaymentMethodLifecycleOutcome = "deactivated" | "metadata_refreshed" | "skipped";
+export type PaymentMethodLifecycleOutcome = "deactivated" | "tombstoned" | "metadata_refreshed" | "skipped";
 
 export interface PaymentMethodLifecycleResult {
   outcome: PaymentMethodLifecycleOutcome;
@@ -51,7 +51,13 @@ export async function applyPaymentMethodLifecycleEvent(
   event: PaymentMethodLifecycleEvent,
 ): Promise<PaymentMethodLifecycleResult> {
   const ref = await readMethodRef(client, event.providerKind, event.providerMethodRef);
-  if (!ref) return { outcome: "skipped", reason: "method_ref_absent" };
+  if (!ref) {
+    if (endsStoredMethodUsability(event.kind)) {
+      await recordTombstone(client, event, event.kind);
+      return { outcome: "tombstoned", reason: "method_ref_absent" };
+    }
+    return { outcome: "skipped", reason: "method_ref_absent" };
+  }
 
   const facts = event.replacement ?? null;
   // A refresh whose fresh expiry is already behind the instant the rail
@@ -140,6 +146,26 @@ async function deactivate(
   if (error) throw error instanceof Error ? error : new Error("method_ref_deactivate_failed", { cause: error });
 }
 
+async function recordTombstone(
+  client: PaymentMethodLifecycleClient,
+  event: PaymentMethodLifecycleEvent,
+  reason: string,
+): Promise<void> {
+  const { error } = await client.rpc("commerce_payment_method_ref_record_tombstone", {
+    p_idempotency_key: idempotencyKey(event),
+    p_provider_kind: event.providerKind,
+    p_provider_method_ref: event.providerMethodRef,
+    p_occurred_at: event.occurredAt,
+    p_reason: reason,
+    p_metadata: {
+      lifecycleKind: event.kind,
+      providerEventId: event.providerEventId,
+      occurredAt: event.occurredAt,
+    },
+  });
+  if (error) throw error instanceof Error ? error : new Error("method_ref_tombstone_failed", { cause: error });
+}
+
 async function refresh(
   client: PaymentMethodLifecycleClient,
   event: PaymentMethodLifecycleEvent,
@@ -162,7 +188,7 @@ async function refresh(
     // classifies on (the autopayment model above all) survives a refresh that
     // only ever adds the published facts.
     p_consent_snapshot: { ...ref.consentSnapshot, ...methodFactSnapshotKeys(facts) },
-    p_raw_provider_payload: ref.rawProviderPayload,
+    p_raw_provider_payload: { ...ref.rawProviderPayload, _eventOccurredAt: event.occurredAt },
   });
   if (error) throw error instanceof Error ? error : new Error("method_ref_refresh_failed", { cause: error });
 }

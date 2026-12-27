@@ -16,6 +16,7 @@ const texts: Record<string, readonly [meaning: string, remedy: string]> = {
   charge_timing_not_confirmed: ["The action restarts or moves billing and the customer did not confirm when the charge happens.", "Show the charge date, then send `confirmedChargeTiming: true`."],
   conflict: ["The idempotency key already belongs to a different request.", "Repeat the original request unchanged, or send a new request with a new key."],
   conflict_duplicate_line: ["The subscription already contains the item that the swap would add.", "Change the quantity of the existing item instead."],
+  delivery_alignment_blocked: ["The subscription has an open delivery-alignment hold in protected or manual-review state, so early ordering is blocked.", "Resolve or confirm delivery alignment on the open case before requesting an immediate order."],
   edit_window_closed: ["The subscription is not active, has no next cycle, or the next cycle is too close to change.", "Reload the subscription. Make the edit when it is active and its next cycle is further away."],
   forbidden: ["The subscription does not belong to the signed-in customer, or a pause date edit came from a user without a customer record.", "Use a subscription from the customer's own account, or link the sign-in to a customer first."],
   invalid_action: ["The action name is unknown, or a quote was requested for an action that needs none.", "Send a supported action name, and send an action that needs no quote without one."],

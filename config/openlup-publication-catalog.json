@@ -31514,6 +31514,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261227120000_managed_payment_method_and_alignment_guards.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -31879,6 +31883,10 @@
     },
     {
       "path": "supabase/tests/magic_link_limiter_execute_boundary_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/managed_payment_method_and_alignment_guards_test.sql",
       "class": "public-output"
     },
     {
