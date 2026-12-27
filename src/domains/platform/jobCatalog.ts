@@ -1,5 +1,5 @@
 import { ACCOUNTING_JOB_CATALOG } from "./jobCatalogAccounting.js";
-import { PROMOTION_JOB_CATALOG } from "./jobCatalogPromotions.js"; import { CHANNELS_JOB_CATALOG } from "./jobCatalogChannels.js";
+import { PROMOTION_JOB_CATALOG } from "./jobCatalogPromotions.js"; import { CHANNELS_JOB_CATALOG } from "./jobCatalogChannels.js"; import { SHIPPING_JOB_CATALOG } from "./jobCatalogShipping.js";
 import { NO_LEDGER_JOB_EXCEPTIONS } from "./jobCatalogExceptions.js";
 import type { JobCatalogEntry } from "./observabilityContracts.js";
 
@@ -316,7 +316,7 @@ export const JOB_CATALOG: readonly JobCatalogEntry[] = [
     alertChannels: ["webhook"],
     requiresFlag: "COMMERCE_PAYMENT_EVENT_SWEEP_ENABLED",
   },
-  ...PROMOTION_JOB_CATALOG, ...CHANNELS_JOB_CATALOG,
+  ...PROMOTION_JOB_CATALOG, ...CHANNELS_JOB_CATALOG, ...SHIPPING_JOB_CATALOG,
   ...ACCOUNTING_JOB_CATALOG,
   {
     // Trigger-reliability Wave 4: polls Resend for email_sends frozen at

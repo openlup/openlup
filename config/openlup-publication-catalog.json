@@ -226,6 +226,10 @@
       "class": "public-output"
     },
     {
+      "path": "api/_cron/carrierTrackingSweepStore.ts",
+      "class": "public-output"
+    },
+    {
       "path": "api/_cron/channelOrderPullJob.test.ts",
       "class": "public-output"
     },
@@ -455,6 +459,14 @@
     },
     {
       "path": "api/cron/accounting-ksef-status.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "api/cron/carrier-tracking-sweep.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "api/cron/carrier-tracking-sweep.ts",
       "class": "public-output"
     },
     {
@@ -10542,6 +10554,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/shipping/carrierTrackingSweep.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/shipping/contracts/address.ts",
       "class": "public-output"
     },
@@ -14035,6 +14051,10 @@
     },
     {
       "path": "packages/platform/test/shipping/carrierRateConformance.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/shipping/carrierTrackingSweep.test.ts",
       "class": "public-output"
     },
     {
@@ -28555,6 +28575,10 @@
     },
     {
       "path": "src/domains/platform/jobCatalogPromotions.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "src/domains/platform/jobCatalogShipping.ts",
       "class": "public-output"
     },
     {

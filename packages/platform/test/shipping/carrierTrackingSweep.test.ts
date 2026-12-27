@@ -1,0 +1,424 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import {
+  buildCarrierTrackingDeliveredIdempotencyKey,
+  DEFAULT_CARRIER_TRACKING_SWEEP_BATCH_LIMIT,
+  DEFAULT_CARRIER_TRACKING_SWEEP_MAX_AGE_DAYS,
+  DEFAULT_CARRIER_TRACKING_SWEEP_MIN_TRANSIT_HOURS,
+  parseTimezoneExplicitIsoTimestamp,
+  runCarrierTrackingSweep,
+  type CarrierTrackingPort,
+  type CarrierTrackingResult,
+  type CarrierTrackingSnapshot,
+  type CarrierTrackingStatus,
+  type CarrierTrackingSweepAnomaly,
+  type CarrierTrackingSweepCandidate,
+  type CarrierTrackingSweepDeliveryRecord,
+} from "../../src/shipping/index.js";
+
+const NOW_ISO = "2026-12-20T12:00:00Z";
+
+function createStubTrackingPort(
+  handler: (trackingNumber: string, carrierCode?: string) => Promise<CarrierTrackingResult> | CarrierTrackingResult,
+  options?: { lookupTracking?: boolean },
+): CarrierTrackingPort {
+  return {
+    providerKind: "synthetic_carrier_tracker",
+    capabilities: {
+      registerTracking: false,
+      lookupTracking: options?.lookupTracking ?? true,
+      webhookNormalization: false,
+    },
+    async lookupTracking(request) {
+      return handler(request.trackingNumber, request.carrierCode);
+    },
+  };
+}
+
+function makeSnapshot(
+  trackingNumber: string,
+  status: CarrierTrackingStatus,
+  overrides: Partial<CarrierTrackingSnapshot> = {},
+): CarrierTrackingSnapshot {
+  return {
+    trackingNumber,
+    carrierCode: "parcel_post",
+    status,
+    checkpoints: [
+      {
+        occurredAtIso: "2026-12-18T10:00:00Z",
+        status,
+        message: `Status ${status}`,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe("carrierTrackingSweep", () => {
+  it("builds deterministic per-parcel delivery idempotency keys", () => {
+    expect(buildCarrierTrackingDeliveredIdempotencyKey("ful-123", "TRK-999")).toBe(
+      "carrier-tracking-sweep:ful-123:TRK-999:delivered",
+    );
+    expect(buildCarrierTrackingDeliveredIdempotencyKey("  ful-123 ", " TRK-999  ")).toBe(
+      "carrier-tracking-sweep:ful-123:TRK-999:delivered",
+    );
+  });
+
+  it("validates timezone-explicit ISO-8601 timestamps strictly", () => {
+    expect(parseTimezoneExplicitIsoTimestamp("2026-12-19T14:30:00Z")).toBe("2026-12-19T14:30:00Z");
+    expect(parseTimezoneExplicitIsoTimestamp("2026-12-19T15:30:00.250+01:00")).toBe(
+      "2026-12-19T15:30:00.250+01:00",
+    );
+    expect(parseTimezoneExplicitIsoTimestamp(undefined)).toBeNull();
+    expect(parseTimezoneExplicitIsoTimestamp("")).toBeNull();
+    expect(parseTimezoneExplicitIsoTimestamp("not-a-date")).toBeNull();
+    expect(parseTimezoneExplicitIsoTimestamp("2026-12-19T14:30:00")).toBeNull();
+    expect(parseTimezoneExplicitIsoTimestamp("2026-02-30T14:30:00Z")).toBeNull();
+    expect(parseTimezoneExplicitIsoTimestamp("2026-13-01T14:30:00Z")).toBeNull();
+  });
+
+  it("enforces the default age window (24h..45d) and passes window bounds to listCandidates", async () => {
+    expect(DEFAULT_CARRIER_TRACKING_SWEEP_MIN_TRANSIT_HOURS).toBe(24);
+    expect(DEFAULT_CARRIER_TRACKING_SWEEP_MAX_AGE_DAYS).toBe(45);
+    expect(DEFAULT_CARRIER_TRACKING_SWEEP_BATCH_LIMIT).toBe(50);
+
+    const lookedUp: string[] = [];
+    const listCandidates = vi.fn(async () => [
+      {
+        fulfillmentId: "too-young",
+        trackingNumber: "TRK-YOUNG",
+        carrierCode: "parcel_post",
+        dispatchedAtIso: "2026-12-19T13:00:00Z", // 23h old
+      },
+      {
+        fulfillmentId: "too-old",
+        trackingNumber: "TRK-OLD",
+        carrierCode: "parcel_post",
+        dispatchedAtIso: "2026-11-04T12:00:00Z", // 46d old
+      },
+      {
+        fulfillmentId: "in-window",
+        trackingNumber: "TRK-OK",
+        carrierCode: "parcel_post",
+        dispatchedAtIso: "2026-12-19T12:00:00Z", // exactly 24h old
+      },
+    ]);
+
+    const result = await runCarrierTrackingSweep({
+      now: NOW_ISO,
+      trackingPort: createStubTrackingPort((trk) => {
+        lookedUp.push(trk);
+        return { ok: true, snapshot: makeSnapshot(trk, "in_transit") };
+      }),
+      listCandidates,
+      recordDelivery: vi.fn(),
+    });
+
+    expect(listCandidates).toHaveBeenCalledWith({
+      dispatchedAfterIso: "2026-11-05T12:00:00.000Z",
+      dispatchedBeforeIso: "2026-12-19T12:00:00.000Z",
+      limit: 50,
+    });
+    expect(lookedUp).toEqual(["TRK-OK"]);
+    expect(result).toMatchObject({
+      examined: 1,
+      deliveredRecorded: 0,
+      stillInTransit: 1,
+      errors: 0,
+    });
+  });
+
+  it("processes stalest and oldest parcels first within the bounded batch limit", async () => {
+    const lookedUp: string[] = [];
+    const candidates: CarrierTrackingSweepCandidate[] = [
+      {
+        fulfillmentId: "checked-recently",
+        trackingNumber: "TRK-RECENT",
+        carrierCode: "parcel_post",
+        dispatchedAtIso: "2026-12-10T00:00:00Z",
+        lastCheckedAtIso: "2026-12-19T10:00:00Z",
+      },
+      {
+        fulfillmentId: "never-checked-newer",
+        trackingNumber: "TRK-NEVER-NEW",
+        carrierCode: "parcel_post",
+        dispatchedAtIso: "2026-12-15T00:00:00Z",
+        lastCheckedAtIso: null,
+      },
+      {
+        fulfillmentId: "never-checked-oldest",
+        trackingNumber: "TRK-NEVER-OLD",
+        carrierCode: "parcel_post",
+        dispatchedAtIso: "2026-12-05T00:00:00Z",
+      },
+      {
+        fulfillmentId: "checked-earlier",
+        trackingNumber: "TRK-EARLIER",
+        carrierCode: "parcel_post",
+        dispatchedAtIso: "2026-12-08T00:00:00Z",
+        lastCheckedAtIso: "2026-12-18T10:00:00Z",
+      },
+    ];
+
+    const result = await runCarrierTrackingSweep({
+      now: NOW_ISO,
+      limit: 3,
+      trackingPort: createStubTrackingPort((trk) => {
+        lookedUp.push(trk);
+        return { ok: true, snapshot: makeSnapshot(trk, "in_transit") };
+      }),
+      listCandidates: async () => candidates,
+      recordDelivery: vi.fn(),
+    });
+
+    expect(lookedUp).toEqual(["TRK-NEVER-OLD", "TRK-NEVER-NEW", "TRK-EARLIER"]);
+    expect(result.examined).toBe(3);
+    expect(result.stillInTransit).toBe(3);
+  });
+
+  it("skips already-delivered, superseded, and blank-tracking/carrier candidates without lookup", async () => {
+    const lookedUp: string[] = [];
+    const recordDelivery = vi.fn();
+
+    const result = await runCarrierTrackingSweep({
+      now: NOW_ISO,
+      trackingPort: createStubTrackingPort((trk) => {
+        lookedUp.push(trk);
+        return {
+          ok: true,
+          snapshot: makeSnapshot(trk, "delivered", { deliveredAtIso: "2026-12-19T08:00:00Z" }),
+        };
+      }),
+      listCandidates: async () => [
+        {
+          fulfillmentId: "already-delivered",
+          trackingNumber: "TRK-DELIVERED",
+          carrierCode: "parcel_post",
+          dispatchedAtIso: "2026-12-12T10:00:00Z",
+          deliveredAt: "2026-12-15T10:00:00Z",
+        },
+        {
+          fulfillmentId: "superseded-parcel",
+          trackingNumber: "TRK-SUPERSEDED",
+          carrierCode: "parcel_post",
+          dispatchedAtIso: "2026-12-12T10:00:00Z",
+          superseded: true,
+        },
+        {
+          fulfillmentId: "blank-tracking",
+          trackingNumber: "   ",
+          carrierCode: "parcel_post",
+          dispatchedAtIso: "2026-12-12T10:00:00Z",
+        },
+        {
+          fulfillmentId: "missing-carrier",
+          trackingNumber: "TRK-NO-CARRIER",
+          carrierCode: null,
+          dispatchedAtIso: "2026-12-12T10:00:00Z",
+        },
+        {
+          fulfillmentId: "eligible-1",
+          orderId: "ord-1",
+          trackingNumber: " TRK-VALID ",
+          carrierCode: " parcel_post ",
+          dispatchedAtIso: "2026-12-12T10:00:00Z",
+        },
+      ],
+      recordDelivery,
+    });
+
+    expect(lookedUp).toEqual(["TRK-VALID"]);
+    expect(recordDelivery).toHaveBeenCalledTimes(1);
+    expect(recordDelivery).toHaveBeenCalledWith(
+      expect.objectContaining<Partial<CarrierTrackingSweepDeliveryRecord>>({
+        fulfillmentId: "eligible-1",
+        orderId: "ord-1",
+        trackingNumber: "TRK-VALID",
+        carrierCode: "parcel_post",
+        deliveredAtIso: "2026-12-19T08:00:00Z",
+        idempotencyKey: "carrier-tracking-sweep:eligible-1:TRK-VALID:delivered",
+      }),
+    );
+    expect(result).toMatchObject({
+      examined: 1,
+      deliveredRecorded: 1,
+      skippedDelivered: 1,
+      skippedSuperseded: 1,
+      errors: 0,
+    });
+  });
+
+  it("refuses delivered snapshots missing or carrying invalid deliveredAtIso without fabricating delivered_at", async () => {
+    const recordDelivery = vi.fn();
+    const recordedAnomalies: CarrierTrackingSweepAnomaly[] = [];
+
+    const badTimestamps: Array<string | undefined> = [
+      undefined,
+      "",
+      "not-a-timestamp",
+      "2026-12-19T09:00:00", // missing timezone
+      "2026-02-30T09:00:00Z", // invalid calendar date
+    ];
+
+    const candidates: CarrierTrackingSweepCandidate[] = badTimestamps.map((ts, index) => ({
+      fulfillmentId: `ful-${index}`,
+      trackingNumber: `TRK-${index}`,
+      carrierCode: "parcel_post",
+      dispatchedAtIso: "2026-12-12T10:00:00Z",
+    }));
+
+    const result = await runCarrierTrackingSweep({
+      now: NOW_ISO,
+      trackingPort: createStubTrackingPort((trk) => {
+        const index = Number(trk.split("-")[1]);
+        return {
+          ok: true,
+          snapshot: makeSnapshot(trk, "delivered", { deliveredAtIso: badTimestamps[index] }),
+        };
+      }),
+      listCandidates: async () => candidates,
+      recordDelivery,
+      recordAnomaly: async (anomaly) => {
+        recordedAnomalies.push(anomaly);
+      },
+    });
+
+    expect(recordDelivery).not.toHaveBeenCalled();
+    expect(result.examined).toBe(badTimestamps.length);
+    expect(result.deliveredRecorded).toBe(0);
+    expect(result.errors).toBe(badTimestamps.length);
+    expect(result.anomalies).toHaveLength(badTimestamps.length);
+    expect(recordedAnomalies).toHaveLength(badTimestamps.length);
+    for (const anomaly of result.anomalies) {
+      expect(anomaly.kind).toBe("invalid_delivered_timestamp");
+      expect(anomaly.status).toBe("delivered");
+    }
+  });
+
+  it("never treats non-delivered statuses as delivered and records structured counts and anomalies", async () => {
+    const nonDeliveredStatuses: readonly CarrierTrackingStatus[] = [
+      "return_to_sender",
+      "exception",
+      "expired",
+      "unknown",
+      "in_transit",
+      "out_for_delivery",
+      "available_for_pickup",
+      "delivery_attempted",
+      "pre_transit",
+    ];
+
+    const recordDelivery = vi.fn();
+    const recordedAnomalies: CarrierTrackingSweepAnomaly[] = [];
+
+    const candidates: CarrierTrackingSweepCandidate[] = nonDeliveredStatuses.map((status, index) => ({
+      fulfillmentId: `ful-${status}`,
+      orderId: `ord-${index}`,
+      trackingNumber: `TRK-${status}`,
+      carrierCode: "parcel_post",
+      dispatchedAtIso: new Date(Date.parse("2026-12-10T10:00:00Z") + index * 60_000).toISOString(),
+    }));
+
+    const result = await runCarrierTrackingSweep({
+      now: NOW_ISO,
+      trackingPort: createStubTrackingPort((trk) => {
+        const status = trk.slice(4) as CarrierTrackingStatus;
+        // Even if a buggy carrier snapshot includes a deliveredAtIso on a non-delivered status,
+        // the sweep must refuse to treat it as delivered.
+        return {
+          ok: true,
+          snapshot: makeSnapshot(trk, status, { deliveredAtIso: "2026-12-18T10:00:00Z" }),
+        };
+      }),
+      listCandidates: async () => candidates,
+      recordDelivery,
+      recordAnomaly: async (anomaly) => {
+        recordedAnomalies.push(anomaly);
+      },
+    });
+
+    expect(recordDelivery).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      examined: 9,
+      deliveredRecorded: 0,
+      returnToSenderObserved: 1,
+      exceptionObserved: 2, // exception + expired
+      stillInTransit: 6, // unknown + in_transit + out_for_delivery + available_for_pickup + delivery_attempted + pre_transit
+      skippedDelivered: 0,
+      skippedSuperseded: 0,
+      errors: 0,
+    });
+    expect(recordedAnomalies.map((a) => a.kind)).toEqual([
+      "return_to_sender",
+      "exception",
+      "expired",
+      "unknown",
+    ]);
+    expect(result.anomalies).toEqual(recordedAnomalies);
+  });
+
+  it("isolates per-parcel lookup failures and recordDelivery errors across a batch", async () => {
+    const recordDelivery = vi.fn(async (record: CarrierTrackingSweepDeliveryRecord) => {
+      if (record.fulfillmentId === "ful-write-err") {
+        throw new Error("db write conflict");
+      }
+    });
+
+    const result = await runCarrierTrackingSweep({
+      now: NOW_ISO,
+      trackingPort: createStubTrackingPort((trk) => {
+        if (trk === "TRK-FAIL") {
+          return { ok: false, reason: "rate_limited", retryable: true, message: "Too many requests" };
+        }
+        if (trk === "TRK-THROW") {
+          throw new Error("socket hang up");
+        }
+        return {
+          ok: true,
+          snapshot: makeSnapshot(trk, "delivered", { deliveredAtIso: "2026-12-19T10:00:00Z" }),
+        };
+      }),
+      listCandidates: async () => [
+        { fulfillmentId: "ful-fail", trackingNumber: "TRK-FAIL", carrierCode: "parcel_post", dispatchedAtIso: "2026-12-10T00:00:00Z" },
+        { fulfillmentId: "ful-throw", trackingNumber: "TRK-THROW", carrierCode: "parcel_post", dispatchedAtIso: "2026-12-11T00:00:00Z" },
+        { fulfillmentId: "ful-write-err", trackingNumber: "TRK-WRITE-ERR", carrierCode: "parcel_post", dispatchedAtIso: "2026-12-12T00:00:00Z" },
+        { fulfillmentId: "ful-ok", trackingNumber: "TRK-OK", carrierCode: "parcel_post", dispatchedAtIso: "2026-12-13T00:00:00Z" },
+      ],
+      recordDelivery,
+    });
+
+    expect(result).toMatchObject({
+      examined: 4,
+      deliveredRecorded: 1,
+      errors: 3,
+    });
+    expect(result.anomalies.map((a) => a.kind)).toEqual([
+      "lookup_failure",
+      "lookup_error",
+      "record_delivery_error",
+    ]);
+  });
+
+  it("refuses to run when trackingPort does not declare lookupTracking capability", async () => {
+    await expect(
+      runCarrierTrackingSweep({
+        now: NOW_ISO,
+        trackingPort: createStubTrackingPort(
+          () => ({ ok: false, reason: "configuration_error", retryable: false, message: "disabled" }),
+          { lookupTracking: false },
+        ),
+        listCandidates: async () => [],
+        recordDelivery: vi.fn(),
+      }),
+    ).rejects.toThrow(/carrier_tracking_lookup_unsupported/u);
+  });
+
+  it("never references operator replacement attestation in the sweep module", () => {
+    const source = readFileSync(
+      new URL("../../src/shipping/carrierTrackingSweep.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).not.toContain("confirm_replacement");
+  });
+});

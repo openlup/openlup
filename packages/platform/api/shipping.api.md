@@ -314,6 +314,91 @@ export declare function validateCarrierRateRequestAgainstCapabilities(request: C
 export declare function sortCarrierRateOptions(rates: readonly CarrierRateOption[]): CarrierRateOption[];
 export declare function selectCheapestCarrierRate(rates: readonly CarrierRateOption[]): CarrierRateOption | null;
 ```
+## dist/shipping/carrierTrackingSweep.d.ts
+
+```ts
+import type { CarrierTrackingFailureReason, CarrierTrackingPort, CarrierTrackingSnapshot, CarrierTrackingStatus } from "./contracts/carrierTracking.js";
+export declare const DEFAULT_CARRIER_TRACKING_SWEEP_MIN_TRANSIT_HOURS = 24;
+export declare const DEFAULT_CARRIER_TRACKING_SWEEP_MAX_AGE_DAYS = 45;
+export declare const DEFAULT_CARRIER_TRACKING_SWEEP_BATCH_LIMIT = 50;
+export interface CarrierTrackingSweepCandidate {
+    readonly fulfillmentId: string;
+    readonly orderId?: string | null;
+    readonly trackingNumber: string | null | undefined;
+    readonly carrierCode: string | null | undefined;
+    readonly providerTrackingId?: string | null;
+    readonly dispatchedAtIso: string;
+    readonly lastCheckedAtIso?: string | null;
+    readonly deliveredAt?: string | null;
+    readonly superseded?: boolean;
+}
+export interface CarrierTrackingSweepCandidateQuery {
+    readonly dispatchedAfterIso: string;
+    readonly dispatchedBeforeIso: string;
+    readonly limit: number;
+}
+export interface CarrierTrackingSweepDeliveryRecord {
+    readonly fulfillmentId: string;
+    readonly orderId: string | null;
+    readonly trackingNumber: string;
+    readonly carrierCode: string;
+    readonly deliveredAtIso: string;
+    readonly idempotencyKey: string;
+    readonly snapshot: CarrierTrackingSnapshot;
+}
+export type CarrierTrackingSweepAnomalyKind = "return_to_sender" | "exception" | "expired" | "unknown" | "invalid_delivered_timestamp" | "lookup_failure" | "lookup_error" | "record_delivery_error" | "invalid_dispatched_at";
+export interface CarrierTrackingSweepAnomaly {
+    readonly kind: CarrierTrackingSweepAnomalyKind;
+    readonly fulfillmentId: string;
+    readonly orderId: string | null;
+    readonly trackingNumber: string | null;
+    readonly carrierCode: string | null;
+    readonly status?: CarrierTrackingStatus;
+    readonly failureReason?: CarrierTrackingFailureReason;
+    readonly retryable?: boolean;
+    readonly message: string;
+}
+export interface CarrierTrackingSweepResult {
+    readonly examined: number;
+    readonly deliveredRecorded: number;
+    readonly returnToSenderObserved: number;
+    readonly exceptionObserved: number;
+    readonly stillInTransit: number;
+    readonly skippedDelivered: number;
+    readonly skippedSuperseded: number;
+    readonly errors: number;
+    readonly anomalies: readonly CarrierTrackingSweepAnomaly[];
+}
+export interface RunCarrierTrackingSweepInput {
+    readonly trackingPort: CarrierTrackingPort;
+    readonly listCandidates: (query: CarrierTrackingSweepCandidateQuery) => Promise<readonly CarrierTrackingSweepCandidate[]>;
+    /**
+     * Persist confirmed parcel arrival evidence only.
+     * Callers must never bind operator replacement attestation here.
+     */
+    readonly recordDelivery: (record: CarrierTrackingSweepDeliveryRecord) => Promise<void>;
+    readonly recordAnomaly?: (anomaly: CarrierTrackingSweepAnomaly) => Promise<void>;
+    readonly now?: Date | string;
+    readonly minTransitHours?: number;
+    readonly maxAgeDays?: number;
+    readonly limit?: number;
+    readonly signal?: AbortSignal;
+}
+/**
+ * Builds the deterministic per-parcel idempotency key for confirmed arrival records.
+ */
+export declare function buildCarrierTrackingDeliveredIdempotencyKey(fulfillmentId: string, trackingNumber: string): string;
+/**
+ * Validates that a value is a real calendar ISO-8601 timestamp with an explicit timezone (`Z` or `±HH:MM`).
+ */
+export declare function parseTimezoneExplicitIsoTimestamp(value: unknown): string | null;
+/**
+ * Sweeps undelivered parcels in bounded oldest/stalest-first batches using a generic
+ * `CarrierTrackingPort`. Only confirmed `delivered` snapshots with a valid timezone-explicit
+ * `deliveredAtIso` trigger `recordDelivery`. Never confirms replacement attestation.
+ */
+export declare function runCarrierTrackingSweep(input: RunCarrierTrackingSweepInput): Promise<CarrierTrackingSweepResult>;
+```
 ## dist/shipping/contracts/address.d.ts
 
 ```ts
@@ -1171,6 +1256,8 @@ export { DEFAULT_SHIPPING_PAYMENT_METHOD_PREFERENCES, validateShippingPaymentMet
 export type { ShippingPaymentMethodPreferencesPolicy } from "./paymentMethodPreferencesPolicy.js";
 export type { CarrierTrackingStatus, CarrierTrackingCheckpoint, CarrierTrackingSnapshot, CarrierTrackingRegisterRequest, CarrierTrackingLookupRequest, CarrierTrackingFailureReason, CarrierTrackingResult, CarrierTrackingCapabilities, CarrierTrackingPort, } from "./contracts/carrierTracking.js";
 export type { AddressValidationInput, ValidatedPostalAddress, AddressDeliverability, AddressValidationFailureReason, AddressValidationResult, AddressValidationCapabilities, AddressValidationPort, } from "./contracts/addressValidation.js";
+export { DEFAULT_CARRIER_TRACKING_SWEEP_MIN_TRANSIT_HOURS, DEFAULT_CARRIER_TRACKING_SWEEP_MAX_AGE_DAYS, DEFAULT_CARRIER_TRACKING_SWEEP_BATCH_LIMIT, buildCarrierTrackingDeliveredIdempotencyKey, parseTimezoneExplicitIsoTimestamp, runCarrierTrackingSweep, } from "./carrierTrackingSweep.js";
+export type { CarrierTrackingSweepCandidate, CarrierTrackingSweepCandidateQuery, CarrierTrackingSweepDeliveryRecord, CarrierTrackingSweepAnomalyKind, CarrierTrackingSweepAnomaly, CarrierTrackingSweepResult, RunCarrierTrackingSweepInput, } from "./carrierTrackingSweep.js";
 ```
 ## dist/shipping/paymentMethodPreferencesPolicy.d.ts
 

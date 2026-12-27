@@ -1,6 +1,7 @@
 import type { AlertChannel, AlertSeverity } from "./observabilityContracts.js";
 
 export type RuntimeFlagName =
+  | "CARRIER_TRACKING_SWEEP_ENABLED"
   | "CHANNEL_ORDER_PULL_ENABLED"
   | "COMMERCE_ABANDONED_CART_ENABLED"
   | "COMMERCE_CHECKOUT_RECOVERY_ENABLED"

@@ -7,6 +7,8 @@ const MINUTE_FIELDS = [
   ["reservationAutoExpiry", "COMMERCE_CHECKOUT_RESERVATION_TTL_MINUTES", 1440, "windowMinutes"],
   ["paymentEvent", "COMMERCE_PAYMENT_EVENT_SWEEP_GRACE_MINUTES", 1440, "graceMinutes"],
   ["subscriptionActivation", "SUBSCRIPTION_ACTIVATION_WINDOW_MINUTES", 1440, "windowMinutes"],
+  ["carrierTracking", "CARRIER_TRACKING_SWEEP_MIN_TRANSIT_HOURS", 24, "minTransitHours"],
+  ["carrierTracking", "CARRIER_TRACKING_SWEEP_MAX_AGE_DAYS", 45, "maxAgeDays"],
 ] as const;
 
 const CHECKOUT_RESERVATION_SWEEPS = new Set(["reservation", "reservationAutoExpiry"]);
@@ -16,6 +18,7 @@ const ENABLE_FLAGS = [
   ["reservationAutoExpiry", "COMMERCE_RESERVATION_AUTO_EXPIRY_ENABLED"],
   ["paymentEvent", "COMMERCE_PAYMENT_EVENT_SWEEP_ENABLED"],
   ["subscriptionActivation", "COMMERCE_SUBSCRIPTION_SWEEP_ENABLED"],
+  ["carrierTracking", "CARRIER_TRACKING_SWEEP_ENABLED"],
 ] as const;
 
 describe("resolveSweepConfig minute parsing", () => {
@@ -62,6 +65,7 @@ describe("resolveSweepConfig defaults", () => {
       // 1440, not 120: the activation window now matches the recovery and
       // reservation windows that govern the same unpaid order.
       subscriptionActivation: { enabled: false, windowMinutes: 1440 },
+      carrierTracking: { enabled: false, minTransitHours: 24, maxAgeDays: 45 },
     });
   });
 });
