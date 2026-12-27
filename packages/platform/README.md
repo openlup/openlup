@@ -24,7 +24,7 @@ It creates a working store with shop, guest checkout, subscriptions, customer pa
 
 ## What's new in 1.21.0
 
-- **Stripe absence search opt-in & renewal progress alerts:** Requires explicit `allowEventuallyConsistentAbsenceSearch: true` opt-in on `@openlup/platform/payments/stripe` reconciliation before exposing `findPaymentByLocalIntent` (defaulting stranded prepared attempts to operator review), and adds `renewal_progress_gaps` P1 observability alerts for overdue unprogressed renewals.
+- **Card-adapter absence search opt-in & renewal progress alerts:** Requires explicit `allowEventuallyConsistentAbsenceSearch: true` opt-in on `@openlup/platform/payments/stripe` reconciliation before exposing `findPaymentByLocalIntent` (defaulting stranded prepared attempts to operator review), and adds `renewal_progress_gaps` P1 observability alerts for overdue unprogressed renewals.
 - **Portable & managed subscription pause, renewal, and retry hardening:** Eliminates `LIMIT` starvation in pause reminders and auto-resume (`blockReasons`/`skippedRows`), adds two-lane due renewal ordering with `retry_attempt` and operator-cleared absence re-admission, enforces cycle-wide moved-money and recovery-authority fences in `commerce_payment_control_prepare_provider_attempt`, repairs orphaned failed cycles (`subscription_repair_orphaned_failed_cycles`), preserves frozen cycle snapshots across retries (`subscription_read_cycle_snapshots`), and surfaces prepared retry escalations and `hasScheduledCycle` / `pauseResumePreview` state in account views and starter verification.
 
 Before upgrading existing deployments, apply the migrations listed under [Upgrading to 1.21.0](https://github.com/openlup/openlup/blob/openlup-core-v1.21.0/packages/core/docs/guide/upgrade/v1-21-0.md).

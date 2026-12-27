@@ -15,7 +15,7 @@ in the source repository.
 - Publishable on the npm `latest` dist-tag as `1.21.0`, from tag
   `openlup-platform-v1.21.0`.
 
-### Require explicit opt-in for Stripe absence search and track renewal progress gaps
+### Require explicit opt-in for card-adapter absence search and track renewal progress gaps
 
 - Require explicit `allowEventuallyConsistentAbsenceSearch: true` opt-in on `@openlup/platform/payments/stripe` reconciliation provider construction before exposing `findPaymentByLocalIntent`, keeping stranded prepared attempts in operator review by default instead of relying on eventually consistent PaymentIntent search results.
 - Surface overdue stalled renewals without progressed attempts via `collectRenewalProgressGaps` and the flag-independent `renewal_progress_gaps` P1 alert.
