@@ -39,8 +39,8 @@ Supply an `OutboxHandler` for each event type your invocation processes.
 When both components return `processed`, their nested result details are retained;
 selected delivery metadata also appears at the top level, with the first
 component taking precedence.
-Composed components receive the row and abort signal, without the transient
-execution context. Each component must protect its own effect across replay.
+Composed components receive the row, abort signal, and optional execution
+context. Each component must protect its own effect across replay.
 
 Use `composeIndependentHandlers` for destinations with separate durable
 receipts. Set a concurrency limit and a whole-group deadline. Each admitted
@@ -58,7 +58,7 @@ retry. Give each destination a durable receipt that also protects concurrent
 attempts after a timeout.
 
 Use `withPayloadSchema` when an application handler needs payload validation.
-Validation issues return `retry` with reason `outbox_payload_invalid`; handlers
+Validation issues return `discard` with reason `outbox_payload_invalid`; handlers
 without this wrapper retain their existing behavior.
 
 The worker derives its claim allowlist from registry keys. An empty registry

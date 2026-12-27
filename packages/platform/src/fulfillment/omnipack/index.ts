@@ -33,8 +33,8 @@ class OmnipackSyncError extends Error implements FulfillmentRefusal {
 function syncFailure(operation: string, error: unknown): OmnipackSyncError {
   return error instanceof OmnipackSyncError ? error : new OmnipackSyncError("io_failure", operation, error);
 }
-function requireProductSku(sku: string): void {
-  if (!reference(sku)) throw new OmnipackSyncError("malformed", "getProduct");
+function requireProductSku(sku: string, operation: "getProduct" | "createProductPack"): void {
+  if (!reference(sku)) throw new OmnipackSyncError("malformed", operation);
 }
 
 /** Node-only, explicit construction. Secrets are supplied per call, never retained as values. */
@@ -350,13 +350,13 @@ export function createOmnipackFulfillmentAdapter(config: OmnipackFulfillmentAdap
       },
       async getProductPacks(sku) {
         requireSync();
-        requireProductSku(sku);
+        requireProductSku(sku, "getProduct");
         try { return (await client.getProduct(sku)).packs.map(pack => ({ ean: pack.ean, quantity: pack.quantity })); }
         catch (error) { throw syncFailure("getProduct", error); }
       },
       async addProductPack(sku, pack) {
         requireSync();
-        requireProductSku(sku);
+        requireProductSku(sku, "createProductPack");
         if (!/^\d{8,14}$/u.test(pack.ean) || !Number.isSafeInteger(pack.quantity) || pack.quantity <= 0) throw new OmnipackSyncError("malformed", "sync");
         try { await client.createProductPack(sku, { ean: pack.ean, quantity: pack.quantity }, pack.ean); }
         catch (error) { throw syncFailure("createProductPack", error); }

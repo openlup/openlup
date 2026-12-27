@@ -28,6 +28,15 @@ it("normalizes case, slashes, and percent-encoding before sensitive-path matchin
   expect(policy.isOptionalAnalyticsRouteEligible("/%73ign-in/")).toBe(false);
   expect(policy.isOptionalAnalyticsRouteEligible("/%2fadmin")).toBe(false);
   expect(policy.isOptionalAnalyticsRouteEligible("/%ZZ")).toBe(true);
+  expect(policy.isOptionalAnalyticsRouteEligible("/%FF%61dmin")).toBe(true);
+  expect(policy.isOptionalAnalyticsRouteEligible("/%2561dmin")).toBe(true);
+  expect(policy.isDeploymentAnalyticsRouteEligible("/%2561dmin")).toBe(false);
+  expect(policy.isDeploymentAnalyticsRouteEligible("/%2563ontact")).toBe(false);
+  expect(policy.sanitizeDeploymentAnalyticsUrl("https://shop.example/%2563ontact", "https://shop.example")).toBeNull();
+  expect(policy.sanitizeDeploymentAnalyticsUrl("https://shop.example/%63ontact", "https://shop.example")).toBe("https://shop.example/contact");
+  expect(policy.isOptionalAnalyticsRouteEligible("/admin?next=/contact")).toBe(false);
+  expect(policy.isDeploymentAnalyticsRouteEligible("/contact?utm_source=1#hash")).toBe(true);
+  expect(normalizeAnalyticsPathname("/%FF%61dmin")).toBe("/%ffadmin");
   expect(normalizeAnalyticsPathname("/%61dmin/%ZZ/")).toBe("/admin/%zz");
   expect(normalizeAnalyticsPathname("/100%/safe")).toBe("/100%/safe");
   expect(policy.isDeploymentAnalyticsRouteEligible("/Admin")).toBe(false);

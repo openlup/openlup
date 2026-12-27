@@ -279,13 +279,16 @@ use `createScheduledJobHttpEntry` behind the cron guard. A declared lease
 requires a job-lease port: a claim held elsewhere skips work, and a refused
 finish fails with `scheduled_job_finish_refused:<id>`.
 
-The HTTP entry accepts GET and POST and reads one `CRON_SECRET` per request.
-Missing, blank or non-string configuration returns 503. A mismatched bearer
-returns 401. The old token stops working when the host’s `env()` callback
-returns the new secret. For overlapping rotation or signed triggers, verify credentials in your host
-before calling `runScheduledJob`. Bind signatures to the request and enforce
-freshness and replay protection. `resolveInvocation` only supplies metadata
-after authorization.
+The HTTP entry accepts GET and POST and reads `CRON_SECRET` (plus optional
+`CRON_SECRET_PREVIOUS`) per request. Missing, blank or non-string `CRON_SECRET`
+returns 503 even when `CRON_SECRET_PREVIOUS` is set; blank `CRON_SECRET_PREVIOUS`
+values are ignored. A mismatched bearer returns 401. Configure
+`CRON_SECRET_PREVIOUS` alongside `CRON_SECRET` for overlapping secret rotation
+across `createScheduledJobHttpEntry`, `authorizeCron`, and the scheduler
+adapters, then remove `CRON_SECRET_PREVIOUS` once old callers finish migrating.
+For signed triggers, verify signatures in your host before calling
+`runScheduledJob`, binding signatures to the request with freshness and replay
+protection. `resolveInvocation` only supplies metadata after authorization.
 
 HTTP 200 means the job completed or skipped. A summary with `failures`
 still counts as completion. If a watchdog must deliver an alarm, await

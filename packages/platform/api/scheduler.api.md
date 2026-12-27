@@ -307,7 +307,7 @@ export interface CreateNodeSchedulerOptions {
      * when `lock` is omitted; `"cluster"` fails closed unless `lock?.durability === "cluster"`.
      */
     lockMode?: SchedulerLockMode;
-    /** Environment whose CRON_SECRET verifies an invocation. */
+    /** Environment whose CRON_SECRET (and optional CRON_SECRET_PREVIOUS) verifies an invocation. */
     env: CronEnv;
     /** The deployment's declared jobs (see `loadJobRegistry`). */
     jobs: readonly ScheduledJobDeclaration[];
