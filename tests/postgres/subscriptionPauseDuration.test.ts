@@ -495,4 +495,53 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
       .toEqual([{ next_cycle_at: new Date(days(shifted, 14)) }]);
     expect(await run(days(shifted, 1))).toMatchObject({ resumed: 0, failed: 0 });
   });
+  it("resumes an eligible paused subscription behind blocked ones under p_limit and checks method chargeability at p_now", async () => {
+    const start = new Date(Date.now() - 86_400_000).toISOString();
+    // 1. Blocked by expired method at p_now (while expires_at > wall-clock now()).
+    const blockedByMethod = await paused(start, days(start, 14));
+    await env.owner.query(
+      `INSERT INTO public.payment_method_refs(client_id,subscription_id,provider_kind,method_kind,provider_method_ref,status,active,expires_at,consent_snapshot)
+       VALUES($1,$2,'test','card',$3,'active',true,$4,'{"recurringModel":"O"}'::jsonb)`,
+      [blockedByMethod.client, blockedByMethod.subscription, `pm:${blockedByMethod.subscription}`, days(start, 3)],
+    );
+    // 2. Blocked by open dunning case with an earlier ends_at.
+    const blockedByDunning = await paused(start, days(start, 14));
+    const openCycle = randomUUID();
+    await env.owner.query(
+      "UPDATE public.subscription_pause_windows SET ends_at=$2 WHERE id=$1",
+      [blockedByDunning.window, days(blockedByDunning.start, 8)],
+    );
+    await env.owner.query(
+      "INSERT INTO public.subscription_cycles(id,subscription_id,scheduled_at,status) VALUES($1,$2,$3,'skipped')",
+      [openCycle, blockedByDunning.subscription, days(blockedByDunning.start, -14)],
+    );
+    await env.owner.query(
+      `INSERT INTO public.subscription_dunning_cases(subscription_id,client_id,cycle_id,status,retry_attempt,failure_class,failure_reason,idempotency_key)
+       VALUES($1,$2,$3,'open',1,'soft_retryable','declined',$4)`,
+      [blockedByDunning.subscription, blockedByDunning.client, openCycle, `dunning:${openCycle}`],
+    );
+    // 3. Eligible later paused subscription (ends_at = +9d), behind the two blocked rows.
+    const eligible = await paused(start, days(start, 14));
+    await env.owner.query(
+      "UPDATE public.subscription_pause_windows SET ends_at=$2 WHERE id=$1",
+      [eligible.window, days(eligible.start, 9)],
+    );
+
+    const runAt = days(start, 10);
+    const diag = await createPostgresSubscriptionAutoResume(env.runtime).runWithDiagnostics(1, runAt);
+    expect(diag).toEqual({
+      ok: true,
+      scanned: 3,
+      resumed: 1,
+      skippedRows: 2,
+      failed: 0,
+      blockReasons: {
+        payment_method_not_chargeable: 1,
+        open_dunning: 1,
+      },
+    });
+    expect((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [eligible.subscription])).rows[0].status).toBe("active");
+    expect((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [blockedByMethod.subscription])).rows[0].status).toBe("paused");
+    expect((await env.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [blockedByDunning.subscription])).rows[0].status).toBe("paused");
+  });
 });
