@@ -5,6 +5,17 @@ Status: historical record, 2026-11-09.
 Status: qualification evidence for the one supported stable 1.x installation
 composition: the npm starter, PostgreSQL and the qualified image.
 
+On 2026-12-27, [publish run 52131670481](https://github.com/openlup/openlup/actions/runs/52131670481)
+published the 1.21.0 npm set from `openlup-core-v1.21.0` (`e35df5300`). In
+[qualification run 52134668987](https://github.com/openlup/openlup/actions/runs/52134668987),
+exact-set qualification and the image publication passed on attempt 1.
+1.21.0 is the current qualified stable set.
+The starter image `ghcr.io/openlup/neutral-store-starter:1.21.0` is at
+`sha256:d23bce022f251a1ec260c8f605d9da74eb82a25039ab85ee70360f3b7eb7913e`.
+Its evidence image, `ghcr.io/openlup/neutral-store-starter:1.21.0-evidence`, is at
+`sha256:a71319b43889da0dab662cb2445de1c6d8c9a88ff6cdb5ba9fb9e6d29fabefc5`.
+Both are attested by `registry-tutorial.yml` on `main`.
+
 On 2026-12-27, [publish run 52018978347](https://github.com/openlup/openlup/actions/runs/52018978347)
 published the 1.20.0 npm set from `openlup-core-v1.20.0` (`b0fa30b73`). The first
 automatic [run 52076741049](https://github.com/openlup/openlup/actions/runs/52076741049)
@@ -15,7 +26,7 @@ was the only changed managed file; [PR #2061](https://github.com/openlup/openlup
 (`9bc0c1e85`) fixed the default-branch proof harness and in recovery
 [qualification run 52085443800](https://github.com/openlup/openlup/actions/runs/52085443800),
 exact-set qualification and the image publication passed on attempt 1.
-1.20.0 is the current qualified stable set.
+1.20.0 is superseded by later qualified stable sets.
 The starter image `ghcr.io/openlup/neutral-store-starter:1.20.0` is at
 `sha256:fa923d3071ed80b6bc9360b6d52e9de6b53ee1efaea84a7153cb7aaa99e909bd`.
 Its evidence image, `ghcr.io/openlup/neutral-store-starter:1.20.0-evidence`, is at
