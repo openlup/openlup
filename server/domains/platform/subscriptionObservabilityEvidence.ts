@@ -3,6 +3,8 @@ import type {
   SubscriptionDueCycleWithoutOrderEvidence,
   SubscriptionHealthSnapshot,
   SubscriptionPaidRenewalWithoutFulfillmentEvidence,
+  SubscriptionRenewalProgressGapEvidence,
+  SubscriptionRenewalProgressGapReason,
 } from "../../../src/domains/platform/observabilityContracts.js";
 import type { FulfillmentOrderEvidenceRow } from "./accountingObservabilityEvidence.js";
 import type { OutboxEventEvidenceRow } from "./outboxObservabilityEvidence.js";
@@ -91,6 +93,13 @@ export function summarizeSubscriptionEvidence(
   const alignment = summarizeDeliveryAlignmentCases(deliveryAlignmentCases, now);
   const dueCycleWithoutOrder = collectDueCycleWithoutOrder(subscriptions, cycles, now, alignment.openSubscriptionIds);
   const dueCycleUnattempted = collectDueCycleUnattempted(dueCycleWithoutOrder, subscriptions);
+  const renewalProgressGaps = collectRenewalProgressGaps(
+    subscriptions,
+    cycles,
+    paymentIntents,
+    now,
+    alignment.openSubscriptionIds,
+  );
   const paidRenewalWithoutFulfillment = collectPaidRenewalWithoutFulfillment(
     orders,
     fulfillmentOrders,
@@ -105,6 +114,8 @@ export function summarizeSubscriptionEvidence(
     dueCycleWithoutOrderCount: dueCycleWithoutOrder.length,
     dueCycleUnattemptedCount: dueCycleUnattempted.length,
     dueCycleUnattemptedEvidence: dueCycleUnattempted.slice(0, 10),
+    renewalProgressGapCount: renewalProgressGaps.length,
+    renewalProgressGapEvidence: renewalProgressGaps.slice(0, 10),
     upcomingDeliveryReminderMissingCount: subscriptions.filter((row) => {
       if (!row.next_cycle_at) return false;
       const nextCycleAt = new Date(row.next_cycle_at).getTime();
@@ -300,6 +311,67 @@ function collectDueCycleUnattempted(
   return dueCycleWithoutOrder
     .filter((row) => !fixtureIds.has(row.subscriptionId) && row.ageSeconds > DUE_CYCLE_UNATTEMPTED_MIN_AGE_SECONDS)
     .map((row) => ({ subscriptionId: row.subscriptionId, nextCycleAt: row.nextCycleAt, ageSeconds: row.ageSeconds }));
+}
+
+function collectRenewalProgressGaps(
+  subscriptions: SubscriptionEvidenceRow[],
+  cycles: SubscriptionCycleEvidenceRow[],
+  paymentIntents: SubscriptionPaymentIntentEvidenceRow[],
+  now: Date,
+  protectedSubscriptionIds: Set<string>,
+): SubscriptionRenewalProgressGapEvidence[] {
+  const cyclesBySubscription = groupBy(cycles, (row) => row.subscription_id);
+  const intentsByCycle = groupBy(
+    paymentIntents.filter((row) => row.subscription_cycle_id),
+    (row) => row.subscription_cycle_id ?? "",
+  );
+  const intentsByOrder = groupBy(
+    paymentIntents.filter((row) => row.order_id),
+    (row) => row.order_id ?? "",
+  );
+  const gaps: SubscriptionRenewalProgressGapEvidence[] = [];
+
+  for (const subscription of subscriptions) {
+    if (subscription.is_test_fixture === true) continue;
+    if (protectedSubscriptionIds.has(subscription.id)) continue;
+    const dueMs = timestamp(subscription.next_cycle_at);
+    if (dueMs <= 0 || dueMs > now.getTime()) continue;
+    const nextCycleAt = isoOrNull(subscription.next_cycle_at) ?? subscription.next_cycle_at ?? "";
+    const ageSeconds = secondsSince(subscription.next_cycle_at ?? "", now);
+    if (ageSeconds <= DUE_CYCLE_UNATTEMPTED_MIN_AGE_SECONDS) continue;
+
+    const matchingCycles = (cyclesBySubscription.get(subscription.id) ?? [])
+      .filter((cycle) => timestamp(cycle.scheduled_at) >= dueMs)
+      .sort((left, right) => timestamp(right.scheduled_at) - timestamp(left.scheduled_at));
+    const latestCycle = matchingCycles[0];
+
+    let reason: SubscriptionRenewalProgressGapReason | null = null;
+    if (!latestCycle) {
+      reason = "due_without_cycle";
+    } else if (["payment_pending", "payment_failed"].includes(latestCycle.status)) {
+      const cycleIntents = [
+        ...(latestCycle.id ? (intentsByCycle.get(latestCycle.id) ?? []) : []),
+        ...(latestCycle.order_id ? (intentsByOrder.get(latestCycle.order_id) ?? []) : []),
+      ];
+      if (cycleIntents.length === 0) {
+        reason = "cycle_without_payment_intent";
+      } else if (latestCycle.status === "payment_pending" && cycleIntents.every((intent) => intent.status === "created")) {
+        reason = "intent_never_attempted";
+      }
+    }
+
+    if (reason) {
+      gaps.push({
+        subscriptionId: subscription.id,
+        cycleId: latestCycle?.id ?? null,
+        nextCycleAt,
+        ageSeconds,
+        reason,
+      });
+    }
+  }
+
+  return gaps.sort((left, right) => right.ageSeconds - left.ageSeconds || left.subscriptionId.localeCompare(right.subscriptionId));
 }
 
 function groupBy<T>(rows: T[], key: (row: T) => string): Map<string, T[]> {

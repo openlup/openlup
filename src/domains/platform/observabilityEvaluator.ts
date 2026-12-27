@@ -206,6 +206,13 @@ function collectSubscriptionAlerts(decisions: AlertDecision[], snapshot: Observa
   // while its window is open the row raises no run-ledger error and sends the
   // customer nothing — so the quiet must page rather than pass for health.
   pushCountAlert(decisions, snapshot.subscriptions.renewalRowQuarantinedCount ?? 0, "renewal_row_quarantined", "Renewal row quarantined after repeated identical failures", "p1");
+  const renewalProgressGapCount = snapshot.subscriptions.renewalProgressGapCount ?? 0;
+  const renewalProgressGapEvidence = (snapshot.subscriptions.renewalProgressGapEvidence ?? []).slice(0, 10);
+  pushCountAlert(decisions, renewalProgressGapCount, "renewal_progress_gaps", "Due renewal has not progressed to a payment attempt", "p1", {
+    evidence: renewalProgressGapEvidence,
+    evidenceLimit: 10,
+    droppedEvidenceCount: Math.max(0, renewalProgressGapCount - renewalProgressGapEvidence.length),
+  });
   const deliveryAlignmentOverdueCount = snapshot.subscriptions.deliveryAlignmentOverdueCount ?? 0;
   const deliveryAlignmentEvidence = (snapshot.subscriptions.deliveryAlignmentOverdueEvidence ?? []).slice(0, 10);
   pushCountAlert(decisions, deliveryAlignmentOverdueCount, "subscription_delivery_alignment_overdue", "Delivery protection remains unresolved after renewal date", "p1", {

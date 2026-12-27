@@ -365,4 +365,94 @@ describe("summarizeSubscriptionEvidence", () => {
     expect(snapshot.deliveryAlignmentOverdueCount).toBe(0);
     expect(snapshot.dueCycleWithoutOrderCount).toBe(1);
   });
+
+  it("reports renewal_progress_gaps across due_without_cycle, cycle_without_payment_intent, and intent_never_attempted while excluding fixtures, alignment holds, and progressed rows", () => {
+    const overdue = new Date(now.getTime() - 26 * 3600_000).toISOString();
+    const freshDue = new Date(now.getTime() - 2 * 3600_000).toISOString();
+    const snapshot = summarizeSubscriptionEvidence(
+      [
+        { id: "sub-no-cycle", next_cycle_at: overdue },
+        { id: "sub-no-intent", next_cycle_at: overdue },
+        { id: "sub-created-only", next_cycle_at: overdue },
+        { id: "sub-progressed", next_cycle_at: overdue },
+        { id: "sub-fresh", next_cycle_at: freshDue },
+        { id: "sub-fixture", next_cycle_at: overdue, is_test_fixture: true },
+        { id: "sub-protected", next_cycle_at: overdue },
+      ],
+      [
+        { id: "cyc-no-intent", subscription_id: "sub-no-intent", order_id: "ord-no-intent", status: "payment_pending", scheduled_at: overdue },
+        { id: "cyc-created-only", subscription_id: "sub-created-only", order_id: "ord-created-only", status: "payment_pending", scheduled_at: overdue },
+        { id: "cyc-progressed", subscription_id: "sub-progressed", order_id: "ord-progressed", status: "payment_pending", scheduled_at: overdue },
+      ],
+      [],
+      [],
+      [],
+      now,
+      [
+        { subscription_cycle_id: "cyc-created-only", order_id: "ord-created-only", status: "created" },
+        { subscription_cycle_id: "cyc-progressed", order_id: "ord-progressed", status: "processing" },
+      ],
+      [],
+      [],
+      [{ subscription_id: "sub-protected", state: "protected", observed_next_cycle_at: overdue }],
+    );
+
+    expect(snapshot.renewalProgressGapCount).toBe(3);
+    expect(snapshot.renewalProgressGapEvidence).toEqual([
+      {
+        subscriptionId: "sub-created-only",
+        cycleId: "cyc-created-only",
+        nextCycleAt: overdue,
+        ageSeconds: 93600,
+        reason: "intent_never_attempted",
+      },
+      {
+        subscriptionId: "sub-no-cycle",
+        cycleId: null,
+        nextCycleAt: overdue,
+        ageSeconds: 93600,
+        reason: "due_without_cycle",
+      },
+      {
+        subscriptionId: "sub-no-intent",
+        cycleId: "cyc-no-intent",
+        nextCycleAt: overdue,
+        ageSeconds: 93600,
+        reason: "cycle_without_payment_intent",
+      },
+    ]);
+  });
+
+  it("ignores payment_failed cycles that already have an intent and truncates renewal_progress_gaps evidence to 10 oldest rows", () => {
+    const subs = Array.from({ length: 12 }, (_, idx) => ({
+      id: `sub-gap-${String(idx + 1).padStart(2, "0")}`,
+      next_cycle_at: new Date(now.getTime() - (8 + idx) * 3600_000).toISOString(),
+    }));
+    const snapshot = summarizeSubscriptionEvidence(
+      [
+        ...subs,
+        { id: "sub-failed-with-intent", next_cycle_at: new Date(now.getTime() - 24 * 3600_000).toISOString() },
+      ],
+      [
+        {
+          id: "cyc-failed-with-intent",
+          subscription_id: "sub-failed-with-intent",
+          order_id: "ord-failed-with-intent",
+          status: "payment_failed",
+          scheduled_at: new Date(now.getTime() - 24 * 3600_000).toISOString(),
+        },
+      ],
+      [],
+      [],
+      [],
+      now,
+      [{ subscription_cycle_id: "cyc-failed-with-intent", order_id: "ord-failed-with-intent", status: "failed" }],
+    );
+
+    expect(snapshot.renewalProgressGapCount).toBe(12);
+    expect(snapshot.renewalProgressGapEvidence).toHaveLength(10);
+    expect(snapshot.renewalProgressGapEvidence?.[0]?.subscriptionId).toBe("sub-gap-12");
+    expect(snapshot.renewalProgressGapEvidence?.[9]?.subscriptionId).toBe("sub-gap-03");
+    expect(snapshot.renewalProgressGapEvidence?.some((row) => row.subscriptionId === "sub-failed-with-intent")).toBe(false);
+  });
 });
