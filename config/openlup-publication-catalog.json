@@ -31522,6 +31522,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261227140000_managed_security_rls_and_guards.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -31899,6 +31903,10 @@
     },
     {
       "path": "supabase/tests/managed_renewal_pause_dunning_hardening_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/managed_security_rls_and_guards_test.sql",
       "class": "public-output"
     },
     {
