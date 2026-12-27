@@ -19647,7 +19647,7 @@
     },
     {
       "path": "supabase/migrations/20261227140002_managed_return_amounts.sql",
-      "sha256": "e9f0379af902b223205415f3477dab385032a49ea5f11e3986dadf717f3e9552",
+      "sha256": "c7202403d0833e225df5161b48963d7b13d27bb70be1a519761b909d3e0b2456",
       "prefixSha256": "400fecd8e96308c60628e026e247b13ed750fb93c23cb454ae66cc5e46e839da"
     }
   ]
