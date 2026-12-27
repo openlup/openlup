@@ -192,6 +192,9 @@ function makeClient(opts: MakeClientOpts = {}) {
           error: null,
         });
       }
+      if (name === "subscription_read_cycle_snapshots") {
+        return Promise.resolve({ data: [], error: null });
+      }
       throw new Error(`unexpected rpc ${name}`);
     }),
     from: vi.fn().mockImplementation((table: string) => {
