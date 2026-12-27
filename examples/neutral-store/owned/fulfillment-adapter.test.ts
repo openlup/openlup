@@ -56,12 +56,14 @@ test('createOwnedFulfillmentRegistry defaults to zero-credential sandbox mode', 
   const result = createOwnedFulfillmentRegistry();
   assert.equal(result.mode, 'sandbox');
   assert.equal(result.registry, null);
+  assert.equal(result.stockAuthority, 'manual');
 });
 
 test('createOwnedFulfillmentRegistry mounts external fulfillment recipes into a provider registry', () => {
   const stub = buildStubFulfillmentAdapter('stub_3pl');
   const composed = createOwnedFulfillmentRegistry({ adapters: [stub] });
   assert.equal(composed.mode, 'provider');
+  assert.equal(composed.stockAuthority, 'provider');
   assert.ok(composed.registry);
   assert.equal(composed.registry.get('stub_3pl'), stub);
   assert.deepEqual(composed.registry.refs(), ['stub_3pl']);

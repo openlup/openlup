@@ -738,18 +738,35 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       await createPostgresDestinationPort(session).registerOrder({ idempotencyKey: `${key}:destination`, orderId, address: shipping, now: new Date().toISOString() });
       const stock = createPostgresFulfillmentStockSyncPort(session, { sourceKey: source(context), readLocalInventoryStock: async () => [] });
       writingStock = true;
-      const { rows: stocked } = await session.query('SELECT sku FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
-        [source(context), quote.lines.map(line => line.sku)]);
-      const recorded = new Set(stocked.map(row => row.sku));
-      for (const line of quote.lines) {
-        const configuredQuantity = context.config.purchase.stock.quantities[line.sku];
-        // The configured quantity is only a first value. A stock row holds a later count or an earlier first value, and it stays.
-        if (configuredQuantity === undefined || recorded.has(line.sku)) continue;
-        await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${line.sku}`, snapshot: {
-          providerRef: context.config.purchase.stock.providerRef, collectedAt: context.config.purchase.stock.collectedAt, sourceRevision: null,
-          revisionSource: 'collection', quantityKind: 'snapshot', skuRef: line.sku,
-          totalQuantity: configuredQuantity, forSaleQuantity: configuredQuantity, reservedOrUnavailableQuantity: 0, syncRunId: context.config.purchase.stock.syncRunId,
-        }, inventoryClass: 'sellable', lastSyncedAt: context.config.purchase.stock.collectedAt, staleAfter: context.config.purchase.stock.staleAfter });
+      const configuredSkus: string[] = [...new Set<string>(quote.lines.map(line => String(line.sku))
+        .filter(sku => context.config.purchase.stock.quantities[sku] !== undefined))].sort();
+      if (configuredSkus.length) {
+        const { rows: stocked } = await session.query<{ sku: string }>('SELECT sku FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=ANY($2::text[])',
+          [source(context), configuredSkus]);
+        const recorded = new Set(stocked.map(row => row.sku));
+        for (const sku of configuredSkus) {
+          // The configured quantity is only a first value. A stock row holds a later count or an earlier first value, and it stays.
+          if (recorded.has(sku)) continue;
+          const configuredQuantity = context.config.purchase.stock.quantities[sku]!;
+          await session.query('BEGIN');
+          try {
+            // Take the same per-SKU lock as operator.stockCount and the installer before re-checking absence.
+            await session.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`starter-stock:${sku}`]);
+            const { rows: existing } = await session.query('SELECT 1 FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2',
+              [source(context), sku]);
+            if (!existing.length) {
+              await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${sku}`, snapshot: {
+                providerRef: context.config.purchase.stock.providerRef, collectedAt: context.config.purchase.stock.collectedAt, sourceRevision: null,
+                revisionSource: 'collection', quantityKind: 'snapshot', skuRef: sku,
+                totalQuantity: configuredQuantity, forSaleQuantity: configuredQuantity, reservedOrUnavailableQuantity: 0, syncRunId: context.config.purchase.stock.syncRunId,
+              }, inventoryClass: 'sellable', lastSyncedAt: context.config.purchase.stock.collectedAt, staleAfter: context.config.purchase.stock.staleAfter });
+            }
+            await session.query('COMMIT');
+          } catch (error) {
+            await session.query('ROLLBACK').catch(() => {});
+            throw error;
+          }
+        }
       }
       writingStock = false;
       const items = await lockedCheckout.readOrderItems(orderId);

@@ -1299,10 +1299,14 @@ with `operator_stock_count_outdated` and keeps the earlier count: count again.
 **Refresh** does not make an entered number newer.
 `operator.stockCount` writes to the same source as the demonstration stock, and
 [confirms the count](https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/concepts/checkout.md#confirm-a-warehouse-count)
-in the same transaction. A direct caller sends the `basis` that
-`operator.catalogStockList` returned for the SKU. Without it, the operation
-accepts a count only while no unit of the SKU has left the stock.
-A connected warehouse sync should replace this form.
+in the same transaction, only when `createOwnedFulfillmentRegistry()` in
+`owned/fulfillment-adapter.ts` explicitly returns `stockAuthority: 'manual'`.
+If the file is absent, unmarked after an upgrade, or declares
+`stockAuthority: 'provider'`, `operator.stockCount` refuses with
+`operator_stock_count_authority_required` without reopening sales. A direct
+caller sends the `basis` that `operator.catalogStockList` returned for the SKU.
+Without it, the operation accepts a count only while no unit of the SKU has left
+the stock. A connected warehouse sync should replace this form.
 The quantity in `purchase.stock.quantities` is only the first value of a product
 without a stock record. Later changes to it don't change what the store sells,
 and `./lifecycle up` can refuse them with

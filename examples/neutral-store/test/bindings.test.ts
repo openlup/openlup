@@ -14,13 +14,13 @@ import * as operatorSchemas from '../shared/operator-operation-schemas.ts';
 import * as intakeSchemas from '../shared/intake-operation-schemas.ts';
 import * as catalogueSchemas from '../shared/operator-catalogue-operation-schemas.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
-import { checkedRequesterKey, dispatchAction, customerOperations, pendingBindings, prepareActionSuccess, requesterKeyFor, type ActionContext } from '../host/bindings.ts';
+import { checkedRequesterKey, dispatchAction, customerOperations, pendingBindings, prepareActionSuccess, prepareWireRefusal, requesterKeyFor, type ActionContext } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
 import { createApplication } from '../host/server.ts';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
-import { composeNativeBindings, resolveOwnedPaymentComposition } from '../host/native-composition.ts';
+import { composeNativeBindings, resolveOwnedPaymentComposition, resolveOwnedStockCountAuthority } from '../host/native-composition.ts';
 import { buildProduct, productDraftSummary, readProductForm } from '../host/catalogue-form.ts';
 import { starterCatalogue } from '../host/editor-catalogue.ts';
 import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
@@ -2383,4 +2383,45 @@ test('sale eligibility can be empty without invalidating the shell or changing e
   mode = 'failed';
   assert.equal((await sale()).ok, false);
   assertConfig(store);
+});
+
+test('operator.stockCount requires explicitly declared manual stock ownership before touching PostgreSQL', async t => {
+  assert.deepEqual(resolveOwnedStockCountAuthority(undefined), { kind: 'unavailable' });
+  assert.deepEqual(resolveOwnedStockCountAuthority({ mode: 'sandbox', registry: null }), { kind: 'unmarked' });
+  assert.deepEqual(resolveOwnedStockCountAuthority({ mode: 'sandbox', registry: null, stockAuthority: 'other' }), { kind: 'unmarked' });
+  assert.deepEqual(resolveOwnedStockCountAuthority({ mode: 'provider', registry: null, stockAuthority: 'manual' }), { kind: 'provider_owned' });
+  assert.deepEqual(resolveOwnedStockCountAuthority({ mode: 'sandbox', registry: {}, stockAuthority: 'manual' }), { kind: 'provider_owned' });
+  assert.deepEqual(resolveOwnedStockCountAuthority({ mode: 'sandbox', registry: null, stockAuthority: 'provider' }), { kind: 'provider_owned' });
+  assert.deepEqual(resolveOwnedStockCountAuthority({ mode: 'sandbox', registry: null, stockAuthority: 'manual' }, [{} as never]), { kind: 'provider_owned' });
+  assert.deepEqual(resolveOwnedStockCountAuthority({ mode: 'sandbox', registry: null, stockAuthority: 'manual' }), { kind: 'manual' });
+
+  const pool = new pg.Pool();
+  const query = t.mock.method(pool, 'query', async () => { throw new Error('unexpected query'); });
+  const connect = t.mock.method(pool, 'connect', async () => { throw new Error('unexpected connect'); });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const input = { sku: 'ONE', quantity: 10 };
+
+  for (const [authority, expectedReason] of [
+    [undefined, 'stock_owner_unmarked'],
+    [{ kind: 'unavailable' as const }, 'fulfillment_adapter_unavailable'],
+    [{ kind: 'unmarked' as const }, 'stock_owner_unmarked'],
+    [{ kind: 'provider_owned' as const }, 'provider_owned_stock'],
+  ] as const) {
+    const actions = composeAdminPortalActions({
+      pool,
+      sessions: createSessions(false),
+      authorizeOperator: async () => true,
+      ...(authority ? { stockCountAuthority: authority } : {}),
+    });
+    const result = await actions['operator.stockCount']!(input, operator);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'operator_stock_count_authority_required');
+    assert.equal(result.reason, expectedReason);
+    assert.equal(result.path, 'owned/fulfillment-adapter.ts');
+    assert.ok(result.fix && result.fix.length > 0);
+    assert.match(result.message ?? '', /Observed:[\s\S]*Cause:[\s\S]*Fix:[\s\S]*Recheck:/u);
+    assert.equal(prepareWireRefusal('operator.stockCount', result).ok, true);
+  }
+  assert.equal(query.mock.callCount(), 0);
+  assert.equal(connect.mock.callCount(), 0);
 });
