@@ -976,7 +976,8 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
 
   it('surfaces prepared timeout escalation in operator dunningList after host restart and clears after late verified settlement', async () => {
     expect(retryNextStep.prepared_timeout_escalated).toBe('reconcile_payment_at_provider');
-    await administrator();
+    const actor = await administrator();
+    await owner.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES($1,false) ON CONFLICT(principal_id) DO UPDATE SET active=false", [actor]);
     await signIn(operatorEmail, true);
     const f = await declined(false, { overdue: true });
     const policy = subscriptions.createSandboxRenewalPolicy(String(f.method.methodRef));
@@ -984,7 +985,7 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     const retryStore = subscriptions.createPostgresRetryStore(runtime);
     const preparedAt = new Date(Math.max(Date.now() + 60_000, Date.parse(String(f.row.nextRetryAt ?? 0)) + 60_000)).toISOString();
     const beforeTimeoutAt = new Date(Date.parse(preparedAt) + 10 * 60_000).toISOString();
-    const timeoutAt = new Date(Date.parse(preparedAt) + 21 * 60_000).toISOString();
+    const timeoutAt = new Date(Date.parse(preparedAt) + 20 * 60_000).toISOString();
     const afterEscalationAt = new Date(Date.parse(preparedAt) + 25 * 60_000).toISOString();
     let executeCalls = 0;
     let readOutcomeCalls = 0;
@@ -1081,11 +1082,15 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     const escalated = escalatedItem as { escalation: { preparedAt: string } };
     expect(Date.parse(escalated.escalation.preparedAt)).not.toBeNaN();
 
-    const supportRes = await call('operator.dunningList', { supportFor: f.operationId }, operatorEmail);
+    const support = () => call('operator.dunningList', { supportFor: f.operationId }, operatorEmail);
+    expect(await support()).toMatchObject({ ok: false, code: 'operator_dunning_unavailable' });
+    await owner.query('UPDATE public.platform_communication_operators SET active=true WHERE principal_id=$1', [actor]);
+    const supportRes = await support();
     expect(supportRes.ok).toBe(true);
     expect((supportRes as { ok: true; value: { items: Array<Record<string, unknown>> } }).value.items).toEqual([
       expect.objectContaining({
         operationId: f.operationId,
+        support: expect.objectContaining({ caseRef: f.row.caseId, link: 'review' }),
         state: 'review_required',
         failureCode: 'prepared_timeout_escalated',
         issue: 'unresolved',
