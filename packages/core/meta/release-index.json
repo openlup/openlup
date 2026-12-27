@@ -1,7 +1,93 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.21.0",
+  "currentVersion": "1.22.0",
   "releases": [
+    {
+      "version": "1.22.0",
+      "previousVersion": "1.21.0",
+      "actionRequired": false,
+      "subpathsAdded": [],
+      "symbolsAdded": [
+        "CarrierTrackingSweepAnomaly",
+        "CarrierTrackingSweepAnomalyKind",
+        "CarrierTrackingSweepCandidate",
+        "CarrierTrackingSweepCandidateQuery",
+        "CarrierTrackingSweepCursor",
+        "CarrierTrackingSweepDeliveryRecord",
+        "CarrierTrackingSweepResult",
+        "DEFAULT_CARRIER_TRACKING_SWEEP_BATCH_LIMIT",
+        "DEFAULT_CARRIER_TRACKING_SWEEP_MAX_AGE_DAYS",
+        "DEFAULT_CARRIER_TRACKING_SWEEP_MIN_TRANSIT_HOURS",
+        "PaymentIngressResult",
+        "RunCarrierTrackingSweepInput",
+        "TpayPaymentReconciliationProviderOptions",
+        "buildCarrierTrackingDeliveredIdempotencyKey",
+        "errorText",
+        "escapeEmailMarkdown",
+        "parseTimezoneExplicitIsoTimestamp",
+        "runCarrierTrackingSweep"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Delegate customer billing profile tax identifier normalization and validation strictly to the configured `BillingProfileTaxPolicy`, and coerce client-supplied verification assertions to..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/shipping",
+          "summary": "Added `runCarrierTrackingSweep`, `buildCarrierTrackingDeliveredIdempotencyKey`, `parseTimezoneExplicitIsoTimestamp`, and sweep defaults/contracts to `@openlup/platform/shipping`..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Forward `OutboxHandlerExecutionContext` through `composeHandlers`, isolate per-row `markProcessed`, `markFailed`, and `releaseUnprocessed` store errors in the drain loop (reporting them via...",
+          "migration": "`withPayloadSchema` now returns `{ kind: \"discard\", reason: \"outbox_payload_invalid\" }` instead of `retry` when schema validation fails, and `OutboxDispatchRunResult` adds optional `markErrors?: number`."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/communications/contracts",
+          "summary": "Harden `@openlup/platform` customer-read governance, operator removal, PostgREST filter escaping, email rendering, magic-link return paths, and quote limits:"
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/fulfillment/omnipack",
+          "summary": "Support optional `CRON_SECRET_PREVIOUS` secret rotation alongside `CRON_SECRET` across scheduler auth helpers and guards using constant-time comparison, reject non-ASCII and invalid opaque SKU...",
+          "migration": "Existing two-argument `cronSecretMatches(presented, expected)` calls and `{ CRON_SECRET }` environments remain source- and runtime-compatible; `cronSecretMatches(presented, expected, previous?)` adds an optional third rotation parameter..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments",
+          "summary": "Classify payment-method tombstone refusal and adapter failure codes (`payment_method_ref_tombstone_invalid_input`, `method_ref_tombstone_failed`) in `@openlup/platform/payments` webhook failure..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments",
+          "summary": "Harden payment webhook ingress and `@openlup/platform/payments/tpay` verification/reconciliation:",
+          "migration": "`PaymentIngressPort.receive` now returns `Promise<PaymentIngressResult>` (with optional `responseBody?: string; contentType?: string;` alongside `status` and `data`), and `createTpayPaymentReconciliationProvider` /..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments/tpay",
+          "summary": "Harden payment webhook ingress and `@openlup/platform/payments/tpay` verification/reconciliation:",
+          "migration": "`PaymentIngressPort.receive` now returns `Promise<PaymentIngressResult>` (with optional `responseBody?: string; contentType?: string;` alongside `status` and `data`), and `createTpayPaymentReconciliationProvider` /..."
+        }
+      ]
+    },
     {
       "version": "1.21.0",
       "previousVersion": "1.20.0",
@@ -26,9 +112,9 @@
       "changes": [
         {
           "kind": "fix",
+          "summary": "Require explicit `allowEventuallyConsistentAbsenceSearch: true` opt-in on `@openlup/platform/payments/stripe` reconciliation provider construction before exposing `findPaymentByLocalIntent`,...",
           "audience": "npm",
           "subpath": "@openlup/platform/payments/stripe",
-          "summary": "Require explicit `allowEventuallyConsistentAbsenceSearch: true` opt-in on `@openlup/platform/payments/stripe` reconciliation provider construction before exposing `findPaymentByLocalIntent`,...",
           "migration": "Calls passing `searchPaymentIntentsByMetadata` to `@openlup/platform/payments/stripe` previously exposed `findPaymentByLocalIntent` automatically. Keep the omitted default unless you explicitly want search-based absence reopening by..."
         }
       ]
@@ -1633,60 +1719,6 @@
           "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous...",
           "audience": "npm",
           "subpath": "@openlup/platform/scheduler"
-        }
-      ]
-    },
-    {
-      "version": "1.13.0",
-      "previousVersion": "1.12.0",
-      "actionRequired": true,
-      "subpathsAdded": [],
-      "symbolsAdded": [
-        "NativeRetryDiagnosticReason",
-        "NativeRetryPreparedEscalationAlert",
-        "PaymentReadbackDiagnostic",
-        "StorefrontEslintConfigOptions",
-        "StorefrontEslintFlatConfigEntry",
-        "StorefrontEslintRule",
-        "createStorefrontEslintConfig",
-        "pausePostgresSubscriptionAfterExhaustion",
-        "retryRowUpdatedAt"
-      ],
-      "symbolsDeprecated": [],
-      "sqlAdded": [
-        "db/platform/migrations/20261207140004_subscription_retry_queue.sql",
-        "db/platform/migrations/20261207140005_subscription_stock_wait_job_limits.sql",
-        "db/platform/migrations/20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql"
-      ],
-      "settingsDelta": {
-        "added": [],
-        "removed": [],
-        "changed": []
-      },
-      "starterEntriesCount": 1,
-      "changes": [
-        {
-          "kind": "feature",
-          "summary": "Native starter package edits acquire the same command-key lock as lifecycle commands before locking the subscription. A completed edit replays under verified ownership even after the active offer...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "Bound native renewal stock-wait selection and stale-case cleanup by the configured batch size on each pass. A busy wait is left eligible for a later run so other stock waits and normal due...",
-          "audience": "npm",
-          "migration": "Apply `20261207140005_subscription_stock_wait_job_limits.sql` before starting the updated native subscription job."
-        },
-        {
-          "kind": "fix",
-          "summary": "Escalate crashed or structurally unrecoverable prepared retry attempts past the configured timeout out of the 30-second readback loop with an explicit actionable status...",
-          "audience": "npm",
-          "migration": "Apply `20261207140006_subscription_retry_prepared_escalation_and_stock_wait_bounds.sql` before starting the updated native subscription job."
-        },
-        {
-          "kind": "fix",
-          "summary": "Native renewal retry scheduling shares one bounded batch between due retries, prepared-attempt readbacks and retained failure handoffs. If the batch has fewer slots than eligible work types, the...",
-          "audience": "npm",
-          "migration": "Apply the new native subscription retry queue forward before starting the updated renewal worker. Existing payment, retry and recovery receipts are unchanged. An older worker can still use the migrated schema after rollback."
         }
       ]
     }

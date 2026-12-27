@@ -4,6 +4,40 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.19.0]
+
+- Publishable on the npm `latest` dist-tag as `1.19.0`, from tag
+  `openlup-platform-v1.19.0`.
+
+### Verify release manifest, npm integrity, and pinned starter digests in `openlup create`
+
+- Verify `manifest.json` (`schemaVersion: 2`, exact `@openlup/{core,outbox,platform}` release entries, and SHA-512 integrities), `package-lock.json` root and package pins, live npm registry package metadata, pinned `openlupStarterSnapshots` availability, and streaming tar entry paths and types before extracting archives to disk.
+- Verify extracted starter files and helper scripts (`extractor` digest), `AGENTS.template.md` rules (`rules` digest), and when present in historical or current release archives, `release-inputs/.../snapshot.json` (`snapshot` digest) before invoking `extract.mjs`.
+
+### Harden newsletter webhook permission processing and event-time ordering
+
+- Process newsletter provider webhook events atomically inside `communication_process_newsletter_webhook_event` so failed or incomplete deliveries do not stall behind idempotent receipt replay.
+- Enforce event-time chronology (`occurredAt` bounded to `now()`), equal-timestamp suppression precedence, advisory locking on permission updates, non-revivability of existing suppressions from provider subscribe webhooks, and outbox pre-dispatch checks (`communication_can_dispatch_marketing_sync`).
+- Support separate `grantPurposes` and `withdrawPurposes` marketing purpose lists and forward `occurredAt` in `processNewsletterWebhookEvent` and `createSupabaseNewsletterWebhookPort` without breaking existing `NewsletterWebhookPort` implementations.
+
+### Raise minimum Node.js runtime to >=24.22.1 (security-hardening)
+
+- Raise the minimum supported Node.js runtime in `@openlup/platform` `engines.node` to `>=24.22.1` under `SECURITY.md`'s `security-hardening` exception.
+
+Migration: Previously `@openlup/platform` declared `engines.node: ">=24"` (admitting Node `24.0.0` through `24.22.0`). This release narrows `engines.node` to `>=24.22.1` under `SECURITY.md` (`security-hardening`). Before installing or upgrading to this release, upgrade local, CI, and production Node.js runtimes to `>=24.22.1` (`24.24.0` recommended).
+
+### Check purchase stock before settling a late capture
+
+- Native PostgreSQL retains a verified capture for manual review when the purchase no longer has stock coverage. An elapsed hold awaiting cleanup can still settle when every line fits.
+
+Migration: Apply the native migration catalogue before accepting payment results. Previously an elapsed hold could commit after another buyer reserved the stock, or a payment could settle after cleanup removed the hold. Use READ COMMITTED for purchase settlement. Direct settlement refuses an uncovered purchase with `commerce_settlement_purchase_stock_review`. Check `captureReviewRequired` on provider attempts and reconcile the original payment before any new charge or shipment. Review previously paid orders against their reservations separately. This migration does not rewrite them.
+
+### Check renewal timing after an exchange
+
+- A replacement can arrive after the original parcel already aligned a subscription. Automatic alignment now records a separate decision and ignores superseded parcels when calculating the latest arrival. The fulfillment read distinguishes an outstanding exchange from the earlier delivery.
+
+Migration: Apply the native migration catalogue and update the fulfillment reader together. Existing modes remain unchanged. Review earlier exchanges against their recorded delivery and next renewal date. The migration does not recalculate past deliveries.
+
 ## [1.18.0]
 
 - Publishable on the npm `latest` dist-tag as `1.18.0`, from tag
