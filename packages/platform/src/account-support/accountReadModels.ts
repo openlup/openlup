@@ -334,7 +334,7 @@ export function buildActionRequired(
       blockedReason: "missing_payment_method",
       title: "Payment method missing",
       body: "Add or recover a payment method before the next subscription cycle.",
-      cta: "contact_support"
+      cta: "add_payment_method"
     });
   }
   for (const order of orders) {

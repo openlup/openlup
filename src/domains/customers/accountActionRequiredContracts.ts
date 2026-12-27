@@ -39,7 +39,7 @@ export const customerAccountActionRequiredSchema = z
     blockedReason: messageCodeSchema.nullable(),
     title: z.string().min(1).max(160),
     body: z.string().max(360).nullable(),
-    cta: z.enum(["repair_payment", "view_subscription", "view_order", "contact_support"]).nullable(),
+    cta: z.enum(["repair_payment", "add_payment_method", "view_subscription", "view_order", "contact_support"]).nullable(),
     /**
      * Why the payment failed, in the payer-facing vocabulary — a CODE, never a
      * sentence. The browser renders it from the same table the emails render, so

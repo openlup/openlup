@@ -977,3 +977,71 @@ it("selects strict authority for provider delivery evidence linked to an initial
     expect(await methodRows()).toEqual(before);
   } finally { await db.query("ROLLBACK"); }
 });
+
+it("orders payment method registrations by event time, tombstones absent revocations, blocks CAS revival, and records revocation events", async () => {
+  await db.query("BEGIN");
+  try {
+    const f = await subject();
+    const newerAt = "2029-05-02T12:00:00.000Z";
+    const olderAt = "2029-05-01T12:00:00.000Z";
+    const newer = await store().upsert({
+      key: `setup-newer:${randomUUID()}`, clientId: f.client, subscriptionId: f.subscription, provider: "card_rail",
+      methodKind: "card", customer: `customer:${f.client}`, reference: `pm-newer-${randomUUID()}`, mandate: null,
+      status: "active", active: true, expiresAt: null, consent: { recurringModel: "O" }, payload: { _eventOccurredAt: newerAt },
+    });
+    const olderRef = `pm-older-${randomUUID()}`;
+    const older = await store().upsert({
+      key: `setup-older:${randomUUID()}`, clientId: f.client, subscriptionId: f.subscription, provider: "card_rail",
+      methodKind: "card", customer: `customer:${f.client}`, reference: olderRef, mandate: null,
+      status: "active", active: true, expiresAt: null, consent: { recurringModel: "O" }, payload: { _eventOccurredAt: olderAt },
+    });
+    const afterOutOfOrder = await db.query(
+      "SELECT id, active, status FROM public.payment_method_refs WHERE id IN ($1,$2)",
+      [newer.id, older.id],
+    );
+    expect(afterOutOfOrder.rows.find(r => r.id === newer.id)).toMatchObject({ active: true, status: "active" });
+    expect(afterOutOfOrder.rows.find(r => r.id === older.id)).toMatchObject({ active: false, status: "inactive" });
+
+    // CAS anti-revival: an incoming active upsert cannot revive the deactivated older method.
+    await store().upsert({
+      key: `cas-revive:${randomUUID()}`, clientId: f.client, subscriptionId: f.subscription, provider: "card_rail",
+      methodKind: "card", customer: `customer:${f.client}`, reference: olderRef, mandate: null,
+      status: "active", active: true, expiresAt: null, consent: { recurringModel: "O" }, payload: { _eventOccurredAt: "2029-05-03T12:00:00.000Z" },
+    });
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE id=$1", [older.id])).rows[0])
+      .toEqual({ active: false, status: "inactive" });
+
+    // Tombstone: a revocation arriving before registration blocks an older late setup.
+    const preRevokedRef = `pm-tomb-${randomUUID()}`;
+    expect(await applyPostgresPaymentMethodLifecycleEvent(db, {
+      providerKind: "card_rail", providerMethodRef: preRevokedRef, providerEventId: randomUUID(),
+      occurredAt: newerAt, kind: "method_revoked",
+    })).toEqual({ outcome: "tombstoned", reason: "method_ref_absent" });
+    await store().upsert({
+      key: `late-after-tombstone:${randomUUID()}`, clientId: f.client, subscriptionId: f.subscription, provider: "card_rail",
+      methodKind: "card", customer: `customer:${f.client}`, reference: preRevokedRef, mandate: null,
+      status: "active", active: true, expiresAt: null, consent: { recurringModel: "O" }, payload: { _eventOccurredAt: olderAt },
+    });
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE provider_method_ref=$1", [preRevokedRef])).rows[0])
+      .toEqual({ active: false, status: "revoked" });
+
+    // Deactivation with method_revoked sets status='revoked' and emits subscription.payment_method.revoked event.
+    expect(await applyPostgresPaymentMethodLifecycleEvent(db, {
+      providerKind: "card_rail", providerMethodRef: (await store().read("card_rail", `pm-newer-${newer.id}`))?.provider_method_ref ?? (await db.query("SELECT provider_method_ref FROM public.payment_method_refs WHERE id=$1", [newer.id])).rows[0].provider_method_ref,
+      providerEventId: randomUUID(), occurredAt: "2029-05-04T12:00:00.000Z", kind: "method_revoked",
+    })).toEqual({ outcome: "deactivated", reason: null });
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE id=$1", [newer.id])).rows[0])
+      .toEqual({ active: false, status: "revoked" });
+    expect((await db.query(
+      "SELECT count(*)::int AS n FROM public.subscription_events WHERE subscription_id=$1 AND event_type='subscription.payment_method.revoked'",
+      [f.subscription],
+    )).rows[0].n).toBe(1);
+
+    // Next cycle 12 hours away (< default 2-day min window) is surfaced by revoked-method scan immediately.
+    await db.query("UPDATE public.subscriptions SET next_cycle_at=now()+interval '12 hours' WHERE id=$1", [f.subscription]);
+    expect((await db.query("SELECT * FROM public.dunning_lifecycle_scan_at_risk_page_service(2,5,50,NULL,NULL)")).rows
+      .some(row => row.subscription_id === f.subscription)).toBe(false);
+    expect((await db.query("SELECT * FROM public.dunning_lifecycle_scan_revoked_method_notices_service(50,NULL,NULL)")).rows
+      .some(row => row.subscription_id === f.subscription && row.health_state === "method_missing")).toBe(true);
+  } finally { await db.query("ROLLBACK"); }
+});

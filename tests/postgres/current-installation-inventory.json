@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 321,
-        "exactTailCount": 211,
-        "objectInventorySha256": "d01fba1a2e05e11dbbcc791459876819c88f93f2b04cdb56324237d861513788",
+        "count": 322,
+        "exactTailCount": 212,
+        "objectInventorySha256": "2843303a63df8062d7e8161a12b1306904da3b4c4fd2b21d71acb0acea637c91",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
+            "sha256": "cd53b305b9ec910668f4285dcbdf334fdf9718108c277b7526caf3e750538d2c"
+          },
           {
             "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
             "sha256": "6099782eca31d807dbc8c30f362eee1e4254e804dcfdaf7689fff88acd76cb7e"
@@ -1293,10 +1297,14 @@
         ]
       },
       "bootstrap": {
-        "count": 327,
-        "exactTailCount": 212,
-        "objectInventorySha256": "9854e9ba39275fa1e28f2aacf72ed3761e73ff93e84942169d5b1bb9490a85dc",
+        "count": 328,
+        "exactTailCount": 213,
+        "objectInventorySha256": "db2a557fc169b8c540322cdb04201ba23d72b663c5c20cde25165068cb80d815",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
+            "sha256": "cd53b305b9ec910668f4285dcbdf334fdf9718108c277b7526caf3e750538d2c"
+          },
           {
             "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
             "sha256": "6099782eca31d807dbc8c30f362eee1e4254e804dcfdaf7689fff88acd76cb7e"
@@ -2608,10 +2616,14 @@
         ]
       },
       "separate": {
-        "count": 327,
-        "exactTailCount": 212,
-        "objectInventorySha256": "6538484a8b4938539d40bf4d919165e95587df9d1d974554ebc426848cfc7263",
+        "count": 328,
+        "exactTailCount": 213,
+        "objectInventorySha256": "bbeee4f1bc9b6658f4fd544ad03cc8e6b32f0f082819d5f8208bb2015f2c5118",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
+            "sha256": "cd53b305b9ec910668f4285dcbdf334fdf9718108c277b7526caf3e750538d2c"
+          },
           {
             "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
             "sha256": "6099782eca31d807dbc8c30f362eee1e4254e804dcfdaf7689fff88acd76cb7e"
@@ -3923,10 +3935,14 @@
         ]
       },
       "admin-managed": {
-        "count": 325,
-        "exactTailCount": 211,
-        "objectInventorySha256": "5813c39bc705a949a15d2de202e84deb679751147bb8eba2a13bdf422eb7a9ac",
+        "count": 326,
+        "exactTailCount": 212,
+        "objectInventorySha256": "e6d0ea5c4d5eb8a18c83b1c6bd3e108fa3d344eb28e49997f82805207d940f53",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
+            "sha256": "cd53b305b9ec910668f4285dcbdf334fdf9718108c277b7526caf3e750538d2c"
+          },
           {
             "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
             "sha256": "6099782eca31d807dbc8c30f362eee1e4254e804dcfdaf7689fff88acd76cb7e"
@@ -5230,10 +5246,14 @@
         ]
       },
       "admin-operator": {
-        "count": 325,
-        "exactTailCount": 211,
-        "objectInventorySha256": "637ad8a7331e4a10dc356d7a847cf89b384ece51370f5b3527ac09a0167c9584",
+        "count": 326,
+        "exactTailCount": 212,
+        "objectInventorySha256": "e39f8321ca494616f2513b6e3c29be6b3633cdd06a8f37113275b60072f0ee66",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
+            "sha256": "cd53b305b9ec910668f4285dcbdf334fdf9718108c277b7526caf3e750538d2c"
+          },
           {
             "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
             "sha256": "6099782eca31d807dbc8c30f362eee1e4254e804dcfdaf7689fff88acd76cb7e"

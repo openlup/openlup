@@ -1058,6 +1058,7 @@ export declare function createPostgresPaymentMethodStore(db: PaymentProviderExec
         replayed: boolean;
     }>;
     deactivate(event: PaymentMethodLifecycleEvent, id: string, reason: string): Promise<void>;
+    recordTombstone(event: PaymentMethodLifecycleEvent, reason: string): Promise<void>;
     schedule(caseId: string, reference: string, at: string, entry?: string): Promise<{
         scheduled: boolean;
         reason: string | null;
