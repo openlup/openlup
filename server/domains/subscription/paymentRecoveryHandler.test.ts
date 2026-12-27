@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { VercelRequest, VercelResponse } from "../../_lib/types/vercel.js";
 import {
+  createExpiredPaymentRecoveryResendHandler,
   createPaymentRecoveryRedeemHandler,
   hashRecoveryToken,
   PaymentRecoveryRecordError,
@@ -336,3 +337,51 @@ function createResponse(): VercelResponse {
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
+
+describe("expired payment recovery link reissue handler", () => {
+  it("resends only for an expired unrevoked token owned by the authenticated payer while answering neutrally for all probes", async () => {
+    const resendExpiredRecoveryLink = vi.fn(async () => undefined);
+    const makeHandler = (
+      evidence: Awaited<ReturnType<PaymentRecoveryPort["findTokenEvidenceByHash"]>>,
+      dunningMailEnabled = true,
+    ) => createExpiredPaymentRecoveryResendHandler({
+      enabled: () => true,
+      dunningMailEnabled: () => dunningMailEnabled,
+      authenticateCustomer: async () => ({ ok: true, userId: CUSTOMER_USER_ID }),
+      now: () => new Date("2029-06-06T12:00:00.000Z"),
+      resendPort: {
+        findTokenEvidenceByHash: vi.fn(async () => evidence),
+        resendExpiredRecoveryLink,
+      },
+    });
+
+    const cases: Array<[string, Awaited<ReturnType<PaymentRecoveryPort["findTokenEvidenceByHash"]>>, boolean, number]> = [
+      ["missing token row", null, true, 0],
+      ["other customer token", tokenEvidence({ authUserId: OTHER_USER_ID, expiresAt: "2029-06-06T11:00:00.000Z" }), true, 0],
+      ["revoked expired token", tokenEvidence({ revokedAt: "2029-06-06T11:00:00.000Z", expiresAt: "2029-06-06T11:30:00.000Z" }), true, 0],
+      ["still unexpired token", tokenEvidence({ expiresAt: "2029-06-06T12:30:00.000Z" }), true, 0],
+      ["expired token with dunning mail off", tokenEvidence({ expiresAt: "2029-06-06T11:00:00.000Z" }), false, 0],
+      ["expired owner token with mail enabled", tokenEvidence({ expiresAt: "2029-06-06T11:00:00.000Z" }), true, 1],
+    ];
+
+    const bodies: unknown[] = [];
+    for (const [, evidence, mailEnabled, expectedCalls] of cases) {
+      resendExpiredRecoveryLink.mockClear();
+      const res = createResponse();
+      await makeHandler(evidence, mailEnabled)(
+        {
+          method: "POST",
+          body: { idempotencyKey: "reissue-expired-1", recoveryToken: RECOVERY_TOKEN },
+          query: {},
+          headers: {},
+        } as unknown as VercelRequest,
+        res,
+      );
+      expect(res.status).toHaveBeenCalledWith(200);
+      bodies.push(vi.mocked(res.json).mock.calls[0]?.[0]);
+      expect(resendExpiredRecoveryLink).toHaveBeenCalledTimes(expectedCalls);
+    }
+
+    for (const body of bodies) expect(body).toEqual(bodies[0]);
+  });
+});

@@ -130,9 +130,11 @@ export function PaymentCardSetup({
   }
 
   if (phase === "saved") {
+    // Tokenless card setup in the account does not redeem an open dunning token
+    // on an overdue failed cycle; avoid promising automatic overdue retry here.
     return (
       <p className="rounded-control bg-teal/10 px-3 py-2 text-sm text-teal" role="status">
-        {c(inOpenRecovery ? "savedInRecovery" : "saved")}
+        {c(inOpenRecovery ? "savedRequiresRecoveryLink" : "saved")}
       </p>
     );
   }

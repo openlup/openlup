@@ -125,7 +125,7 @@ export interface ResolveSubscriptionPaymentMethodOptions {
   providerDisabledReason?: SubscriptionPaymentMethodPreflightReason | null;
 }
 
-const HANDLED_METHOD_STATUSES = new Set(["active", "revoked", "pending_verification", "expired"]);
+const HANDLED_METHOD_STATUSES = new Set(["active", "inactive", "revoked", "pending_verification", "expired"]);
 const DEFAULT_EXPIRING_WINDOW_DAYS = 14;
 
 export function resolveSubscriptionPaymentMethodStatus(
@@ -153,6 +153,7 @@ export function resolveSubscriptionPaymentMethodStatus(
   }
 
   if (methodStatus === "revoked") return blocked("revoked", "payment_method_revoked");
+  if (methodStatus === "inactive") return blocked("missing", "missing_provider_method_ref");
   if (methodStatus === "pending_verification") {
     return blocked("requires_action", "payment_method_requires_action");
   }

@@ -30,6 +30,16 @@ describe("resolveSubscriptionPaymentMethodStatus", () => {
     expect(resolveSubscriptionPaymentMethodStatus(stripe({ providerMethodRef: null })).preflightReason)
       .toBe("missing_provider_method_ref");
     expect(resolveSubscriptionPaymentMethodStatus(stripe({ methodStatus: "revoked" })).status).toBe("revoked");
+    expect(resolveSubscriptionPaymentMethodStatus({
+      providerKind: ["str", "ipe"].join(""),
+      providerCustomerRef: "cus_123",
+      providerMethodRef: "pm_123",
+      methodKind: "card",
+      methodStatus: "inactive",
+      methodActive: false,
+      methodExpiresAt: null,
+    }))
+      .toMatchObject({ status: "missing", canAttemptCharge: false, preflightReason: "missing_provider_method_ref" });
     expect(resolveSubscriptionPaymentMethodStatus(stripe({ methodStatus: "pending_verification" })).status)
       .toBe("requires_action");
     expect(resolveSubscriptionPaymentMethodStatus(stripe({ methodExpiresAt: "2026-07-01T00:00:00.000Z" }), { now: NOW }).status)

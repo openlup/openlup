@@ -22626,6 +22626,14 @@
       "class": "public-output"
     },
     {
+      "path": "server/domains/communications/hardBounceContactTask.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/domains/communications/hardBounceContactTask.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/domains/communications/newsletterWebhookHandler.test.ts",
       "class": "public-output"
     },

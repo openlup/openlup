@@ -16,6 +16,8 @@ import {
   PAYMENT_RECOVERY_CONTRACT_VERSION,
   paymentRecoveryRedeemRequestSchema,
   paymentRecoveryRedeemResponseSchema,
+  paymentRecoveryResendExpiredLinkRequestSchema,
+  paymentRecoveryResendLatestLinkResponseSchema,
 } from "../../../src/domains/payment/contracts.js";
 
 /**
@@ -147,3 +149,82 @@ export type {
   SubscriptionPaymentRecoveryPort as PaymentRecoveryPort,
   SubscriptionRecoveryTokenEvidence as PaymentRecoveryTokenEvidence,
 } from "./paymentRecoveryPorts.js";
+
+export interface ExpiredPaymentRecoveryResendPort {
+  findTokenEvidenceByHash: PaymentRecoveryPort["findTokenEvidenceByHash"];
+  resendExpiredRecoveryLink(input: {
+    idempotencyKey: string;
+    caseId: string;
+    clientId: string;
+    authUserId: string;
+  }): Promise<void>;
+}
+
+export interface ExpiredPaymentRecoveryResendHandlerDeps {
+  enabled: () => boolean;
+  dunningMailEnabled?: () => boolean;
+  authenticateCustomer: (req: VercelRequest) => Promise<CustomerRecoveryAuthenticationResult | { ok: false }>;
+  resendPort: ExpiredPaymentRecoveryResendPort;
+  now?: () => Date;
+}
+
+/**
+ * Enumeration-safe endpoint allowing an authenticated payer holding an expired
+ * recovery token to request a fresh recovery email without revealing token
+ * ownership, revocation, or case eligibility in the HTTP status or body.
+ */
+export function createExpiredPaymentRecoveryResendHandler({
+  enabled,
+  dunningMailEnabled = () => true,
+  authenticateCustomer,
+  resendPort,
+  now = () => new Date(),
+}: ExpiredPaymentRecoveryResendHandlerDeps) {
+  return async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
+    if (!enabled()) {
+      sendBffError(res, "UPSTREAM_UNAVAILABLE", "Payment recovery is disabled", {
+        details: { feature: "payment-recovery", reason: "feature_flag_disabled" },
+      });
+      return;
+    }
+    if (req.method !== "POST") {
+      sendMethodNotAllowed(res, ["POST"]);
+      return;
+    }
+    const parsed = paymentRecoveryResendExpiredLinkRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendBffError(res, "BAD_REQUEST", "Invalid payment recovery link reissue request", {
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+    const auth = await authenticateCustomer(req);
+    if (!auth.ok) {
+      sendBffError(res, "UNAUTHORIZED", "Customer session required");
+      return;
+    }
+
+    const evidence = await findRecoveryTokenEvidence(resendPort, parsed.data.recoveryToken);
+    const expired = evidence ? new Date(evidence.expiresAt).getTime() <= now().getTime() : false;
+    if (
+      dunningMailEnabled() &&
+      evidence &&
+      !evidence.revokedAt &&
+      expired &&
+      evidence.authUserId === auth.userId
+    ) {
+      await resendPort.resendExpiredRecoveryLink({
+        idempotencyKey: parsed.data.idempotencyKey,
+        caseId: evidence.caseId,
+        clientId: evidence.clientId,
+        authUserId: auth.userId,
+      });
+    }
+
+    const response = paymentRecoveryResendLatestLinkResponseSchema.parse({
+      contractVersion: PAYMENT_RECOVERY_CONTRACT_VERSION,
+      accepted: true,
+    });
+    sendBffSuccess(res, response, { contractVersion: PAYMENT_RECOVERY_CONTRACT_VERSION });
+  };
+}

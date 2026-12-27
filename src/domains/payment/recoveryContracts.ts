@@ -45,6 +45,13 @@ export const paymentRecoveryResendLatestLinkRequestSchema = z
   })
   .strict();
 
+export const paymentRecoveryResendExpiredLinkRequestSchema = z
+  .object({
+    idempotencyKey: z.string().trim().min(8).max(180),
+    recoveryToken: z.string().trim().min(32).max(256),
+  })
+  .strict();
+
 export const paymentRecoveryResendLatestLinkResponseSchema = z
   .object({
     contractVersion: z.literal(PAYMENT_RECOVERY_CONTRACT_VERSION),
@@ -98,6 +105,9 @@ export type PaymentRecoveryRedeemRequest = z.infer<typeof paymentRecoveryRedeemR
 export type PaymentRecoveryRedeemResponse = z.infer<typeof paymentRecoveryRedeemResponseSchema>;
 export type PaymentRecoveryResendLatestLinkRequest = z.infer<
   typeof paymentRecoveryResendLatestLinkRequestSchema
+>;
+export type PaymentRecoveryResendExpiredLinkRequest = z.infer<
+  typeof paymentRecoveryResendExpiredLinkRequestSchema
 >;
 export type PaymentRecoveryResendLatestLinkResponse = z.infer<
   typeof paymentRecoveryResendLatestLinkResponseSchema
