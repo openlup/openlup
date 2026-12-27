@@ -261,7 +261,7 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       );
       await db.query(
         `INSERT INTO public.commerce_payment_method_refs (id, client_id, subscription_id, provider_kind, method_kind, provider_customer_ref, provider_method_ref, status, active, consent_snapshot)
-         VALUES ('a8500000-0000-4000-8000-000000000001', $1, $2, 'example', 'card', 'cus_drift_1', 'pm_drift_1', 'active', true, '{}')`,
+         VALUES ('a8500000-0000-4000-8000-000000000001', $1, $2, 'card_rail', 'card', 'cus_drift_1', 'pm_drift_1', 'active', true, '{}')`,
         [clientId, subId],
       );
 
@@ -321,7 +321,7 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       ).rows[0].id as string;
       await db.query(
         `SELECT public.commerce_payment_control_prepare_provider_attempt(
-          'drift-prep-1', $1, 'example', 'drift:example:1', 'fp:drift:1', 'off_session_payment', 'pm_drift_1', '{"retryAttempt":0,"providerAttemptSequence":0}'::jsonb
+          'drift-prep-1', $1, 'card_rail', 'drift:card_rail:1', 'fp:drift:1', 'off_session_payment', 'pm_drift_1', '{"retryAttempt":0,"providerAttemptSequence":0}'::jsonb
         )`,
         [intentId],
       );
