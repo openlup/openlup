@@ -31518,6 +31518,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261227130000_managed_billing_returns_outbox_hardening.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },
@@ -31883,6 +31887,10 @@
     },
     {
       "path": "supabase/tests/magic_link_limiter_execute_boundary_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/managed_billing_returns_outbox_hardening_test.sql",
       "class": "public-output"
     },
     {
