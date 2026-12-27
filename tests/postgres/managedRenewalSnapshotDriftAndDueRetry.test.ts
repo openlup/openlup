@@ -222,16 +222,20 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       );
       await db.query("INSERT INTO public.clients (id, email) VALUES ($1, 'drift-retry@example.invalid')", [clientId]);
       await db.query("INSERT INTO public.catalog_products (id, slug, name, status) VALUES ($1, 'drift-prod', 'Drift Product', 'active')", [productId]);
+      const reserveDonor = readFileSync("supabase/migrations/20261024184000_inventory_reserve_order_uses_seam.sql", "utf8");
+      const fulfillmentProvider = /IF p_provider_kind = '([^']+)'/u.exec(reserveDonor)![1];
+      const fulfillmentLocation = /WHERE code = '([^']+)'/u.exec(reserveDonor)![1];
       await db.query(
         `WITH fp AS (
            INSERT INTO public.providers (kind, capability, display_name, status, enabled_for_region)
-           VALUES ('synthetic_fulfillment', 'fulfillment', 'Synthetic renewal', 'active', ARRAY['XX'])
+           VALUES ($1, 'fulfillment', 'Synthetic renewal', 'active', ARRAY['XX'])
            ON CONFLICT (kind) DO UPDATE SET enabled_for_region = EXCLUDED.enabled_for_region
            RETURNING kind
          )
          INSERT INTO public.inventory_locations (code, display_name, kind, status, region, fulfillable, provider_kind)
-         SELECT 'synthetic-stock-master', 'Synthetic renewal stock', 'third_party_logistics', 'active', 'XX', true, kind FROM fp
+         SELECT $2, 'Synthetic renewal stock', 'third_party_logistics', 'active', 'XX', true, kind FROM fp
          ON CONFLICT (code) DO UPDATE SET region = EXCLUDED.region, fulfillable = true`,
+        [fulfillmentProvider, fulfillmentLocation],
       );
       await db.query(
         `INSERT INTO public.catalog_skus (id, product_id, sku, title, pet_type, net_weight_g, kcal_per_unit, status) VALUES
@@ -241,13 +245,14 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       );
       await db.query(
         `SELECT public.fulfillment_provider_upsert_stock_current(
-           'drift-stock-1', 'synthetic_fulfillment', 'DRIFT-SKU-1', 10, 10, 0,
+           'drift-stock-1', $1, 'DRIFT-SKU-1', 10, 10, 0,
            now(), now() + interval '6 hours', 'drift-stock-run', '{"source":"vitest"}'::jsonb
          ),
          public.fulfillment_provider_upsert_stock_current(
-           'drift-stock-2', 'synthetic_fulfillment', 'DRIFT-SKU-2', 10, 10, 0,
+           'drift-stock-2', $1, 'DRIFT-SKU-2', 10, 10, 0,
            now(), now() + interval '6 hours', 'drift-stock-run', '{"source":"vitest"}'::jsonb
          )`,
+        [fulfillmentProvider],
       );
       await db.query(
         `INSERT INTO public.subscriptions (id, client_id, cadence_days, currency, region_code, status, next_cycle_at, payment_method_kind, payment_method_ref)
