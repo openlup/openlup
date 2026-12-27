@@ -23,11 +23,17 @@
  * visible fallback rather than disappear behind a reload.
  */
 
+import { readStorageItem, writeStorageItem } from "./browserStorage";
+
 const CHUNK_RELOAD_KEY = "openlup:chunk-reload-at";
 const RELOAD_COOLDOWN_MS = 10_000;
 
 /** Module-load failures observed directly by `lazyRoute`. */
 const MODULE_FAILURES = new WeakSet<object>();
+
+let memoryLastReloadAt: number | null = null;
+let reloadInFlight = false;
+let preloadListenerInstalled = false;
 
 /** Record a module-load failure without mutating the rejected value. */
 export function markModuleFailure<T extends object>(value: T): T;
@@ -77,36 +83,56 @@ export function isTransientModuleError(error: unknown): boolean {
 }
 
 function readLastReloadAt(): number | null {
-  try {
-    const raw = window.sessionStorage.getItem(CHUNK_RELOAD_KEY);
-    return raw ? Number(raw) : null;
-  } catch {
-    return null;
+  const raw = readStorageItem("sessionStorage", CHUNK_RELOAD_KEY);
+  if (raw) {
+    const parsed = Number(raw);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return memoryLastReloadAt;
+}
+
+function writeLastReloadAt(now: number): void {
+  if (!writeStorageItem("sessionStorage", CHUNK_RELOAD_KEY, String(now))) {
+    memoryLastReloadAt = now;
+  } else {
+    memoryLastReloadAt = null;
   }
 }
 
 /**
  * Reload once to recover from a stale/partial chunk, respecting the shared loop
  * guard. Returns true if a reload was triggered, false if suppressed by the
- * cooldown (so the caller can fall back to a manual recovery affordance).
+ * cooldown or an in-flight reload (so the caller can fall back to a manual
+ * recovery affordance).
  */
 export function triggerGuardedReload(): boolean {
   if (typeof window === "undefined") return false;
-  if (!shouldReloadForChunkError(Date.now(), readLastReloadAt())) return false;
+  if (reloadInFlight) return false;
+  const now = Date.now();
+  if (!shouldReloadForChunkError(now, readLastReloadAt())) return false;
+  reloadInFlight = true;
+  writeLastReloadAt(now);
   try {
-    window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+    window.location.reload();
   } catch {
-    // best-effort loop guard; reload regardless
+    reloadInFlight = false;
+    return false;
   }
-  window.location.reload();
   return true;
 }
 
 export function installChunkReloadHandler(): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || preloadListenerInstalled) return;
+  preloadListenerInstalled = true;
   window.addEventListener("vite:preloadError", (event) => {
     // Suppress Vite's rethrow only when recovery actually started. If cooldown
-    // blocks the reload, propagation lets the boundary show the recovery card.
+    // or an in-flight reload blocks it, propagation lets the boundary show the recovery card.
     if (triggerGuardedReload()) event.preventDefault();
   });
+}
+
+/** Reset module-level reload guards between unit tests. */
+export function resetChunkReloadStateForTests(): void {
+  memoryLastReloadAt = null;
+  reloadInFlight = false;
 }

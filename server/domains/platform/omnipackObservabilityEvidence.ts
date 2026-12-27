@@ -27,8 +27,10 @@ export type OmniPackOrderEvidenceRow = Record<string, unknown> & {
 export type OmniPackFulfillmentOrderEvidenceRow = Record<string, unknown> & {
   id: string;
   order_id: string;
+  sequence_no?: number | null;
   status?: string | null;
   provider_kind?: string | null;
+  delivered_at?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
 };

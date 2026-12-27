@@ -52,7 +52,7 @@ it("previews equal their selected Polish reference samples and leave unknown/no-
 });
 
 const secret = ["synthetic", "b2", "unsubscribe", "fixture"].join("-");
-async function page(url: string, mode: "applied" | "already_suppressed" | "failed" | "absent" = "applied") {
+async function page(url: string, mode: "applied" | "already_suppressed" | "failed" | "absent" = "applied", method: "GET" | "POST" = "POST") {
   const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: mode === "absent" ? null : { id: "contact-1", email: "recipient@example.test" } }) };
   const rpc = vi.fn(async (_name: string, args: Record<string, unknown>) => {
     const count = (args.p_purposes as unknown[]).length;
@@ -61,12 +61,12 @@ async function page(url: string, mode: "applied" | "already_suppressed" | "faile
   const handler = createUnsubscribeRouteHandler({ createClient: () => ({ from: () => query, rpc }) as UnsubscribeClient, tokenSecret: secret });
   const result = { status: 0, body: "", headers: {} as Record<string, string> };
   const response = { setHeader: (key: string, value: string) => { result.headers[key] = value; }, status: (status: number) => { result.status = status; return response; }, send: (body: string) => { result.body = body; return response; } };
-  await handler({ method: "GET", url } as Parameters<typeof handler>[0], response as unknown as Parameters<typeof handler>[1]);
+  await handler({ method, url } as Parameters<typeof handler>[0], response as unknown as Parameters<typeof handler>[1]);
   expect(result.headers).toEqual({ "Content-Type": "text/html; charset=utf-8", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "x-email-presentation": emailPresentation.id });
   return { ...result, rpc };
 }
 it.each(["pl", "en"] as const)("actual opt-out %s missing/not-found/errors preserve status and durable refusal", async locale => {
-  const missing = await page(`/api/unsubscribe?lang=${locale}`);
+  const missing = await page(`/api/unsubscribe?lang=${locale}`, "applied", "GET");
   expect(missing.status).toBe(400); expect(missing.body).toContain(`<html lang="${locale}">`);
   expect(missing.body).toContain(locale === "pl" ? "<h1>Brakuje danych</h1>" : "<h1>Missing information</h1>");
   expect(missing.body).toContain(locale === "pl" ? "<p>Nieprawidłowy link do wypisania.</p>" : "<p>This unsubscribe link is incomplete.</p>"); expect(missing.rpc).not.toHaveBeenCalled();

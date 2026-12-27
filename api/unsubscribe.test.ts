@@ -73,6 +73,10 @@ function get(url: string, query?: Record<string, string>): Req {
   return request("GET", url, query);
 }
 
+function post(url: string, query?: Record<string, string>, body: unknown = ""): Req {
+  return { method: "POST", url, query, body } as unknown as Req;
+}
+
 function successfulRpc(status: "applied" | "already_suppressed" = "applied") {
   return vi.fn(async (_name: string, params: Record<string, unknown>) => {
     const purposeCount = Array.isArray(params.p_purposes) ? params.p_purposes.length : 0;
@@ -210,9 +214,15 @@ describe("unsubscribe route - transport", () => {
 
     // No query string on `req.url` — only the parsed `req.query`.
     await route(get("/api/unsubscribe", { token, lang: "en" }), out.res);
-
     expect(out.status()).toBe(200);
-    expect(out.body()).toContain("You&#39;re unsubscribed");
+    expect(out.body()).toContain('method="POST"');
+    expect(out.body()).toContain("Confirm unsubscribe");
+    expect(rpc).not.toHaveBeenCalled();
+
+    const postOut = capture();
+    await route(post("/api/unsubscribe", { token, lang: "en" }), postOut.res);
+    expect(postOut.status()).toBe(200);
+    expect(postOut.body()).toContain("You&#39;re unsubscribed");
     expect(rpc).toHaveBeenCalledTimes(1);
   });
 });
@@ -228,35 +238,35 @@ describe("unsubscribe route - legacy tester link", () => {
     expect(out.body()).toContain("Brakuje danych");
   });
 
-  it("returns 404 when tester is not found", async () => {
+  it("returns 404 when tester is not found on POST", async () => {
     const { client, rpc } = legacyClient({ tester: null });
     const route = createUnsubscribeRouteHandler({ createClient: () => client });
     const out = capture();
 
-    await route(get("/api/unsubscribe?id=tester-1&email=jan@example.com"), out.res);
+    await route(post("/api/unsubscribe?id=tester-1&email=jan@example.com"), out.res);
 
     expect(out.status()).toBe(404);
     expect(out.body()).toContain("Nie znaleziono");
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("returns 500 when the legacy tester lookup fails", async () => {
+  it("returns 500 when the legacy tester lookup fails on POST", async () => {
     const { client, rpc } = legacyClient({ lookupError: { message: "db unavailable" } });
     const route = createUnsubscribeRouteHandler({ createClient: () => client });
     const out = capture();
 
-    await route(get("/api/unsubscribe?id=tester-1&email=jan@example.com"), out.res);
+    await route(post("/api/unsubscribe?id=tester-1&email=jan@example.com"), out.res);
 
     expect(out.status()).toBe(500);
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("suppresses all legacy purposes in one RPC", async () => {
+  it("suppresses all legacy purposes in one RPC on POST", async () => {
     const { client, rpc } = legacyClient();
     const route = createUnsubscribeRouteHandler({ createClient: () => client });
     const out = capture();
 
-    await route(get("/api/unsubscribe?id=tester-1&email=jan@example.com"), out.res);
+    await route(post("/api/unsubscribe?id=tester-1&email=jan@example.com"), out.res);
 
     expect(out.status()).toBe(200);
     expect(out.body()).toContain("Wypisano");
@@ -273,12 +283,12 @@ describe("unsubscribe route - legacy tester link", () => {
     expect(rpc.mock.calls[0]?.[1]).not.toHaveProperty("p_captured_at");
   });
 
-  it("renders already-suppressed copy for an idempotent legacy replay", async () => {
+  it("renders already-suppressed copy for an idempotent legacy POST replay", async () => {
     const { client } = legacyClient({ rpc: successfulRpc("already_suppressed") });
     const route = createUnsubscribeRouteHandler({ createClient: () => client });
     const out = capture();
 
-    await route(get("/api/unsubscribe?id=tester-1&email=jan@example.com"), out.res);
+    await route(post("/api/unsubscribe?id=tester-1&email=jan@example.com"), out.res);
 
     expect(out.status()).toBe(200);
     expect(out.body()).toContain("Już wypisano");
@@ -286,13 +296,13 @@ describe("unsubscribe route - legacy tester link", () => {
     expect(out.body()).not.toContain("wiadomosci transakcyjne");
   });
 
-  it("narrows to a single purpose when the link names one", async () => {
+  it("narrows to a single purpose when the POST payload names one", async () => {
     const { client, rpc } = legacyClient();
     const route = createUnsubscribeRouteHandler({ createClient: () => client });
     const out = capture();
 
     await route(
-      get("/api/unsubscribe?id=tester-1&email=jan@example.com&purpose=marketing_newsletter"),
+      post("/api/unsubscribe?id=tester-1&email=jan@example.com&purpose=marketing_newsletter"),
       out.res,
     );
 
@@ -302,13 +312,13 @@ describe("unsubscribe route - legacy tester link", () => {
     }));
   });
 
-  it("returns 500 when the atomic legacy write fails", async () => {
+  it("returns 500 when the atomic legacy POST write fails", async () => {
     const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: "update failed" } });
     const { client } = legacyClient({ rpc });
     const route = createUnsubscribeRouteHandler({ createClient: () => client });
     const out = capture();
 
-    await route(get("/api/unsubscribe?id=tester-1&email=jan@example.com"), out.res);
+    await route(post("/api/unsubscribe?id=tester-1&email=jan@example.com"), out.res);
 
     expect(out.status()).toBe(500);
   });
@@ -320,7 +330,7 @@ describe("unsubscribe route - legacy tester link", () => {
 });
 
 describe("unsubscribe route - signed token", () => {
-  it("confirms suppression only after a durable RPC result", async () => {
+  it("confirms suppression on POST only after a durable RPC result", async () => {
     const rpc = successfulRpc();
     const route = createUnsubscribeRouteHandler({
       createClient: () => tokenOnlyClient(rpc),
@@ -328,7 +338,7 @@ describe("unsubscribe route - signed token", () => {
     });
     const out = capture();
 
-    await route(get(tokenUrl(await signedMarketingToken())), out.res);
+    await route(post(tokenUrl(await signedMarketingToken())), out.res);
 
     expect(out.status()).toBe(200);
     expect(out.body()).toContain("Wypisano");
@@ -341,7 +351,7 @@ describe("unsubscribe route - signed token", () => {
     expect(rpc.mock.calls[0]?.[1]).not.toHaveProperty("p_captured_at");
   });
 
-  it("stays idempotent: a replayed link confirms again without a new outcome", async () => {
+  it("stays idempotent on POST: a replayed link confirms again without a new outcome", async () => {
     const rpc = successfulRpc("already_suppressed");
     const route = createUnsubscribeRouteHandler({
       createClient: () => tokenOnlyClient(rpc),
@@ -349,20 +359,20 @@ describe("unsubscribe route - signed token", () => {
     });
     const out = capture();
 
-    await route(get(tokenUrl(await signedMarketingToken())), out.res);
+    await route(post(tokenUrl(await signedMarketingToken())), out.res);
 
     expect(out.status()).toBe(200);
     expect(out.body()).toContain("Wypisano");
   });
 
-  it("returns English copy with lang=en", async () => {
+  it("returns English copy with lang=en on POST", async () => {
     const route = createUnsubscribeRouteHandler({
       createClient: () => tokenOnlyClient(successfulRpc()),
       tokenSecret: TOKEN_SECRET,
     });
     const out = capture();
 
-    await route(get(tokenUrl(await signedMarketingToken("a@b.com"), "lang=en&")), out.res);
+    await route(post(tokenUrl(await signedMarketingToken("a@b.com"), "lang=en&")), out.res);
 
     expect(out.body()).toContain("You&#39;re unsubscribed");
   });
@@ -380,14 +390,14 @@ describe("unsubscribe route - signed token", () => {
         suppressedPurposeCount: 0,
       },
     })],
-  ])("returns 500 for %s", async (_label, rpc) => {
+  ])("returns 500 on POST for %s", async (_label, rpc) => {
     const route = createUnsubscribeRouteHandler({
       createClient: () => tokenOnlyClient(rpc as ReturnType<typeof vi.fn> | undefined),
       tokenSecret: TOKEN_SECRET,
     });
     const out = capture();
 
-    await route(get(tokenUrl(await signedMarketingToken())), out.res);
+    await route(post(tokenUrl(await signedMarketingToken())), out.res);
 
     expect(out.status()).toBe(500);
   });
@@ -430,7 +440,7 @@ describe("unsubscribe route - signed token", () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("still honours a legacy token minted without an exp claim", async () => {
+  it("still honours a legacy token minted without an exp claim on POST", async () => {
     const rpc = successfulRpc();
     const route = createUnsubscribeRouteHandler({
       createClient: () => tokenOnlyClient(rpc),
@@ -438,7 +448,7 @@ describe("unsubscribe route - signed token", () => {
     });
     const out = capture();
 
-    await route(get(tokenUrl(await legacyTokenWithoutExp())), out.res);
+    await route(post(tokenUrl(await legacyTokenWithoutExp())), out.res);
 
     expect(out.status()).toBe(200);
     expect(out.body()).toContain("Wypisano");
@@ -522,19 +532,29 @@ describe("unsubscribe route - default export", () => {
     expect(out.body()).toContain("Link nieprawidłowy lub wygasł");
   });
 });
-it("native signed opt-out refuses missing storage and preserves privacy headers and error presentation",async()=>{
+it("native signed opt-out renders confirmation on GET without touching storage and refuses missing storage on POST",async()=>{
  const {default:handler}=await import("./unsubscribe.js");
  vi.stubEnv("PLATFORM_BUNDLE","node-postgres");vi.stubEnv("DATABASE_URL","");vi.stubEnv("UNSUBSCRIBE_TOKEN_SECRET",TOKEN_SECRET);
- try{const token=await buildUnsubscribeToken({email:"native@example.invalid",purpose:"marketing_newsletter"},TOKEN_SECRET);const out=capture();await handler({method:"GET",headers:{},query:{token,lang:"en"}} as never,out.res);expect(out.status()).toBe(500);expect(out.headers()["cache-control"]).toBe("no-store");expect(out.headers()["referrer-policy"]).toBe("no-referrer");}finally{vi.unstubAllEnvs();}
+ try{
+   const token=await buildUnsubscribeToken({email:"native@example.invalid",purpose:"marketing_newsletter"},TOKEN_SECRET);
+   const getOut=capture();
+   await handler({method:"GET",headers:{},query:{token,lang:"en"}} as never,getOut.res);
+   expect(getOut.status()).toBe(200);
+   expect(getOut.body()).toContain('method="POST"');
+   const postOut=capture();
+   await handler({method:"POST",headers:{},query:{token,lang:"en"},body:""} as never,postOut.res);
+   expect(postOut.status()).toBe(500);
+   expect(postOut.headers()["cache-control"]).toBe("no-store");
+   expect(postOut.headers()["referrer-policy"]).toBe("no-referrer");
+ }finally{vi.unstubAllEnvs();}
 });
 
-describe("unsubscribe route - confirm_post GET mode", () => {
-  it("renders a POST confirmation form on GET without mutating when getMode is confirm_post (signed token)", async () => {
+describe("unsubscribe route - confirm_post default GET safety", () => {
+  it("renders a POST confirmation form on GET by default without mutating (signed token)", async () => {
     const rpc = successfulRpc();
     const route = createUnsubscribeRouteHandler({
       createClient: () => tokenOnlyClient(rpc),
       tokenSecret: TOKEN_SECRET,
-      getMode: "confirm_post",
     });
     const token = await signedMarketingToken("reader@example.com");
     const getOut = capture();
@@ -577,13 +597,12 @@ describe("unsubscribe route - confirm_post GET mode", () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("renders a POST confirmation form for legacy tester links in confirm_post mode and applies on POST", async () => {
+  it("renders a POST confirmation form by default on GET for legacy tester links and applies on POST", async () => {
     const { client, maybeSingle, rpc } = legacyClient({
       tester: { id: "tester-42", email: "tester@example.com" },
     });
     const route = createUnsubscribeRouteHandler({
       createClient: () => client,
-      getMode: "confirm_post",
     });
     const getOut = capture();
 
@@ -619,12 +638,11 @@ describe("unsubscribe route - confirm_post GET mode", () => {
     }));
   });
 
-  it("honors UNSUBSCRIBE_GET_MODE=confirm_post on the default export without touching storage", async () => {
+  it("renders POST confirmation on GET by default on the default export without touching storage", async () => {
     const { default: handler } = await import("./unsubscribe.js");
     vi.stubEnv("PLATFORM_BUNDLE", "node-postgres");
     vi.stubEnv("DATABASE_URL", "");
     vi.stubEnv("UNSUBSCRIBE_TOKEN_SECRET", TOKEN_SECRET);
-    vi.stubEnv("UNSUBSCRIBE_GET_MODE", "confirm_post");
     try {
       const token = await signedMarketingToken("env@example.com");
       const out = capture();

@@ -24258,6 +24258,14 @@
       "class": "public-output"
     },
     {
+      "path": "server/ops/watchdogAlertBatch.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/ops/watchdogAlertBatch.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/runtime/accounting/accountingRuntime.ts",
       "class": "public-output"
     },

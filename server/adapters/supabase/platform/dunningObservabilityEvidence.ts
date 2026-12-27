@@ -24,14 +24,12 @@ export const DUNNING_ATTENTION_NOTIFICATION_STATUSES = ["failed", "skipped"] as 
 /**
  * Closed cases. They accumulate forever, so their read is recency-ordered.
  *
- * `cancelled` belongs here: migration 20260721200002 widened the status CHECK to
- * admit it, and both that migration and 20260721200003 close an open case as
- * `cancelled` when the customer cancels the subscription. Leaving it out would
- * drop those rows from `failureWithoutAdminAlertCount`, which filters on
- * `retry_attempt` and not on status, and which saw them under the old
- * all-status read.
+ * `cancelled` and `recovered` belong here so `recoveredCount24h` stays whole and
+ * so skipped notices belonging to resolved cases can be excluded from alerts,
+ * while `failureWithoutAdminAlertCount` excludes `recovered` and `cancelled`.
  */
 export const DUNNING_TERMINAL_CASE_STATUSES = ["recovered", "expired", "cancelled"] as const;
+const SUPPRESSED_DUNNING_CASE_STATUSES = new Set<string>(["recovered", "cancelled"]);
 /** Row cap for the case-linked notice read: a case carries a handful of notices, and both case reads are capped at 2000. */
 const DUNNING_CASE_NOTIFICATION_LIMIT = 4000;
 
@@ -102,10 +100,14 @@ export function selectDunningCaseNotifications(
   );
 }
 
-export function summarizeDunningQueue(rows: readonly DunningNotificationEvidenceRow[]) {
+export function summarizeDunningQueue(
+  rows: readonly DunningNotificationEvidenceRow[],
+  cases: readonly DunningCaseEvidenceRow[] = [],
+) {
+  const suppressedCaseIds = suppressedDunningCaseIds(cases);
   const queued = rows.filter((row) => row.status === "queued");
   const failed = rows.filter((row) => row.status === "failed");
-  const skipped = rows.filter((row) => row.status === "skipped");
+  const skipped = rows.filter((row) => row.status === "skipped" && !suppressedCaseIds.has(row.case_id));
   const critical = (row: DunningNotificationEvidenceRow) => row.recipient_kind === "admin" || row.template_slug?.includes("-admin") === true;
   return {
     queueName: "subscription_dunning_notifications",
@@ -125,6 +127,7 @@ export function summarizeDunning(
   now: Date,
 ) {
   const noticesByCase = groupBy(notifications, (row) => row.case_id);
+  const suppressedCaseIds = suppressedDunningCaseIds(cases);
   const dayAgo = now.getTime() - 24 * 60 * 60 * 1000;
   return {
     overdueRetryCount: cases.filter((row) =>
@@ -134,13 +137,23 @@ export function summarizeDunning(
       row.status === "expired" && !(noticesByCase.get(row.id) ?? []).some((notice) => notice.template_slug === "subscription-payment-expired"),
     ).length,
     failureWithoutAdminAlertCount: cases.filter((row) =>
-      row.retry_attempt > 0 && !(noticesByCase.get(row.id) ?? []).some((notice) => notice.recipient_kind === "admin"),
+      !SUPPRESSED_DUNNING_CASE_STATUSES.has(row.status)
+      && row.retry_attempt > 0
+      && !(noticesByCase.get(row.id) ?? []).some((notice) => notice.recipient_kind === "admin"),
     ).length,
     failedAdminNotificationCount: notifications.filter((row) => row.recipient_kind === "admin" && row.status === "failed").length,
-    skippedAdminNotificationCount: notifications.filter((row) => row.recipient_kind === "admin" && row.status === "skipped").length,
+    skippedAdminNotificationCount: notifications.filter((row) =>
+      row.recipient_kind === "admin" && row.status === "skipped" && !suppressedCaseIds.has(row.case_id),
+    ).length,
     expiredCount24h: cases.filter((row) => row.expired_at && new Date(row.expired_at).getTime() >= dayAgo).length,
     recoveredCount24h: cases.filter((row) => row.recovered_at && new Date(row.recovered_at).getTime() >= dayAgo).length,
   };
+}
+
+function suppressedDunningCaseIds(cases: readonly DunningCaseEvidenceRow[]): Set<string> {
+  return new Set(
+    cases.filter((row) => SUPPRESSED_DUNNING_CASE_STATUSES.has(row.status)).map((row) => row.id),
+  );
 }
 
 function oldest(values: Array<string | null | undefined>): string | null {

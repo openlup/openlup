@@ -6,7 +6,9 @@ import {
   isTaggedModuleFailure,
   isTransientModuleError,
   markModuleFailure,
+  resetChunkReloadStateForTests,
   shouldReloadForChunkError,
+  triggerGuardedReload,
 } from "./chunkReload";
 
 const COOLDOWN = 10_000;
@@ -112,6 +114,7 @@ describe("installChunkReloadHandler", () => {
   let originalLocation: Location;
 
   beforeEach(() => {
+    resetChunkReloadStateForTests();
     window.sessionStorage.clear();
     reload = vi.fn();
     originalLocation = window.location;
@@ -126,6 +129,7 @@ describe("installChunkReloadHandler", () => {
       configurable: true,
       value: originalLocation,
     });
+    resetChunkReloadStateForTests();
     window.sessionStorage.clear();
   });
 
@@ -152,6 +156,50 @@ describe("installChunkReloadHandler", () => {
     const event = dispatchPreloadError();
     expect(reload).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
+  });
+
+  it("prevents reload loops via memory fallback when sessionStorage throws", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+    Object.defineProperty(window, "sessionStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("Storage denied", "SecurityError");
+      },
+    });
+    try {
+      installChunkReloadHandler();
+
+      const first = dispatchPreloadError();
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(first.defaultPrevented).toBe(true);
+
+      const second = dispatchPreloadError();
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(second.defaultPrevented).toBe(false);
+    } finally {
+      if (descriptor) Object.defineProperty(window, "sessionStorage", descriptor);
+    }
+  });
+
+  it("blocks re-entrant reload attempts with the in-flight guard even when storage writes fail", () => {
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    });
+    try {
+      let nestedResult: boolean | undefined;
+      reload.mockImplementation(() => {
+        nestedResult = triggerGuardedReload();
+      });
+
+      expect(triggerGuardedReload()).toBe(true);
+      expect(nestedResult).toBe(false);
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      expect(triggerGuardedReload()).toBe(false);
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      setItemSpy.mockRestore();
+    }
   });
 });
 

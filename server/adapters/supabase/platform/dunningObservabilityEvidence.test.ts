@@ -100,13 +100,7 @@ describe("dunning summarizers", () => {
     expect(dunning.expiredCount24h).toBe(2);
   });
 
-  it("leaves every signal's meaning unchanged when cancelled cases flow through the terminal read", () => {
-    // A cancelled case reaches the summarizer through the terminal read now,
-    // where it used to arrive in the blunt all-status slice. Its treatment must
-    // be identical either way: the cancel writers move a case out of `open`
-    // without ever setting expired_at or recovered_at (migration
-    // 20260721200002:163 and 20260721200003:807), so it can only be counted by
-    // the one signal that filters on retry_attempt instead of status.
+  it("excludes recovered and cancelled cases from failureWithoutAdminAlertCount and skipped notice counts", () => {
     const cancelledCase = caseRow({
       id: "case-cancelled",
       status: "cancelled",
@@ -115,32 +109,52 @@ describe("dunning summarizers", () => {
       expired_at: null,
       recovered_at: null,
     });
+    const recoveredCase = caseRow({
+      id: "case-recovered",
+      status: "recovered",
+      opened_at: "2026-06-05T00:00:00.000Z",
+      recovered_at: "2026-06-06T09:00:00.000Z",
+      next_retry_at: null,
+    });
+    const openCase = caseRow({
+      id: "case-open",
+      status: "open",
+      opened_at: "2026-06-02T00:00:00.000Z",
+      next_retry_at: "2026-06-06T09:45:00.000Z",
+    });
     const cases = [
       caseRow({ id: "case-expired", status: "expired", opened_at: "2026-06-01T00:00:00.000Z", expired_at: "2026-06-06T09:00:00.000Z" }),
-      caseRow({ id: "case-open", status: "open", opened_at: "2026-06-02T00:00:00.000Z", next_retry_at: "2026-06-06T09:45:00.000Z" }),
+      openCase,
     ];
     const notices = [
       notificationRow({ id: "n-1", case_id: "case-expired", status: "sent", template_slug: "subscription-payment-expired" }),
       notificationRow({ id: "n-2", case_id: "case-expired", status: "sent", recipient_kind: "admin" }),
       notificationRow({ id: "n-3", case_id: "case-open", status: "sent", recipient_kind: "admin" }),
+      notificationRow({ id: "n-4", case_id: "case-cancelled", status: "skipped", recipient_kind: "admin", template_slug: "subscription-payment-failed-admin" }),
+      notificationRow({ id: "n-5", case_id: "case-recovered", status: "skipped", recipient_kind: "customer" }),
     ];
 
-    const without = summarizeDunning(cases, notices, NOW);
-    const with_ = summarizeDunning([...cases, cancelledCase], notices, NOW);
+    const without = summarizeDunning(cases, notices.slice(0, 3), NOW);
+    const with_ = summarizeDunning([...cases, cancelledCase, recoveredCase], notices, NOW);
 
-    // Status-filtered signals: byte-identical with the cancelled case present.
     expect(with_.expiredCount24h).toBe(without.expiredCount24h);
-    expect(with_.recoveredCount24h).toBe(without.recoveredCount24h);
+    expect(with_.recoveredCount24h).toBe(1);
     expect(with_.overdueRetryCount).toBe(without.overdueRetryCount);
     expect(with_.expiredWithoutCustomerNoticeCount).toBe(without.expiredWithoutCustomerNoticeCount);
     expect(with_.failedAdminNotificationCount).toBe(without.failedAdminNotificationCount);
-    expect(with_.skippedAdminNotificationCount).toBe(without.skippedAdminNotificationCount);
-    // The one signal that never filtered on status still sees it, exactly as
-    // the pre-split all-status read did. Dropping it here would have been a
-    // silent undercount of unalerted payment failures.
-    expect(without.failureWithoutAdminAlertCount).toBe(0);
-    expect(with_.failureWithoutAdminAlertCount).toBe(1);
-    // And the notice-window bound still widens to cover it.
+    expect(with_.skippedAdminNotificationCount).toBe(0);
+    expect(with_.failureWithoutAdminAlertCount).toBe(0);
+
+    const queue = summarizeDunningQueue(
+      [
+        ...notices,
+        notificationRow({ id: "n-open-skip", case_id: "case-open", status: "skipped", recipient_kind: "admin", template_slug: "subscription-payment-failed-admin" }),
+      ],
+      [...cases, cancelledCase, recoveredCase],
+    );
+    expect(queue.skippedCount).toBe(1);
+    expect(queue.criticalSkippedCount).toBe(1);
+
     expect(oldestCaseOpenedAt([...cases, cancelledCase])).toBe("2026-05-01T00:00:00.000Z");
   });
 

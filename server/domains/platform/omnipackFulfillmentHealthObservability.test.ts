@@ -198,6 +198,81 @@ describe("OmniPack fulfillment health observability companion", () => {
     expect(evidence).toEqual([]);
   });
 
+  it("uses currentParcelFor by sequence_no rather than updated_at when a replacement parcel exists", () => {
+    const evidence = collectFulfillmentHealthAttentionEvidence({
+      now,
+      orders: [paidOrder("order-replaced")],
+      fulfillmentOrders: [
+        {
+          ...fulfillment("ful-original", "order-replaced", "created", "2026-06-10T11:50:00.000Z"),
+          sequence_no: 0,
+        },
+        {
+          ...fulfillment("ful-replacement", "order-replaced", "label_created", "2026-06-10T10:00:00.000Z"),
+          sequence_no: 1,
+        },
+      ],
+      dispatchRefs: [
+        dispatchRef("ful-original", "failed", "2026-06-10T11:50:00.000Z"),
+        dispatchRef("ful-replacement", "created", "2026-06-10T10:00:00.000Z", "provider-order-replacement"),
+      ],
+      statusEvidence: [],
+    });
+
+    expect(evidence).toEqual([]);
+  });
+
+  it("retains post-delivery exceptions on fulfilled orders until healed by a later delivery", () => {
+    const evidence = collectFulfillmentHealthAttentionEvidence({
+      now,
+      orders: [
+        { ...paidOrder("order-post-delivery-exception"), status: "fulfilled" },
+        { ...paidOrder("order-post-delivery-healed"), status: "fulfilled" },
+      ],
+      fulfillmentOrders: [
+        {
+          ...fulfillment("ful-exception", "order-post-delivery-exception", "delivered", "2026-06-10T10:00:00.000Z"),
+          delivered_at: "2026-06-10T09:00:00.000Z",
+        },
+        {
+          ...fulfillment("ful-healed", "order-post-delivery-healed", "delivered", "2026-06-10T11:00:00.000Z"),
+          delivered_at: "2026-06-10T09:00:00.000Z",
+        },
+      ],
+      dispatchRefs: [
+        dispatchRef("ful-exception", "created", "2026-06-10T08:00:00.000Z", "provider-order-ex"),
+        dispatchRef("ful-healed", "created", "2026-06-10T08:00:00.000Z", "provider-order-healed"),
+      ],
+      statusEvidence: [
+        {
+          fulfillment_order_id: "ful-exception",
+          local_status: "exception",
+          occurred_at: "2026-06-10T10:00:00.000Z",
+        },
+        {
+          fulfillment_order_id: "ful-healed",
+          local_status: "exception",
+          occurred_at: "2026-06-10T10:00:00.000Z",
+        },
+        {
+          fulfillment_order_id: "ful-healed",
+          local_status: "delivered",
+          occurred_at: "2026-06-10T11:00:00.000Z",
+        },
+      ],
+    });
+
+    expect(evidence).toEqual([
+      expect.objectContaining({
+        orderId: "order-post-delivery-exception",
+        fulfillmentOrderId: "ful-exception",
+        healthStatus: "needs_attention",
+        attentionReasons: ["provider_exception_after_delivery"],
+        oldestAgeSeconds: 7200,
+      }),
+    ]);
+  });
+
   it("keeps empty-system semantics and nullable age aggregation explicit", () => {
     expect(collectFulfillmentHealthAttentionEvidence({
       now,

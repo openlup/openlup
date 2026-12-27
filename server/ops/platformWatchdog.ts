@@ -7,6 +7,7 @@ import {
   type SupabaseDataGatewayEnv,
 } from "../adapters/supabase/dataGatewayClientFactory.js";
 import { createSupabaseAlertLedgerPort } from "../adapters/supabase/platform/alertLedgerPort.js";
+import { createBatchedAlertLedgerPort } from "./watchdogAlertBatch.js";
 import { createSupabaseObservabilityEvidencePort } from "../adapters/supabase/platform/observabilityEvidencePort.js";
 import { readOpenDeliveryAlignmentCases } from "../adapters/subscriptionDeliveryAlignmentGateway.js";
 import { withOrderMoneyReconciliationEvidence } from "../adapters/supabase/platform/orderMoneyReconciliationEvidence.js";
@@ -205,7 +206,7 @@ export async function runPlatformWatchdogRoute(
         ),
           client as never,
         ),
-        ledgerPort: createSupabaseAlertLedgerPort(client as never),
+        ledgerPort: createBatchedAlertLedgerPort(createSupabaseAlertLedgerPort(client as never)),
         sinkPort: createPlatformAlertSink({
           fetchImpl,
           webhookUrl: env.PLATFORM_ALERT_WEBHOOK_URL,
