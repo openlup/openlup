@@ -68,7 +68,7 @@ export interface PaymentWebhookBinding {
     rawBody: Buffer;
     headers: Record<string, string | string[] | undefined>;
     receivedAt: string;
-  }): Promise<{ status: number; data: Record<string, unknown> }>;
+  }): Promise<{ status: number; data: Record<string, unknown>; responseBody?: string; contentType?: string }>;
 }
 
 export interface ApplicationBindings {
