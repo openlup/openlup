@@ -368,3 +368,91 @@ it("projects VerifiedMethodEvidence.providerCustomerRef outside rawPayload witho
   expect(paymentPayloadFingerprint(withCustomer[0].rawPayload)).toBe(paymentPayloadFingerprint(withoutCustomer[0].rawPayload));
   expect(JSON.stringify(withCustomer[0].rawPayload)).not.toContain("cus_binding_1");
 });
+
+it("preserves optional plain-text responseBody/contentType on 200 ACK while omitting them for JSON callers", async () => {
+  const fPlain = fixture({ ...evidence, responseBody: "TRUE", contentType: "text/plain; charset=utf-8" });
+  expect(await fPlain.receive(input)).toEqual({
+    status: 200,
+    data: { provider: "provider-a", providerEventId: "event-original", paymentEventId: "event-local", replayed: false },
+    responseBody: "TRUE",
+    contentType: "text/plain; charset=utf-8",
+  });
+
+  const fJson = fixture();
+  const jsonResult = await fJson.receive(input);
+  expect(jsonResult).toEqual({
+    status: 200,
+    data: { provider: "provider-a", providerEventId: "event-original", paymentEventId: "event-local", replayed: false },
+  });
+  expect(jsonResult).not.toHaveProperty("responseBody");
+  expect(jsonResult).not.toHaveProperty("contentType");
+});
+
+it("surfaces non-blocking manual-review diagnostic when payment.refunded has refundKind == null without breaking 200 ACK", async () => {
+  const unappliedRefund: VerifiedPaymentEvidence = {
+    ...evidence,
+    providerEventId: "evt-refund-unapplied",
+    outcome: "refunded",
+    refund: undefined,
+  };
+  const operationalEvents = vi.fn(() => { throw new Error("diagnostic sink down"); });
+  const apply = vi.fn();
+  const ingress = createVerifiedPaymentIngress({
+    provider: "provider-a",
+    verifyPort: { verifyAndNormalize: async () => unappliedRefund },
+    paymentControlPort: {
+      ingestPaymentEvent: async () => ({
+        paymentEventId: "event-refund-local",
+        paymentIntentId: "intent-original",
+        paymentAttemptId: "attempt-original",
+        replayed: false,
+        occurredAt: AT,
+      }),
+      applyPaymentResult: apply,
+    },
+    operationalEvents,
+  });
+  expect(await ingress.receive(input)).toMatchObject({ status: 200, data: { paymentEventId: "event-refund-local" } });
+  expect(apply).not.toHaveBeenCalled();
+  expect(operationalEvents).toHaveBeenCalledWith({
+    name: "provider_payment_refund_manual_review_required",
+    domain: "payment",
+    surface: "webhook",
+    details: expect.objectContaining({
+      provider: "provider-a",
+      providerEventId: "evt-refund-unapplied",
+      providerPaymentId: "remote-original",
+      paymentIntentId: "intent-original",
+      refundKind: null,
+      amountMinor: 9000,
+      currency: "XXX",
+      reason: "refund_evidence_incomplete",
+      outcome: "manual_review_required",
+    }),
+  });
+
+  const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const fallbackIngress = createVerifiedPaymentIngress({
+      provider: "provider-a",
+      verifyPort: { verifyAndNormalize: async () => unappliedRefund },
+      paymentControlPort: {
+        ingestPaymentEvent: async () => ({
+          paymentEventId: "event-refund-local",
+          paymentIntentId: "intent-original",
+          paymentAttemptId: "attempt-original",
+          replayed: false,
+          occurredAt: AT,
+        }),
+        applyPaymentResult: apply,
+      },
+    });
+    expect(await fallbackIngress.receive(input)).toMatchObject({ status: 200 });
+    expect(warnSpy).toHaveBeenCalledWith(
+      "provider_payment_refund_manual_review_required",
+      expect.stringContaining("refund_evidence_incomplete"),
+    );
+  } finally {
+    warnSpy.mockRestore();
+  }
+});

@@ -1,4 +1,5 @@
 import type { RefundEvidencePolicy } from "@openlup/platform/payments/contracts";
+import { errorText } from "@openlup/platform/payments";
 import type { VercelRequest, VercelResponse } from "../../_lib/types/vercel.js";
 import { sendBffError, sendBffSuccess, sendMethodNotAllowed } from "../../_lib/bff/response.js";
 import { WebhookBodyTooLargeError } from "../../_lib/payment/webhookSignature.js";
@@ -231,7 +232,7 @@ export function createProviderPaymentWebhookHandler({
         replayed: ingested.replayed,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       // A genuine idempotency conflict (same key, different payload) is a client
       // 409, not a transient 5xx — a 503 would make the provider retry a request
       // that can never succeed. The method-ref RPC raises this on a fingerprint

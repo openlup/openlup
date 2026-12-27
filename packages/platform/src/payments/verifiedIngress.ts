@@ -1,5 +1,7 @@
+import { types } from "node:util";
 import { CAPTURE_REVIEW_RESULT_KIND, PROTECTED_FAILURE_RESULT_KIND } from "./paymentProviderReconciliationEvidence.js";
 import type { PaymentIngressPort, PaymentVerifyNormalizePort, RefundEvidencePolicy, VerifiedMethodEvidence, VerifiedPaymentEvidence } from "./contracts/evidence.js";
+import { errorText } from "./errorText.js";
 import { attachReusableMethodOwner, projectVerifiedEvidence } from "./verifiedEvidenceProjection.js";
 import { webhookFailureReason, type WebhookStage } from "./webhookFailureReason.js";
 const PAYMENT_WEBHOOK_EVENT_TYPES = [
@@ -170,7 +172,16 @@ export function createVerifiedPaymentIngress({
     // For the failure event only: a plain copy taken before host hooks see the event.
     let eventType: string | null = null;
     const res: IngressResponse = { status: 503, data: {} };
-    const sendSuccess = (target: IngressResponse, data: Record<string, unknown>) => { target.status = 200; target.data = data; };
+    const sendSuccess = (target: IngressResponse, data: Record<string, unknown>) => {
+      target.status = 200;
+      target.data = data;
+      if (verifiedEvidence.responseBody !== undefined) {
+        target.responseBody = verifiedEvidence.responseBody;
+        if (verifiedEvidence.contentType !== undefined) {
+          target.contentType = verifiedEvidence.contentType;
+        }
+      }
+    };
     const sendBffError = (target: IngressResponse, code: string, error: string) => {
       target.status = code === "BAD_REQUEST" ? 400 : code === "CONFLICT" ? 409 : 503;
       target.data = { error };
@@ -302,6 +313,32 @@ export function createVerifiedPaymentIngress({
             occurredAt: event.occurredAt,
           },
         });
+      } else if (event.eventType === "payment.refunded" && resultStatus === null && !ingested.replayed) {
+        // Partial or incomplete refund evidence is durably ingested and ACKed 200,
+        // but cannot be applied automatically under `require-evidence`. Surface a
+        // non-blocking review signal so operators/queues see unapplied reversals.
+        const details = {
+          provider,
+          providerEventId: event.providerEventId,
+          providerPaymentId: event.providerPaymentId,
+          paymentIntentId: ingested.paymentIntentId,
+          refundKind: event.refundKind ?? null,
+          amountMinor: event.amountMinor ?? null,
+          currency: event.currency ?? null,
+          occurredAt: event.occurredAt,
+          reason: event.refundKind == null ? "refund_evidence_incomplete" : "refund_identity_or_money_invalid",
+          outcome: "manual_review_required",
+        };
+        if (operationalEvents !== silent) {
+          recordReviewDiagnostic({
+            name: "provider_payment_refund_manual_review_required",
+            domain: "payment",
+            surface: "webhook",
+            details,
+          });
+        } else {
+          settleDiagnostic(() => console.warn("provider_payment_refund_manual_review_required", JSON.stringify(details)));
+        }
       }
       stage = "method_reference";
       if (ports.methodRefPort) {
@@ -330,7 +367,8 @@ export function createVerifiedPaymentIngress({
       });
     } catch (error) {
       const raised = error instanceof Error ? { message: error.message } : undefined;
-      const message = raised ? raised.message : String(error);
+      const extra = raised ? readSafeErrorMetadata(error) : "";
+      const message = raised ? (extra ? `${String(raised.message)} ${extra}` : raised.message) : errorText(error);
       // A genuine idempotency conflict (same key, different payload) is a client
       // 409, not a transient 5xx — a 503 would make the provider retry a request
       // that can never succeed. The method-ref RPC raises this on a fingerprint
@@ -410,6 +448,27 @@ export function createVerifiedPaymentIngress({
     }
     }
   } };
+}
+
+function readSafeErrorMetadata(error: unknown): string {
+  if (error == null || typeof error !== "object" || types.isProxy(error)) return "";
+  const parts: string[] = [];
+  for (const key of ["code", "details", "hint"] as const) {
+    let holder: unknown = error;
+    while (holder != null && !types.isProxy(holder)) {
+      const desc = Object.getOwnPropertyDescriptor(holder, key);
+      if (desc) {
+        if (!desc.get && !desc.set) {
+          const value = desc.value;
+          if (typeof value === "string" && value.length > 0) parts.push(value);
+          else if (typeof value === "number" && Number.isFinite(value)) parts.push(String(value));
+        }
+        break;
+      }
+      holder = Object.getPrototypeOf(holder);
+    }
+  }
+  return parts.join(" ");
 }
 
 function mapResultStatus(

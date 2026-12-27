@@ -2,6 +2,7 @@ export { executePreparedAttemptMechanism } from "./preparedAttempt.js";
 
 export { paymentSourceFingerprint, paymentPayloadFingerprint, paymentTruthFingerprint,
   paymentReconciliationFingerprint, assertPaymentTruthEvent } from "./paymentTruth.js";
+export { errorText } from "./errorText.js";
 export { createVerifiedPaymentIngress } from "./verifiedIngress.js";
 export type {
   ProviderPaymentWebhookKind,

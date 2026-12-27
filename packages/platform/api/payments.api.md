@@ -420,6 +420,18 @@ export declare function readPaymentDeclineNoticeTimingOverride(db: Executor): Pr
 export declare function readPaymentDeclineNoticeTimingPolicy(db: Executor): Promise<PaymentDeclineNoticeTimingPolicy>;
 export {};
 ```
+## dist/payments/errorText.d.ts
+
+```ts
+/**
+ * Extracts readable diagnostic text from `Error` instances, plain PostgREST
+ * error objects (`code`, `message`, `details`, `hint`), or primitive throws
+ * without stringifying plain objects to `"[object Object]"`.
+ *
+ * Reads own/inherited data descriptors without invoking accessors or Proxy traps.
+ */
+export declare function errorText(error: unknown): string;
+```
 ## dist/payments/eventConformanceRunner.d.ts
 
 ```ts
@@ -461,6 +473,7 @@ export {};
 ```ts
 export { executePreparedAttemptMechanism } from "./preparedAttempt.js";
 export { paymentSourceFingerprint, paymentPayloadFingerprint, paymentTruthFingerprint, paymentReconciliationFingerprint, assertPaymentTruthEvent } from "./paymentTruth.js";
+export { errorText } from "./errorText.js";
 export { createVerifiedPaymentIngress } from "./verifiedIngress.js";
 export type { ProviderPaymentWebhookKind, NormalizedProviderPaymentWebhook, PaymentWebhookControlPort, PaymentWebhookMethodRefPort, PaymentWebhookAfterProcessed, PaymentWebhookProcessingPorts, } from "./verifiedIngress.js";
 export { brandTransientSecret } from "./transientSecret.js";

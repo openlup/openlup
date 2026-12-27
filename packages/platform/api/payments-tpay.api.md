@@ -232,6 +232,10 @@ export interface TpayWebhookVerifyPortConfig {
     resolveCertificate?: TpayJwsCertificateResolver;
     /** Optional mode enforcement ("live" | "test"); when omitted, `test_mode` is not filtered. */
     mode?: "live" | "test";
+    /** Optional merchant account ID (`id` payload field); when set, notifications for other merchants are refused. */
+    expectedMerchantId?: string;
+    /** Optional Tpay merchant notification security code; when set, transaction `md5sum` is verified via timing-safe comparison. */
+    securityCode?: string;
     /** Prefix for BLIK alias correlation to payment intents; defaults to `"openlup_"`. */
     aliasPrefix?: string;
     /** Event identity dialect: `"qualified"` (default) appends outcome classes; `"legacy"` preserves bare transaction/alias IDs and chargeback refund events for existing ledgers. */
@@ -271,6 +275,10 @@ export interface TpayPaymentAdapterConfig {
         maxNotificationAgeSeconds?: number;
         /** Maximum future signed issue time relative to receipt; defaults to 300 seconds. */
         maxClockSkewSeconds?: number;
+        /** Optional merchant account ID (`id` payload field); when set, notifications for other merchants are refused. */
+        expectedMerchantId?: string;
+        /** Optional Tpay merchant notification security code; when set, transaction `md5sum` is verified via timing-safe comparison. */
+        securityCode?: string;
     };
     urls: {
         notificationUrl: string;
@@ -279,6 +287,8 @@ export interface TpayPaymentAdapterConfig {
     };
     modelOActivationEnabled: boolean;
     mode: "live" | "test";
+    /** Opt-in: require explicit zero received-funds proof before classifying a failed readback as `"failed"`. */
+    requireExplicitZeroPaidOnFailure?: boolean;
     /** Prefix for generated/parsed BLIK alias values; defaults to `"openlup_"`. */
     aliasPrefix?: string;
     clock?: () => number;
@@ -299,6 +309,7 @@ export { createTpayPaymentExecutionAdapter } from "./tpayPaymentExecutionAdapter
  * Reference consumer: `server/runtime/paymentProviderReadbackRegistry.ts`.
  */
 export { createTpayPaymentReconciliationProvider } from "./tpayPaymentReconciliationProvider.js";
+export type { TpayPaymentReconciliationProviderOptions } from "./tpayPaymentReconciliationProvider.js";
 /**
  * @experimental Reference-application support surface; may change.
  * @deprecated Scheduled for removal in 2.0.0; compose via `PaymentAdapter` / `PaymentProviderRegistry` from `@openlup/platform/payments/contracts` and `createPaymentProviderRegistry` from `@openlup/platform/payments`.
@@ -689,8 +700,19 @@ export declare class TpayExecutionInputError extends Error {
 import type { ProviderReconciliationStatus } from "./donorContracts.js";
 import type { PaymentProviderRecoveryProvider } from "./donorContracts.js";
 import type { TpayHttpClient } from "./tpayHttpClient.js";
-export declare function createTpayPaymentReconciliationProvider(client: Pick<TpayHttpClient, "getTransaction">): PaymentProviderRecoveryProvider;
-export declare function normalizeTpayTransaction(transaction: Record<string, unknown>): ProviderReconciliationStatus;
+export interface TpayPaymentReconciliationProviderOptions {
+    /**
+     * Require explicit zero received-funds proof (`paidAmount`, `amountPaid`, `tr_paid`,
+     * `paidAmountMinor`, `tr_paid_minor`, `payments.amountPaid`, or `payments.paidAmount`
+     * equal to `0`) before normalizing a failed readback as `"failed"`. When `true`,
+     * failed readbacks omitting paid-amount fields are quarantined as `"unknown"` with
+     * `failureReason: "provider_amount_mismatch"` for manual review. Defaults to `false`
+     * to preserve existing 1.x behavior.
+     */
+    readonly requireExplicitZeroPaidOnFailure?: boolean;
+}
+export declare function createTpayPaymentReconciliationProvider(client: Pick<TpayHttpClient, "getTransaction">, options?: TpayPaymentReconciliationProviderOptions): PaymentProviderRecoveryProvider;
+export declare function normalizeTpayTransaction(transaction: Record<string, unknown>, options?: TpayPaymentReconciliationProviderOptions): ProviderReconciliationStatus;
 ```
 ## dist/payments/tpay/tpayTransactionPayload.d.ts
 

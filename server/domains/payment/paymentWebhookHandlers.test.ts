@@ -405,7 +405,11 @@ describe("provider payment webhook handlers", () => {
     expect(operationalEvents).not.toHaveBeenCalled();
   });
 
-  it("maps a downstream idempotency conflict (SQLSTATE 23505) to 409, not a retryable 5xx", async () => {
+  it.each([
+    new Error("rpc: payment_method_ref_idempotency_conflict (23505)"),
+    { code: "23505", message: "duplicate key value", details: null, hint: null },
+    { code: "P0001", message: "rpc failed", details: "commerce_idempotency_conflict" },
+  ])("maps a downstream idempotency conflict (SQLSTATE 23505) to 409, not a retryable 5xx: %j", async (thrown) => {
     const handler = createProviderPaymentWebhookHandler({
       provider: "stripe",
       webhooksEnabled: () => true,
@@ -413,7 +417,7 @@ describe("provider payment webhook handlers", () => {
       paymentControlPort: {
         ingestPaymentEvent: vi
           .fn()
-          .mockRejectedValue(new Error("rpc: payment_method_ref_idempotency_conflict (23505)")),
+          .mockRejectedValue(thrown),
       },
     });
     const res = createResponse();
@@ -423,7 +427,10 @@ describe("provider payment webhook handlers", () => {
     expect(res.statusCode).toBe(409);
   });
 
-  it("acknowledges a succeeded result that lost the race to the sweep (terminal intent) with 200, not a retryable 503", async () => {
+  it.each([
+    new Error("rpc: payment_control_result_terminal_intent (22023)"),
+    { code: "22023", message: "payment_control_result_terminal_intent" },
+  ])("acknowledges a succeeded result that lost the race to the sweep (terminal intent) with 200, not a retryable 503: %j", async (thrown) => {
     const operationalEvents = vi.fn();
     const handler = createProviderPaymentWebhookHandler({
       provider: "stripe",
@@ -438,7 +445,7 @@ describe("provider payment webhook handlers", () => {
         }),
         applyPaymentResult: vi
           .fn()
-          .mockRejectedValue(new Error("rpc: payment_control_result_terminal_intent (22023)")),
+          .mockRejectedValue(thrown),
       },
       operationalEvents,
     });
@@ -453,7 +460,10 @@ describe("provider payment webhook handlers", () => {
     );
   });
 
-  it("acknowledges a result that named a non-active payment attempt with 200 and records the anomaly", async () => {
+  it.each([
+    new Error("rpc: payment_control_result_attempt_mismatch (22023)"),
+    { code: "22023", message: "rpc failed", details: "payment_control_result_attempt_mismatch" },
+  ])("acknowledges a result that named a non-active payment attempt with 200 and records the anomaly: %j", async (thrown) => {
     const operationalEvents = vi.fn();
     const handler = createProviderPaymentWebhookHandler({
       provider: "stripe",
@@ -468,7 +478,7 @@ describe("provider payment webhook handlers", () => {
         }),
         applyPaymentResult: vi
           .fn()
-          .mockRejectedValue(new Error("rpc: payment_control_result_attempt_mismatch (22023)")),
+          .mockRejectedValue(thrown),
       },
       operationalEvents,
     });
@@ -489,7 +499,10 @@ describe("provider payment webhook handlers", () => {
     );
   });
 
-  it("acknowledges an event-present failed result with unresolved attempt attribution", async () => {
+  it.each([
+    new Error("rpc: payment_control_result_attempt_unresolved (22023)"),
+    { code: "22023", message: "rpc failed", hint: "payment_control_result_attempt_unresolved" },
+  ])("acknowledges an event-present failed result with unresolved attempt attribution: %j", async (thrown) => {
     const operationalEvents = vi.fn();
     const event = { ...stripeSucceededEvent(), eventType: "payment.failed" as const };
     const handler = createProviderPaymentWebhookHandler({
@@ -505,7 +518,7 @@ describe("provider payment webhook handlers", () => {
         }),
         applyPaymentResult: vi
           .fn()
-          .mockRejectedValue(new Error("rpc: payment_control_result_attempt_unresolved (22023)")),
+          .mockRejectedValue(thrown),
       },
       operationalEvents,
     });

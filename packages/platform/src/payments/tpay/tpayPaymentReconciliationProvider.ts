@@ -14,8 +14,21 @@ import { parseInstant, wallClockToUtc } from "./wallClockTime.js";
 import { declineCodeReading, type DeclineCodeReading } from "./declineFailureHints.js";
 import { attemptDeclineObservation, lastRefusalRow } from "./tpayDeclineEvidence.js";
 
+export interface TpayPaymentReconciliationProviderOptions {
+  /**
+   * Require explicit zero received-funds proof (`paidAmount`, `amountPaid`, `tr_paid`,
+   * `paidAmountMinor`, `tr_paid_minor`, `payments.amountPaid`, or `payments.paidAmount`
+   * equal to `0`) before normalizing a failed readback as `"failed"`. When `true`,
+   * failed readbacks omitting paid-amount fields are quarantined as `"unknown"` with
+   * `failureReason: "provider_amount_mismatch"` for manual review. Defaults to `false`
+   * to preserve existing 1.x behavior.
+   */
+  readonly requireExplicitZeroPaidOnFailure?: boolean;
+}
+
 export function createTpayPaymentReconciliationProvider(
   client: Pick<TpayHttpClient, "getTransaction">,
+  options: TpayPaymentReconciliationProviderOptions = {},
 ): PaymentProviderRecoveryProvider {
   return {
     resolvePaymentReference(input) {
@@ -35,7 +48,7 @@ export function createTpayPaymentReconciliationProvider(
     async readRecoveryPayment(input) {
       const transaction = await client.getTransaction(input.providerPaymentId);
       const identityMatches = tpayIdentityMatches(transaction, input.providerPaymentId);
-      const status = normalizeTpayTransaction(identityMatches ? transaction : {});
+      const status = normalizeTpayTransaction(identityMatches ? transaction : {}, options);
       const configuredMoneyMatches = tpayConfiguredMoneyMatches(transaction, input.attempt);
       const manualReviewRequired = tpayMoneyMoved(transaction) || status.failureReason === "provider_amount_mismatch";
       let clientAction: ProviderRecoveryAction | null = null;
@@ -52,7 +65,7 @@ export function createTpayPaymentReconciliationProvider(
           code: "provider_payment_identity_mismatch",
         } satisfies PaymentReadbackIdentityMismatch);
       }
-      return normalizeTpayTransaction(transaction);
+      return normalizeTpayTransaction(transaction, options);
     },
   };
 }
@@ -106,6 +119,7 @@ function validatedTpayPaymentUrl(transaction: Record<string, unknown>): string |
 
 export function normalizeTpayTransaction(
   transaction: Record<string, unknown>,
+  options: TpayPaymentReconciliationProviderOptions = {},
 ): ProviderReconciliationStatus {
   const providerStatus = readStatus(transaction);
   const statusFromField = normalizeTpayStatus(providerStatus);
@@ -114,8 +128,10 @@ export function normalizeTpayTransaction(
   const payments = record(transaction.payments);
   const evidence = statusFromField === "failed" || statusFromField === "succeeded"
     ? readTransactionAmountEvidence(transaction, payments) : null;
-  const conflictingPayment = statusFromField === "failed"
-    && evidence?.paid.some(field => "malformed" in field || field.amountMinor !== 0);
+  const conflictingPayment = statusFromField === "failed" && (
+    Boolean(evidence?.paid.some(field => "malformed" in field || field.amountMinor !== 0))
+    || (options.requireExplicitZeroPaidOnFailure === true && (evidence?.paid.length ?? 0) === 0)
+  );
   const status = conflictingPayment ? "unknown" : statusFromField;
   const refusal = status === "failed"
     ? lastRefusal(payments.attempts, "paymentErrorCode") ?? lastRefusal(payments.errors, "errorCode")

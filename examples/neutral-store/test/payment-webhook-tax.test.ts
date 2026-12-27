@@ -1207,3 +1207,53 @@ test('two busy orders hold two connections, and a third fails at once instead of
   await refund('c');
   assert.equal(open, 0);
 });
+
+test('host payment webhook route writes plain text when result.responseBody is declared and JSON otherwise', async () => {
+  const port = await loopbackPort();
+  let reply: { status: 200 | 400; data: Record<string, unknown>; responseBody?: string; contentType?: string } = {
+    status: 200,
+    data: { acknowledged: true },
+    responseBody: 'TRUE',
+    contentType: 'text/plain; charset=utf-8',
+  };
+  const bindings: ApplicationBindings = {
+    ...pendingBindings(),
+    paymentWebhook: {
+      path: '/api/payments/webhook',
+      receive: async () => reply,
+    },
+  };
+  const server = createApplication(bindings, baseConfig(), port);
+  await new Promise<void>(resolve => server.listen(port, '127.0.0.1', () => resolve()));
+  const rawText = (path: string) => new Promise<{ status: number; contentType: string | undefined; text: string }>((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1');
+    let raw = '';
+    socket.on('error', reject);
+    socket.on('data', chunk => { raw += String(chunk); });
+    socket.on('end', () => {
+      const split = raw.indexOf('\r\n\r\n');
+      const head = raw.slice(0, split).split('\r\n');
+      const status = Number(head[0]?.split(' ')[1]);
+      const contentType = head.find(line => line.toLowerCase().startsWith('content-type:'))?.split(':').slice(1).join(':').trim();
+      resolve({ status, contentType, text: raw.slice(split + 4) });
+    });
+    socket.on('connect', () => {
+      socket.write(`POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\nContent-Length: 2\r\n\r\n`);
+      socket.end('{}');
+    });
+  });
+  try {
+    const plain = await rawText('/api/payments/webhook');
+    assert.equal(plain.status, 200);
+    assert.equal(plain.contentType, 'text/plain; charset=utf-8');
+    assert.equal(plain.text, 'TRUE');
+
+    reply = { status: 200, data: { acknowledged: true } };
+    const json = await rawText('/api/payments/webhook');
+    assert.equal(json.status, 200);
+    assert.equal(json.contentType, 'application/json; charset=utf-8');
+    assert.deepEqual(JSON.parse(json.text), { acknowledged: true });
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

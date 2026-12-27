@@ -434,6 +434,10 @@ type VerifiedIdentity = {
      * transient secrets, handoffs or customer authorization; excluded from identity/fingerprint.
      * Typed evidence takes precedence over overlapping audit facts. */
     providerAuditPayload?: Readonly<Record<string, unknown>>;
+    /** Optional provider-declared acknowledgement body (for example `"TRUE"`). */
+    responseBody?: string;
+    /** Optional MIME type when `responseBody` is declared (for example `"text/plain; charset=utf-8"`). */
+    contentType?: string;
 };
 /** Original payment money and stable operation identity accompany every reversal. */
 export type PaymentRefundObservation = {
@@ -592,11 +596,17 @@ export interface PaymentAbsencePort {
     }): Promise<PaymentAbsenceEnvelope>;
 }
 /** Transport-neutral acknowledgement; hosts write their own HTTP response. */
+export type PaymentIngressResult = {
+    status: 200 | 400 | 409 | 503;
+    data: Record<string, unknown>;
+    /** Optional provider-declared acknowledgement body (e.g. `"TRUE"`). */
+    responseBody?: string;
+    /** Optional MIME type when `responseBody` is set (e.g. `"text/plain; charset=utf-8"`). */
+    contentType?: string;
+};
+/** Transport-neutral acknowledgement; hosts write their own HTTP response. */
 export interface PaymentIngressPort {
-    receive(input: Parameters<PaymentVerifyNormalizePort["verifyAndNormalize"]>[0]): Promise<{
-        status: 200 | 400 | 409 | 503;
-        data: Record<string, unknown>;
-    }>;
+    receive(input: Parameters<PaymentVerifyNormalizePort["verifyAndNormalize"]>[0]): Promise<PaymentIngressResult>;
 }
 export {};
 ```
@@ -608,7 +618,7 @@ export type { TransientSecret, PaymentMethodFamily, PaymentMethodHandoff, Paymen
 export type { PaymentRefundObservation, RefundEvidencePolicy, VerifiedPaymentEvidence, VerifiedMethodEvidence, VerifiedReusableMethod, PaymentVerifyNormalizePort, ProviderReadPurpose, PaymentAbsenceEnvelope, PaymentReadbackEnvelope, PaymentReadbackDiagnostic, PaymentMoney, PaymentAttemptIdentity, PaymentReadbackPort, PaymentAbsencePort, } from "./evidence.js";
 export type { PaymentAdapterConformanceSubject, PaymentAdapterConformanceEvidence, ExecutionCapability, ExecutionSubject, ExecutionProviderIdentity, ExecutionEvidence, DurableEventCounts, DurableEventAggregate, DurableEventFixtureCardinality, DurableEventWriteCardinality, DurableEventCardinalityExpectations, DurableEventSnapshot, EventReceipt, DurableEventCapability, DurableEventEvidence, } from "./conformance.js";
 export type { PaymentTruthOutcome, PaymentTruthRefusalClass, PaymentSourceEvidence, PaymentTruthEvent, PaymentReconciliationResult, PaymentTruthReadback, PaymentTruthPort, CanonicalPaymentSource, } from "./truth.js";
-export type { PaymentIngressPort } from "./evidence.js";
+export type { PaymentIngressPort, PaymentIngressResult } from "./evidence.js";
 export type { PaymentReadbackIdentityMismatch, ProviderReconciliationStatusKind, ProviderReconciliationStatus, PaymentProviderReconciliationProvider, ClaimedPaymentAttempt, PaymentProviderReconciliationPort, InteractivePreparedAttemptManualReconciliationPort, ManualInteractivePreparedAttemptAbsenceEvidence, InteractivePreparedAttemptReopenResult, PaymentProviderReconciliationWorkerResult, PaymentProviderReconciliationWorkerInput, SilenceWindowLookup, PaymentVerifyReadPort, VerifiableAttemptSnapshot, PaymentVerifyNowResult, } from "./reconciliation.js";
 export type { PaymentReadbackIdInput } from "./reconciliation.js";
 export type { PostgresPaymentTruthOptions } from "./truth.js";
