@@ -19644,6 +19644,11 @@
       "path": "supabase/migrations/20261227140000_managed_security_rls_and_guards.sql",
       "sha256": "0b9b62767a5eb32547b2b9525201141358197ce339a8d9cd070cc7ee3cd8c58e",
       "prefixSha256": "e1f583aa93b1b35755175c28f86c3c6f62068017f3085da13579277b3592b416"
+    },
+    {
+      "path": "supabase/migrations/20261227140002_managed_return_amounts.sql",
+      "sha256": "e9f0379af902b223205415f3477dab385032a49ea5f11e3986dadf717f3e9552",
+      "prefixSha256": "400fecd8e96308c60628e026e247b13ed750fb93c23cb454ae66cc5e46e839da"
     }
   ]
 }
