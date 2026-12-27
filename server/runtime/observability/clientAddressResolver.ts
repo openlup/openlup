@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type { VercelRequest } from "../../_lib/types/vercel.js";
 import { readHostedClientAddress } from "../../adapters/vercel/runtimeProvenance.js";
 
@@ -57,9 +58,9 @@ export function resolveClientAddress(req: VercelRequest, input: ClientAddressInp
     if (forwarded !== null) return forwarded || "unknown";
   }
   const platform = readHostedClientAddress(req.headers ?? {}, input.env);
-  if (platform) return platform.toLowerCase();
+  if (platform) return normalizeAddress(platform) || "unknown";
   const peer = req.socket?.remoteAddress?.trim();
-  if (peer) return peer.toLowerCase();
+  if (peer) return normalizeAddress(peer) || "unknown";
   return "unknown";
 }
 
@@ -71,12 +72,29 @@ function forwardedHop(req: VercelRequest, hops: number): string | null {
   return normalizeAddress(entries[entries.length - hops] ?? "");
 }
 
-/** `[2001:db8::1]:51234` and `203.0.113.7:51234` name one peer, not one per source port. */
+/** `[2001:db8::1]:51234` and `203.0.113.7:51234` name one peer, not one per source port,
+ * IPv4-mapped IPv6 maps to plain IPv4, and IPv6 addresses collapse to their `/64` prefix. */
 function normalizeAddress(entry: string): string {
-  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(entry);
-  if (bracketed) return bracketed[1]!.toLowerCase();
-  const ipv4WithPort = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(entry);
-  return (ipv4WithPort ? ipv4WithPort[1]! : entry).toLowerCase();
+  const trimmed = entry.trim();
+  if (!trimmed) return "";
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(trimmed);
+  const withoutPort = bracketed
+    ? bracketed[1]!
+    : (/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(trimmed)?.[1] ?? trimmed);
+  const zoneStripped = withoutPort.split("%")[0]!;
+  if (isIP(zoneStripped) === 6) {
+    const short = URL.parse(`http://[${zoneStripped}]/`)?.hostname.slice(1, -1);
+    if (short) {
+      const mapped = /^::ffff:([\da-f]+):([\da-f]+)$/u.exec(short);
+      if (mapped) {
+        return mapped.slice(1).map((part) => parseInt(part, 16)).flatMap((pair) => [pair >> 8, pair & 255]).join(".");
+      }
+      const [head = [], tail = []] = short.split("::").map((side) => side.split(":").filter(Boolean));
+      const groups = [...head, ...Array<string>(8 - head.length - tail.length).fill("0"), ...tail];
+      return `${groups.slice(0, 4).join(":")}::/64`;
+    }
+  }
+  return withoutPort.toLowerCase();
 }
 
 function header(req: VercelRequest, name: string): string | null {

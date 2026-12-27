@@ -90,6 +90,12 @@ describe("fulfillment contracts", () => {
         cleared: true,
       }).cleared,
     ).toBe(true);
+    expect(
+      clearDhlShipmentStateResponseSchema.parse({
+        testerId: "tester-1",
+        cleared: false,
+      }).cleared,
+    ).toBe(false);
   });
 
   it("validates DHL shipment action contracts", () => {

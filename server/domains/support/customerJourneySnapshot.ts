@@ -65,7 +65,7 @@ export function createCustomerJourneySnapshotHandler({
           return;
         }
         await gate.audit(compact(response.data.candidates.map((candidate) => candidate.clientId)));
-        sendBffSuccess(res, response.data);
+        sendBffSuccess(res, gate.isMachine ? maskJourneySearch(response.data) : response.data);
         return;
       }
 
@@ -80,7 +80,7 @@ export function createCustomerJourneySnapshotHandler({
         return;
       }
       await gate.audit(response.data.customer.clientId ? [response.data.customer.clientId] : []);
-      sendBffSuccess(res, response.data);
+      sendBffSuccess(res, gate.isMachine ? maskJourneySnapshot(response.data) : response.data);
     } catch {
       sendBffError(res, "UPSTREAM_UNAVAILABLE", "Customer journey snapshot read failed");
     }
@@ -105,6 +105,28 @@ function auditSafeLookup(request: CustomerJourneyLookupRequest): Record<string, 
     ...request,
     email: request.email ? "[redacted]" : undefined,
     query: request.query ? "[redacted]" : undefined,
+  };
+}
+
+function maskJourneySearch(result: CustomerJourneySearchResult): CustomerJourneySearchResult {
+  return {
+    ...result,
+    candidates: result.candidates.map((candidate) => ({
+      ...candidate,
+      email: null,
+      name: null,
+    })),
+  };
+}
+
+function maskJourneySnapshot(snapshot: CustomerJourneySnapshotResponse): CustomerJourneySnapshotResponse {
+  return {
+    ...snapshot,
+    customer: {
+      ...snapshot.customer,
+      email: null,
+      name: null,
+    },
   };
 }
 

@@ -7,7 +7,7 @@ import type { AuthEmailContentPort, CommunicationRecipientRef, EmailBrand, Newsl
 it("exposes pure rendering values and type ports without loading a server runtime", () => {
   const types: [AuthEmailContentPort?, EmailBrand?, NewsletterSyncProviderPort?, TransactionalDeliveryReceiptStore?] = [];
   expect(types).toEqual([]);
-  expect(Object.keys(contracts).sort()).toEqual(["accentBox","button","createAbandonedCartContentFactory","createBackInStockContentFactory","createCheckoutExpiredContentFactory","createCheckoutRecoveryContentFactory","createInquiryContentFactory","createInvoiceDocumentContentFactory","createOptOutContentFactory","createOrderCanceledContentFactory","createOrderDraftContentFactory","createOrderPaidContentFactory","createOrderRefundedContentFactory","createPaymentFailedContentFactory","createReorderReminderContentFactory","createReturnEmailsContentFactory","createReviewEffectsContentFactory","createReviewRequestContentFactory","createRoleNotificationContentFactory","createShipmentDeliveredContentFactory","createShipmentDispatchedContentFactory","createShipmentExceptionContentFactory","createSubscriptionActivationActionRequiredContentFactory","createSubscriptionAddressChangedContentFactory","createSubscriptionCancelledContentFactory","createSubscriptionCycleSkippedContentFactory","createSubscriptionDeliveryRescheduledContentFactory","createSubscriptionPackageChangedContentFactory","createSubscriptionPauseReminderContentFactory","createSubscriptionPausedContentFactory","createSubscriptionPaymentExpiredContentFactory","createSubscriptionPaymentFailedContentFactory","createSubscriptionPaymentRecoveredContentFactory","createSubscriptionRenewalAtRiskContentFactory","createSubscriptionRenewalUpcomingContentFactory","createSubscriptionResumedContentFactory","createSubscriptionWelcomeContentFactory","createSubscriptionWinbackContentFactory","dataTable","divider","featureCard","guardSmsSendRequest","guideCardBlock","heading","isValidE164Phone","linkParagraph","list","paragraph","renderEmail","withSmsSendGuards"]);
+  expect(Object.keys(contracts).sort()).toEqual(["accentBox","button","createAbandonedCartContentFactory","createBackInStockContentFactory","createCheckoutExpiredContentFactory","createCheckoutRecoveryContentFactory","createInquiryContentFactory","createInvoiceDocumentContentFactory","createOptOutContentFactory","createOrderCanceledContentFactory","createOrderDraftContentFactory","createOrderPaidContentFactory","createOrderRefundedContentFactory","createPaymentFailedContentFactory","createReorderReminderContentFactory","createReturnEmailsContentFactory","createReviewEffectsContentFactory","createReviewRequestContentFactory","createRoleNotificationContentFactory","createShipmentDeliveredContentFactory","createShipmentDispatchedContentFactory","createShipmentExceptionContentFactory","createSubscriptionActivationActionRequiredContentFactory","createSubscriptionAddressChangedContentFactory","createSubscriptionCancelledContentFactory","createSubscriptionCycleSkippedContentFactory","createSubscriptionDeliveryRescheduledContentFactory","createSubscriptionPackageChangedContentFactory","createSubscriptionPauseReminderContentFactory","createSubscriptionPausedContentFactory","createSubscriptionPaymentExpiredContentFactory","createSubscriptionPaymentFailedContentFactory","createSubscriptionPaymentRecoveredContentFactory","createSubscriptionRenewalAtRiskContentFactory","createSubscriptionRenewalUpcomingContentFactory","createSubscriptionResumedContentFactory","createSubscriptionWelcomeContentFactory","createSubscriptionWinbackContentFactory","dataTable","divider","escapeEmailMarkdown","featureCard","guardSmsSendRequest","guideCardBlock","heading","isValidE164Phone","linkParagraph","list","paragraph","renderEmail","withSmsSendGuards"]);
   const entry = fileURLToPath(new URL("../../src/communications/contracts/index.ts", import.meta.url));
   const program = ts.createProgram([entry], {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
@@ -29,6 +29,21 @@ it("renders escaped blocks with host chrome and refuses unsafe inline links", ()
   expect(rendered.html).toContain('href="https://example.test"');
   expect(rendered.html).not.toContain('href="javascript:');
   expect(rendered.text).toContain("EN footer");
+});
+
+it("strips control characters from subjects and escapes inline email markdown", () => {
+  const rendered = contracts.renderEmail({
+    brand,
+    locale: "en",
+    subject: "Synthetic\r\nBcc: evil@example.test\0\u0085",
+    blocks: [
+      contracts.paragraph(contracts.escapeEmailMarkdown("**phish** [click](https://evil.test)\r\nnext line")),
+    ],
+  });
+  expect(rendered.subject).toBe("SyntheticBcc: evil@example.test");
+  expect(rendered.html).not.toContain('href="https://evil.test"');
+  expect(rendered.html).not.toContain("<strong>phish</strong>");
+  expect(rendered.html).not.toContain("next line<br>");
 });
 
 it("keeps optional own properties in constructors and injected marketing footer ordering", () => {

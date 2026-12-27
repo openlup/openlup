@@ -52,8 +52,63 @@ describe("customer journey support handler", () => {
     expect(audit).toHaveBeenCalled();
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
       ok: true,
-      data: expect.objectContaining({ contractVersion: SUPPORT_CUSTOMER_JOURNEY_CONTRACT_VERSION }),
+      data: expect.objectContaining({
+        contractVersion: SUPPORT_CUSTOMER_JOURNEY_CONTRACT_VERSION,
+        customer: expect.objectContaining({ email: null, name: null }),
+      }),
     }));
+  });
+
+  it("masks search candidates and fails closed when machine audit fails", async () => {
+    const snapshotPort: CustomerJourneySnapshotPort = {
+      search: vi.fn(async () => ({
+        contractVersion: SUPPORT_CUSTOMER_JOURNEY_CONTRACT_VERSION,
+        query: "a@example.com",
+        candidates: [{
+          matchedBy: "email",
+          confidence: "exact",
+          clientId,
+          email: "a@example.com",
+          name: "A Buyer",
+          orderId: null,
+          orderNumber: null,
+          subscriptionId: null,
+          trackingNumber: null,
+          status: null,
+          lastActivityAt: null,
+          snapshotLookup: { clientId },
+        }],
+        warnings: [],
+      })),
+      snapshot: vi.fn(),
+    };
+    const res = response();
+    await createCustomerJourneySnapshotHandler({
+      snapshotPort,
+      authorizeAdmin: async () => ({ ok: true, userId: "actor-1", isMachineActor: true }),
+      governance: {
+        flagEnabled: true,
+        auditClient: { rpc: vi.fn(async () => ({ data: null, error: null })) },
+      },
+    })(request({ query: "a@example.com", mode: "search" }), res);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      ok: true,
+      data: expect.objectContaining({
+        candidates: [expect.objectContaining({ email: null, name: null })],
+      }),
+    }));
+
+    const failedRes = response();
+    await createCustomerJourneySnapshotHandler({
+      snapshotPort,
+      authorizeAdmin: async () => ({ ok: true, userId: "actor-1", isMachineActor: true }),
+      governance: {
+        flagEnabled: true,
+        auditClient: { rpc: vi.fn(async () => ({ data: null, error: { message: "audit_down" } })) },
+        onAuditError: vi.fn(),
+      },
+    })(request({ query: "a@example.com", mode: "search" }), failedRes);
+    expect(failedRes.status).toHaveBeenCalledWith(503);
   });
 
   it("blocks machine reads when the customer-read feature flag is disabled", async () => {

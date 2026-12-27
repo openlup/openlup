@@ -425,7 +425,7 @@ const CUSTOMER = {
   phone: "+10000000000",
   lifecycleStage: "customer",
 };
-const MASKED_CUSTOMER = { ...CUSTOMER, email: "a***@example.com", phone: "***000" };
+const MASKED_CUSTOMER = { ...CUSTOMER, email: "a***@example.com", firstName: null, lastName: null, phone: "***000" };
 const PRICING = {
   subtotal: money(12900),
   productDiscount: money(0),

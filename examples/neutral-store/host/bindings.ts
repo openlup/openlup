@@ -3,6 +3,7 @@ import { commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { type CatalogSkuRevisionRef, catalogDraftPageSchema, catalogDraftPayloadV3Schema, catalogDraftPublicationStoredRecordSchema,
   catalogDraftPayloadV4Schema, catalogDraftSummarySchema } from '@openlup/platform/catalog';
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 import type { ZodType } from 'zod';
 import type { StoreConfig } from '../shared/config.ts';
 import { managedOperations, operations } from '../shared/operation-types.ts';
@@ -124,6 +125,23 @@ export interface ApplicationBindings {
   close(): Promise<void>;
 }
 
+/** One written form for each address: a plain IPv4 text, also from its IPv6 mapping, or the short IPv6 text. */
+export function canonicalAddress(text: string): string | undefined {
+  if (isIP(text) !== 6) return isIP(text) === 4 ? text : undefined;
+  // The URL parser writes every spelling of a mapped address as ::ffff:hhhh:hhhh, and refuses a zone.
+  const short = URL.parse(`http://[${text}]/`)?.hostname.slice(1, -1);
+  const mapped = /^::ffff:([\da-f]+):([\da-f]+)$/u.exec(short ?? '');
+  return mapped ? mapped.slice(1).map(part => parseInt(part, 16)).flatMap(pair => [pair >> 8, pair & 255]).join('.') : short;
+}
+
+/** One client usually holds a whole IPv6 /64 network, so its addresses count together. */
+export function clientNetwork(address: string): string {
+  if (!address.includes(':')) return address;
+  const [head = [], tail = []] = address.split('::').map(side => side.split(':').filter(Boolean));
+  const groups = [...head, ...Array<string>(8 - head.length - tail.length).fill('0'), ...tail];
+  return `${groups.slice(0, 4).join(':')}::/64`;
+}
+
 /** The default per-requester quota key: a digest of the socket peer address.
  * It trusts the socket peer only, never forwarding headers or a contact supplied
  * by the caller, so requests behind one proxy share its quota. `--trusted-proxy`
@@ -131,8 +149,10 @@ export interface ApplicationBindings {
  * replacement returns a lowercase 64-hex SHA-256 digest, or `undefined` when it
  * cannot identify the requester; quotas then fail closed. */
 export function requesterKeyFor(request: IncomingMessage): string | undefined {
-  const peer = request.socket.remoteAddress;
-  return peer ? digestAddress(peer.toLowerCase()) : undefined;
+  const peer = request.socket.remoteAddress?.trim();
+  if (!peer) return undefined;
+  const canonical = canonicalAddress(peer);
+  return digestAddress(canonical ? clientNetwork(canonical) : peer.toLowerCase());
 }
 
 export const digestAddress = (address: string) => createHash('sha256').update(address).digest('hex');

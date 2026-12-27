@@ -1268,6 +1268,7 @@ interface RemoveAdminUserQueryResult {
         data: {
             id: string;
             role: string;
+            is_machine_actor?: boolean | null;
         } | null;
         error: {
             message: string;
@@ -2314,6 +2315,7 @@ export interface RemoveAdminUserGateway {
     findAdminUser: (userId: string) => Promise<{
         id: string;
         role: string;
+        isMachineActor: boolean;
     } | null>;
     revokeAdminUser: (userId: string) => Promise<{
         error: {

@@ -48,7 +48,7 @@ export function normalizeMagicLinkReturnPath(value: string | undefined, origin: 
   if (value.includes("\\") || Array.from(value).some((character) => character.charCodeAt(0) <= 0x20 || character.charCodeAt(0) === 0x7f) || /%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f|25)/i.test(value)) return undefined;
   try {
     const url = new URL(value, origin);
-    if (url.origin !== new URL(origin).origin || url.pathname.startsWith("//")) return undefined;
+    if (url.origin !== new URL(origin).origin || url.pathname.startsWith("//") || url.searchParams.has("returnTo")) return undefined;
     return `${url.pathname}${url.search}${url.hash}`;
   } catch {
     return undefined;

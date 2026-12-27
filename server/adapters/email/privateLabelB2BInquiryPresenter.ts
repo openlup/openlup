@@ -1,5 +1,5 @@
 import { button, dataTable, heading, paragraph } from "../../../src/domains/communications/email/blocks.js";
-import { renderEmail } from "../../../src/domains/communications/email/render.js";
+import { escapeEmailMarkdown, renderEmail } from "../../../src/domains/communications/email/render.js";
 import { readEmailOriginConfiguration, resolveEmailOrigin } from "../../../src/domains/communications/email/originPolicy.js";
 import type { PartnersB2BInquirySubmitRequest } from "../../../src/domains/partners/contracts.js";
 import { APP_PRODUCTION_EMAIL_HOSTS, APP_SITE_ORIGIN, appEmailBrandForOrigin } from "../../../src/lib/brand/appBrand.js";
@@ -34,14 +34,16 @@ export function createPrivateLabelB2BInquiryPresenter(env: PrivateLabelB2BInquir
       const regionCode = request.country;
       const formattedRegion = formatRegion(regionCode);
       const sender = env.FROM_EMAIL || `${brand.theme.logoText} <no-reply@example.test>`;
+      const safeFirstName = escapeEmailMarkdown(request.firstName);
+      const safeCompany = escapeEmailMarkdown(request.company);
       const confirmation = renderEmail({
         brand,
         locale: "en",
         subject: `We've received your enquiry, ${request.firstName}`,
         preheader: "We've received your B2B enquiry — our team will review it within 1–2 business days.",
         blocks: [
-          heading(`Hi ${request.firstName},`),
-          paragraph(`Thank you for reaching out about a private-label partnership for ${request.company}.`),
+          heading(`Hi ${safeFirstName},`),
+          paragraph(`Thank you for reaching out about a private-label partnership for ${safeCompany}.`),
           paragraph("We've received your enquiry and our team will review it within 1–2 business days. If everything looks like a good fit, we'll be in touch to schedule a discovery call."),
           paragraph("In the meantime, feel free to reply to this email with any questions."),
           paragraph(`Best,\nTeam ${brand.theme.logoText}`),
@@ -56,7 +58,7 @@ export function createPrivateLabelB2BInquiryPresenter(env: PrivateLabelB2BInquir
       return {
         ok: true,
         confirmation: { sender, ...confirmation, ...(notificationTo[0] ? { replyTo: notificationTo[0] } : {}) },
-        notification: { sender, subject: `🤝 New B2B inquiry: ${request.company} (${formattedRegion})`, ...notification },
+        notification: { sender, ...notification },
       };
     },
   };
@@ -79,13 +81,12 @@ function notificationEmail(
   const rows = rowValues
     .filter(([label, value]) => ["Company", "Contact", "Email"].includes(label) || Boolean(value))
     .map(([label, value]) => ({ label, value: String(value ?? "—") }));
-  const { subject: _subject, ...content } = renderEmail({
+  return renderEmail({
     brand,
     locale: "en",
-    subject: "New B2B inquiry",
+    subject: `🤝 New B2B inquiry: ${request.company} (${formattedRegion})`,
     blocks: [heading("New B2B inquiry 🤝"), dataTable(rows), button("Open in admin panel", adminUrl)],
   });
-  return content;
 }
 
 const REGION_NAME_OVERRIDES: Readonly<Record<string, string>> = { CZ: "Czech Republic" };

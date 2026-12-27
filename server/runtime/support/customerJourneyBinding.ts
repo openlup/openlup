@@ -180,10 +180,10 @@ export function governCustomerSupportJourneyPort(
   };
   return {
     async getPortableSummary(request) { const result = await port.getPortableSummary(request); await audit("/api/bff/admin/clients/summary", {}, []); return result; },
-    async searchPortableClients(request) { const result = await port.searchPortableClients(request); await audit("/api/bff/admin/clients/search", { ...request, query: "[redacted]" }, result.candidates.map((c) => c.subject.subjectId)); return actor.isMachineActor ? { ...result, candidates: result.candidates.map((c) => ({ ...c, subject: { ...c.subject, email: null, phone: null } })) } : result; },
-    async getPortableClientDetail(request) { const result = await port.getPortableClientDetail(request); if (result) await audit("/api/bff/admin/clients/detail", { subjectId: request.subjectId }, [request.subjectId]); return result; },
-    async searchCustomerJourney(request) { const result = await port.searchCustomerJourney(request); await audit("/api/bff/admin/support/customer-journey", safeJourneyQuery(request), result.candidates.map((c) => c.subjectId)); return actor.isMachineActor ? { ...result, candidates: result.candidates.map((c) => ({ ...c, email: null })) } : result; },
-    async getCustomerJourney(request) { const result = await port.getCustomerJourney(request); if (result) await audit("/api/bff/admin/support/customer-journey", safeJourneyQuery(request), [result.subject.subjectId]); return result; },
+    async searchPortableClients(request) { const result = await port.searchPortableClients(request); await audit("/api/bff/admin/clients/search", { ...request, query: "[redacted]" }, result.candidates.map((c) => c.subject.subjectId)); return actor.isMachineActor ? { ...result, candidates: result.candidates.map((c) => ({ ...c, subject: { ...c.subject, displayName: null, email: null, phone: null } })) } : result; },
+    async getPortableClientDetail(request) { const result = await port.getPortableClientDetail(request); if (result) await audit("/api/bff/admin/clients/detail", { subjectId: request.subjectId }, [request.subjectId]); return actor.isMachineActor && result ? { ...result, subject: { ...result.subject, displayName: null, email: null, phone: null } } : result; },
+    async searchCustomerJourney(request) { const result = await port.searchCustomerJourney(request); await audit("/api/bff/admin/support/customer-journey", safeJourneyQuery(request), result.candidates.map((c) => c.subjectId)); return actor.isMachineActor ? { ...result, candidates: result.candidates.map((c) => ({ ...c, displayName: null, email: null })) } : result; },
+    async getCustomerJourney(request) { const result = await port.getCustomerJourney(request); if (result) await audit("/api/bff/admin/support/customer-journey", safeJourneyQuery(request), [result.subject.subjectId]); return actor.isMachineActor && result ? maskJourneySnapshotPii(result) : result; },
     issueRecovery: (input) => port.issueRecovery(input),
     // Operator commands are audited durably by the authority itself — one
     // receipt and one audit row per command, refusals included — so this
@@ -200,4 +200,31 @@ export function governCustomerSupportJourneyPort(
 
 function safeJourneyQuery(value: object): Record<string, unknown> {
   const query = value as Record<string, unknown>; return { ...query, query: query.query ? "[redacted]" : undefined, email: query.email ? "[redacted]" : undefined };
+}
+
+function maskJourneySnapshotPii(
+  snapshot: Awaited<ReturnType<CustomerSupportJourneyPort["getCustomerJourney"]>> & object,
+) {
+  return {
+    ...snapshot,
+    subject: {
+      ...snapshot.subject,
+      displayName: null,
+      email: null,
+      ...(snapshot.subject.phone !== undefined ? { phone: null } : {}),
+    },
+    ...(snapshot.addresses
+      ? {
+          addresses: snapshot.addresses.map((address) => ({
+            ...address,
+            label: null,
+            recipientName: null,
+            line1: "[redacted]",
+            line2: null,
+            postalCode: "[redacted]",
+            contactPhone: null,
+          })),
+        }
+      : {}),
+  };
 }

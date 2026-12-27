@@ -70,8 +70,8 @@ const JOURNEY = {
   auditTrail: [],
 };
 function rail(results: unknown[]) {
-  const query = vi.fn(async (_sql: string, _values: unknown[]) => ({
-    rows: [{ result: results.shift() }],
+  const query = vi.fn(async (sql: string, _values: unknown[]) => ({
+    rows: sql.includes("INSERT INTO ") ? [] : [{ result: results.shift() }],
   }));
   const close = vi.fn(async () => {});
   const lane: PostgresCustomerSupportJourneyLane = {
@@ -86,6 +86,18 @@ describe("Postgres customer support journey", () => {
     const port = createPostgresCustomerSupportJourneyPort({ connectionString: "postgres://platform", operatorId: "operator-1" }, { createLane: () => pg.lane, isMachineActor: true });
     await port.getPortableSummary({});
     expect(pg.query.mock.calls.slice(1).map(([sql]) => sql)).toEqual([expect.stringContaining("INSERT INTO public.customer_support_read_audit_events")]);
+  });
+
+  it("fails closed if a machine read audit write fails on the database rail", async () => {
+    const failingQuery = vi.fn(async (sql: string) => {
+      if (sql.includes("INSERT INTO public.customer_support_read_audit_events")) throw new Error("audit_write_failed");
+      return { rows: [{ result: SUMMARY }] };
+    });
+    const failingPort = createPostgresCustomerSupportJourneyPort(
+      { connectionString: "postgres://platform", operatorId: "operator-1" },
+      { createLane: () => ({ run: (work) => work({ query: failingQuery } as never), close: vi.fn(async () => {}) }), isMachineActor: true },
+    );
+    await expect(failingPort.getPortableSummary({})).rejects.toThrow("customer_support_read_audit_failed");
   });
   it("reads summary, search, detail and journey through literal operator-scoped routines", async () => {
     const pg = rail([SUMMARY, SEARCH, DETAIL, JOURNEY]);
@@ -110,7 +122,23 @@ describe("Postgres customer support journey", () => {
     ]);
   });
   it("projects portable search onto the neutral journey search contract", async () => {
-    const pg = rail([SEARCH]);
+    const pg = rail([SEARCH, DETAIL, {
+      ...JOURNEY,
+      subject: { ...JOURNEY.subject, phone: "+48123456789" },
+      addresses: [{
+        addressId: "addr-1",
+        label: "Home",
+        recipientName: "Ada Example",
+        line1: "Prosta 1",
+        line2: "Apt 2",
+        postalCode: "00-001",
+        city: "City",
+        country: "XX",
+        contactPhone: "+48123456789",
+        isDefault: true,
+        kind: "shipping",
+      }],
+    }]);
     const port = createPostgresCustomerSupportJourneyPort(
       { connectionString: "postgres://platform", operatorId: "operator-1" },
       { createLane: () => pg.lane, isMachineActor: true },
@@ -121,8 +149,8 @@ describe("Postgres customer support journey", () => {
         query: "ada@example.test",
         candidates: [{
           subjectId: SUBJECT.subjectId,
-          displayName: SUBJECT.displayName,
-          email: SUBJECT.email,
+          displayName: null,
+          email: null,
           lifecycleStage: "customer",
           matchedBy: "email",
           confidence: "exact",
@@ -132,6 +160,24 @@ describe("Postgres customer support journey", () => {
         warnings: [],
       });
     expect(pg.query.mock.calls.slice(1).map(([, values]) => values[1])).toEqual(["/api/bff/admin/support/customer-journey"]);
+    await expect(port.getPortableClientDetail({ subjectId: SUBJECT.subjectId })).resolves.toMatchObject({
+      subject: { subjectId: SUBJECT.subjectId, displayName: null, email: null, phone: null },
+    });
+    const journey = await port.getCustomerJourney({ subjectId: SUBJECT.subjectId, pageSize: 10 });
+    expect(journey?.subject).toMatchObject({ displayName: null, email: null, phone: null });
+    expect(journey?.addresses).toEqual([{
+      addressId: "addr-1",
+      label: null,
+      recipientName: null,
+      line1: "[redacted]",
+      line2: null,
+      postalCode: "[redacted]",
+      city: "City",
+      country: "XX",
+      contactPhone: null,
+      isDefault: true,
+      kind: "shipping",
+    }]);
   });
   it("delegates recovery with internal credentials and returns only the sanitized authority result", async () => {
     const pg = rail([{

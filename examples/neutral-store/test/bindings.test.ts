@@ -624,8 +624,9 @@ test('the requester key is the socket peer digest unless replaced', () => {
   const peer = (remoteAddress: string | undefined) => ({ socket: { remoteAddress } }) as IncomingMessage;
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
   assert.equal(requesterKeyFor(peer('127.0.0.1')), digest('127.0.0.1'));
-  assert.equal(requesterKeyFor(peer('::FFFF:127.0.0.1')), digest('::ffff:127.0.0.1'));
-  assert.equal(requesterKeyFor(peer('2001:DB8::1')), digest('2001:db8::1'));
+  assert.equal(requesterKeyFor(peer('::FFFF:127.0.0.1')), digest('127.0.0.1'));
+  assert.equal(requesterKeyFor(peer('2001:DB8::1')), digest('2001:db8:0:0::/64'));
+  assert.equal(requesterKeyFor(peer('2001:db8:0:0:ffff::99')), digest('2001:db8:0:0::/64'));
   assert.equal(requesterKeyFor(peer(undefined)), undefined);
   // The replacement reaching the limiter is proved against PostgreSQL, where the native host is composed.
 });

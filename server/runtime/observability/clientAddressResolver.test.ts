@@ -36,9 +36,15 @@ describe("diagnostic client address resolver", () => {
     expect(resolveClientAddress(request({ "x-forwarded-for": "203.0.113.7:51234, 10.0.0.1" }), { trustedProxyHops: 2, env }))
       .toBe("203.0.113.7");
     expect(resolveClientAddress(request({ "x-forwarded-for": "[2001:DB8::1]:51234" }), { trustedProxyHops: 1, env }))
-      .toBe("2001:db8::1");
-    expect(resolveClientAddress(request({ "x-forwarded-for": "2001:db8::1" }), { trustedProxyHops: 1, env }))
-      .toBe("2001:db8::1");
+      .toBe("2001:db8:0:0::/64");
+    expect(resolveClientAddress(request({ "x-forwarded-for": "2001:db8:0:0:dead:beef::1" }), { trustedProxyHops: 1, env }))
+      .toBe("2001:db8:0:0::/64");
+    expect(resolveClientAddress(request({ "x-forwarded-for": "::ffff:203.0.113.7" }), { trustedProxyHops: 1, env }))
+      .toBe("203.0.113.7");
+    expect(resolveClientAddress(request({ "x-real-ip": "::FFFF:198.51.100.77" }), { trustedProxyHops: null, env }))
+      .toBe("198.51.100.77");
+    expect(resolveClientAddress(request({}, "2001:db8:1:2:ffff::1"), { trustedProxyHops: null, env: {} }))
+      .toBe("2001:db8:1:2::/64");
   });
 
   it("ignores the platform header outside the host runtime and uses the transport peer", () => {

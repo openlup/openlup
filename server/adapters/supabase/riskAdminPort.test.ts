@@ -5,9 +5,14 @@ function makeClient(opts: {
   range?: { data: unknown; error: unknown | null; count?: number | null };
   maybeSingle?: { data: unknown; error: unknown | null };
 } = {}) {
+  const orCalls: string[] = [];
   const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const builder: Record<string, unknown> = {};
-  for (const m of ["select", "eq", "or", "order"]) builder[m] = () => builder;
+  for (const m of ["select", "eq", "order"]) builder[m] = () => builder;
+  builder.or = (filter: string) => {
+    orCalls.push(filter);
+    return builder;
+  };
   builder.range = () => Promise.resolve(opts.range ?? { data: [], error: null, count: 0 });
   builder.maybeSingle = () => Promise.resolve(opts.maybeSingle ?? { data: null, error: null });
   const client = {
@@ -17,7 +22,7 @@ function makeClient(opts: {
       return Promise.resolve({ data: null, error: null });
     },
   } as unknown as RiskAdminSupabaseClient;
-  return { client, rpcCalls };
+  return { client, orCalls, rpcCalls };
 }
 
 describe("supabase risk admin port", () => {
@@ -27,6 +32,18 @@ describe("supabase risk admin port", () => {
     expect(result.cases).toEqual([]);
     expect(result.totalCount).toBe(0);
     expect(result.contractVersion).toBeTruthy();
+  });
+
+  it("listCases escapes and double-quotes PostgREST .or() search values", async () => {
+    const { client, orCalls } = makeClient({ range: { data: [], error: null, count: 0 } });
+    await createSupabaseRiskAdminPort(client).listCases({
+      page: 1,
+      pageSize: 20,
+      search: 'ord-1,status.eq.open),id.neq."x"\\(\n)*',
+    } as never);
+    expect(orCalls).toEqual([
+      'id.eq."ord-1,status.eq.open),id.neq.\\"x\\"\\\\()*",order_id.eq."ord-1,status.eq.open),id.neq.\\"x\\"\\\\()*"',
+    ]);
   });
 
   it("getCaseDetail returns null when the case row is missing", async () => {

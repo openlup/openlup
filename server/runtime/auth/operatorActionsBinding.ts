@@ -47,7 +47,11 @@ export function createDirectOperatorActionsBinding(env: Env, accessToken: string
       gateway, invitationStore: store, ttlSeconds, siteUrl, roleNotificationPort: notification,
     }) }),
     removePort: createAdminUserRemovePort({ accessToken, runRemoveAdminUser: request => runRemoveAdminUserUseCase(request, {
-      getUser: gateway.getUser, findAdminUser: gateway.findAdminUser,
+      getUser: gateway.getUser,
+      findAdminUser: async (id) => {
+        const member = await gateway.findAdminUser(id);
+        return member ? { id: member.id, role: member.role, isMachineActor: member.is_machine_actor !== false } : null;
+      },
       revokeAdminUser: async () => { throw new Error("direct_invitation_store_required"); },
     }, undefined, store) }),
     async close() { await Promise.all([auth.close(), directory.close(), store.close()]); },

@@ -132,21 +132,21 @@ describe("agentCustomerReadGuard — auditAgentCustomerRead", () => {
     });
   });
 
-  it("is best-effort: an RPC error is reported via onError, never thrown", async () => {
+  it("fails closed: an RPC error is reported via onError and throws", async () => {
     const onError = vi.fn();
     const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: "boom" } });
     await expect(
       auditAgentCustomerRead({ rpc }, { actorId: "a", route: "/r", query: {}, customerIds: [] }, onError),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow("agent_customer_read_audit_failed");
     expect(onError).toHaveBeenCalledWith({ message: "boom" });
   });
 
-  it("is best-effort: a thrown RPC is swallowed + reported", async () => {
+  it("fails closed: a thrown RPC is reported and rethrown", async () => {
     const onError = vi.fn();
     const rpc = vi.fn().mockRejectedValue(new Error("network"));
     await expect(
       auditAgentCustomerRead({ rpc }, { actorId: "a", route: "/r", query: {}, customerIds: [] }, onError),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow("agent_customer_read_audit_failed");
     expect(onError).toHaveBeenCalledTimes(1);
   });
 });

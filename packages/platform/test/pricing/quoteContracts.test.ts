@@ -92,6 +92,40 @@ describe("quote request collection bounds", () => {
       lines: [{ sku: " ITEM-ALPHA-400 ", quantity: 1 }],
     })).toEqual({ mode: "one_time", lines: [{ sku: "ITEM-ALPHA-400", quantity: 1 }], promoCodes: [] });
   });
+
+  it("rejects duplicate SKUs after trim/case normalization and enforces the 500 total-units cap", () => {
+    const dup = createQuoteRequestSchema.safeParse({
+      lines: [
+        { sku: "ITEM-ALPHA-400", quantity: 1 },
+        { sku: " item-alpha-400 ", quantity: 2 },
+      ],
+    });
+    expect(dup.success).toBe(false);
+
+    const atCap = createQuoteRequestSchema.safeParse({
+      lines: [
+        { sku: "SKU-1", quantity: 99 },
+        { sku: "SKU-2", quantity: 99 },
+        { sku: "SKU-3", quantity: 99 },
+        { sku: "SKU-4", quantity: 99 },
+        { sku: "SKU-5", quantity: 99 },
+        { sku: "SKU-6", quantity: 5 },
+      ],
+    });
+    expect(atCap.success).toBe(true);
+
+    const overCap = createQuoteRequestSchema.safeParse({
+      lines: [
+        { sku: "SKU-1", quantity: 99 },
+        { sku: "SKU-2", quantity: 99 },
+        { sku: "SKU-3", quantity: 99 },
+        { sku: "SKU-4", quantity: 99 },
+        { sku: "SKU-5", quantity: 99 },
+        { sku: "SKU-6", quantity: 6 },
+      ],
+    });
+    expect(overCap.success).toBe(false);
+  });
 });
 
 describe("quote money currency backstop", () => {

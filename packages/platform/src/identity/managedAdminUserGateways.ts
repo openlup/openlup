@@ -44,7 +44,7 @@ interface RemoveAdminUserQuery {
 
 interface RemoveAdminUserQueryResult {
   eq(column: string, value: string): RemoveAdminUserQueryResult;
-  maybeSingle(): PromiseLike<{ data: { id: string; role: string } | null; error: { message: string } | null }>;
+  maybeSingle(): PromiseLike<{ data: { id: string; role: string; is_machine_actor?: boolean | null } | null; error: { message: string } | null }>;
 }
 
 export interface RemoveAdminUserClient {
@@ -153,12 +153,12 @@ export function createRemoveAdminUserGateway(clientFactory: () => RemoveAdminUse
     async findAdminUser(userId) {
       const { data, error } = await getClient()
         .from("admin_users")
-        .select("id, role")
+        .select("id, role, is_machine_actor")
         .eq("id", userId)
         .eq("membership_state", "active")
         .maybeSingle();
       if (error) throw error;
-      return data;
+      return data ? { id: data.id, role: data.role, isMachineActor: data.is_machine_actor !== false } : null;
     },
     async revokeAdminUser(userId) {
       return await getClient().rpc("admin_revoke_admin_user", {

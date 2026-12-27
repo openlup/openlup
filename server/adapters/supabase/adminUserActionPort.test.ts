@@ -212,18 +212,30 @@ describe("admin user action adapter", () => {
   });
 
   it("returns 403 when the authenticated caller is not an admin", async () => {
-    const fixture = removeAdminClient({
-      callerAdmin: { id: "admin-1", role: "distributor" },
+    const distributor = removeAdminClient({
+      callerAdmin: { id: "admin-1", role: "distributor", is_machine_actor: false },
     });
 
     await expect(runRemoveAdminUserUseCase({
       accessToken: "admin-token",
       userId: "user-2",
-    }, createRemoveAdminUserGateway(fixture.clientFactory))).resolves.toEqual({
+    }, createRemoveAdminUserGateway(distributor.clientFactory))).resolves.toEqual({
       status: 403,
       body: { error: "Tylko administratorzy mogą odbierać dostęp użytkownikom" },
     });
-    expect(fixture.revokeAdminUser).not.toHaveBeenCalled();
+    expect(distributor.revokeAdminUser).not.toHaveBeenCalled();
+
+    const machineCaller = removeAdminClient({
+      callerAdmin: { id: "admin-1", role: "admin", is_machine_actor: true },
+    });
+    await expect(runRemoveAdminUserUseCase({
+      accessToken: "admin-token",
+      userId: "user-2",
+    }, createRemoveAdminUserGateway(machineCaller.clientFactory))).resolves.toEqual({
+      status: 403,
+      body: { error: "Tylko administratorzy mogą odbierać dostęp użytkownikom" },
+    });
+    expect(machineCaller.revokeAdminUser).not.toHaveBeenCalled();
   });
 
   it("returns a refusal for a missing target and self-revoke", async () => {
@@ -562,7 +574,7 @@ describe("Node invite-admin use case", () => {
 function removeAdminClient(options: {
   authError?: unknown;
   authenticatedUser?: { id: string } | null;
-  callerAdmin?: { id: string; role: string } | null;
+  callerAdmin?: { id: string; role: string; is_machine_actor?: boolean } | null;
   revokeError?: { message: string } | null;
   getUserError?: Error;
 } = {}) {
@@ -578,8 +590,8 @@ function removeAdminClient(options: {
     });
   const findCallerAdmin = vi.fn().mockResolvedValue({
     data: options.callerAdmin === undefined
-      ? { id: "admin-1", role: "admin" }
-      : options.callerAdmin,
+      ? { id: "admin-1", role: "admin", is_machine_actor: false }
+      : options.callerAdmin === null ? null : { is_machine_actor: false, ...options.callerAdmin },
     error: null,
   });
   const query = { eq: vi.fn(), maybeSingle: findCallerAdmin };
@@ -643,7 +655,7 @@ function roleNotification(
 function inviteAdminClient(options: {
   authError?: unknown;
   authenticatedUser?: { id: string } | null;
-  callerAdmin?: { id: string; role: string } | null;
+  callerAdmin?: { id: string; role: string; is_machine_actor?: boolean } | null;
   duplicateAdmin?: { id: string } | null;
   authUsers?: Array<{ id: string; email?: string | null }>;
   invitationError?: { message: string } | null;

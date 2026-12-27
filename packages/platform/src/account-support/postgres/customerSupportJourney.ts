@@ -86,12 +86,26 @@ export function createPostgresCustomerSupportJourneyPort(env: PostgresCustomerSu
     if (rows.length !== 1 || !("result" in rows[0]!)) throw new Error("customer_support_routine_response_invalid");
     return rows[0]!.result;
   });
-  const audit = async (route: string, query: object, ids: string[]) => { if (!options.isMachineActor) return; try { await lane.run((executor) => executor.query("INSERT INTO public.customer_support_read_audit_events (operator_id,route,query,customer_ids) VALUES ($1,$2,$3::jsonb,$4)", [operatorId, route, JSON.stringify(query), ids])); } catch { /* Read audit is best effort, matching the managed governance lane. */ } };
+  const audit = async (route: string, query: object, ids: string[]) => {
+    if (!options.isMachineActor) return;
+    try {
+      await lane.run((executor) => executor.query(
+        "INSERT INTO public.customer_support_read_audit_events (operator_id,route,query,customer_ids) VALUES ($1,$2,$3::jsonb,$4)",
+        [operatorId, route, JSON.stringify(query), ids],
+      ));
+    } catch {
+      throw new Error("customer_support_read_audit_failed");
+    }
+  };
 
   const searchPortableClients = async (request: AdminClientsPortableSearchRequest, route = "/api/bff/admin/clients/search"): Promise<AdminClientsPortableSearchResponse> => {
     const result = await readCall(() => call("SELECT public.customer_support_search($1,$2,$3,$4,$5) AS result",
       [operatorId, request.query, request.page, request.pageSize, request.lifecycleStage]));
-    const parsed = adminClientsPortableSearchResponseSchema.parse(result); if (route) await audit(route, { ...request, query: "[redacted]" }, parsed.candidates.map((c) => c.subject.subjectId)); return parsed;
+    const parsed = adminClientsPortableSearchResponseSchema.parse(result);
+    if (route) await audit(route, { ...request, query: "[redacted]" }, parsed.candidates.map((c) => c.subject.subjectId));
+    return options.isMachineActor
+      ? { ...parsed, candidates: parsed.candidates.map((c) => ({ ...c, subject: maskPortableSubject(c.subject) })) }
+      : parsed;
   };
 
   const searchCustomerJourney = async (request: Customer360LookupRequest): Promise<Customer360SearchResponse> => {
@@ -127,7 +141,9 @@ export function createPostgresCustomerSupportJourneyPort(env: PostgresCustomerSu
     async getPortableClientDetail(request: AdminClientsPortableDetailRequest): Promise<AdminClientsPortableDetailResponse | null> {
       const result = await readCall(() => call("SELECT public.customer_support_detail($1,$2) AS result",
         [operatorId, request.subjectId]));
-      const parsed = result === null ? null : adminClientsPortableDetailResponseSchema.parse(result); if (parsed) await audit("/api/bff/admin/clients/detail", { subjectId: request.subjectId }, [request.subjectId]); return parsed;
+      const parsed = result === null ? null : adminClientsPortableDetailResponseSchema.parse(result);
+      if (parsed) await audit("/api/bff/admin/clients/detail", { subjectId: request.subjectId }, [request.subjectId]);
+      return options.isMachineActor && parsed ? { ...parsed, subject: maskPortableSubject(parsed.subject) } : parsed;
     },
 
     searchCustomerJourney,
@@ -141,7 +157,9 @@ export function createPostgresCustomerSupportJourneyPort(env: PostgresCustomerSu
       }
       const result = await readCall(() => call("SELECT public.customer_support_journey($1,$2) AS result",
         [operatorId, subjectId]));
-      const parsed = result === null ? null : customer360SnapshotResponseSchema.parse(result); if (parsed) await audit("/api/bff/admin/support/customer-journey", { subjectId }, [subjectId]); return parsed;
+      const parsed = result === null ? null : customer360SnapshotResponseSchema.parse(result);
+      if (parsed) await audit("/api/bff/admin/support/customer-journey", { subjectId }, [subjectId]);
+      return options.isMachineActor && parsed ? maskCustomer360Snapshot(parsed) : parsed;
     },
 
     async issueRecovery(input) {
@@ -298,6 +316,42 @@ function digest(value: string): string {
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
+}
+
+function maskPortableSubject(
+  subject: AdminClientsPortableSearchResponse["candidates"][number]["subject"],
+) {
+  return {
+    ...subject,
+    displayName: null,
+    email: null,
+    phone: null,
+  };
+}
+
+function maskCustomer360Snapshot(snapshot: Customer360SnapshotResponse): Customer360SnapshotResponse {
+  return {
+    ...snapshot,
+    subject: {
+      ...snapshot.subject,
+      displayName: null,
+      email: null,
+      ...(snapshot.subject.phone !== undefined ? { phone: null } : {}),
+    },
+    ...(snapshot.addresses
+      ? {
+          addresses: snapshot.addresses.map((address) => ({
+            ...address,
+            label: null,
+            recipientName: null,
+            line1: "[redacted]",
+            line2: null,
+            postalCode: "[redacted]",
+            contactPhone: null,
+          })),
+        }
+      : {}),
+  };
 }
 
 function isIdempotencyConflict(error: unknown): boolean {

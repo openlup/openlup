@@ -11,7 +11,7 @@ export interface RemoveAdminUserGateway {
     user: { id: string } | null;
     error: unknown;
   }>;
-  findAdminUser: (userId: string) => Promise<{ id: string; role: string } | null>;
+  findAdminUser: (userId: string) => Promise<{ id: string; role: string; isMachineActor: boolean } | null>;
   revokeAdminUser: (userId: string) => Promise<{ error: { message: string } | null }>;
 }
 
@@ -32,7 +32,7 @@ export async function runRemoveAdminUserUseCase(
     }
 
     const callerAdmin = await gateway.findAdminUser(user.id);
-    if (!callerAdmin || callerAdmin.role !== "admin") {
+    if (!callerAdmin || callerAdmin.role !== "admin" || callerAdmin.isMachineActor !== false) {
       return { status: 403, body: { code: "REMOVE_FORBIDDEN", error: messages.removeForbidden } };
     }
 

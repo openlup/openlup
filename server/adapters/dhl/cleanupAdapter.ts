@@ -69,12 +69,13 @@ export function createDhlClearShipmentStatePort(client: ManagedClient): Shipment
       throw new Error("Use dhl-repair-courier-pickup route");
     },
     async clearDhlShipmentState({ testerId }) {
-      const { error } = await client
+      const { data, error } = await client
         .from("testers")
         .update(clearDhlShipmentStateUpdate())
-        .eq("id", testerId);
+        .eq("id", testerId)
+        .select("id");
       if (error) throw error;
-      return { testerId, cleared: true };
+      return { testerId, cleared: Array.isArray(data) && data.length > 0 };
     },
   };
 }

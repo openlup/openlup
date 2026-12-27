@@ -6,9 +6,11 @@ import {
   createAdminAuthClient,
   readBearerToken,
   readSupabaseAdminAuthEnv,
+  readSupabaseAdminServiceEnv,
   type AdminRole,
   type SupabaseAuthClient,
 } from "../../../_lib/admin-domain/auth.js";
+import { createAuthorizedServiceRoleClient } from "../../../_lib/admin-domain/authorizedServiceClient.js";
 
 export interface FulfillmentAdminAuthContext {
   client: SupabaseAuthClient;
@@ -32,6 +34,28 @@ export function authorizeFulfillmentAdmin(
   allowedRoles: readonly AdminRole[],
 ): Promise<boolean> {
   return authorizeAdminBooleanWithUser(client, accessToken, { allowedRoles });
+}
+
+export interface FulfillmentAdminServiceContext {
+  authorizeAdmin: () => Promise<boolean>;
+  serviceClient: SupabaseAuthClient;
+}
+
+export function createAuthorizedFulfillmentServiceContext(
+  req: VercelRequest,
+  allowedRoles: readonly AdminRole[],
+): FulfillmentAdminServiceContext | null {
+  const auth = createFulfillmentAdminAuthContext(req);
+  const serviceEnv = readSupabaseAdminServiceEnv();
+  if (!auth || !serviceEnv) return null;
+  const { authorize, client } = createAuthorizedServiceRoleClient<SupabaseAuthClient>(
+    () => authorizeFulfillmentAdmin(auth.client, auth.accessToken, allowedRoles),
+    serviceEnv,
+  );
+  return {
+    authorizeAdmin: authorize,
+    serviceClient: client,
+  };
 }
 
 export async function refuseRetiredDirectDhlAction(

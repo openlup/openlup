@@ -352,7 +352,7 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
 
   const createQuoteRequestSchema = z.object({
     mode: z.enum(["one_time", "subscription"]).default("one_time"),
-    lines: z.array(cartLineInputSchema).min(1).max(50),
+    lines: z.array(cartLineInputSchema).min(1).max(50).superRefine(validateCartLines),
     cadenceDays: z.number().int().positive().max(MAX_CADENCE_DAYS).nullable().optional(),
     promoCodes: z.array(z.string().trim().min(1).max(80)).max(20).default([]),
   }).superRefine(validateQuoteRequest);
@@ -375,6 +375,36 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
 
 function sumAmounts(amounts: Array<{ amountMinor?: number }>): number {
   return amounts.reduce((sum, amount) => sum + (amount.amountMinor ?? 0), 0);
+}
+
+const MAX_QUOTE_TOTAL_UNITS = 500;
+
+function validateCartLines(
+  lines: ReadonlyArray<{ sku: string; quantity: number }>,
+  ctx: z.RefinementCtx,
+): void {
+  let totalUnits = 0;
+  const seenSkus = new Set<string>();
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    totalUnits += line.quantity;
+    const normalizedSku = line.sku.trim().toLowerCase();
+    if (seenSkus.has(normalizedSku)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "quote lines must not contain duplicate SKUs",
+        path: [index, "sku"],
+      });
+    }
+    seenSkus.add(normalizedSku);
+  }
+  if (totalUnits > MAX_QUOTE_TOTAL_UNITS) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `total quote units must not exceed ${MAX_QUOTE_TOTAL_UNITS}`,
+      path: [],
+    });
+  }
 }
 
 function validateQuoteRequest(

@@ -34,7 +34,8 @@ export function createSupabaseRiskAdminPort(
       if (request.severity) query = query.eq("severity", request.severity);
       if (request.orderId) query = query.eq("order_id", request.orderId);
       if (request.search) {
-        query = query.or(`id.eq.${request.search},order_id.eq.${request.search}`);
+        const quoted = quotePostgrestFilterValue(request.search);
+        query = query.or(`id.eq.${quoted},order_id.eq.${quoted}`);
       }
       const from = (request.page - 1) * request.pageSize;
       const to = from + request.pageSize - 1;
@@ -184,4 +185,12 @@ function readStringArray(value: unknown): string[] {
 
 function readNumber(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function quotePostgrestFilterValue(value: string): string {
+  const sanitized = Array.from(value, (character) => {
+    const code = character.charCodeAt(0);
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? "" : character;
+  }).join("");
+  return `"${sanitized.replace(/["\\]/g, "\\$&")}"`;
 }

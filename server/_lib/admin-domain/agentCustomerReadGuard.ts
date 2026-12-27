@@ -55,11 +55,20 @@ export interface AgentCustomerReadAuditEntry {
   customerIds: string[];
 }
 
+export class AgentCustomerReadAuditError extends Error {
+  constructor(cause?: unknown) {
+    super("agent_customer_read_audit_failed");
+    this.name = "AgentCustomerReadAuditError";
+    if (cause !== undefined) this.cause = cause;
+  }
+}
+
 /**
- * Best-effort non-repudiable audit of a machine customer read through the frozen
+ * Fail-closed non-repudiable audit of a machine customer read through the frozen
  * `record_admin_audit_event` RPC. Records entity_type/action `customer_read`,
- * source `mcp_agent`, and the read parameters in `new_value`. Never throws — an
- * audit failure must not fail the read; it is logged via `onError`.
+ * source `mcp_agent`, and the read parameters in `new_value`. Reports failures
+ * via `onError` and throws `AgentCustomerReadAuditError` so an unaudited machine
+ * read cannot return customer data.
  *
  * Humans are NOT audited: this is only called when `isMachineActor` is true.
  */
@@ -82,9 +91,10 @@ export async function auditAgentCustomerRead(
         customer_ids: entry.customerIds,
       },
     });
-    if (error) onError?.(error);
+    if (error) throw error;
   } catch (error) {
     onError?.(error);
+    throw new AgentCustomerReadAuditError(error);
   }
 }
 
@@ -168,8 +178,12 @@ export async function authorizeManagedAdminRead(
 export async function auditBestEffortMachineCustomerRead(
   env: Record<string, string | undefined> | undefined, actorId: string, route: string, query: Record<string, unknown>, customerIds: string[],
 ): Promise<void> {
-  const serviceEnv = resolveSupabaseServiceRoleEnv(env ?? readProcessEnvironment());
-  if (!serviceEnv) return;
+  const resolvedEnv = env ?? readProcessEnvironment();
+  const serviceEnv = resolveSupabaseServiceRoleEnv(resolvedEnv);
+  if (!serviceEnv) {
+    if ((resolvedEnv.PLATFORM_BUNDLE ?? "").trim() === "node-postgres") return;
+    throw new AgentCustomerReadAuditError("supabase_service_role_not_configured");
+  }
   await auditAgentCustomerRead(createServiceRoleClient(serviceEnv) as unknown as AgentAuditClient, { actorId, route, query, customerIds }, (e) => console.error("agent_customer_read_audit_failed", e));
 }
 

@@ -6,23 +6,20 @@ import {
   createSupabaseShipmentsOverviewPort,
   type ShipmentsOverviewSupabaseClient,
 } from "../../../adapters/supabase/shipmentsOverviewPort.js";
-import {
-  authorizeFulfillmentAdmin,
-  createFulfillmentAdminAuthContext,
-} from "./shared.js";
+import { createAuthorizedFulfillmentServiceContext } from "./shared.js";
 
 async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
-  const auth = createFulfillmentAdminAuthContext(req);
-  if (!auth) {
+  const ctx = createAuthorizedFulfillmentServiceContext(req, ["admin", "distributor"]);
+  if (!ctx) {
     sendBffError(res, "INTERNAL", "Supabase environment is not configured");
     return;
   }
 
   return createFulfillmentShipmentsOverviewHandler({
     overviewPort: createSupabaseShipmentsOverviewPort(
-      auth.client as unknown as ShipmentsOverviewSupabaseClient,
+      ctx.serviceClient as unknown as ShipmentsOverviewSupabaseClient,
     ),
-    authorizeAdmin: () => authorizeFulfillmentAdmin(auth.client, auth.accessToken, ["admin", "distributor"]),
+    authorizeAdmin: ctx.authorizeAdmin,
   })(req, res);
 }
 

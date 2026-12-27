@@ -56,6 +56,7 @@ const UNSAFE_PATHS = [
   "/%2f%2fevil.example.com", "/%2Fevil.example.com", "/%5cevil.example.com",
   "/%252f%252fevil.example.com", "/safe/..//evil.example.com", "/\nevil.example.com",
   "/%0devil.example.com", "relative/path", " https://evil.example.com",
+  "/account?returnTo=/evil", "/account?%72eturnTo=/evil",
 ];
 const INVALID_ORIGINS = [
   "", "not a url", "//example.com", "javascript:alert(1)", "ftp://example.com",
