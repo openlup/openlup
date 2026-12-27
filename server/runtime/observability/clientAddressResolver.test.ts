@@ -29,7 +29,7 @@ describe("diagnostic client address resolver", () => {
     }
   });
 
-  it("keeps a padded chain in the shared bucket, strips ports, unmaps IPv4-mapped IPv6, and collapses IPv6 to /64", () => {
+  it("keeps a padded chain in the shared bucket and strips a source port from the trusted hop", () => {
     const env = { VERCEL: "1" };
     expect(resolveClientAddress(request({ "x-forwarded-for": ",,", "x-real-ip": "198.51.100.77" }), { trustedProxyHops: 2, env }))
       .toBe("unknown");

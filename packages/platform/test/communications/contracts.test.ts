@@ -22,26 +22,28 @@ it("exposes pure rendering values and type ports without loading a server runtim
 
 const brand: EmailBrand = { copyBrandName: "Example", theme: { bodyBg: "#fff", cardBg: "#fff", accentBg: "#eee", hairline: "#ccc", brand: "#123", onBrand: "#fff", textHeading: "#111", textBody: "#222", textMuted: "#555", fontFamily: "Arial", logoText: "Example", cardRadiusPx: 12, buttonRadiusPx: 8, maxWidthPx: 600 }, chrome: { pl: { logoAlt: "Example", footerTagline: "Polish footer" }, en: { logoAlt: "Example", footerTagline: "EN footer" } } };
 
-it("renders escaped blocks with host chrome, strips subject controls, and escapes inline markdown", () => {
+it("renders escaped blocks with host chrome and refuses unsafe inline links", () => {
+  const rendered = contracts.renderEmail({ brand, locale: "en", subject: "Synthetic", blocks: [contracts.heading("<heading>"), contracts.paragraph("**bold** [safe](https://example.test) [bad](javascript:alert)"), contracts.divider()] });
+  expect(rendered.subject).toBe("Synthetic");
+  expect(rendered.html).toContain("&lt;heading&gt;");
+  expect(rendered.html).toContain('href="https://example.test"');
+  expect(rendered.html).not.toContain('href="javascript:');
+  expect(rendered.text).toContain("EN footer");
+});
+
+it("strips control characters from subjects and escapes inline email markdown", () => {
   const rendered = contracts.renderEmail({
     brand,
     locale: "en",
     subject: "Synthetic\r\nBcc: evil@example.test\0\u0085",
     blocks: [
-      contracts.heading("<heading>"),
-      contracts.paragraph("**bold** [safe](https://example.test) [bad](javascript:alert)"),
       contracts.paragraph(contracts.escapeEmailMarkdown("**phish** [click](https://evil.test)\r\nnext line")),
-      contracts.divider(),
     ],
   });
   expect(rendered.subject).toBe("SyntheticBcc: evil@example.test");
-  expect(rendered.html).toContain("&lt;heading&gt;");
-  expect(rendered.html).toContain('href="https://example.test"');
-  expect(rendered.html).not.toContain('href="javascript:');
   expect(rendered.html).not.toContain('href="https://evil.test"');
   expect(rendered.html).not.toContain("<strong>phish</strong>");
   expect(rendered.html).not.toContain("next line<br>");
-  expect(rendered.text).toContain("EN footer");
 });
 
 it("keeps optional own properties in constructors and injected marketing footer ordering", () => {

@@ -13,6 +13,7 @@ describe("fulfillment admin BFF shared auth helpers", () => {
   const previousEnv = { ...process.env };
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     process.env = { ...previousEnv };
     vi.restoreAllMocks();
   });
@@ -107,9 +108,9 @@ describe("fulfillment admin BFF shared auth helpers", () => {
   });
 
   it("constructs the service client only after verifying allowed distributor/admin role", async () => {
-    process.env.SUPABASE_URL = "https://example.supabase.co";
-    process.env.SUPABASE_ANON_KEY = "test-anon-key";
-    process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role-key";
+    vi.stubEnv("SUPABASE_URL", "https://example.supabase.co");
+    vi.stubEnv("SUPABASE_ANON_KEY", "test-anon-key");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key");
     const serviceSpy = vi.spyOn(adminAuth, "createServiceRoleClient");
     const authSpy = vi.spyOn(adminAuth, "authorizeAdminBooleanWithUser");
 

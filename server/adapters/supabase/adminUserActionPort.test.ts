@@ -211,7 +211,7 @@ describe("admin user action adapter", () => {
     });
   });
 
-  it("returns 403 when the authenticated caller is not a human admin", async () => {
+  it("returns 403 when the authenticated caller is not an admin", async () => {
     const distributor = removeAdminClient({
       callerAdmin: { id: "admin-1", role: "distributor", is_machine_actor: false },
     });

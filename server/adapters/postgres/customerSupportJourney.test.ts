@@ -81,12 +81,14 @@ function rail(results: unknown[]) {
   return { lane, query, close };
 }
 describe("Postgres customer support journey", () => {
-  it("durably audits a direct machine read on the provider-neutral database rail and fails closed if audit fails", async () => {
+  it("durably audits a direct machine read on the provider-neutral database rail", async () => {
     const pg = rail([SUMMARY]);
     const port = createPostgresCustomerSupportJourneyPort({ connectionString: "postgres://platform", operatorId: "operator-1" }, { createLane: () => pg.lane, isMachineActor: true });
     await port.getPortableSummary({});
     expect(pg.query.mock.calls.slice(1).map(([sql]) => sql)).toEqual([expect.stringContaining("INSERT INTO public.customer_support_read_audit_events")]);
+  });
 
+  it("fails closed if a machine read audit write fails on the database rail", async () => {
     const failingQuery = vi.fn(async (sql: string) => {
       if (sql.includes("INSERT INTO public.customer_support_read_audit_events")) throw new Error("audit_write_failed");
       return { rows: [{ result: SUMMARY }] };
@@ -119,7 +121,7 @@ describe("Postgres customer support journey", () => {
       ["SELECT public.customer_support_journey($1,$2) AS result", ["operator-1", SUBJECT.subjectId]],
     ]);
   });
-  it("projects portable search onto the neutral journey search contract and masks PII for machine actors", async () => {
+  it("projects portable search onto the neutral journey search contract", async () => {
     const pg = rail([SEARCH, DETAIL, {
       ...JOURNEY,
       subject: { ...JOURNEY.subject, phone: "+48123456789" },

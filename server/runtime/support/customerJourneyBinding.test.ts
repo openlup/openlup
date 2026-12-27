@@ -154,7 +154,7 @@ describe("customer support journey binding", () => {
       subject: { subjectId: "s1", displayName: "Ada", email: "ada@example.test", phone: "+48123" },
       addresses: [{
         addressId: "a1", label: "Home", recipientName: "Ada", line1: "Street 1", line2: "Apt 2",
-        postalCode: "00-001", city: "City", country: "PL", contactPhone: "+48123", isDefault: true, kind: "shipping",
+        postalCode: "00-001", city: "City", country: "ZZ", contactPhone: "+48123", isDefault: true, kind: "shipping",
       }],
     } as never);
     const createPostgresPort = vi.fn(() => direct);
