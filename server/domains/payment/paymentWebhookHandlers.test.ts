@@ -405,139 +405,147 @@ describe("provider payment webhook handlers", () => {
     expect(operationalEvents).not.toHaveBeenCalled();
   });
 
-  it.each([
-    new Error("rpc: payment_method_ref_idempotency_conflict (23505)"),
-    { code: "23505", message: "duplicate key value", details: null, hint: null },
-    { code: "P0001", message: "rpc failed", details: "commerce_idempotency_conflict" },
-  ])("maps a downstream idempotency conflict (SQLSTATE 23505) to 409, not a retryable 5xx: %j", async (thrown) => {
-    const handler = createProviderPaymentWebhookHandler({
-      provider: "stripe",
-      webhooksEnabled: () => true,
-      verifyAndNormalize: vi.fn().mockResolvedValue(stripeSucceededEvent()),
-      paymentControlPort: {
-        ingestPaymentEvent: vi
-          .fn()
-          .mockRejectedValue(thrown),
-      },
-    });
-    const res = createResponse();
+  it("maps a downstream idempotency conflict (SQLSTATE 23505) to 409, not a retryable 5xx", async () => {
+    for (const thrown of [
+      new Error("rpc: payment_method_ref_idempotency_conflict (23505)"),
+      { code: "23505", message: "duplicate key value", details: null, hint: null },
+      { code: "P0001", message: "rpc failed", details: "commerce_idempotency_conflict" },
+    ]) {
+      const handler = createProviderPaymentWebhookHandler({
+        provider: "stripe",
+        webhooksEnabled: () => true,
+        verifyAndNormalize: vi.fn().mockResolvedValue(stripeSucceededEvent()),
+        paymentControlPort: {
+          ingestPaymentEvent: vi
+            .fn()
+            .mockRejectedValue(thrown),
+        },
+      });
+      const res = createResponse();
 
-    await handler({ method: "POST", body: {} } as never, res as never);
+      await handler({ method: "POST", body: {} } as never, res as never);
 
-    expect(res.statusCode).toBe(409);
+      expect(res.statusCode).toBe(409);
+    }
   });
 
-  it.each([
-    new Error("rpc: payment_control_result_terminal_intent (22023)"),
-    { code: "22023", message: "payment_control_result_terminal_intent" },
-  ])("acknowledges a succeeded result that lost the race to the sweep (terminal intent) with 200, not a retryable 503: %j", async (thrown) => {
-    const operationalEvents = vi.fn();
-    const handler = createProviderPaymentWebhookHandler({
-      provider: "stripe",
-      webhooksEnabled: () => true,
-      verifyAndNormalize: vi.fn().mockResolvedValue(stripeSucceededEvent()),
-      paymentControlPort: {
-        ingestPaymentEvent: vi.fn().mockResolvedValue({
-          paymentEventId: "11111111-1111-4111-8111-111111111111",
-          paymentIntentId: "22222222-2222-4222-8222-222222222222",
-          paymentAttemptId: null,
-          replayed: false,
-        }),
-        applyPaymentResult: vi
-          .fn()
-          .mockRejectedValue(thrown),
-      },
-      operationalEvents,
-    });
-    const res = createResponse();
+  it("acknowledges a succeeded result that lost the race to the sweep (terminal intent) with 200, not a retryable 503", async () => {
+    for (const thrown of [
+      new Error("rpc: payment_control_result_terminal_intent (22023)"),
+      { code: "22023", message: "payment_control_result_terminal_intent" },
+    ]) {
+      const operationalEvents = vi.fn();
+      const handler = createProviderPaymentWebhookHandler({
+        provider: "stripe",
+        webhooksEnabled: () => true,
+        verifyAndNormalize: vi.fn().mockResolvedValue(stripeSucceededEvent()),
+        paymentControlPort: {
+          ingestPaymentEvent: vi.fn().mockResolvedValue({
+            paymentEventId: "11111111-1111-4111-8111-111111111111",
+            paymentIntentId: "22222222-2222-4222-8222-222222222222",
+            paymentAttemptId: null,
+            replayed: false,
+          }),
+          applyPaymentResult: vi
+            .fn()
+            .mockRejectedValue(thrown),
+        },
+        operationalEvents,
+      });
+      const res = createResponse();
 
-    await handler({ method: "POST", body: {} } as never, res as never);
+      await handler({ method: "POST", body: {} } as never, res as never);
 
-    expect(res.statusCode).toBe(200);
-    expect(readData(res.body)).toMatchObject({ skipped: "result_terminal_intent" });
-    expect(operationalEvents).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "provider_payment_result_after_terminal_intent" }),
-    );
+      expect(res.statusCode).toBe(200);
+      expect(readData(res.body)).toMatchObject({ skipped: "result_terminal_intent" });
+      expect(operationalEvents).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "provider_payment_result_after_terminal_intent" }),
+      );
+    }
   });
 
-  it.each([
-    new Error("rpc: payment_control_result_attempt_mismatch (22023)"),
-    { code: "22023", message: "rpc failed", details: "payment_control_result_attempt_mismatch" },
-  ])("acknowledges a result that named a non-active payment attempt with 200 and records the anomaly: %j", async (thrown) => {
-    const operationalEvents = vi.fn();
-    const handler = createProviderPaymentWebhookHandler({
-      provider: "stripe",
-      webhooksEnabled: () => true,
-      verifyAndNormalize: vi.fn().mockResolvedValue(stripeSucceededEvent()),
-      paymentControlPort: {
-        ingestPaymentEvent: vi.fn().mockResolvedValue({
-          paymentEventId: "11111111-1111-4111-8111-111111111111",
-          paymentIntentId: "22222222-2222-4222-8222-222222222222",
-          paymentAttemptId: null,
-          replayed: false,
+  it("acknowledges a result that named a non-active payment attempt with 200 and records the anomaly", async () => {
+    for (const thrown of [
+      new Error("rpc: payment_control_result_attempt_mismatch (22023)"),
+      { code: "22023", message: "rpc failed", details: "payment_control_result_attempt_mismatch" },
+    ]) {
+      const operationalEvents = vi.fn();
+      const handler = createProviderPaymentWebhookHandler({
+        provider: "stripe",
+        webhooksEnabled: () => true,
+        verifyAndNormalize: vi.fn().mockResolvedValue(stripeSucceededEvent()),
+        paymentControlPort: {
+          ingestPaymentEvent: vi.fn().mockResolvedValue({
+            paymentEventId: "11111111-1111-4111-8111-111111111111",
+            paymentIntentId: "22222222-2222-4222-8222-222222222222",
+            paymentAttemptId: null,
+            replayed: false,
+          }),
+          applyPaymentResult: vi
+            .fn()
+            .mockRejectedValue(thrown),
+        },
+        operationalEvents,
+      });
+      const res = createResponse();
+
+      await handler({ method: "POST", body: {} } as never, res as never);
+
+      // 200, because `active_attempt_id` only moves forward: redelivering this
+      // event can never find a different answer, so a 503 would be an endless
+      // loop. The anomaly is what makes the possible double charge visible.
+      expect(res.statusCode).toBe(200);
+      expect(readData(res.body)).toMatchObject({ skipped: "result_attempt_mismatch" });
+      expect(operationalEvents).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "provider_payment_result_attempt_mismatch",
+          details: expect.objectContaining({ reason: "attempt_mismatch" }),
         }),
-        applyPaymentResult: vi
-          .fn()
-          .mockRejectedValue(thrown),
-      },
-      operationalEvents,
-    });
-    const res = createResponse();
-
-    await handler({ method: "POST", body: {} } as never, res as never);
-
-    // 200, because `active_attempt_id` only moves forward: redelivering this
-    // event can never find a different answer, so a 503 would be an endless
-    // loop. The anomaly is what makes the possible double charge visible.
-    expect(res.statusCode).toBe(200);
-    expect(readData(res.body)).toMatchObject({ skipped: "result_attempt_mismatch" });
-    expect(operationalEvents).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: "provider_payment_result_attempt_mismatch",
-        details: expect.objectContaining({ reason: "attempt_mismatch" }),
-      }),
-    );
+      );
+    }
   });
 
-  it.each([
-    new Error("rpc: payment_control_result_attempt_unresolved (22023)"),
-    { code: "22023", message: "rpc failed", hint: "payment_control_result_attempt_unresolved" },
-  ])("acknowledges an event-present failed result with unresolved attempt attribution: %j", async (thrown) => {
-    const operationalEvents = vi.fn();
-    const event = { ...stripeSucceededEvent(), eventType: "payment.failed" as const };
-    const handler = createProviderPaymentWebhookHandler({
-      provider: "stripe",
-      webhooksEnabled: () => true,
-      verifyAndNormalize: vi.fn().mockResolvedValue(event),
-      paymentControlPort: {
-        ingestPaymentEvent: vi.fn().mockResolvedValue({
-          paymentEventId: "11111111-1111-4111-8111-111111111111",
-          paymentIntentId: "22222222-2222-4222-8222-222222222222",
-          paymentAttemptId: null,
-          replayed: false,
-        }),
-        applyPaymentResult: vi
-          .fn()
-          .mockRejectedValue(thrown),
-      },
-      operationalEvents,
-    });
-    const res = createResponse();
+  it("acknowledges an event-present failed result with unresolved attempt attribution", async () => {
+    for (const thrown of [
+      new Error("rpc: payment_control_result_attempt_unresolved (22023)"),
+      { code: "22023", message: "rpc failed", hint: "payment_control_result_attempt_unresolved" },
+    ]) {
+      const operationalEvents = vi.fn();
+      const event = { ...stripeSucceededEvent(), eventType: "payment.failed" as const };
+      const handler = createProviderPaymentWebhookHandler({
+        provider: "stripe",
+        webhooksEnabled: () => true,
+        verifyAndNormalize: vi.fn().mockResolvedValue(event),
+        paymentControlPort: {
+          ingestPaymentEvent: vi.fn().mockResolvedValue({
+            paymentEventId: "11111111-1111-4111-8111-111111111111",
+            paymentIntentId: "22222222-2222-4222-8222-222222222222",
+            paymentAttemptId: null,
+            replayed: false,
+          }),
+          applyPaymentResult: vi
+            .fn()
+            .mockRejectedValue(thrown),
+        },
+        operationalEvents,
+      });
+      const res = createResponse();
 
-    await handler({ method: "POST", body: {} } as never, res as never);
+      await handler({ method: "POST", body: {} } as never, res as never);
 
-    expect(res.statusCode).toBe(200);
-    expect(readData(res.body)).toMatchObject({ skipped: "result_attempt_mismatch" });
-    expect(operationalEvents).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: "provider_payment_result_attempt_mismatch",
-        details: expect.objectContaining({
-          reason: "attempt_unresolved",
-          eventType: "payment.failed",
-          resultStatus: "failed",
+      expect(res.statusCode).toBe(200);
+      expect(readData(res.body)).toMatchObject({ skipped: "result_attempt_mismatch" });
+      expect(operationalEvents).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "provider_payment_result_attempt_mismatch",
+          details: expect.objectContaining({
+            reason: "attempt_unresolved",
+            eventType: "payment.failed",
+            resultStatus: "failed",
+          }),
         }),
-      }),
-    );
+      );
+    }
   });
 
   it("still returns a retryable 503 for a genuine transient upstream error (not terminal-intent)", async () => {
