@@ -524,6 +524,14 @@ export function composeAdminPortalActions(input: {
           ...((includePayment || supportFor) && r.order_id && { originalPayment: {
             orderId: r.order_id, amountMinor: Number(r.amount_minor), currency: r.currency_code,
           } }),
+          ...(r.escalated_at && r.escalation_reason && r.prepared_at && {
+            escalation: {
+              escalatedAt: toIso(new Date(String(r.escalated_at))),
+              reason: String(r.escalation_reason),
+              preparedAt: toIso(new Date(String(r.prepared_at))),
+              actor: 'operator' as const,
+            },
+          }),
           attemptCount: r.retry_attempt, automaticRetryLimit: hours.length, retryEligible: r.retry_eligible,
           updatedAt: toIso(r.updated_at),
         })),
