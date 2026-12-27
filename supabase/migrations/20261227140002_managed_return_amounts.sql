@@ -41,26 +41,58 @@ BEGIN
         OR (p.status='succeeded' AND (p.amount_cents,p.currency) IS DISTINCT FROM (purchase.total_cents,purchase.currency))))
     OR EXISTS (SELECT FROM public.commerce_payment_intents i WHERE i.order_id=purchase.id
       AND (i.status IN ('partially_refunded','refunded','disputed')
-        OR EXISTS (SELECT FROM public.inbound_provider_events e WHERE
-          (e.payment_intent_id=i.id OR EXISTS (SELECT FROM public.commerce_payment_attempts a
-            WHERE a.id=e.payment_attempt_id AND a.payment_intent_id=i.id))
-          AND e.event_type IN ('payment.refunded','payment.disputed') AND e.signature_verified)))
+        OR (i.status='succeeded' AND (i.amount_cents,i.currency) IS DISTINCT FROM (purchase.total_cents,purchase.currency))))
+    OR EXISTS (
+      -- A signed event can precede finalization. Do not require the orphan
+      -- sweep or the reconciliation worker to have updated the order.
+      WITH intents AS (
+        SELECT id,provider_payment_id,payment_id FROM public.commerce_payment_intents WHERE order_id=purchase.id
+      ), attempts AS (
+        SELECT a.id,a.provider,a.provider_attempt_id,a.provider_session_id FROM public.commerce_payment_attempts a
+        JOIN intents i ON i.id=a.payment_intent_id
+      ), evidence AS (
+        SELECT payment_intent_id,payment_attempt_id,provider,provider_payment_id,false AS reconciled
+        FROM public.inbound_provider_events
+        WHERE signature_verified AND event_type IN ('payment.refunded','payment.disputed')
+        UNION ALL
+        SELECT payment_intent_id,payment_attempt_id,provider,provider_payment_id,true
+        FROM public.commerce_payment_reconciliation_runs
+        WHERE lower(btrim(provider_status)) IN ('refunded','partially_refunded','disputed','chargeback')
+          OR lower(btrim(payload->>'normalizedStatus')) IN ('refunded','partially_refunded','disputed','chargeback')
+      )
+      SELECT FROM evidence e WHERE e.payment_intent_id IN (SELECT id FROM intents)
+        OR e.payment_attempt_id IN (SELECT id FROM attempts)
+        OR (nullif(btrim(e.provider_payment_id),'') IS NOT NULL AND (
+          EXISTS (SELECT FROM attempts a WHERE a.provider=e.provider AND
+            (a.provider_attempt_id=e.provider_payment_id OR (e.reconciled AND a.provider='tpay'
+              AND a.provider_session_id=e.provider_payment_id)))
+          OR EXISTS (SELECT FROM public.commerce_payments p LEFT JOIN intents i ON i.payment_id=p.id
+            WHERE p.order_id=purchase.id AND p.provider=e.provider
+              AND e.provider_payment_id IN (p.provider_payment_id,i.provider_payment_id))
+        ))
+    )
   THEN RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023'; END IF;
 
   -- Price the units of this return and reserve only outstanding sibling decisions.
-  WITH claims AS (
-    SELECT r.id,r.refund_mode,r.refund_amount_cents AS amount,l.order_item_id,l.quantity,
-      i.effective_total_cents AS gross,i.quantity AS units,
-      coalesce(sum(l.quantity) FILTER (WHERE r.id<>NEW.id) OVER (PARTITION BY l.order_item_id),0) AS prior
+  WITH grouped AS (
+    -- Historic pending requests can repeat an item. Never price each
+    -- duplicate independently against the same preceding quantity.
+    SELECT r.id,r.refund_mode,r.refund_amount_cents AS amount,l.order_item_id,
+      sum(l.quantity::bigint) AS quantity,i.effective_total_cents AS gross,i.quantity AS units,
+      sum(floor(i.effective_total_cents::numeric*l.quantity/i.quantity)) AS conservative
     FROM public.commerce_return_requests r JOIN public.commerce_return_lines l ON l.return_request_id=r.id
     LEFT JOIN public.commerce_order_items i ON i.id=l.order_item_id AND i.order_id=r.order_id
     WHERE r.order_id=NEW.order_id AND (r.id=NEW.id OR (r.status NOT IN ('requested','rejected','cancelled') AND r.refund_mode<>'none'))
+    GROUP BY r.id,l.order_item_id,i.id
+  ), claims AS (
+    SELECT grouped.*,coalesce(sum(quantity) FILTER (WHERE id<>NEW.id) OVER (PARTITION BY order_item_id),0) AS prior
+    FROM grouped
   ), shares AS (
     SELECT id,refund_mode,amount,
       bool_or(gross IS NULL OR units<=0 OR prior+CASE WHEN id=NEW.id THEN quantity ELSE 0 END>units) AS bad,
       sum(CASE WHEN id=NEW.id THEN floor(gross::numeric*(prior+quantity)/units)-floor(gross::numeric*prior/units)
         ELSE floor(gross::numeric*quantity/units) END) AS share,
-      sum(floor(gross::numeric*quantity/units)) AS conservative
+      sum(conservative) AS conservative
     FROM claims GROUP BY id,refund_mode,amount
   )
   SELECT max(share) FILTER (WHERE id=NEW.id),
@@ -107,9 +139,10 @@ BEGIN
     RAISE EXCEPTION 'commerce_return_approve_invalid_input' USING ERRCODE = '22023';
   END IF;
 
-  -- Receipt and refund commands lock the order before the return.
-  PERFORM 1 FROM public.commerce_orders o JOIN public.commerce_return_requests r ON r.order_id=o.id
-    WHERE r.id=p_return_request_id FOR UPDATE OF o;
+  IF p_refund_mode='partial' THEN
+    PERFORM 1 FROM public.commerce_orders o JOIN public.commerce_return_requests r ON r.order_id=o.id
+      WHERE r.id=p_return_request_id FOR UPDATE OF o;
+  END IF;
   SELECT * INTO v_request
     FROM public.commerce_return_requests
    WHERE id = p_return_request_id
