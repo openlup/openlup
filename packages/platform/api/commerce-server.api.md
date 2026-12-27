@@ -4728,7 +4728,7 @@ export {};
 import type { HttpRequest, HttpResponse } from "../../http/index.js";
 import type { BffResponder } from "../../bff/index.js";
 import type { z } from "zod";
-import { type CommerceReturnsPort, type ReturnRequestCreateInput } from "../commerceReturnsPort.js";
+import { type ReturnAmountCorrectionPort, type CommerceReturnsPort, type ReturnRequestCreateInput } from "../commerceReturnsPort.js";
 type AdminAuthResult = {
     ok: true;
     userId: string;
@@ -4764,6 +4764,12 @@ export declare function createAdminReturnRejectHandler(deps: {
     responder: BffResponder;
     authorizeAdmin: (req: HttpRequest) => Promise<AdminAuthResult>;
     port: Pick<CommerceReturnsPort, "reject">;
+}): (req: HttpRequest, res: HttpResponse) => Promise<void>;
+/** Actor identity comes exclusively from the host's admin authorization. */
+export declare function createAdminReturnCorrectAmountHandler(deps: {
+    responder: BffResponder;
+    authorizeAdmin: (req: HttpRequest) => Promise<AdminAuthResult>;
+    port: Pick<ReturnAmountCorrectionPort, "correctAmount">;
 }): (req: HttpRequest, res: HttpResponse) => Promise<void>;
 export {};
 ```
@@ -5516,7 +5522,7 @@ export { unprojectedOmsReadGate } from "./handlerSupport.js";
 export type { OmsHandlerRequest, OmsHandlerResponder, OmsAdminAuthResult, OmsReadGate, OmsHandlerDeps } from "./handlerSupport.js";
 export { emptyOmsManagedReadProjections } from "../adapters/managed/oms/readProjections.js";
 export type { OmsManagedReadProjections } from "../adapters/managed/oms/readProjections.js";
-export { createCustomerReturnRequestHandler, createAdminReturnApproveHandler, createAdminReturnRejectHandler } from "./commerceReturnsHandlers.js";
+export { createCustomerReturnRequestHandler, createAdminReturnApproveHandler, createAdminReturnCorrectAmountHandler, createAdminReturnRejectHandler } from "./commerceReturnsHandlers.js";
 export { createOrderReviewHandlers } from "./orderReviewHandlers.js";
 export { createOrderReviewAdminHandlers } from "./orderReviewAdminHandlers.js";
 export { createOrderReviewRawUploadHandler, inspectImageHeader } from "./orderReviewRawUploadHandler.js";
@@ -5524,7 +5530,7 @@ export type { OrderReviewMediaMime, OrderReviewRawUploadSession, OrderReviewRawU
 export { createPostgresOrderReviewLifecyclePort, createPostgresOrderReviewAdminReadPort } from "./orderReviewLifecycle.js";
 export { createPostgresOrderReviewMediaPort } from "./orderReviewMedia.js";
 export type { OrderReviewMediaTransactionLane } from "./orderReviewMedia.js";
-export { createSupabaseCommerceReturnsPort } from "./supabaseCommerceReturnsPort.js";
+export { createSupabaseCommerceReturnsPort, createSupabaseReturnAmountCorrectionPort } from "./supabaseCommerceReturnsPort.js";
 export type { CommerceReturnsRpcClient } from "./supabaseCommerceReturnsPort.js";
 export { createSupabaseOrderFeedbackSubmitPort } from "./orderFeedbackSubmit.js";
 export type { OrderFeedbackSubmitRpcClient, OrderFeedbackSubmitPort } from "./orderFeedbackSubmit.js";
@@ -6778,8 +6784,9 @@ export interface StarterTermsPort<Intent, Snapshot> {
 ## dist/commerce/server/supabaseCommerceReturnsPort.d.ts
 
 ```ts
+import { type ReturnAmountCorrectionPort } from "../commerceReturnsPort.js";
 import type { CommerceReturnsPort, ReturnRequestCreateInput } from "../commerceReturnsPort.js";
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export interface CommerceReturnsRpcClient {
     rpc(fn: string, params: Record<string, unknown>): PromiseLike<{
         data: unknown;
@@ -6789,8 +6796,10 @@ export interface CommerceReturnsRpcClient {
         } | null;
     }>;
 }
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export declare function createSupabaseCommerceReturnsPort<Reason extends string = ReturnRequestCreateInput["reasonCode"]>(client: CommerceReturnsRpcClient): CommerceReturnsPort<Reason>;
+/** Bind only for an authorized server-side operator workflow. */
+export declare function createSupabaseReturnAmountCorrectionPort(client: CommerceReturnsRpcClient): ReturnAmountCorrectionPort;
 ```
 ## dist/fulfillment/adapterConformance.d.ts
 
