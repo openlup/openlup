@@ -27,7 +27,7 @@ describe("accounting handlers", () => {
     });
   });
 
-  it("issues an invoice request through the shared BFF envelope", async () => {
+  it("issues an invoice request through the shared BFF envelope with operator attribution", async () => {
     const port = {
       requestInvoiceIssue: vi.fn(async () => ({
         invoice: invoiceSummary(),
@@ -36,16 +36,30 @@ describe("accounting handlers", () => {
       recordProviderSyncEvent: vi.fn(),
       recordPaymentSettlement: vi.fn(),
     };
+    const recordAdminAuditEvent = vi.fn(async () => undefined);
     const handler = createAccountingInvoiceIssueHandler({
       authorizeAdmin: async () => ({ ok: true, userId: "admin-1" }),
       accountingPort: port,
       mutationsEnabled: () => true,
+      recordAdminAuditEvent,
     });
     const res = response();
 
     await handler(request(issueRequest()), res);
 
-    expect(port.requestInvoiceIssue).toHaveBeenCalledWith(issueRequest());
+    expect(port.requestInvoiceIssue).toHaveBeenCalledWith(issueRequest(), {
+      operatorUserId: "admin-1",
+    });
+    expect(recordAdminAuditEvent).toHaveBeenCalledWith({
+      operatorUserId: "admin-1",
+      orderId: issueRequest().orderId,
+      invoiceId: invoiceSummary().id,
+      invoiceRef: invoiceSummary().invoiceRef,
+      idempotencyKey: issueRequest().idempotencyKey,
+      providerKind: issueRequest().providerKind,
+      policyApprovalId: issueRequest().policyApprovalId,
+      replayed: false,
+    });
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({
       ok: true,

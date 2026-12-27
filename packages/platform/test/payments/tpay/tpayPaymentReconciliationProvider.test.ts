@@ -129,6 +129,43 @@ describe("normalizeTpayTransaction", () => {
     expect(observed).not.toHaveProperty("capturedAmountBasis");
   });
 
+  it("prefers providerSessionId over TR-* display titles in readInvoicePaymentEvidence and classifies TR-* alone as unavailable", async () => {
+    const getTransaction = async (id: string) => ({
+      transactionId: id,
+      title: "TR-7Y65-Z346CJX",
+      status: "correct",
+      transactionPaymentUrl: null,
+      amount: 42.38,
+      payments: { amountPaid: 42.38 },
+      currency: "PLN",
+      requestId: null,
+    });
+    const provider = createTpayPaymentReconciliationProvider({ getTransaction });
+
+    await expect(readInvoicePaymentEvidence({
+      provider: "tpay",
+      providerPaymentId: "TR-7Y65-Z346CJX",
+      providerSessionId: "01KZTPM9SVY8C9C2R70FSA63AJ",
+      amountCents: 4238,
+    }, provider)).resolves.toMatchObject({
+      providerStatus: "succeeded",
+      providerAmountCents: 4238,
+      providerCurrency: "PLN",
+      providerEvidence: { providerPaymentId: "01KZTPM9SVY8C9C2R70FSA63AJ" },
+    });
+
+    await expect(readInvoicePaymentEvidence({
+      provider: "tpay",
+      providerPaymentId: "TR-7Y65-Z346CJX",
+      providerSessionId: null,
+      amountCents: 4238,
+    }, provider)).resolves.toMatchObject({
+      providerStatus: "unavailable",
+      providerAmountCents: null,
+      providerEvidence: { providerPaymentId: "TR-7Y65-Z346CJX", unavailableReason: "provider_readback_id_unavailable" },
+    });
+  });
+
   it("refuses a successful readback for a different provider transaction", async () => {
     const provider = createTpayPaymentReconciliationProvider({ getTransaction: async () => ({
       transactionId: "tx_other", title: null, status: "correct", transactionPaymentUrl: null,

@@ -550,15 +550,16 @@ export function composeShipmentCapabilities(pool: Pool, authorize: (context: Act
 
 
 /** The native port rechecks the session principal/client pair on every billing read. */
-function scopedBilling(pool: Pool, scope: { principalId: string; clientId: string }) {
-  const port = createPostgresCustomerBillingProfilePort(pool, scope, { tax: billingTaxPolicy, now: () => new Date().toISOString() });
+function scopedBilling(pool: Pool, scope: { principalId: string; clientId: string }, country?: string) {
+  const tax = country ? savedAddressValidation(country) : billingTaxPolicy;
+  const port = createPostgresCustomerBillingProfilePort(pool, scope, { tax, now: () => new Date().toISOString() });
   const profiles = async (clientId: string) => {
     if (clientId !== scope.clientId) throw new Error('starter_account_owner_required');
     const book = await port.listBillingProfiles(scope.principalId);
     if (!book) throw new Error('starter_account_owner_required');
     return book.ordererProfiles;
   };
-  return { port,
+  return { port, tax,
     rows: async (id: string) => (await profiles(id)).map(row => ({ id: row.profileId, label: row.label, full_name: row.fullName,
       email: row.email, phone: row.phone, company_name: row.companyName, tax_id: row.taxId,
       company_verification_level: row.companyVerificationLevel, company_identity_source: row.companyIdentitySource,
@@ -571,14 +572,15 @@ export function composeAccountPreferences(pool: Pool): ApplicationBindings['acti
     const { principalRef, customerRef } = context.actor;
     if (!principalRef || !customerRef) return refused('customer_session_required');
     const scope = { principalId: principalRef, clientId: customerRef };
-    const billing = () => scopedBilling(pool, scope);
+    const billing = () => scopedBilling(pool, scope, context.config.market.country);
     try {
       if (kind === 'billing') {
         const parsed = accountSchemas.billingInput.safeParse(payload);
         if (!parsed.success) return refused('starter_input_invalid');
         const { locale: _locale, action: verb, ...input } = parsed.data;
         const response = { result: refused('starter_account_data_unavailable') as Awaited<ReturnType<ActionBinding>> };
-        const handler = createCustomerBillingProfilesHandler({ port: billing().port, tax: billingTaxPolicy,
+        const scoped = billing();
+        const handler = createCustomerBillingProfilesHandler({ port: scoped.port, tax: scoped.tax,
           authenticate: async () => ({ ok: true as const, userId: principalRef }), messages: { authentication: 'starter_account_data_unavailable',
             invalid: 'starter_input_invalid', unlinked: 'customer_session_required', failed: 'starter_account_data_unavailable', invalidResponse: 'starter_account_data_unavailable' } }, {
           ...portalResponder, sendBffError(res, code) { res.result = refused(code === 'BAD_REQUEST' ? 'starter_input_invalid'

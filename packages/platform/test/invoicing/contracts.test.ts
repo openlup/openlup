@@ -126,9 +126,10 @@ function subject(attemptCount = 2) {
     createEnabled: true, providerEnabled: true,
     claim: vi.fn(async () => { trace.push("claim"); return [claim]; }),
     project: vi.fn((c: typeof claim) => { expect(c).toBe(claim); trace.push("project"); return before; }),
-    create: vi.fn(async (snapshot: typeof before, options: { correctionReason: string; correctedProviderInvoiceId: string; correctionRef: string; recoveryLookupRequired: boolean }) => {
+    create: vi.fn(async (snapshot: typeof before, options: { correctionReason: string; correctedProviderInvoiceId: string; correctionRef: string; correctionOid: string; recoveryLookupRequired: boolean }) => {
       expect(snapshot).toBe(before);
-      expect(options).toEqual({ correctionReason: "full refund", correctedProviderInvoiceId: "parent", correctionRef: "accounting-correction:saved-correction", recoveryLookupRequired: attemptCount > 1 });
+      expect(options).toEqual({ correctionReason: "full refund", correctedProviderInvoiceId: "parent", correctionRef: "accounting-correction:saved-correction", correctionOid: expect.stringMatching(/^cor-[0-9a-f]{36}$/), recoveryLookupRequired: attemptCount > 1 });
+      expect(options.correctionOid.length).toBeLessThanOrEqual(40);
       trace.push("recover/create"); return receipt;
     }),
     finish: vi.fn(async (c: typeof claim, r: typeof receipt) => { expect(c).toBe(claim); expect(r).toBe(receipt); trace.push("finish"); }),

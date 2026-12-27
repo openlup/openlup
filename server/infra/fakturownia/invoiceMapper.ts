@@ -67,6 +67,7 @@ export interface FakturowniaCorrectionSnapshot {
   documentKind: "b2b_vat" | "b2c_named";
   ksefRequired: boolean;
   buyer: FakturowniaInvoiceSnapshot["buyer"];
+  oid?: string;
   lines: Array<{
     name: string;
     quantityBefore: number;
@@ -155,6 +156,7 @@ export function buildFakturowniaCorrectionRequest(
       from_invoice_id: snapshot.providerInvoiceId,
       ...buildBuyerFields(snapshot.buyer, snapshot.documentKind),
       descriptions: documentNotes(snapshot.orderRef),
+      ...(snapshot.oid ? { oid: snapshot.oid, oid_unique: "yes" } : {}),
       positions: snapshot.lines.map((line) => ({
         name: line.name,
         quantity: line.quantityAfter - line.quantityBefore,

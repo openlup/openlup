@@ -41,6 +41,36 @@ describe("customer billing profiles handler", () => {
     expect(billingPort.listBillingProfiles).toHaveBeenCalledWith("user-1");
     expect(res.status).toHaveBeenCalledWith(403);
   });
+
+  it("coerces client-supplied registry_verified assertions before calling the port", async () => {
+    const billingPort = {
+      listBillingProfiles: vi.fn().mockResolvedValue(null),
+      upsertBillingProfile: vi.fn().mockResolvedValue({
+        contractVersion: "customer.billing.v1",
+        ordererProfiles: [],
+      }),
+      deleteBillingProfile: vi.fn().mockResolvedValue(null),
+    } as unknown as CustomerBillingProfilesPort;
+    const res = createResponse();
+    await createHandler({ billingPort })({
+      method: "POST",
+      query: {},
+      body: {
+        idempotencyKey: "billing-post-1",
+        fullName: "Buyer Name",
+        email: "buyer@example.invalid",
+        companyVerificationLevel: "registry_verified",
+        companyIdentitySource: "client-spoof",
+        companyIdentityEvidenceHash: "sha256:spoof",
+      },
+    } as unknown as Req, res);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(billingPort.upsertBillingProfile).toHaveBeenCalledWith("user-1", expect.objectContaining({
+      companyVerificationLevel: "manual_unverified",
+      companyIdentitySource: null,
+      companyIdentityEvidenceHash: null,
+    }));
+  });
 });
 
 function createHandler({

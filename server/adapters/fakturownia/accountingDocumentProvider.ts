@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   AccountingDocumentProviderInvoiceSnapshot,
   AccountingDocumentProviderPort,
@@ -8,6 +9,8 @@ import {
   type FakturowniaInvoiceSnapshot,
 } from "../../infra/fakturownia/invoiceMapper.js";
 import type { FakturowniaClient } from "../../infra/fakturownia/client.js";
+
+const FAKTUROWNIA_MAX_OID_LENGTH = 40;
 
 export function createFakturowniaAccountingDocumentProvider(client: FakturowniaClient): AccountingDocumentProviderPort {
   return {
@@ -21,27 +24,31 @@ export function createFakturowniaAccountingDocumentProvider(client: FakturowniaC
       }
       return client.createInvoice(buildFakturowniaCreateInvoiceRequest(mapSnapshot(snapshot)));
     },
+    correctionRecovery: {
+      async createFullCorrection(snapshot, options) {
+        const shortOid = options.correctionOid ?? deriveFakturowniaCorrectionOid(options.correctionRef);
+        if (options.recoveryLookupRequired) {
+          const lookupRefs = shortOid === options.correctionRef ? [shortOid] : [shortOid, options.correctionRef];
+          for (const oid of lookupRefs) {
+            const existing = await client.findInvoiceByOid(oid);
+            if (existing) {
+              assertCorrectionParentMatches(existing.raw, options.correctedProviderInvoiceId);
+              return existing;
+            }
+          }
+        }
+        return client.createCorrection(buildCorrectionPayload(snapshot, {
+          correctionReason: options.correctionReason,
+          correctedProviderInvoiceId: options.correctedProviderInvoiceId,
+          oid: shortOid,
+        }));
+      },
+    },
     async createFullCorrection(
       snapshot: AccountingDocumentProviderInvoiceSnapshot,
       options: { correctionReason: string; correctedProviderInvoiceId: string },
     ) {
-      return client.createCorrection(buildFakturowniaCorrectionRequest({
-        providerInvoiceId: options.correctedProviderInvoiceId,
-        orderRef: snapshot.orderRef,
-        reason: options.correctionReason,
-        documentKind: snapshot.documentKind === "b2b_vat" ? "b2b_vat" : "b2c_named",
-        ksefRequired: snapshot.governmentClearanceRequired === true,
-        buyer: snapshot.buyer,
-        lines: snapshot.lines.map((line) => ({
-          name: line.name,
-          quantityBefore: line.quantity,
-          quantityAfter: 0,
-          quantityUnit: line.quantityUnit,
-          totalGrossBeforeMinor: line.totalGrossMinor ?? (line.unitGrossMinor ?? line.unitNetMinor) * line.quantity,
-          totalGrossAfterMinor: 0,
-          vatRate: line.vatRate,
-        })),
-      }));
+      return client.createCorrection(buildCorrectionPayload(snapshot, options));
     },
     async downloadInvoicePdf(providerInvoiceId: string) {
       return client.downloadInvoicePdf(providerInvoiceId);
@@ -75,4 +82,43 @@ function mapSnapshot(snapshot: AccountingDocumentProviderInvoiceSnapshot): Faktu
     ...snapshot,
     ksefRequired: snapshot.governmentClearanceRequired === true,
   };
+}
+
+function buildCorrectionPayload(
+  snapshot: AccountingDocumentProviderInvoiceSnapshot,
+  options: { correctionReason: string; correctedProviderInvoiceId: string; oid?: string },
+) {
+  return buildFakturowniaCorrectionRequest({
+    providerInvoiceId: options.correctedProviderInvoiceId,
+    orderRef: snapshot.orderRef,
+    reason: options.correctionReason,
+    documentKind: snapshot.documentKind === "b2b_vat" ? "b2b_vat" : "b2c_named",
+    ksefRequired: snapshot.governmentClearanceRequired === true,
+    buyer: snapshot.buyer,
+    ...(options.oid ? { oid: options.oid } : {}),
+    lines: snapshot.lines.map((line) => ({
+      name: line.name,
+      quantityBefore: line.quantity,
+      quantityAfter: 0,
+      quantityUnit: line.quantityUnit,
+      totalGrossBeforeMinor: line.totalGrossMinor ?? (line.unitGrossMinor ?? line.unitNetMinor) * line.quantity,
+      totalGrossAfterMinor: 0,
+      vatRate: line.vatRate,
+    })),
+  });
+}
+
+function deriveFakturowniaCorrectionOid(correctionRef: string): string {
+  const digest = createHash("sha256").update(correctionRef).digest("hex");
+  return `cor-${digest}`.slice(0, FAKTUROWNIA_MAX_OID_LENGTH);
+}
+
+function assertCorrectionParentMatches(raw: Record<string, unknown>, expectedParentId: string): void {
+  if (raw.kind !== undefined && raw.kind !== null && raw.kind !== "correction") {
+    throw new Error("accounting_correction_parent_mismatch");
+  }
+  const parentId = raw.from_invoice_id ?? raw.invoice_id;
+  if (parentId !== undefined && parentId !== null && String(parentId) !== String(expectedParentId)) {
+    throw new Error("accounting_correction_parent_mismatch");
+  }
 }

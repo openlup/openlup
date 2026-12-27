@@ -11,10 +11,16 @@ import {
   AccountingControlConflictError,
   AccountingControlPersistenceError,
   type AccountingControlPort,
+  type AccountingInvoiceIssueAuditEvent,
+  type AccountingInvoiceIssueOperatorContext,
 } from "../../../../src/domains/accounting/ports.js";
 
 export interface AccountingSupabaseClient {
   rpc(functionName: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: RpcError | null }>;
+}
+
+export interface SupabaseAccountingControlPortOptions {
+  recordAdminAuditEvent?: (event: AccountingInvoiceIssueAuditEvent) => Promise<void>;
 }
 
 interface RpcError {
@@ -26,10 +32,12 @@ interface RpcError {
 
 export function createSupabaseAccountingControlPort(
   client: AccountingSupabaseClient,
+  options: SupabaseAccountingControlPortOptions = {},
 ): AccountingControlPort {
   return {
     async requestInvoiceIssue(
       request: AccountingInvoiceIssueRequest,
+      context?: AccountingInvoiceIssueOperatorContext,
     ): Promise<AccountingInvoiceIssueResponse> {
       const { data, error } = await client.rpc("accounting_invoice_issue_request_v2", {
         p_idempotency_key: request.idempotencyKey,
@@ -49,7 +57,24 @@ export function createSupabaseAccountingControlPort(
         p_provider_kind: request.providerKind,
       });
       if (error) throw mapAccountingRpcError(error, "Accounting invoice issue failed");
-      return accountingInvoiceIssueResponseSchema.parse(data);
+      const response = accountingInvoiceIssueResponseSchema.parse(data);
+      if (context?.operatorUserId && options.recordAdminAuditEvent) {
+        try {
+          await options.recordAdminAuditEvent({
+            operatorUserId: context.operatorUserId,
+            orderId: request.orderId,
+            invoiceId: response.invoice.id,
+            invoiceRef: response.invoice.invoiceRef,
+            idempotencyKey: request.idempotencyKey,
+            providerKind: request.providerKind,
+            policyApprovalId: request.policyApprovalId,
+            replayed: response.replayed,
+          });
+        } catch {
+          // Best-effort audit hook: never fail an already-committed issue RPC.
+        }
+      }
+      return response;
     },
 
     async recordProviderSyncEvent(event: AccountingProviderSyncEvent) {

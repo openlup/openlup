@@ -67,6 +67,7 @@ export interface ClaimedAccountingInvoiceIssue {
     intentId: string;
     provider: string;
     providerPaymentId: string | null;
+    providerSessionId?: string | null;
     amountCents: number;
     currency: string;
     localSettlementState: "matched" | "unavailable";
@@ -226,9 +227,25 @@ export interface AccountingCorrectionScaffoldPort {
   }): Promise<{ invoice: { id: string; status: string; providerInvoiceId: string | null } | null; action: string; replayed: boolean }>;
 }
 
+export interface AccountingInvoiceIssueOperatorContext {
+  operatorUserId?: string;
+}
+
+export interface AccountingInvoiceIssueAuditEvent {
+  operatorUserId: string;
+  orderId: string;
+  invoiceId: string;
+  invoiceRef: string;
+  idempotencyKey: string;
+  providerKind: string;
+  policyApprovalId: string;
+  replayed: boolean;
+}
+
 export interface AccountingControlPort {
   requestInvoiceIssue(
     request: AccountingControlInvoiceIssueRequest,
+    context?: AccountingInvoiceIssueOperatorContext,
   ): Promise<AccountingControlInvoiceIssueResponse>;
   recordProviderSyncEvent(
     event: AccountingProviderSyncEvent,

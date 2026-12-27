@@ -9,27 +9,57 @@ export async function readInvoicePaymentEvidence(
   payment: {
     provider: string;
     providerPaymentId: string | null;
+    providerSessionId?: string | null;
+    providerAttemptId?: string | null;
+    intentProviderPaymentId?: string | null;
     /** Canonical claim amount for comparison when the captured amount is unavailable. */
     amountCents?: number;
   },
-  provider: { readPayment(input: { providerPaymentId: string }): Promise<{
-    status: "succeeded" | "failed" | "pending" | "unknown"; providerStatus: string; amountMinor: number | null; currency: string | null;
-    configuredAmountMinor?: number;
-    failureReason?: string | null;
-  }> } | undefined,
+  provider: {
+    readPayment(input: { providerPaymentId: string }): Promise<{
+      status: "succeeded" | "failed" | "pending" | "unknown"; providerStatus: string; amountMinor: number | null; currency: string | null;
+      configuredAmountMinor?: number;
+      failureReason?: string | null;
+    }>;
+    resolveReadbackId?(snapshot: {
+      providerPaymentId?: string | null;
+      intentProviderPaymentId?: string | null;
+      providerAttemptId?: string | null;
+      providerSessionId?: string | null;
+    }): string | null | undefined;
+  } | undefined,
 ): Promise<PaymentEvidence> {
   const providerName = payment.provider;
-  if (!provider || !payment.providerPaymentId) {
+  const claimedId = normalizeId(payment.providerPaymentId);
+  const sessionId = normalizeId(payment.providerSessionId);
+  if (!provider) {
+    return unavailable(
+      providerName,
+      claimedId ?? sessionId,
+      claimedId || sessionId ? "provider_not_configured" : "provider_payment_id_missing",
+    );
+  }
+
+  const providerResolved = provider.resolveReadbackId?.({
+    providerPaymentId: payment.providerPaymentId,
+    intentProviderPaymentId: payment.intentProviderPaymentId ?? payment.providerPaymentId,
+    providerAttemptId: payment.providerAttemptId ?? null,
+    providerSessionId: payment.providerSessionId ?? null,
+  });
+  const resolvedPaymentId = providerResolved !== undefined
+    ? normalizeId(providerResolved)
+    : (claimedId ?? sessionId);
+  if (!resolvedPaymentId) {
     return unavailable(
       providerName,
       payment.providerPaymentId,
-      provider ? "provider_payment_id_missing" : "provider_not_configured",
+      claimedId || sessionId ? "provider_readback_id_unavailable" : "provider_payment_id_missing",
     );
   }
 
   try {
     const readback = await provider.readPayment({
-      providerPaymentId: payment.providerPaymentId,
+      providerPaymentId: resolvedPaymentId,
     });
     const capturedAmount = integerOrNull(readback.amountMinor);
     const configuredAmount = readback.status === "succeeded" && capturedAmount === null
@@ -46,7 +76,7 @@ export async function readInvoicePaymentEvidence(
       providerEvidence: {
         source: "provider_api",
         provider: providerName,
-        providerPaymentId: payment.providerPaymentId,
+        providerPaymentId: resolvedPaymentId,
         providerStatus: readback.providerStatus.slice(0, 80),
         amountAvailable: capturedAmount !== null,
         ...(configuredAmount !== null ? { configuredComparisonAmountCents: configuredAmount } : {}),
@@ -57,12 +87,16 @@ export async function readInvoicePaymentEvidence(
   } catch (error) {
     if (isPaymentIdentityMismatch(error)) {
       return {
-        ...unavailable(providerName, payment.providerPaymentId, "provider_payment_identity_mismatch"),
+        ...unavailable(providerName, resolvedPaymentId, "provider_payment_identity_mismatch"),
         providerStatus: "unknown",
       };
     }
-    return unavailable(providerName, payment.providerPaymentId, "provider_read_failed");
+    return unavailable(providerName, resolvedPaymentId, "provider_read_failed");
   }
+}
+
+function normalizeId(value: string | null | undefined): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 function isPaymentIdentityMismatch(error: unknown): boolean {

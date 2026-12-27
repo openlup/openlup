@@ -55,3 +55,32 @@ it.each([
     providerStatus: status, providerEvidence: { unavailableReason: reason },
   });
 });
+
+it("consults provider.resolveReadbackId before reading and avoids querying display-only ids", async () => {
+  const readPayment = vi.fn(async () => ({
+    status: "succeeded" as const, providerStatus: "correct", amountMinor: 1200, currency: "XTS",
+  }));
+  const resolveReadbackId = vi.fn((snapshot: { providerSessionId?: string | null; providerPaymentId?: string | null }) =>
+    snapshot.providerSessionId ?? (snapshot.providerPaymentId && !/^TR-/i.test(snapshot.providerPaymentId) ? snapshot.providerPaymentId : null));
+
+  await expect(readInvoicePaymentEvidence(
+    { provider: "rail-a", providerPaymentId: "TR-123", providerSessionId: "tx-api-1" },
+    { readPayment, resolveReadbackId },
+  )).resolves.toMatchObject({
+    providerStatus: "succeeded",
+    providerAmountCents: 1200,
+    providerEvidence: { providerPaymentId: "tx-api-1" },
+  });
+  expect(readPayment).toHaveBeenCalledWith({ providerPaymentId: "tx-api-1" });
+
+  readPayment.mockClear();
+  await expect(readInvoicePaymentEvidence(
+    { provider: "rail-a", providerPaymentId: "TR-123", providerSessionId: null },
+    { readPayment, resolveReadbackId },
+  )).resolves.toMatchObject({
+    providerStatus: "unavailable",
+    providerAmountCents: null,
+    providerEvidence: { providerPaymentId: "TR-123", unavailableReason: "provider_readback_id_unavailable" },
+  });
+  expect(readPayment).not.toHaveBeenCalled();
+});
