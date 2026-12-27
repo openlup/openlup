@@ -30,6 +30,29 @@ describe("supabase accounting control port", () => {
     });
   });
 
+  it("forwards operator attribution to optional audit hook without changing RPC args", async () => {
+    const rpc = vi.fn(async () => ({
+      data: { invoice: invoiceSummary(), replayed: false },
+      error: null,
+    }));
+    const recordAdminAuditEvent = vi.fn(async () => undefined);
+    const port = createSupabaseAccountingControlPort({ rpc }, { recordAdminAuditEvent });
+
+    await port.requestInvoiceIssue({ ...issueRequest(), providerKind: "host-fiscal" }, { operatorUserId: "admin-42" });
+
+    expect(rpc).toHaveBeenCalledOnce();
+    expect(recordAdminAuditEvent).toHaveBeenCalledWith({
+      operatorUserId: "admin-42",
+      orderId: ORDER_ID,
+      invoiceId: INVOICE_ID,
+      invoiceRef: "INV/2026/001",
+      idempotencyKey: "invoice-issue-123",
+      providerKind: "host-fiscal",
+      policyApprovalId: POLICY_ID,
+      replayed: false,
+    });
+  });
+
   it("records provider sync evidence with KSeF refs", async () => {
     const rpc = vi.fn(async () => ({ data: { eventId: EVENT_ID, replayed: false }, error: null }));
     const port = createSupabaseAccountingControlPort({ rpc });

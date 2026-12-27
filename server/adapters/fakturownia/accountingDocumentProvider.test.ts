@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createFakturowniaAccountingDocumentProvider } from "./accountingDocumentProvider.js";
-import { createFakturowniaClient as createAccountingHttpClient } from "../../infra/fakturownia/client.js";
+import {
+  createFakturowniaClient as createAccountingHttpClient,
+  type FakturowniaClient,
+} from "../../infra/fakturownia/client.js";
 
 describe("accounting document provider adapter", () => {
   it("recovers an accepted invoice before retrying the provider create", async () => {
@@ -165,6 +168,68 @@ describe("accounting document provider adapter", () => {
       }),
     }));
   });
+
+  it("recovers corrections by short correctionOid or full correctionRef and enforces oid_unique on create", async () => {
+    const findInvoiceByOid = vi.fn<FakturowniaClient["findInvoiceByOid"]>(async () => null);
+    const createCorrection = vi.fn<FakturowniaClient["createCorrection"]>(async () => ({
+      providerInvoiceId: "corr-new",
+      providerInvoiceNumber: "KOR/NEW/2024",
+      raw: { id: 10, kind: "correction", from_invoice_id: "fv-1" },
+    }));
+    const client = clientStub({ findInvoiceByOid, createCorrection });
+    const provider = createFakturowniaAccountingDocumentProvider(client);
+    const correctionRef = "accounting-correction:00000000-0000-4000-8000-000000000001";
+    const correctionOid = "cor-1234567890abcdef1234567890abcdef1234";
+
+    await provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
+      correctionReason: "order_refunded",
+      correctedProviderInvoiceId: "fv-1",
+      correctionRef,
+      correctionOid,
+      recoveryLookupRequired: false,
+    });
+    expect(findInvoiceByOid).not.toHaveBeenCalled();
+    expect(createCorrection).toHaveBeenCalledWith({
+      invoice: expect.objectContaining({
+        kind: "correction",
+        from_invoice_id: "fv-1",
+        oid: correctionOid,
+        oid_unique: "yes",
+      }),
+    });
+
+    const recoveredFullRef = {
+      providerInvoiceId: "corr-legacy",
+      providerInvoiceNumber: "KOR/LEGACY/2024",
+      raw: { id: 11, kind: "correction", from_invoice_id: "fv-1" },
+    };
+    createCorrection.mockClear();
+    findInvoiceByOid.mockResolvedValueOnce(null).mockResolvedValueOnce(recoveredFullRef);
+    await expect(provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
+      correctionReason: "order_refunded",
+      correctedProviderInvoiceId: "fv-1",
+      correctionRef,
+      correctionOid,
+      recoveryLookupRequired: true,
+    })).resolves.toEqual(recoveredFullRef);
+    expect(findInvoiceByOid).toHaveBeenNthCalledWith(1, correctionOid);
+    expect(findInvoiceByOid).toHaveBeenNthCalledWith(2, correctionRef);
+    expect(createCorrection).not.toHaveBeenCalled();
+
+    findInvoiceByOid.mockResolvedValueOnce({
+      providerInvoiceId: "corr-wrong-parent",
+      providerInvoiceNumber: "KOR/WRONG/2024",
+      raw: { id: 12, kind: "correction", from_invoice_id: "fv-other" },
+    });
+    await expect(provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
+      correctionReason: "order_refunded",
+      correctedProviderInvoiceId: "fv-1",
+      correctionRef,
+      correctionOid,
+      recoveryLookupRequired: true,
+    })).rejects.toThrow("accounting_correction_parent_mismatch");
+    expect(createCorrection).not.toHaveBeenCalled();
+  });
 });
 
 describe("accounting HTTP client transport hardening", () => {
@@ -278,6 +343,90 @@ describe("accounting HTTP client transport hardening", () => {
     expect((binaryError as Error).message).not.toContain(config.apiToken);
     expect((binaryError as Error).message).toContain("[redacted]");
   });
+
+  it("scrubs provider responses using a strict non-PII technical allowlist", async () => {
+    const providerPayload = {
+      id: 42,
+      number: "FV/42/2024",
+      kind: "vat",
+      status: "issued",
+      issue_date: "2024-07-16",
+      sell_date: "2024-07-16",
+      payment_to: "2024-07-30",
+      currency: "XTS",
+      oid: "ORDER-42",
+      from_invoice_id: null,
+      correction_reason: null,
+      created_at: "2024-07-16T10:00:00Z",
+      updated_at: "2024-07-16T10:01:00Z",
+      price_net: "100.00",
+      price_gross: "108.00",
+      price_tax: "8.00",
+      gov_status: "accepted",
+      gov_id: "KSEF-42",
+      api_token: "secret-token",
+      token: "public-invoice-token",
+      buyer_email: "buyer@example.test",
+      buyer_name: "Private Buyer",
+      buyer_phone: "+48123456789",
+      buyer_mobile_phone: "+48987654321",
+      buyer_bank_account: "PL61109010140000071219812874",
+      seller_bank_account: "PL00000000000000000000000000",
+      buyer_note: "Leave parcel with neighbor",
+      internal_note: "payment id: pi_secret",
+      description: "Private order note",
+      view_url: "https://accounting.example.test/invoice/secret-link",
+      payment_url: "https://accounting.example.test/pay/secret-link",
+    };
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(providerPayload), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(providerPayload), { status: 200 })) as unknown as typeof fetch;
+
+    const client = createAccountingHttpClient({ ...config, timeoutMs: 2_000 }, fetchImpl);
+    const created = await client.createInvoice({ invoice: {} });
+    expect(created.raw).toEqual({
+      id: 42,
+      number: "FV/42/2024",
+      kind: "vat",
+      status: "issued",
+      issue_date: "2024-07-16",
+      sell_date: "2024-07-16",
+      payment_to: "2024-07-30",
+      currency: "XTS",
+      oid: "ORDER-42",
+      from_invoice_id: null,
+      correction_reason: null,
+      created_at: "2024-07-16T10:00:00Z",
+      updated_at: "2024-07-16T10:01:00Z",
+      price_net: "100.00",
+      price_gross: "108.00",
+      price_tax: "8.00",
+      gov_status: "accepted",
+      gov_id: "KSEF-42",
+    });
+    for (const forbidden of [
+      "api_token",
+      "token",
+      "buyer_email",
+      "buyer_name",
+      "buyer_phone",
+      "buyer_mobile_phone",
+      "buyer_bank_account",
+      "seller_bank_account",
+      "buyer_note",
+      "internal_note",
+      "description",
+      "view_url",
+      "payment_url",
+    ]) {
+      expect(created.raw).not.toHaveProperty(forbidden);
+    }
+
+    const ksefStatus = await client.getInvoiceKsefStatus("42");
+    expect(ksefStatus.raw).not.toHaveProperty("buyer_phone");
+    expect(ksefStatus.raw).not.toHaveProperty("view_url");
+    expect(ksefStatus.raw).toMatchObject({ gov_status: "accepted", gov_id: "KSEF-42" });
+  });
 });
 
 function invoiceSnapshot() {
@@ -290,19 +439,19 @@ function invoiceSnapshot() {
   };
 }
 
-function clientStub(overrides: Record<string, unknown> = {}) {
+function clientStub(overrides: Partial<FakturowniaClient> = {}): FakturowniaClient {
   return {
-    createInvoice: vi.fn(async () => ({
+    createInvoice: vi.fn<FakturowniaClient["createInvoice"]>(async () => ({
       providerInvoiceId: "invoice-created",
       providerInvoiceNumber: "FV/CREATED/2026",
       raw: {},
     })),
-    findInvoiceByOid: vi.fn(async () => null),
-    createCorrection: vi.fn(),
-    sendInvoiceEmail: vi.fn(),
-    downloadInvoicePdf: vi.fn(),
-    downloadKsefAttachment: vi.fn(),
-    getInvoiceKsefStatus: vi.fn(),
+    findInvoiceByOid: vi.fn<FakturowniaClient["findInvoiceByOid"]>(async () => null),
+    createCorrection: vi.fn<FakturowniaClient["createCorrection"]>(),
+    sendInvoiceEmail: vi.fn<FakturowniaClient["sendInvoiceEmail"]>(),
+    downloadInvoicePdf: vi.fn<FakturowniaClient["downloadInvoicePdf"]>(),
+    downloadKsefAttachment: vi.fn<FakturowniaClient["downloadKsefAttachment"]>(),
+    getInvoiceKsefStatus: vi.fn<FakturowniaClient["getInvoiceKsefStatus"]>(),
     ...overrides,
   };
 }

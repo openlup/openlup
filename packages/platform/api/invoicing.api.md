@@ -1296,6 +1296,7 @@ export declare function runInvoiceCorrectionJob<Claim extends {
 }>, "providerDocumentRef" | "providerDocumentNumber">>(input: {
     createEnabled: boolean;
     providerEnabled: boolean;
+    maxReferenceLength?: number;
     claim(): Promise<readonly Claim[]>;
     project(claim: Claim): Snapshot;
     /** Resolve accepted/recovered receipts only; unknown is never an ACK or absence. */
@@ -1303,6 +1304,7 @@ export declare function runInvoiceCorrectionJob<Claim extends {
         correctionReason: string;
         correctedProviderInvoiceId: string;
         correctionRef: string;
+        correctionOid: string;
         recoveryLookupRequired: boolean;
     }): Promise<Result>;
     finish(claim: Claim, result: Result): Promise<unknown>;
@@ -1778,6 +1780,9 @@ type PaymentEvidence = {
 export declare function readInvoicePaymentEvidence(payment: {
     provider: string;
     providerPaymentId: string | null;
+    providerSessionId?: string | null;
+    providerAttemptId?: string | null;
+    intentProviderPaymentId?: string | null;
     /** Canonical claim amount for comparison when the captured amount is unavailable. */
     amountCents?: number;
 }, provider: {
@@ -1791,6 +1796,12 @@ export declare function readInvoicePaymentEvidence(payment: {
         configuredAmountMinor?: number;
         failureReason?: string | null;
     }>;
+    resolveReadbackId?(snapshot: {
+        providerPaymentId?: string | null;
+        intentProviderPaymentId?: string | null;
+        providerAttemptId?: string | null;
+        providerSessionId?: string | null;
+    }): string | null | undefined;
 } | undefined): Promise<PaymentEvidence>;
 export {};
 ```

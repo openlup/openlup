@@ -4340,19 +4340,24 @@ Install the complete native catalogue through
 and `createCustomerBillingProfilesHandler` from `@openlup/platform/account-support`;
 browser request/response/port types live in `account-support/contracts`.
 Bind a host-authenticated principal/client pair, a structural query executor,
-clock and tax normalization/validation policy. The fixed field limits and
-10-digit weighted checksum cannot be widened by that policy. The handler
-supports GET/POST/PATCH/DELETE, uses the authenticated identity, validates strict
-requests/responses and takes host messages and a structural responder. It mounts
-no routes and requires no PostgreSQL driver types in consumer signatures.
+clock and `BillingProfileTaxPolicy`. Tax-ID format and checksum validation are
+delegated to that caller-supplied policy (accepting normalized non-empty text
+within the fixed schema length limits, with no hardcoded 10-digit checksum
+enforced natively). The handler supports GET/POST/PATCH/DELETE, uses the
+authenticated identity, validates strict requests/responses and takes host
+messages and a structural responder. It mounts no routes and requires no
+PostgreSQL driver types in consumer signatures.
 
 Default clear, profile write and account-event append are separate calls and
 commits. A failed write can leave previous defaults cleared; a failed append can
 leave the profile write committed. Repeated request identifiers are stored in
 events and execute again. An owned-ID update refuses a missing/foreign row;
 a delete of a missing/foreign ID acknowledges zero rows and records its event.
-Verification level/source/evidence supplied by the customer is retained as data;
-no registry verification workflow is performed.
+Client-supplied `companyVerificationLevel` (`registry_verified`,
+`provider_verified`), `companyIdentitySource`, and
+`companyIdentityEvidenceHash` are coerced to `manual_unverified` with `null`
+source and evidence hash on self-service write/upsert; no registry verification
+workflow is performed from client input.
 
 Bind `createPostgresBillingInvoiceStore` from `@openlup/platform/invoicing` for
 subsequent host fiscal composition: `readCapturedBuyer(orderId)` supplies the

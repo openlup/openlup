@@ -45,7 +45,9 @@ describe("accounting handlers", () => {
 
     await handler(request(issueRequest()), res);
 
-    expect(port.requestInvoiceIssue).toHaveBeenCalledWith(issueRequest());
+    expect(port.requestInvoiceIssue).toHaveBeenCalledWith(issueRequest(), {
+      operatorUserId: "admin-1",
+    });
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({
       ok: true,
@@ -54,6 +56,39 @@ describe("accounting handlers", () => {
         replayed: false,
       },
     });
+  });
+
+  it("forwards operatorUserId to optional recordAdminAuditEvent hook on invoice issue", async () => {
+    const port = {
+      requestInvoiceIssue: vi.fn(async () => ({
+        invoice: invoiceSummary(),
+        replayed: false,
+      })),
+      recordProviderSyncEvent: vi.fn(),
+      recordPaymentSettlement: vi.fn(),
+    };
+    const recordAdminAuditEvent = vi.fn(async () => undefined);
+    const handler = createAccountingInvoiceIssueHandler({
+      authorizeAdmin: async () => ({ ok: true, userId: "admin-1" }),
+      accountingPort: port,
+      mutationsEnabled: () => true,
+      recordAdminAuditEvent,
+    });
+    const res = response();
+
+    await handler(request(issueRequest()), res);
+
+    expect(recordAdminAuditEvent).toHaveBeenCalledWith({
+      operatorUserId: "admin-1",
+      orderId: issueRequest().orderId,
+      invoiceId: invoiceSummary().id,
+      invoiceRef: invoiceSummary().invoiceRef,
+      idempotencyKey: issueRequest().idempotencyKey,
+      providerKind: issueRequest().providerKind,
+      policyApprovalId: issueRequest().policyApprovalId,
+      replayed: false,
+    });
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 
   it("validates settlement math before calling the port", async () => {

@@ -552,10 +552,38 @@ it("selects only an explicit correction recovery bridge and preserves its exact 
   const createFullCorrection = vi.fn(async () => ({ providerInvoiceId: "correction", providerInvoiceNumber: null, raw: {} }));
   expect(await runAccountingInvoiceCorrectionJob({ ...input, provider: { ...provider, correctionRecovery: { createFullCorrection } } })).toMatchObject({ checked: 1, updated: 1 });
   expect(createFullCorrection).toHaveBeenCalledWith(expect.objectContaining({ lines: expect.arrayContaining([expect.objectContaining({ totalGrossMinor: 1080 })]) }), {
-    correctionReason: "full refund", correctedProviderInvoiceId: "parent", correctionRef: "accounting-correction:correction-one", recoveryLookupRequired: true,
+    correctionReason: "full refund", correctedProviderInvoiceId: "parent", correctionRef: "accounting-correction:correction-one", correctionOid: expect.stringMatching(/^cor-[0-9a-f]{36}$/), recoveryLookupRequired: true,
   });
   expect(port.markInvoiceCorrectionSucceeded).toHaveBeenCalledWith({ outboxId: "correction-one", claimAttemptCount: 2, providerInvoiceId: "correction", providerInvoiceNumber: null, providerRaw: {} });
   expect(provider.createFullCorrection).not.toHaveBeenCalled();
+});
+
+it("derives deterministic short correctionOid values bounded to 40 chars across retries", async () => {
+  const port = portStub();
+  const outboxId = "e5000000-0000-4000-8000-000000000099";
+  const correctionRef = `accounting-correction:${outboxId}`;
+  const correction = {
+    outboxId,
+    attemptCount: 2,
+    providerKind: claim.providerKind,
+    invoiceId: claim.invoice.id,
+    providerInvoiceId: "parent-1",
+    correctionReason: "full refund",
+    payload: { providerCreateIdentity: correctionRef },
+    invoice: { ...claim.invoice, providerInvoiceId: "parent-1", providerInvoiceNumber: "INV/1" },
+  };
+  port.claimInvoiceCorrections.mockResolvedValueOnce([correction]).mockResolvedValueOnce([correction]);
+  const seenOids: string[] = [];
+  const createFullCorrection = vi.fn(async (_snapshot, opts: { correctionOid?: string }) => {
+    if (opts.correctionOid) seenOids.push(opts.correctionOid);
+    return { providerInvoiceId: "corr-1", providerInvoiceNumber: "KOR/1", raw: { id: 99 } };
+  });
+  const provider = { ...providerStub(), correctionRecovery: { createFullCorrection } };
+  await expect(runAccountingInvoiceCorrectionJob({ port, provider, config: config({ createEnabled: true }), env: {} })).resolves.toMatchObject({ ok: true, updated: 1 });
+  await expect(runAccountingInvoiceCorrectionJob({ port, provider, config: config({ createEnabled: true }), env: {} })).resolves.toMatchObject({ ok: true, updated: 1 });
+  expect(seenOids).toHaveLength(2);
+  expect(seenOids[0]).toBe(seenOids[1]);
+  expect(seenOids[0]!.length).toBeLessThanOrEqual(40);
 });
 
 it("keeps unknown recovery and parent mismatch visible without acknowledging or calling the legacy correction method", async () => {

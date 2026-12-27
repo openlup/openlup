@@ -40,7 +40,7 @@ export function createTpayPaymentReconciliationProvider(
       // Tpay's API transactionId is persisted in `providerSessionId`.
       // `providerAttemptId` holds the display title (`TR-*`), not an API readback ID.
       const sessionId = normalizeReadbackId(snapshot.providerSessionId);
-      if (sessionId) return sessionId;
+      if (sessionId && !isTpayDisplayTitle(sessionId)) return sessionId;
       const paymentId = normalizeReadbackId(snapshot.providerPaymentId);
       if (paymentId && !isTpayDisplayTitle(paymentId)) return paymentId;
       return null;

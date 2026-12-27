@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { createPostgresInvoiceStore, INVOICING_MIGRATIONS, runNativeInvoiceIssueJob } from "@openlup/platform/invoicing";
+import { createPostgresInvoiceStore, INVOICING_MIGRATIONS, readInvoicePaymentEvidence, runNativeInvoiceIssueJob } from "@openlup/platform/invoicing";
 import { createPostgresPaymentTruthPort } from "@openlup/platform/payments";
 import type { PaymentTruthEvent } from "@openlup/platform/payments/contracts";
 import { createPostgresFulfillmentDispatchStore } from "@openlup/platform/fulfillment";
@@ -588,6 +588,26 @@ it("O2 managed first-claim race, retry, legacy and rollback use the pinned wrapp
     const reversal=await seed();
     await rpc(managed,"invoicing_managed_request_with_seller_policy",["reversal-request","order_status_reversal",reversal.order,"test_provider",{reason:"order_refunded",payload:{source:"contract"}}]);
     expect((await managed.query("SELECT obligation_kind,invoice_id,seller_facts FROM public.invoicing_managed_seller_revisions WHERE invoice_id=$1",[reversal.invoice])).rows).toEqual([{obligation_kind:"correction",invoice_id:reversal.invoice,seller_facts:null}]);
+    // SQL preflight matches claimed display-title providerPaymentId even when readback queries API transaction ID.
+    const pfClient=randomUUID(),pfOrder=randomUUID(),pfAddress=randomUUID(),pfPayment=randomUUID(),pfIntent=randomUUID(),pfInvoice=randomUUID();
+    await managed.query("INSERT INTO public.clients(id,email) VALUES($1,$2)",[pfClient,`${pfClient}@example.invalid`]);
+    await managed.query("INSERT INTO public.addresses(id,client_id,kind,line1,city,postal_code,country) VALUES($1,$2,'both','Example','Example','00000','XX')",[pfAddress,pfClient]);
+    await managed.query("INSERT INTO public.commerce_orders(id,client_id,order_number,status,currency,subtotal_cents,tax_cents,total_cents,shipping_address_id) VALUES($1,$2,$3,'paid','XTS',1080,80,1080,$4)",[pfOrder,pfClient,pfOrder,pfAddress]);
+    await managed.query("INSERT INTO public.commerce_order_items(order_id,quantity,unit_price_cents,total_cents,discount_allocated_cents,effective_total_cents,effective_net_cents,vat_rate_bps,allocation_ordinal,product_snapshot) VALUES($1,1,1080,1080,0,1080,1000,800,1,'{\"name\":\"Saved item\"}')",[pfOrder]);
+    await managed.query("INSERT INTO public.commerce_payments(id,order_id,provider,status,amount_cents,currency) VALUES($1,$2,'test_provider','succeeded',1080,'XTS')",[pfPayment,pfOrder]);
+    await managed.query("INSERT INTO public.commerce_payment_intents(id,target_kind,order_id,payment_id,provider_payment_id,status,amount_cents,currency) VALUES($1,'one_time_order',$2,$3,'TR-7Y65-Z346CJX','succeeded',1080,'XTS')",[pfIntent,pfOrder,pfPayment]);
+    const canonicalLines=(await managed.query("SELECT public.accounting_build_canonical_invoice_lines($1) AS lines",[pfOrder])).rows[0].lines;
+    await managed.query(`INSERT INTO public.accounting_invoices(id,order_id,order_ref,invoice_ref,status,currency,buyer_snapshot,order_snapshot,tax_snapshot,lines_snapshot,total_net_cents,total_gross_cents,provider_kind,provider_payment_id,document_kind,ksef_required,ksef_status,email_status,correction_status,metadata)
+      VALUES($1,$2,$3,$3,'issue_requested','XTS','{"name":"Saved buyer"}','{}','{}',$4,1000,1080,'test_provider','TR-7Y65-Z346CJX','b2c_named',false,'not_required','sent','none','{"canonicalMoneyVersion":1,"paymentProvider":"test_provider","transactionId":"01KZTPM9SVY8C9C2R70FSA63AJ"}')`,[pfInvoice,pfOrder,`${pfOrder}:preflight`,JSON.stringify(canonicalLines)]);
+    const pfOutbox=(await managed.query("INSERT INTO public.accounting_invoice_issue_outbox(invoice_id,provider_kind,status,attempt_count,next_attempt_at) VALUES($1,'test_provider','processing',1,now()+interval '5 minutes') RETURNING id",[pfInvoice])).rows[0].id;
+    const readbackCalls:string[]=[];
+    const pfEvidence=await readInvoicePaymentEvidence(
+      {provider:"test_provider",providerPaymentId:"TR-7Y65-Z346CJX",providerSessionId:"01KZTPM9SVY8C9C2R70FSA63AJ",amountCents:1080},
+      {resolveReadbackId:(s)=>s.providerSessionId??null,readPayment:async({providerPaymentId})=>{readbackCalls.push(providerPaymentId);return{status:"succeeded",providerStatus:"correct",amountMinor:1080,currency:"XTS"};}},
+    );
+    expect(readbackCalls).toEqual(["01KZTPM9SVY8C9C2R70FSA63AJ"]);
+    expect(pfEvidence.providerEvidence).toMatchObject({providerPaymentId:"TR-7Y65-Z346CJX",readbackPaymentId:"01KZTPM9SVY8C9C2R70FSA63AJ"});
+    expect(await rpc(managed,"accounting_invoice_issue_payment_preflight",[pfInvoice,pfEvidence.providerStatus,pfEvidence.providerAmountCents,pfEvidence.providerCurrency,pfEvidence.providerEvidence,pfOutbox,1])).toMatchObject({ok:true,code:null,providerReadbackState:"matched"});
   } finally {await closePostgres(undefined, managed);}
 });
 

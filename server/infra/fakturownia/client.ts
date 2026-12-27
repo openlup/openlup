@@ -425,20 +425,41 @@ function mapInvoiceResult(body: unknown): FakturowniaInvoiceResult {
   };
 }
 
+const ALLOWED_PROVIDER_RESPONSE_FIELDS = new Set([
+  "id",
+  "number",
+  "kind",
+  "status",
+  "issue_date",
+  "sell_date",
+  "payment_to",
+  "paid_date",
+  "currency",
+  "oid",
+  "oid_unique",
+  "external_id",
+  "invoice_id",
+  "from_invoice_id",
+  "correction_reason",
+  "department_id",
+  "created_at",
+  "updated_at",
+  "sent_time",
+  "price_net",
+  "price_gross",
+  "price_tax",
+  "paid",
+  "discount",
+  "exchange_rate",
+  "gov_status",
+  "gov_id",
+  "gov_error_code",
+]);
+
 function sanitizeProviderResponse(input: Record<string, unknown>): Record<string, unknown> {
-  const blocked = new Set([
-    "api_token",
-    "token",
-    "buyer_email",
-    "buyer_name",
-    "buyer_tax_no",
-    "buyer_first_name",
-    "buyer_last_name",
-    "buyer_street",
-    "buyer_post_code",
-    "buyer_city",
-  ]);
-  return Object.fromEntries(Object.entries(input).filter(([key]) => !blocked.has(key)));
+  return Object.fromEntries(
+    Object.entries(input).filter(([key]) => ALLOWED_PROVIDER_RESPONSE_FIELDS.has(key)),
+  );
 }
 
 function sanitizeProviderErrorText(value: string, apiToken?: string): string {

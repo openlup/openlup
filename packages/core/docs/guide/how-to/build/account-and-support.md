@@ -204,10 +204,15 @@ client-column census grant is not payload-read authority.
 
 The billing-profile handler supports GET/POST/PATCH/DELETE with authenticated
 identity, strict requests/responses and your responder/messages. Consumer
-signatures require no driver types. Tax policy cannot widen the fixed limits
-or bypass the native weighted checksum. Exact validation belongs to the
-[billing schema contract](https://github.com/openlup/openlup/blob/openlup-core-v1.21.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#customer-billing-profiles-and-frozen-invoice-buyers). Customer-supplied verification level,
-source and evidence are stored facts, not a registry verification workflow.
+signatures require no driver types. Tax-ID format and checksum validation are
+delegated to the caller-supplied `BillingProfileTaxPolicy` (normalized non-empty
+text within the fixed schema length limits; no hardcoded 10-digit checksum is
+enforced natively). Exact validation belongs to the
+[billing schema contract](https://github.com/openlup/openlup/blob/openlup-core-v1.21.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#customer-billing-profiles-and-frozen-invoice-buyers). Client-supplied
+`companyVerificationLevel` (`registry_verified`, `provider_verified`),
+`companyIdentitySource`, and `companyIdentityEvidenceHash` are coerced to
+`manual_unverified` with `null` source and evidence hash on self-service
+write/upsert rather than stored as verified facts from client input.
 
 Updating a missing or foreign profile refuses with
 `customer_billing_profile_not_found`. Deleting such an ID acknowledges zero

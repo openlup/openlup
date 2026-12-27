@@ -69,7 +69,13 @@ export interface AccountingDocumentProviderPort {
   correctionRecovery?: {
     createFullCorrection(
       snapshot: AccountingDocumentProviderInvoiceSnapshot,
-      options: { correctionReason: string; correctedProviderInvoiceId: string; correctionRef: string; recoveryLookupRequired: boolean },
+      options: {
+        correctionReason: string;
+        correctedProviderInvoiceId: string;
+        correctionRef: string;
+        correctionOid?: string;
+        recoveryLookupRequired: boolean;
+      },
     ): Promise<AccountingDocumentProviderResult>;
   };
   createFullCorrection(

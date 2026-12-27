@@ -20,6 +20,7 @@ import {
 import {
   AccountingControlConflictError,
   type AccountingControlPort,
+  type AccountingInvoiceIssueAuditEvent,
   type AccountingReadPort,
   type InvoiceDataLookupPort,
 } from "../../../src/domains/accounting/ports.js";
@@ -32,6 +33,13 @@ interface AccountingHandlerDeps {
   authorizeAdmin: (req: VercelRequest) => Promise<AdminAuthResult>;
   accountingPort: AccountingControlPort;
   mutationsEnabled: () => boolean;
+  /**
+   * Optional operator audit hook invoked after `requestInvoiceIssue` succeeds.
+   * Wire `recordAdminAuditEvent` at ONE composition boundary only (either here on
+   * the handler or on `SupabaseAccountingControlPortOptions`, never both) so a
+   * single issue request emits at most one audit event.
+   */
+  recordAdminAuditEvent?: (event: AccountingInvoiceIssueAuditEvent) => Promise<void>;
 }
 
 export function createAccountingOrderSummaryHandler({
@@ -79,7 +87,8 @@ export function createAccountingOrderSummaryHandler({
 export function createAccountingInvoiceIssueHandler(deps: AccountingHandlerDeps) {
   return async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     if (req.method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
-    if (!(await authorizeAndCheckFlag(req, res, deps))) return;
+    const auth = await authorizeAndCheckFlag(req, res, deps);
+    if (!auth.ok) return;
 
     const request = accountingInvoiceIssueRequestSchema.safeParse(req.body ?? {});
     if (!request.success) {
@@ -89,14 +98,40 @@ export function createAccountingInvoiceIssueHandler(deps: AccountingHandlerDeps)
       return;
     }
 
-    await sendAccountingResponse(res, () => deps.accountingPort.requestInvoiceIssue(request.data), "issue");
+    await sendAccountingResponse(
+      res,
+      async () => {
+        const result = await deps.accountingPort.requestInvoiceIssue(request.data, {
+          operatorUserId: auth.userId,
+        });
+        const validated = accountingInvoiceIssueResponseSchema.safeParse(result);
+        if (validated.success && deps.recordAdminAuditEvent) {
+          try {
+            await deps.recordAdminAuditEvent({
+              operatorUserId: auth.userId,
+              orderId: request.data.orderId,
+              invoiceId: validated.data.invoice.id,
+              invoiceRef: validated.data.invoice.invoiceRef,
+              idempotencyKey: request.data.idempotencyKey,
+              providerKind: request.data.providerKind,
+              policyApprovalId: request.data.policyApprovalId,
+              replayed: validated.data.replayed,
+            });
+          } catch {
+            // Audit hook is best-effort after the issue mutation commits.
+          }
+        }
+        return result;
+      },
+      "issue",
+    );
   };
 }
 
 export function createAccountingProviderSyncHandler(deps: AccountingHandlerDeps) {
   return async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     if (req.method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
-    if (!(await authorizeAndCheckFlag(req, res, deps))) return;
+    if (!(await authorizeAndCheckFlag(req, res, deps)).ok) return;
 
     const request = accountingProviderSyncEventSchema.safeParse(req.body ?? {});
     if (!request.success) {
@@ -113,7 +148,7 @@ export function createAccountingProviderSyncHandler(deps: AccountingHandlerDeps)
 export function createPaymentSettlementRecordHandler(deps: AccountingHandlerDeps) {
   return async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     if (req.method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
-    if (!(await authorizeAndCheckFlag(req, res, deps))) return;
+    if (!(await authorizeAndCheckFlag(req, res, deps)).ok) return;
 
     const request = paymentProviderSettlementRecordSchema.safeParse(req.body ?? {});
     if (!request.success) {
@@ -165,23 +200,25 @@ async function authorizeAndCheckFlag(
   req: VercelRequest,
   res: VercelResponse,
   deps: AccountingHandlerDeps,
-): Promise<boolean> {
+): Promise<{ ok: true; userId: string } | { ok: false }> {
+  let userId: string;
   try {
     const authorization = await deps.authorizeAdmin(req);
     if (authorization.ok === false) {
       sendBffError(res, authorization.code, authorization.message);
-      return false;
+      return { ok: false };
     }
+    userId = authorization.userId;
   } catch {
     sendBffError(res, "UPSTREAM_UNAVAILABLE", "Admin authorization failed");
-    return false;
+    return { ok: false };
   }
 
   if (!deps.mutationsEnabled()) {
     sendBffError(res, "FORBIDDEN", "Accounting mutations are not enabled");
-    return false;
+    return { ok: false };
   }
-  return true;
+  return { ok: true, userId };
 }
 
 async function sendAccountingResponse(

@@ -409,3 +409,34 @@ for(const operation of ['account.billing','account.defaults'] as const)test(`${o
   const action=composeE4Capabilities(pool,async()=>false)[operation]!;
   for(const key of ['actorUserId','principalRef','clientId','idempotencyKey'])assert.deepEqual(await action({action:'read',[key]:ref},{...context,actor}),{ok:false,code:'starter_input_invalid'});
 });
+
+test('account.billing enforces 9-digit US EIN validation when market country is US', async () => {
+  const ref = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
+  const usContext: ActionContext = {
+    ...context,
+    config: { ...context.config, market: { ...context.config.market, country: 'US' } },
+    actor: { principalRef: ref, customerRef: ref, operatorRef: null },
+  };
+  const writes: unknown[] = [];
+  const pool = {
+    async query(sql: string, values?: unknown[]) {
+      if (sql.includes('customer_billing_profiles_read')) return { rows: [{ value: [] }] };
+      if (sql.includes('customer_billing_profile_write')) {
+        writes.push(values?.[3]);
+        return { rows: [{ value: ref }] };
+      }
+      if (sql.includes('customer_account_event_append')) return { rows: [{ value: ref }] };
+      return { rows: [{ value: [] }] };
+    },
+  } as unknown as Pool;
+  const billing = composeE4Capabilities(pool, async () => false)['account.billing']!;
+  assert.deepEqual(
+    await billing({ action: 'upsert', fullName: 'US Buyer', email: 'buyer@example.invalid', taxId: '1234567890' }, usContext),
+    { ok: false, code: 'starter_input_invalid' },
+  );
+  assert.equal(writes.length, 0);
+  const okResult = await billing({ action: 'upsert', fullName: 'US Buyer', email: 'buyer@example.invalid', taxId: '12-3456789' }, usContext);
+  assert.equal(okResult.ok, true);
+  assert.equal(writes.length, 1);
+  assert.equal((writes[0] as { taxId?: string } | undefined)?.taxId, '123456789');
+});

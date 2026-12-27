@@ -55,3 +55,50 @@ it.each([
     providerStatus: status, providerEvidence: { unavailableReason: reason },
   });
 });
+
+it("consults provider.resolveReadbackId before reading and avoids querying display-only ids", async () => {
+  const readPayment = vi.fn(async () => ({
+    status: "succeeded" as const, providerStatus: "correct", amountMinor: 1200, currency: "XTS",
+  }));
+  const resolveReadbackId = vi.fn((snapshot: { providerSessionId?: string | null; providerPaymentId?: string | null }) =>
+    snapshot.providerSessionId ?? (snapshot.providerPaymentId && !/^TR-/i.test(snapshot.providerPaymentId) ? snapshot.providerPaymentId : null));
+
+  await expect(readInvoicePaymentEvidence(
+    { provider: "rail-a", providerPaymentId: "TR-123", providerSessionId: "tx-api-1" },
+    { readPayment, resolveReadbackId },
+  )).resolves.toMatchObject({
+    providerStatus: "succeeded",
+    providerAmountCents: 1200,
+    providerEvidence: { providerPaymentId: "TR-123", readbackPaymentId: "tx-api-1" },
+  });
+  expect(readPayment).toHaveBeenCalledWith({ providerPaymentId: "tx-api-1" });
+
+  readPayment.mockRejectedValueOnce(new Error("unavailable"));
+  await expect(readInvoicePaymentEvidence(
+    { provider: "rail-a", providerPaymentId: "TR-123", providerSessionId: "tx-api-1" },
+    { readPayment, resolveReadbackId },
+  )).resolves.toMatchObject({
+    providerStatus: "unavailable",
+    providerEvidence: { providerPaymentId: "TR-123", readbackPaymentId: "tx-api-1", unavailableReason: "provider_read_failed" },
+  });
+
+  readPayment.mockRejectedValueOnce({ code: "provider_payment_identity_mismatch" } satisfies PaymentReadbackIdentityMismatch);
+  await expect(readInvoicePaymentEvidence(
+    { provider: "rail-a", providerPaymentId: "TR-123", providerSessionId: "tx-api-1" },
+    { readPayment, resolveReadbackId },
+  )).resolves.toMatchObject({
+    providerStatus: "unknown",
+    providerEvidence: { providerPaymentId: "TR-123", readbackPaymentId: "tx-api-1", unavailableReason: "provider_payment_identity_mismatch" },
+  });
+
+  readPayment.mockClear();
+  await expect(readInvoicePaymentEvidence(
+    { provider: "rail-a", providerPaymentId: "TR-123", providerSessionId: null },
+    { readPayment, resolveReadbackId },
+  )).resolves.toMatchObject({
+    providerStatus: "unavailable",
+    providerAmountCents: null,
+    providerEvidence: { providerPaymentId: "TR-123", unavailableReason: "provider_readback_id_unavailable" },
+  });
+  expect(readPayment).not.toHaveBeenCalled();
+});
