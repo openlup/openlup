@@ -9,6 +9,8 @@ export const CARRIER_TRACKING_SWEEP_SCAN_PAGE_SIZE = 200;
 export const CARRIER_TRACKING_SWEEP_MAX_SCAN_PAGES = 10;
 
 const JOB_NAME = "carrier-tracking-sweep";
+const TIMESTAMP_WITH_ZONE_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)$/u;
 
 export interface CarrierTrackingSweepScanCursor {
   readonly handedOverAtIso: string;
@@ -69,10 +71,18 @@ interface ReplacementRow {
 }
 
 interface TrackingRefRow {
+  order_id?: unknown;
   fulfillment_order_id?: unknown;
   provider_tracking_id?: unknown;
   carrier_kind?: unknown;
   provider_kind?: unknown;
+}
+
+interface OrderCountRow {
+  id?: unknown;
+  order_id?: unknown;
+  status?: unknown;
+  cancelled_at?: unknown;
 }
 
 interface JobRunRow {
@@ -84,7 +94,6 @@ interface NormalizedOrderRow {
   readonly orderId: string | null;
   readonly providerKind: string | null;
   readonly handedOverAtIso: string;
-  readonly handedOverAtMs: number;
   readonly deliveredAt: string | null;
 }
 
@@ -94,12 +103,78 @@ function textOrNull(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function normalizeIsoUtc(value: unknown): { iso: string; ms: number } | null {
+/**
+ * Normalizes a timezone-explicit ISO-8601 / PostgreSQL timestamptz string to canonical UTC `Z`
+ * while preserving every fractional second digit (e.g. `.123456+00:00` -> `.123456Z`).
+ */
+export function normalizeIsoUtcPreservingPrecision(
+  value: unknown,
+): { iso: string; epochMs: number } | null {
   const raw = textOrNull(value);
   if (!raw) return null;
-  const ms = Date.parse(raw);
-  if (!Number.isFinite(ms)) return null;
-  return { iso: new Date(ms).toISOString(), ms };
+  const match = TIMESTAMP_WITH_ZONE_PATTERN.exec(raw);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const fraction = match[7] ?? "";
+  const isUtc = match[8] !== undefined;
+  const offsetSign = isUtc ? 0 : match[9] === "-" ? -1 : 1;
+  const offsetHour = isUtc ? 0 : Number(match[10]);
+  const offsetMinute = isUtc || !match[11] ? 0 : Number(match[11]);
+
+  if (
+    month < 1 || month > 12 ||
+    day < 1 || day > 31 ||
+    hour > 23 || minute > 59 || second > 59 ||
+    offsetHour > 23 || offsetMinute > 59
+  ) {
+    return null;
+  }
+
+  const wallUtcCheck = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    wallUtcCheck.getUTCFullYear() !== year ||
+    wallUtcCheck.getUTCMonth() !== month - 1 ||
+    wallUtcCheck.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const utcSecondMs = wallUtcCheck.getTime() - offsetSign * (offsetHour * 3600 + offsetMinute * 60) * 1000;
+  const utcSecondPrefix = new Date(utcSecondMs).toISOString().slice(0, 19);
+  const iso = fraction.length > 0 ? `${utcSecondPrefix}.${fraction}Z` : `${utcSecondPrefix}Z`;
+  const subMs = fraction.length > 0 ? Number(`0.${fraction.slice(0, 3)}`) * 1000 : 0;
+  return { iso, epochMs: utcSecondMs + subMs };
+}
+
+function splitCanonicalUtcIso(iso: string): { secondMs: number; fraction: string } {
+  const normalized = normalizeIsoUtcPreservingPrecision(iso);
+  if (!normalized) {
+    return { secondMs: Date.parse(iso), fraction: "" };
+  }
+  const dotIdx = normalized.iso.indexOf(".");
+  const secondIso = dotIdx === -1 ? normalized.iso : `${normalized.iso.slice(0, dotIdx)}Z`;
+  const fraction = dotIdx === -1 ? "" : normalized.iso.slice(dotIdx + 1, -1);
+  return { secondMs: Date.parse(secondIso), fraction };
+}
+
+/**
+ * Compares two canonical UTC timestamps down to arbitrary fractional-second precision.
+ */
+export function compareIsoTimestamps(aIso: string, bIso: string): number {
+  const a = splitCanonicalUtcIso(aIso);
+  const b = splitCanonicalUtcIso(bIso);
+  if (a.secondMs !== b.secondMs) return a.secondMs - b.secondMs;
+  if (a.fraction === b.fraction) return 0;
+  const maxLen = Math.max(a.fraction.length, b.fraction.length);
+  const aPadded = a.fraction.padEnd(maxLen, "0");
+  const bPadded = b.fraction.padEnd(maxLen, "0");
+  return aPadded < bPadded ? -1 : aPadded > bPadded ? 1 : 0;
 }
 
 function asArray<T>(data: unknown): T[] {
@@ -110,9 +185,8 @@ function compareKeyset(
   a: { handedOverAtIso: string; fulfillmentId: string },
   b: { handedOverAtIso: string; fulfillmentId: string },
 ): number {
-  const aMs = Date.parse(a.handedOverAtIso);
-  const bMs = Date.parse(b.handedOverAtIso);
-  if (aMs !== bMs) return aMs - bMs;
+  const tsCmp = compareIsoTimestamps(a.handedOverAtIso, b.handedOverAtIso);
+  if (tsCmp !== 0) return tsCmp;
   return a.fulfillmentId < b.fulfillmentId ? -1 : a.fulfillmentId > b.fulfillmentId ? 1 : 0;
 }
 
@@ -120,7 +194,7 @@ function parseScanCursor(metadata: unknown): CarrierTrackingSweepScanCursor | nu
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
   const raw = (metadata as Record<string, unknown>).scanCursor;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const handedOver = normalizeIsoUtc((raw as Record<string, unknown>).handedOverAtIso);
+  const handedOver = normalizeIsoUtcPreservingPrecision((raw as Record<string, unknown>).handedOverAtIso);
   const fulfillmentId = textOrNull((raw as Record<string, unknown>).fulfillmentId);
   if (!handedOver || !fulfillmentId) return null;
   return { handedOverAtIso: handedOver.iso, fulfillmentId };
@@ -129,11 +203,12 @@ function parseScanCursor(metadata: unknown): CarrierTrackingSweepScanCursor | nu
 /**
  * Managed Supabase store adapter for the undelivered-parcel carrier tracking sweep.
  *
- * Reads eligible rows from `commerce_fulfillment_orders` joined with active
- * `shipment_external_refs` across bounded pages before applying the batch limit,
- * tracks a `platform_job_runs` keyset scan cursor to avoid head-of-line starvation,
- * and records confirmed arrivals strictly via `commerce_fulfillment_record_tracking_event`
- * (`p_status: "delivered"`). Never triggers replacement attestation.
+ * Reads eligible rows (`handed_over`, `in_transit`) from `commerce_fulfillment_orders`
+ * joined with active `shipment_external_refs` across bounded pages before applying the
+ * batch limit, tracks a `platform_job_runs` keyset scan cursor with full microsecond
+ * precision to avoid head-of-line starvation, and records confirmed arrivals strictly
+ * via `commerce_fulfillment_record_tracking_event` (`p_status: "delivered"`).
+ * Never triggers replacement attestation.
  */
 export function createSupabaseCarrierTrackingSweepStore(
   client: CarrierTrackingSweepSupabaseClient,
@@ -174,6 +249,73 @@ export function createSupabaseCarrierTrackingSweepStore(
     return parseScanCursor(row?.metadata);
   }
 
+  async function resolveLegacySingleParcelRefs(
+    unmatchedRows: readonly NormalizedOrderRow[],
+  ): Promise<Map<string, { trackingNumber: string; carrierCode: string | null }>> {
+    const legacyByFulfillmentId = new Map<string, { trackingNumber: string; carrierCode: string | null }>();
+    const orderIds = [...new Set(unmatchedRows.map((row) => row.orderId).filter((id): id is string => id !== null))];
+    if (orderIds.length === 0) return legacyByFulfillmentId;
+
+    // Only match legacy `fulfillment_order_id IS NULL` refs when the order has a single
+    // non-cancelled fulfillment row so multi-parcel / replacement orders are never guessed.
+    const orderParcelsResult = await client
+      .from("commerce_fulfillment_orders")
+      .select("id, order_id, status, cancelled_at")
+      .in("order_id", orderIds)
+      .is("cancelled_at", null);
+
+    if (orderParcelsResult.error) {
+      throw new Error(
+        `carrier_tracking_sweep_order_parcels_read_failed:${orderParcelsResult.error.code ?? orderParcelsResult.error.message ?? "unknown"}`,
+      );
+    }
+
+    const nonCancelledCountByOrder = new Map<string, number>();
+    for (const row of asArray<OrderCountRow>(orderParcelsResult.data)) {
+      const orderId = textOrNull(row.order_id);
+      const status = textOrNull(row.status);
+      if (!orderId || status === "cancelled" || row.cancelled_at != null) continue;
+      nonCancelledCountByOrder.set(orderId, (nonCancelledCountByOrder.get(orderId) ?? 0) + 1);
+    }
+
+    const singleParcelOrders = orderIds.filter((orderId) => nonCancelledCountByOrder.get(orderId) === 1);
+    if (singleParcelOrders.length === 0) return legacyByFulfillmentId;
+
+    const legacyRefsResult = await client
+      .from("shipment_external_refs")
+      .select("order_id, fulfillment_order_id, provider_tracking_id, carrier_kind, provider_kind, updated_at")
+      .in("order_id", singleParcelOrders)
+      .is("fulfillment_order_id", null)
+      .eq("active", true)
+      .order("updated_at", { ascending: false });
+
+    if (legacyRefsResult.error) {
+      throw new Error(
+        `carrier_tracking_sweep_legacy_refs_read_failed:${legacyRefsResult.error.code ?? legacyRefsResult.error.message ?? "unknown"}`,
+      );
+    }
+
+    const latestByOrder = new Map<string, { trackingNumber: string; carrierCode: string | null }>();
+    for (const refRow of asArray<TrackingRefRow>(legacyRefsResult.data)) {
+      const orderId = textOrNull(refRow.order_id);
+      const trackingNumber = textOrNull(refRow.provider_tracking_id);
+      if (!orderId || refRow.fulfillment_order_id != null || !trackingNumber || latestByOrder.has(orderId)) {
+        continue;
+      }
+      latestByOrder.set(orderId, {
+        trackingNumber,
+        carrierCode: textOrNull(refRow.carrier_kind) ?? textOrNull(refRow.provider_kind),
+      });
+    }
+
+    for (const row of unmatchedRows) {
+      if (!row.orderId) continue;
+      const legacy = latestByOrder.get(row.orderId);
+      if (legacy) legacyByFulfillmentId.set(row.id, legacy);
+    }
+    return legacyByFulfillmentId;
+  }
+
   async function scanSegment(params: {
     afterIso: string;
     beforeIso: string;
@@ -203,7 +345,7 @@ export function createSupabaseCarrierTrackingSweepStore(
         .select("id, order_id, status, provider_kind, handed_over_at, delivered_at, cancelled_at")
         .is("delivered_at", null)
         .is("cancelled_at", null)
-        .in("status", ["handed_over", "in_transit", "exception"])
+        .in("status", ["handed_over", "in_transit"])
         .gte("handed_over_at", params.afterIso)
         .lte("handed_over_at", params.beforeIso);
 
@@ -237,11 +379,11 @@ export function createSupabaseCarrierTrackingSweepStore(
 
       for (const row of rawRows) {
         const id = textOrNull(row.id);
-        const handedOver = normalizeIsoUtc(row.handed_over_at);
+        const handedOver = normalizeIsoUtcPreservingPrecision(row.handed_over_at);
         if (!id || !handedOver) continue;
         if (row.delivered_at != null || row.cancelled_at != null) continue;
         const status = textOrNull(row.status);
-        if (status === "delivered" || status === "cancelled") continue;
+        if (status !== "handed_over" && status !== "in_transit") continue;
 
         const rowPos = { handedOverAtIso: handedOver.iso, fulfillmentId: id };
         pageCursor = rowPos;
@@ -257,7 +399,6 @@ export function createSupabaseCarrierTrackingSweepStore(
           orderId: textOrNull(row.order_id),
           providerKind: textOrNull(row.provider_kind),
           handedOverAtIso: handedOver.iso,
-          handedOverAtMs: handedOver.ms,
           deliveredAt: null,
         });
       }
@@ -311,13 +452,18 @@ export function createSupabaseCarrierTrackingSweepStore(
           });
         }
 
+        const unmatchedRows = normalizedRows.filter(
+          (row) => !supersededIds.has(row.id) && !latestRefByFulfillmentId.has(row.id),
+        );
+        const legacyRefByFulfillmentId = await resolveLegacySingleParcelRefs(unmatchedRows);
+
         for (let i = 0; i < normalizedRows.length; i++) {
           const row = normalizedRows[i]!;
           if (supersededIds.has(row.id)) {
             filteredSuperseded += 1;
             continue;
           }
-          const ref = latestRefByFulfillmentId.get(row.id);
+          const ref = latestRefByFulfillmentId.get(row.id) ?? legacyRefByFulfillmentId.get(row.id);
           if (!ref) {
             filteredUntracked += 1;
             continue;
@@ -389,19 +535,18 @@ export function createSupabaseCarrierTrackingSweepStore(
       query: CarrierTrackingSweepCandidateQuery,
       cursor?: CarrierTrackingSweepScanCursor | null,
     ): Promise<readonly CarrierTrackingSweepCandidate[]> {
-      const afterNorm = normalizeIsoUtc(query.dispatchedAfterIso);
-      const beforeNorm = normalizeIsoUtc(query.dispatchedBeforeIso);
+      const afterNorm = normalizeIsoUtcPreservingPrecision(query.dispatchedAfterIso);
+      const beforeNorm = normalizeIsoUtcPreservingPrecision(query.dispatchedBeforeIso);
       const afterIso = afterNorm?.iso ?? query.dispatchedAfterIso;
       const beforeIso = beforeNorm?.iso ?? query.dispatchedBeforeIso;
-      const afterMs = afterNorm?.ms ?? Date.parse(afterIso);
-      const beforeMs = beforeNorm?.ms ?? Date.parse(beforeIso);
 
+      const cursorNorm = cursor ? normalizeIsoUtcPreservingPrecision(cursor.handedOverAtIso) : null;
       const activeCursor =
         cursor &&
-        Number.isFinite(Date.parse(cursor.handedOverAtIso)) &&
-        Date.parse(cursor.handedOverAtIso) >= afterMs &&
-        Date.parse(cursor.handedOverAtIso) <= beforeMs
-          ? cursor
+        cursorNorm &&
+        compareIsoTimestamps(cursorNorm.iso, afterIso) >= 0 &&
+        compareIsoTimestamps(cursorNorm.iso, beforeIso) <= 0
+          ? { handedOverAtIso: cursorNorm.iso, fulfillmentId: cursor.fulfillmentId }
           : null;
 
       lastWrappedCursor = null;

@@ -2,6 +2,11 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { CarrierTrackingPort, CarrierTrackingResult } from "@openlup/platform/shipping";
 import type { VercelRequest } from "../../server/_lib/types/vercel.js";
+import {
+  compareIsoTimestamps,
+  createSupabaseCarrierTrackingSweepStore,
+  normalizeIsoUtcPreservingPrecision,
+} from "../_cron/carrierTrackingSweepStore.js";
 import { runCarrierTrackingSweepCron } from "./carrier-tracking-sweep.js";
 
 const BASE_ENV = {
@@ -24,6 +29,13 @@ function authedReq(method = "POST"): VercelRequest {
   return { method, headers: { authorization: "Bearer s3cr3t-value" } } as never;
 }
 
+function compareTimestampValues(aRaw: string, bRaw: string): number {
+  const aNorm = normalizeIsoUtcPreservingPrecision(aRaw);
+  const bNorm = normalizeIsoUtcPreservingPrecision(bRaw);
+  if (aNorm && bNorm) return compareIsoTimestamps(aNorm.iso, bNorm.iso);
+  return aRaw < bRaw ? -1 : aRaw > bRaw ? 1 : 0;
+}
+
 function parseOrExpression(expr: string, row: TableRow): boolean {
   // Supports `<col>.gt.<val>,and(<col>.eq.<val>,<col2>.gt.<val2>)` used for keyset pagination.
   const match = /^([a-z_]+)\.gt\.([^,]+),and\(([a-z_]+)\.eq\.([^,]+),([a-z_]+)\.gt\.([^)]+)\)$/u.exec(expr);
@@ -32,15 +44,10 @@ function parseOrExpression(expr: string, row: TableRow): boolean {
   const row1 = String(row[c1!] ?? "");
   const row2 = String(row[c2!] ?? "");
   const row3 = String(row[c3!] ?? "");
-  const r1Ms = Date.parse(row1);
-  const v1Ms = Date.parse(v1!);
-  if (Number.isFinite(r1Ms) && Number.isFinite(v1Ms)) {
-    if (r1Ms > v1Ms) return true;
-    const r2Ms = Date.parse(row2);
-    const v2Ms = Date.parse(v2!);
-    return r2Ms === v2Ms && row3 > v3!;
-  }
-  return row1 > v1! || (row2 === v2! && row3 > v3!);
+  const cmp1 = compareTimestampValues(row1, v1!);
+  if (cmp1 > 0) return true;
+  const cmp2 = compareTimestampValues(row2, v2!);
+  return cmp2 === 0 && row3 > v3!;
 }
 
 function createFakeManagedClient(
@@ -53,6 +60,7 @@ function createFakeManagedClient(
 ) {
   const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const tableCalls: Array<{ table: string; selected?: string }> = [];
+  const orExpressions: string[] = [];
 
   const from = vi.fn((table: string) => {
     const filters: Array<(row: TableRow) => boolean> = [];
@@ -76,11 +84,10 @@ function createFakeManagedClient(
             if (av === bv) continue;
             if (av == null) return ord.ascending ? 1 : -1;
             if (bv == null) return ord.ascending ? -1 : 1;
-            const ams = typeof av === "string" ? Date.parse(av) : Number.NaN;
-            const bms = typeof bv === "string" ? Date.parse(bv) : Number.NaN;
-            const cmp = Number.isFinite(ams) && Number.isFinite(bms)
-              ? ams - bms
-              : String(av) < String(bv) ? -1 : 1;
+            const cmp =
+              typeof av === "string" && typeof bv === "string"
+                ? compareTimestampValues(av, bv)
+                : String(av) < String(bv) ? -1 : 1;
             if (cmp !== 0) return ord.ascending ? cmp : -cmp;
           }
           return 0;
@@ -114,26 +121,23 @@ function createFakeManagedClient(
         return builder;
       }),
       gte: vi.fn((col: string, val: string) => {
-        const valMs = Date.parse(val);
         filters.push((row) => {
           const raw = row[col];
           if (typeof raw !== "string") return false;
-          const rowMs = Date.parse(raw);
-          return Number.isFinite(rowMs) && Number.isFinite(valMs) ? rowMs >= valMs : raw >= val;
+          return compareTimestampValues(raw, val) >= 0;
         });
         return builder;
       }),
       lte: vi.fn((col: string, val: string) => {
-        const valMs = Date.parse(val);
         filters.push((row) => {
           const raw = row[col];
           if (typeof raw !== "string") return false;
-          const rowMs = Date.parse(raw);
-          return Number.isFinite(rowMs) && Number.isFinite(valMs) ? rowMs <= valMs : raw <= val;
+          return compareTimestampValues(raw, val) <= 0;
         });
         return builder;
       }),
       or: vi.fn((expr: string) => {
+        orExpressions.push(expr);
         filters.push((row) => parseOrExpression(expr, row));
         return builder;
       }),
@@ -162,6 +166,20 @@ function createFakeManagedClient(
       return { data: [claim], error: null };
     }
     if (name === "commerce_fulfillment_record_tracking_event") {
+      const target = db.commerce_fulfillment_orders.find((row) => row.id === args.p_fulfillment_order_id);
+      if (!target) {
+        return { data: null, error: { code: "22023", message: "commerce_fulfillment_not_found" } };
+      }
+      if (
+        (args.p_status === "in_transit" || args.p_status === "delivered") &&
+        target.status !== "handed_over" &&
+        target.status !== "in_transit"
+      ) {
+        return {
+          data: null,
+          error: { code: "22023", message: "commerce_fulfillment_tracking_before_handoff_forbidden" },
+        };
+      }
       return { data: { status: args.p_status, replayed: false }, error: null };
     }
     if (name === "platform_finish_job_run_v2") {
@@ -179,7 +197,7 @@ function createFakeManagedClient(
     throw new Error(`unexpected rpc ${name}`);
   });
 
-  return { from, rpc, rpcCalls, tableCalls };
+  return { from, rpc, rpcCalls, tableCalls, orExpressions };
 }
 
 function fakeGatewayFactory(client: unknown) {
@@ -303,7 +321,7 @@ describe("carrier-tracking-sweep cron", () => {
             handed_over_at: "2024-06-15T10:00:00Z",
             delivered_at: null,
             cancelled_at: null,
-            created_at: "2024-01-01T00:00:00Z", // >45d old creation, recent handoff
+            created_at: "2024-01-01T00:00:00Z",
             replaces_fulfillment_order_id: null,
           },
           {
@@ -468,6 +486,283 @@ describe("carrier-tracking-sweep cron", () => {
     }
   });
 
+  it("excludes status='exception' rows from sweep candidates so delivered RPC never fails with before_handoff_forbidden", async () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW_MS);
+    try {
+      const db: FakeManagedDb = {
+        commerce_fulfillment_orders: [
+          {
+            id: "ful-exception",
+            order_id: "ord-exc",
+            status: "exception",
+            provider_kind: "parcel_post",
+            handed_over_at: "2024-06-14T10:00:00Z",
+            delivered_at: null,
+            cancelled_at: null,
+            created_at: "2024-06-14T09:00:00Z",
+            replaces_fulfillment_order_id: null,
+          },
+          {
+            id: "ful-handed-over",
+            order_id: "ord-ok",
+            status: "handed_over",
+            provider_kind: "parcel_post",
+            handed_over_at: "2024-06-15T10:00:00Z",
+            delivered_at: null,
+            cancelled_at: null,
+            created_at: "2024-06-15T09:00:00Z",
+            replaces_fulfillment_order_id: null,
+          },
+        ],
+        shipment_external_refs: [
+          {
+            order_id: "ord-exc",
+            fulfillment_order_id: "ful-exception",
+            provider_kind: "synthetic",
+            provider_tracking_id: "TRK-EXC",
+            carrier_kind: "parcel_post",
+            active: true,
+            updated_at: "2024-06-14T10:00:00Z",
+          },
+          {
+            order_id: "ord-ok",
+            fulfillment_order_id: "ful-handed-over",
+            provider_kind: "synthetic",
+            provider_tracking_id: "TRK-OK",
+            carrier_kind: "parcel_post",
+            active: true,
+            updated_at: "2024-06-15T10:00:00Z",
+          },
+        ],
+        platform_job_runs: [],
+      };
+
+      const client = createFakeManagedClient(db);
+      const { factory } = fakeGatewayFactory(client);
+      const trackingPort: CarrierTrackingPort = {
+        providerKind: "synthetic_tracker",
+        capabilities: { registerTracking: false, lookupTracking: true, webhookNormalization: false },
+        lookupTracking: vi.fn<CarrierTrackingPort["lookupTracking"]>(async (req): Promise<CarrierTrackingResult> => ({
+          ok: true,
+          snapshot: {
+            trackingNumber: req.trackingNumber,
+            carrierCode: "parcel_post",
+            status: "delivered",
+            deliveredAtIso: "2024-06-18T14:00:00Z",
+            checkpoints: [{ occurredAtIso: "2024-06-18T14:00:00Z", status: "delivered", message: "Delivered" }],
+          },
+        })),
+      };
+
+      const result = await runCarrierTrackingSweepCron(
+        authedReq(),
+        { ...BASE_ENV, CARRIER_TRACKING_SWEEP_ENABLED: "true" },
+        factory as never,
+        () => trackingPort,
+      );
+
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({
+        ok: true,
+        examined: 1,
+        deliveredRecorded: 1,
+        errors: 0,
+      });
+      expect(trackingPort.lookupTracking).toHaveBeenCalledTimes(1);
+      expect(trackingPort.lookupTracking).toHaveBeenCalledWith(
+        expect.objectContaining({ trackingNumber: "TRK-OK" }),
+      );
+      const events = client.rpcCalls.filter((c) => c.name === "commerce_fulfillment_record_tracking_event");
+      expect(events).toHaveLength(1);
+      expect(events[0]?.args.p_fulfillment_order_id).toBe("ful-handed-over");
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("preserves full PostgreSQL microsecond precision in scanCursor and PostgREST .or() filters", async () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW_MS);
+    try {
+      const db: FakeManagedDb = {
+        commerce_fulfillment_orders: [
+          {
+            id: "ful-micro-1",
+            order_id: "ord-m1",
+            status: "in_transit",
+            provider_kind: "parcel_post",
+            handed_over_at: "2024-06-15T10:15:30.123456+00:00",
+            delivered_at: null,
+            cancelled_at: null,
+            created_at: "2024-06-15T10:00:00+00:00",
+            replaces_fulfillment_order_id: null,
+          },
+          {
+            id: "ful-micro-2",
+            order_id: "ord-m2",
+            status: "in_transit",
+            provider_kind: "parcel_post",
+            handed_over_at: "2024-06-15T10:15:30.123789+00:00",
+            delivered_at: null,
+            cancelled_at: null,
+            created_at: "2024-06-15T10:00:00+00:00",
+            replaces_fulfillment_order_id: null,
+          },
+        ],
+        shipment_external_refs: [
+          {
+            order_id: "ord-m1",
+            fulfillment_order_id: "ful-micro-1",
+            provider_kind: "synthetic",
+            provider_tracking_id: "TRK-M1",
+            carrier_kind: "parcel_post",
+            active: true,
+            updated_at: "2024-06-15T10:15:30.123456+00:00",
+          },
+          {
+            order_id: "ord-m2",
+            fulfillment_order_id: "ful-micro-2",
+            provider_kind: "synthetic",
+            provider_tracking_id: "TRK-M2",
+            carrier_kind: "parcel_post",
+            active: true,
+            updated_at: "2024-06-15T10:15:30.123789+00:00",
+          },
+        ],
+        platform_job_runs: [],
+      };
+
+      // Simulate page size 1 (limit 1) so ful-micro-1 is the cursor before ful-micro-2 (same millisecond).
+      const client1 = createFakeManagedClient(db);
+      const store1 = createSupabaseCarrierTrackingSweepStore(client1 as never, { pageSize: 1, maxPages: 1 });
+      const candidates1 = await store1.listCandidates({
+        dispatchedAfterIso: "2024-05-06T12:00:00.000Z",
+        dispatchedBeforeIso: "2024-06-19T12:00:00.000Z",
+        limit: 1,
+      }, null);
+
+      expect(candidates1).toHaveLength(1);
+      expect(candidates1[0]).toMatchObject({
+        fulfillmentId: "ful-micro-1",
+        dispatchedAtIso: "2024-06-15T10:15:30.123456Z",
+      });
+
+      const nextCursor = store1.computeNextCursor({
+        fulfillmentId: candidates1[0]!.fulfillmentId,
+        dispatchedAtIso: candidates1[0]!.dispatchedAtIso,
+      });
+      expect(nextCursor).toEqual({
+        fulfillmentId: "ful-micro-1",
+        handedOverAtIso: "2024-06-15T10:15:30.123456Z",
+      });
+
+      db.platform_job_runs.push({
+        id: "run-micro-1",
+        job_name: "carrier-tracking-sweep",
+        status: "success",
+        started_at: "2024-06-20T11:00:00Z",
+        metadata: { scanCursor: nextCursor },
+      });
+
+      const client2 = createFakeManagedClient(db);
+      const store2 = createSupabaseCarrierTrackingSweepStore(client2 as never, { pageSize: 10, maxPages: 2 });
+      const loadedCursor = await store2.readScanCursor();
+      expect(loadedCursor).toEqual({
+        fulfillmentId: "ful-micro-1",
+        handedOverAtIso: "2024-06-15T10:15:30.123456Z",
+      });
+
+      const candidates2 = await store2.listCandidates({
+        dispatchedAfterIso: "2024-05-06T12:00:00.000Z",
+        dispatchedBeforeIso: "2024-06-19T12:00:00.000Z",
+        limit: 10,
+      }, loadedCursor);
+
+      expect(client2.orExpressions[0]).toBe(
+        "handed_over_at.gt.2024-06-15T10:15:30.123456Z,and(handed_over_at.eq.2024-06-15T10:15:30.123456Z,id.gt.ful-micro-1)",
+      );
+      expect(candidates2.map((c) => c.fulfillmentId)).toEqual(["ful-micro-2"]);
+      expect(candidates2[0]?.dispatchedAtIso).toBe("2024-06-15T10:15:30.123789Z");
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("matches legacy fulfillment_order_id IS NULL refs only for single-parcel orders and never guesses multi-parcel orders", async () => {
+    const db: FakeManagedDb = {
+      commerce_fulfillment_orders: [
+        {
+          id: "ful-single",
+          order_id: "ord-single",
+          status: "handed_over",
+          provider_kind: "parcel_post",
+          handed_over_at: "2024-06-15T10:00:00Z",
+          delivered_at: null,
+          cancelled_at: null,
+          created_at: "2024-06-15T09:00:00Z",
+          replaces_fulfillment_order_id: null,
+        },
+        {
+          id: "ful-multi-a",
+          order_id: "ord-multi",
+          status: "handed_over",
+          provider_kind: "parcel_post",
+          handed_over_at: "2024-06-15T11:00:00Z",
+          delivered_at: null,
+          cancelled_at: null,
+          created_at: "2024-06-15T09:00:00Z",
+          replaces_fulfillment_order_id: null,
+        },
+        {
+          id: "ful-multi-b",
+          order_id: "ord-multi",
+          status: "in_transit",
+          provider_kind: "parcel_post",
+          handed_over_at: "2024-06-15T12:00:00Z",
+          delivered_at: null,
+          cancelled_at: null,
+          created_at: "2024-06-15T09:00:00Z",
+          replaces_fulfillment_order_id: null,
+        },
+      ],
+      shipment_external_refs: [
+        {
+          order_id: "ord-single",
+          fulfillment_order_id: null,
+          provider_kind: "synthetic",
+          provider_tracking_id: "TRK-LEGACY-SINGLE",
+          carrier_kind: "parcel_post",
+          active: true,
+          updated_at: "2024-06-15T10:00:00Z",
+        },
+        {
+          order_id: "ord-multi",
+          fulfillment_order_id: null,
+          provider_kind: "synthetic",
+          provider_tracking_id: "TRK-LEGACY-AMBIGUOUS",
+          carrier_kind: "parcel_post",
+          active: true,
+          updated_at: "2024-06-15T11:00:00Z",
+        },
+      ],
+      platform_job_runs: [],
+    };
+
+    const client = createFakeManagedClient(db);
+    const store = createSupabaseCarrierTrackingSweepStore(client as never);
+    const candidates = await store.listCandidates({
+      dispatchedAfterIso: "2024-05-06T12:00:00.000Z",
+      dispatchedBeforeIso: "2024-06-19T12:00:00.000Z",
+      limit: 50,
+    });
+
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({
+      fulfillmentId: "ful-single",
+      trackingNumber: "TRK-LEGACY-SINGLE",
+    });
+    expect(store.getScanStats().filteredUntracked).toBe(2);
+  });
+
   it("paginates past >50 superseded and untracked rows before applying the batch limit (no post-limit starvation)", async () => {
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW_MS);
     try {
@@ -478,7 +773,6 @@ describe("carrier-tracking-sweep cron", () => {
       };
 
       const baseHandoverMs = Date.parse("2024-06-01T00:00:00Z");
-      // 30 superseded parcels + 30 untracked parcels ahead of parcel #61.
       for (let i = 1; i <= 60; i++) {
         const id = `ful-${String(i).padStart(3, "0")}`;
         const orderId = `ord-${String(i).padStart(3, "0")}`;
@@ -516,7 +810,6 @@ describe("carrier-tracking-sweep cron", () => {
             updated_at: handedOverAt,
           });
         } else {
-          // Inactive tracking ref -> untracked.
           db.shipment_external_refs.push({
             order_id: orderId,
             fulfillment_order_id: id,
@@ -529,7 +822,6 @@ describe("carrier-tracking-sweep cron", () => {
         }
       }
 
-      // Parcel #61 is eligible and delivered.
       const targetTime = new Date(baseHandoverMs + 61 * 60_000).toISOString();
       db.commerce_fulfillment_orders.push({
         id: "ful-061",
@@ -601,7 +893,6 @@ describe("carrier-tracking-sweep cron", () => {
       };
 
       const baseHandoverMs = Date.parse("2024-06-01T00:00:00Z");
-      // 55 still-in-transit parcels ahead of parcel #56 (which is delivered).
       for (let i = 1; i <= 56; i++) {
         const id = `ful-${String(i).padStart(3, "0")}`;
         const orderId = `ord-${String(i).padStart(3, "0")}`;
@@ -656,7 +947,6 @@ describe("carrier-tracking-sweep cron", () => {
         }),
       };
 
-      // Run 1: examines first 50 in-transit parcels and saves scanCursor at #050.
       const client1 = createFakeManagedClient(db, { claimLease: { acquired: true, run_id: "run-1" } });
       const { factory: factory1 } = fakeGatewayFactory(client1);
       const run1 = await runCarrierTrackingSweepCron(
@@ -670,7 +960,6 @@ describe("carrier-tracking-sweep cron", () => {
       expect(db.platform_job_runs).toHaveLength(1);
       expect((db.platform_job_runs[0]?.metadata as { scanCursor?: { fulfillmentId?: string } }).scanCursor?.fulfillmentId).toBe("ful-050");
 
-      // Run 2: resumes past #050, reaches #051..#056, records delivery for #056, and wraps around.
       const client2 = createFakeManagedClient(db, { claimLease: { acquired: true, run_id: "run-2" } });
       const { factory: factory2 } = fakeGatewayFactory(client2);
       const run2 = await runCarrierTrackingSweepCron(
