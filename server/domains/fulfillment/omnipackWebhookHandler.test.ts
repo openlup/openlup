@@ -3,6 +3,7 @@ import type { VercelRequest, VercelResponse } from "../../_lib/types/vercel.js";
 import {
   buildProviderEventId,
   createOmnipackWebhookHandler,
+  OmnipackFulfillmentLockTimeoutError,
   OmnipackFulfillmentStateConflict,
   verifyOmnipackWebhookToken,
   type OmnipackWebhookPort,
@@ -457,6 +458,161 @@ describe("OmniPack webhook handler", () => {
       ok: true,
       data: expect.objectContaining({ status: "state_conflict", reason: "omnipack_webhook_dispatch_ref_ambiguous_parcel" }),
     }));
+  });
+
+  it("returns retryable 503 UPSTREAM_UNAVAILABLE on 55P03 lock timeout across fulfillment webhook steps", async () => {
+    for (const [event, payload, operation, overrides] of [
+      [
+        "order.shipped",
+        ORDER_SHIPPED,
+        "omnipack_webhook_handoff_write_failed",
+        {
+          markHandedOver: vi.fn(async () => {
+            throw new OmnipackFulfillmentLockTimeoutError("omnipack_webhook_handoff_write_failed", "lock_timeout");
+          }),
+        },
+      ],
+      [
+        "order.shipped",
+        ORDER_SHIPPED,
+        "omnipack_webhook_tracking_event_write_failed",
+        {
+          recordTrackingReference: vi.fn(async () => {
+            throw new OmnipackFulfillmentLockTimeoutError("omnipack_webhook_tracking_event_write_failed", "lock_not_available");
+          }),
+        },
+      ],
+      [
+        "order.picked",
+        ORDER_PICKED,
+        "omnipack_webhook_provider_stock_consumed_write_failed",
+        {
+          markProviderStockConsumed: vi.fn(async () => {
+            throw new OmnipackFulfillmentLockTimeoutError("omnipack_webhook_provider_stock_consumed_write_failed", "lock_timeout");
+          }),
+        },
+      ],
+      [
+        "order.delivered",
+        ORDER_DELIVERED,
+        "omnipack_webhook_dispatch_ref_read_failed",
+        {
+          findDispatchRef: vi.fn(async () => {
+            throw new OmnipackFulfillmentLockTimeoutError("omnipack_webhook_dispatch_ref_read_failed", "lock_not_available");
+          }),
+        },
+      ],
+      [
+        "order.shipped",
+        ORDER_SHIPPED,
+        "fulfillment_webhook_lock_timeout",
+        {
+          acknowledgeDispatchAcceptance: vi.fn(async () => {
+            throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
+          }),
+        },
+      ],
+    ] as const) {
+      const port = fakePort(overrides);
+      const handler = createOmnipackWebhookHandler({
+        expectedEvent: event,
+        enabled: () => true,
+        verifyToken: () => true,
+        port,
+        parsePayload: async (req) => parsedWebhook(req.body),
+      });
+      const res = createResponse();
+
+      await handler(request("POST", payload), res);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.status).not.toHaveBeenCalledWith(200);
+      expect(res.status).not.toHaveBeenCalledWith(409);
+      expect(res.status).not.toHaveBeenCalledWith(422);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+        ok: false,
+        error: expect.objectContaining({
+          code: "UPSTREAM_UNAVAILABLE",
+          details: expect.objectContaining({
+            code: "55P03",
+            operation,
+            retryable: true,
+          }),
+        }),
+      }));
+      expect(port.markInboundEventProcessed).not.toHaveBeenCalled();
+    }
+  });
+
+  it("settles correlation conflicts across dispatch lookup, acknowledgement, stock, and handoff without losing context", async () => {
+    for (const [event, payload, expectedReason, overrides] of [
+      [
+        "order.delivered",
+        ORDER_DELIVERED,
+        "omnipack_webhook_dispatch_ref_correlation_conflict",
+        {
+          findDispatchRef: vi.fn(async () => {
+            throw new OmnipackFulfillmentStateConflict("omnipack_webhook_dispatch_ref_correlation_conflict");
+          }),
+        },
+      ],
+      [
+        "order.shipped",
+        ORDER_SHIPPED,
+        "omnipack_dispatch_provider_order_conflict",
+        {
+          acknowledgeDispatchAcceptance: vi.fn(async () => {
+            throw new OmnipackFulfillmentStateConflict("omnipack_dispatch_provider_order_conflict", "23505");
+          }),
+        },
+      ],
+      [
+        "order.picked",
+        ORDER_PICKED,
+        "commerce_fulfillment_correlation_conflict",
+        {
+          markProviderStockConsumed: vi.fn(async () => {
+            throw new OmnipackFulfillmentStateConflict("commerce_fulfillment_correlation_conflict", "23505");
+          }),
+        },
+      ],
+      [
+        "order.shipped",
+        ORDER_SHIPPED,
+        "commerce_fulfillment_correlation_conflict",
+        {
+          markHandedOver: vi.fn(async () => {
+            throw new OmnipackFulfillmentStateConflict("commerce_fulfillment_correlation_conflict", "23505");
+          }),
+        },
+      ],
+    ] as const) {
+      const port = fakePort(overrides);
+      const handler = createOmnipackWebhookHandler({
+        expectedEvent: event,
+        enabled: () => true,
+        verifyToken: () => true,
+        port,
+        parsePayload: async (req) => parsedWebhook(req.body),
+      });
+      const res = createResponse();
+
+      await handler(request("POST", payload), res);
+
+      expect(port.markInboundEventProcessed).toHaveBeenCalledWith({
+        inboundProviderEventId: INBOUND_EVENT_ID,
+        processingStatus: "ignored",
+        error: { stateConflict: expectedReason },
+      });
+      expect(res.status).not.toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+        ok: true,
+        data: expect.objectContaining({
+          status: "state_conflict",
+          reason: expectedReason,
+        }),
+      }));
+    }
   });
 });
 

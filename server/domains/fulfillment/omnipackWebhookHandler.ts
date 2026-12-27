@@ -7,9 +7,13 @@ import {
 import { omnipackHandoffAccountingInvoiceIdempotencyKey } from "./omnipackAccountingInvoice.js";
 import { omnipackDispatchAcceptanceKeys } from "./omnipackDispatchAcceptance.js";
 import {
+  OmnipackFulfillmentLockTimeoutError,
   OmnipackFulfillmentStateConflict,
   type ParsedOmnipackWebhookPayload,
   type OmnipackWebhookHandlerDeps,
+  type OmnipackWebhookInboundEvent,
+  type OmnipackWebhookPort,
+  type OmnipackWebhookStatusEvidence,
 } from "./omnipackWebhookContracts.js";
 import {
   OmnipackDeliveredWithoutTrackingWitnessError,
@@ -27,7 +31,10 @@ import {
 
 // Re-exported for existing call sites/tests (helpers now live in payload module).
 export { buildProviderEventId, verifyOmnipackWebhookToken } from "./omnipackWebhookPayload.js";
-export { OmnipackFulfillmentStateConflict } from "./omnipackWebhookContracts.js";
+export {
+  OmnipackFulfillmentLockTimeoutError,
+  OmnipackFulfillmentStateConflict,
+} from "./omnipackWebhookContracts.js";
 export type {
   OmnipackWebhookDispatchRef,
   OmnipackWebhookEvidence,
@@ -39,6 +46,12 @@ export type {
   ParsedOmnipackWebhookPayload,
 } from "./omnipackWebhookContracts.js";
 
+interface WebhookExecutionContext {
+  provider?: string;
+  inbound?: OmnipackWebhookInboundEvent;
+  statusEvidence?: OmnipackWebhookStatusEvidence;
+}
+
 export function createOmnipackWebhookHandler({
   expectedEvent,
   enabled,
@@ -46,7 +59,11 @@ export function createOmnipackWebhookHandler({
   port,
   parsePayload,
 }: OmnipackWebhookHandlerDeps) {
-  return async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
+  async function executeRequest(
+    req: VercelRequest,
+    res: VercelResponse,
+    ctx: WebhookExecutionContext,
+  ): Promise<void> {
     if (req.method !== "POST") {
       sendMethodNotAllowed(res, ["POST"]);
       return;
@@ -82,6 +99,7 @@ export function createOmnipackWebhookHandler({
       return;
     }
 
+    ctx.provider = evidence.provider;
     const providerEventId = buildProviderEventId(evidence);
     const storedPayload = buildStoredPayload(evidence, sanitizedPayload);
     const inbound = await port.ingestInboundEvent({
@@ -91,28 +109,9 @@ export function createOmnipackWebhookHandler({
       payload: storedPayload,
       error: {},
     });
+    ctx.inbound = inbound;
 
-    let dispatchRef;
-    try {
-      dispatchRef = await port.findDispatchRef(evidence);
-    } catch (error) {
-      if (error instanceof OmnipackFulfillmentStateConflict) {
-        await port.markInboundEventProcessed({
-          inboundProviderEventId: inbound.inboundProviderEventId,
-          processingStatus: "ignored",
-          error: { stateConflict: error.reason },
-        });
-        sendBffSuccess(res, {
-          provider: evidence.provider,
-          status: "state_conflict",
-          inboundProviderEventId: inbound.inboundProviderEventId,
-          reason: error.reason,
-          replayed: inbound.replayed,
-        });
-        return;
-      }
-      throw error;
-    }
+    const dispatchRef = await port.findDispatchRef(evidence);
     if (!dispatchRef) {
       await port.markInboundEventProcessed({
         inboundProviderEventId: inbound.inboundProviderEventId,
@@ -155,6 +154,7 @@ export function createOmnipackWebhookHandler({
       inboundProviderEventId: inbound.inboundProviderEventId,
       sanitizedPayload: storedPayload,
     });
+    ctx.statusEvidence = statusEvidence;
     let trackingRefs = 0;
     let trackingReadBacks = 0;
     const effects = (status: string, refs: readonly { trackingNumber: string; trackingUrl?: string | null; carrierKind?: string | null; service?: string | null }[]) => ({
@@ -177,59 +177,10 @@ export function createOmnipackWebhookHandler({
         trackingReadBacks += tracking.readBack ? 1 : 0;
       },
     });
-    // Stock consumption stays outside the conflict boundary below, exactly as
-    // before: only the handover-and-after writes can be superseded by a later
-    // terminal event.
-    if (!handsOverFor(localStatus)) {
-      await applyFulfillmentEffects(effects(localStatus, []));
-    } else {
-      try {
-        // The shared writer advances the canonical order to handed_over FIRST.
-        // A delivered-first signal suppresses the late
-        // commerce.shipment.dispatched notification.
-        await applyFulfillmentEffects(effects(localStatus, uniqueTrackingReferences(evidence)));
-      } catch (error) {
-        if (error instanceof OmnipackDeliveredWithoutTrackingWitnessError) {
-          // Never fabricate delivery_at when neither the payload nor
-          // shipment_external_refs provides an unambiguous tracking witness.
-          await port.markInboundEventProcessed({
-            inboundProviderEventId: inbound.inboundProviderEventId,
-            processingStatus: "ignored",
-            error: { reason: error.reason },
-          });
-          sendBffSuccess(res, {
-            provider: evidence.provider,
-            status: "unwitnessed_delivery",
-            inboundProviderEventId: inbound.inboundProviderEventId,
-            statusEvidenceId: statusEvidence.statusEvidenceId,
-            reason: error.reason,
-            replayed: inbound.replayed || statusEvidence.replayed,
-          });
-          return;
-        }
-        if (error instanceof OmnipackFulfillmentStateConflict) {
-          // Out-of-order / superseded terminal event or ownership conflict.
-          // The status evidence above is already persisted; settle cleanly so
-          // the provider stops retrying forever.
-          const isSuperseded = error.reason.includes("tracking_after_delivered_forbidden");
-          await port.markInboundEventProcessed({
-            inboundProviderEventId: inbound.inboundProviderEventId,
-            processingStatus: isSuperseded ? "processed" : "ignored",
-            error: isSuperseded ? { superseded: error.reason } : { stateConflict: error.reason },
-          });
-          sendBffSuccess(res, {
-            provider: evidence.provider,
-            status: isSuperseded ? "superseded" : "state_conflict",
-            inboundProviderEventId: inbound.inboundProviderEventId,
-            statusEvidenceId: statusEvidence.statusEvidenceId,
-            reason: error.reason,
-            replayed: inbound.replayed || statusEvidence.replayed,
-          });
-          return;
-        }
-        throw error;
-      }
-    }
+    // Stock consumption stays outside the superseded branch: only handover-and-after
+    // writes can be superseded, while 55P03 lock timeouts and conflicts settle in handler().
+    const refs = handsOverFor(localStatus) ? uniqueTrackingReferences(evidence) : [];
+    await applyFulfillmentEffects(effects(localStatus, refs));
     await port.markInboundEventProcessed({
       inboundProviderEventId: inbound.inboundProviderEventId,
       processingStatus: "processed",
@@ -245,5 +196,87 @@ export function createOmnipackWebhookHandler({
       trackingReadBacks,
       replayed: inbound.replayed || statusEvidence.replayed,
     });
+  }
+
+  return async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
+    const ctx: WebhookExecutionContext = {};
+    try {
+      await executeRequest(req, res, ctx);
+    } catch (error) {
+      const lockTimeout = asLockTimeoutError(error);
+      if (lockTimeout) return sendLockTimeoutUnavailable(res, lockTimeout, ctx.provider);
+      if (ctx.inbound && (error instanceof OmnipackDeliveredWithoutTrackingWitnessError || error instanceof OmnipackFulfillmentStateConflict)) {
+        try {
+          return await settleWebhookConflict({ port, res, ctx, error });
+        } catch (settleError) {
+          const settleLock = asLockTimeoutError(settleError);
+          if (settleLock) return sendLockTimeoutUnavailable(res, settleLock, ctx.provider);
+          throw settleError;
+        }
+      }
+      throw error;
+    }
   };
+}
+
+function asLockTimeoutError(error: unknown): OmnipackFulfillmentLockTimeoutError | null {
+  if (error instanceof OmnipackFulfillmentLockTimeoutError) return error;
+  if (error && typeof error === "object" && "code" in error && (error as { code?: unknown }).code === "55P03") {
+    const raw = error instanceof Error ? error.message : "fulfillment_webhook_lock_timeout";
+    return new OmnipackFulfillmentLockTimeoutError(
+      "fulfillment_webhook_lock_timeout",
+      /lock[ _]timeout/i.test(raw) ? "lock_timeout" : "lock_not_available",
+    );
+  }
+  if (error instanceof Error && /:55P03\b/.test(error.message)) {
+    return new OmnipackFulfillmentLockTimeoutError(error.message.replace(/:55P03\b.*$/, ""));
+  }
+  return null;
+}
+
+function sendLockTimeoutUnavailable(
+  res: VercelResponse,
+  error: OmnipackFulfillmentLockTimeoutError,
+  provider?: string,
+): void {
+  sendBffError(res, "UPSTREAM_UNAVAILABLE", "Fulfillment lock temporarily unavailable", {
+    details: {
+      feature: "fulfillment-webhook",
+      ...(provider ? { provider } : {}),
+      code: error.code,
+      reason: error.reason,
+      operation: error.operation,
+      retryable: true,
+    },
+  });
+}
+
+async function settleWebhookConflict(input: {
+  port: OmnipackWebhookPort;
+  res: VercelResponse;
+  ctx: WebhookExecutionContext;
+  error: OmnipackDeliveredWithoutTrackingWitnessError | OmnipackFulfillmentStateConflict;
+}): Promise<void> {
+  const { port, res, ctx, error } = input;
+  const inbound = ctx.inbound!;
+  const statusEvidence = ctx.statusEvidence;
+  // Never fabricate delivery_at on unwitnessed deliveries; out-of-order /
+  // superseded terminal events or ownership/correlation conflicts settle
+  // cleanly so the provider stops retrying forever.
+  const isUnwitnessed = error instanceof OmnipackDeliveredWithoutTrackingWitnessError;
+  const isSuperseded = !isUnwitnessed && Boolean(statusEvidence) && error.reason.includes("tracking_after_delivered_forbidden");
+
+  await port.markInboundEventProcessed({
+    inboundProviderEventId: inbound.inboundProviderEventId,
+    processingStatus: isSuperseded ? "processed" : "ignored",
+    error: isUnwitnessed ? { reason: error.reason } : isSuperseded ? { superseded: error.reason } : { stateConflict: error.reason },
+  });
+  sendBffSuccess(res, {
+    provider: ctx.provider!,
+    status: isUnwitnessed ? "unwitnessed_delivery" : isSuperseded ? "superseded" : "state_conflict",
+    inboundProviderEventId: inbound.inboundProviderEventId,
+    ...(statusEvidence ? { statusEvidenceId: statusEvidence.statusEvidenceId } : {}),
+    reason: error.reason,
+    replayed: inbound.replayed || Boolean(statusEvidence?.replayed),
+  });
 }
