@@ -277,7 +277,7 @@ export interface AccountActionRequired {
   blockedReason: AccountActionMessage | null;
   title: string;
   body: string | null;
-  cta: "repair_payment" | "view_subscription" | "view_order" | "contact_support" | null;
+  cta: "repair_payment" | "add_payment_method" | "view_subscription" | "view_order" | "contact_support" | null;
   failureCause: "needs_confirmation"
   | "method_cannot_recur"
   | "method_dead"

@@ -2,13 +2,17 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 322,
-        "exactTailCount": 212,
-        "objectInventorySha256": "43c345fe8c368eab530c7f6cf8cc4ffac64f9b1d5eb81209a4ccaf85a01f9f6e",
+        "count": 323,
+        "exactTailCount": 213,
+        "objectInventorySha256": "40e6e74a3682fe9e1572f63b689ed62b66a27d426f2489a86f0103347856741b",
         "tail": [
           {
-            "file": "db/platform/migrations/20261227140001_return_amounts.sql",
+            "file": "db/platform/migrations/20261227140003_return_amounts.sql",
             "sha256": "9692f33bcd7c55969c4d2211d33ec7d9037f11e20ae7ac0fc79156045c7bd74e"
+          },
+          {
+            "file": "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
+            "sha256": "ac656818b411b2bdbf8cb4ac99eff0a31e1b2047195d910eab62d75dffdf572b"
           },
           {
             "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
@@ -1297,13 +1301,17 @@
         ]
       },
       "bootstrap": {
-        "count": 328,
-        "exactTailCount": 213,
-        "objectInventorySha256": "eadc36b841bfb8b1bb8b32b3e09efde228c0b21370eb14bbde4a21162e36cdb7",
+        "count": 329,
+        "exactTailCount": 214,
+        "objectInventorySha256": "6b5e1cac9e298ef2ea46e8be8eb4e73d9eb15ae58f65b9c95762f7ba71b67f6b",
         "tail": [
           {
-            "file": "db/platform/migrations/20261227140001_return_amounts.sql",
+            "file": "db/platform/migrations/20261227140003_return_amounts.sql",
             "sha256": "9692f33bcd7c55969c4d2211d33ec7d9037f11e20ae7ac0fc79156045c7bd74e"
+          },
+          {
+            "file": "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
+            "sha256": "ac656818b411b2bdbf8cb4ac99eff0a31e1b2047195d910eab62d75dffdf572b"
           },
           {
             "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
@@ -2616,13 +2624,17 @@
         ]
       },
       "separate": {
-        "count": 328,
-        "exactTailCount": 213,
-        "objectInventorySha256": "73308fd8a2a3df3231077131bba82d3bb1caafac3efe3bd277caaefa08e4c01c",
+        "count": 329,
+        "exactTailCount": 214,
+        "objectInventorySha256": "85aba75d3049e0944f1d48ad1fc94288b6fd02b7a704f37891b28f610afe467d",
         "tail": [
           {
-            "file": "db/platform/migrations/20261227140001_return_amounts.sql",
+            "file": "db/platform/migrations/20261227140003_return_amounts.sql",
             "sha256": "9692f33bcd7c55969c4d2211d33ec7d9037f11e20ae7ac0fc79156045c7bd74e"
+          },
+          {
+            "file": "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
+            "sha256": "ac656818b411b2bdbf8cb4ac99eff0a31e1b2047195d910eab62d75dffdf572b"
           },
           {
             "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
@@ -3935,13 +3947,17 @@
         ]
       },
       "admin-managed": {
-        "count": 326,
-        "exactTailCount": 212,
-        "objectInventorySha256": "876b265044cf2654c924894712a807285370939076bca357ba65bf4bafa5388e",
+        "count": 327,
+        "exactTailCount": 213,
+        "objectInventorySha256": "022930f4a88bf73c1587cd745390b31a7cafb49eb37eedf80820cd02d5dec68f",
         "tail": [
           {
-            "file": "db/platform/migrations/20261227140001_return_amounts.sql",
+            "file": "db/platform/migrations/20261227140003_return_amounts.sql",
             "sha256": "9692f33bcd7c55969c4d2211d33ec7d9037f11e20ae7ac0fc79156045c7bd74e"
+          },
+          {
+            "file": "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
+            "sha256": "ac656818b411b2bdbf8cb4ac99eff0a31e1b2047195d910eab62d75dffdf572b"
           },
           {
             "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",
@@ -5246,13 +5262,17 @@
         ]
       },
       "admin-operator": {
-        "count": 326,
-        "exactTailCount": 212,
-        "objectInventorySha256": "9dc69bde368743fa48a1f088211494d9deb0bcfa0169c1ed998d559f5d3d37ec",
+        "count": 327,
+        "exactTailCount": 213,
+        "objectInventorySha256": "8df967853c5e71690e3d8b9b69312d54e7df8730057d188d7797aaaee36c082e",
         "tail": [
           {
-            "file": "db/platform/migrations/20261227140001_return_amounts.sql",
+            "file": "db/platform/migrations/20261227140003_return_amounts.sql",
             "sha256": "9692f33bcd7c55969c4d2211d33ec7d9037f11e20ae7ac0fc79156045c7bd74e"
+          },
+          {
+            "file": "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
+            "sha256": "ac656818b411b2bdbf8cb4ac99eff0a31e1b2047195d910eab62d75dffdf572b"
           },
           {
             "file": "db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql",

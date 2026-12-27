@@ -34,6 +34,7 @@ const REASONS = new Set([
   "payment_truth_terminal_outcome_invalid",
   // Stored methods.
   "payment_method_ref_active_requires_active_status", "payment_method_ref_expired_cannot_be_active", "payment_method_ref_invalid_input",
+  "payment_method_ref_tombstone_invalid_input",
   "missing_provider_method_ref", "payment_method_cross_client", "payment_method_invalid", "payment_method_revoked",
   "payment_method_requires_action",
   // Subscription activation, renewal and dunning.

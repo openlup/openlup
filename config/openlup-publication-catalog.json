@@ -31530,7 +31530,7 @@
       "class": "public-output"
     },
     {
-      "path": "supabase/migrations/20261227140002_managed_return_amounts.sql",
+      "path": "supabase/migrations/20261227140004_managed_return_amounts.sql",
       "class": "public-output"
     },
     {

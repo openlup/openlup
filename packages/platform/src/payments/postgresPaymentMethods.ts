@@ -30,6 +30,16 @@ export function createPostgresPaymentMethodStore(db: PaymentProviderExecutor) {
       await response("SELECT public.payment_method_ref_deactivate($1,$2::uuid,$3,$4::jsonb) AS response", [lifecycleKey(event), id, reason,
         JSON.stringify({ lifecycleKind: event.kind, providerEventId: event.providerEventId, occurredAt: event.occurredAt })]);
     },
+    async recordTombstone(event: PaymentMethodLifecycleEvent, reason: string) {
+      await response("SELECT public.payment_method_ref_record_tombstone($1,$2,$3,$4::timestamptz,$5,$6::jsonb) AS response", [
+        lifecycleKey(event),
+        event.providerKind,
+        event.providerMethodRef,
+        event.occurredAt,
+        reason,
+        JSON.stringify({ lifecycleKind: event.kind, providerEventId: event.providerEventId, occurredAt: event.occurredAt }),
+      ]);
+    },
     async schedule(caseId: string, reference: string, at: string, entry = "method_ref_webhook") {
       const value = await response("SELECT public.subscription_try_schedule_recovery_retry($1::uuid,$2,$3::timestamptz,$4) AS response", [caseId, reference, at, entry]);
       return z.object({ scheduled: z.boolean(), reason: z.string().nullable() }).parse(value);
@@ -48,7 +58,7 @@ export function createPostgresPaymentWebhookMethodRefPort(db: PaymentProviderExe
       clientId: method.clientId, subscriptionId: method.subscriptionId ?? null, provider: input.provider, methodKind: method.methodKind,
       customer: method.providerCustomerRef ?? null, reference: method.providerMethodRef, mandate: method.providerMandateRef ?? null,
       status: method.status, active, expiresAt: method.expiresAt ?? expiryForMethodRefWrite(method.consentSnapshot, input.occurredAt, active),
-      consent: method.consentSnapshot ?? {}, payload: input.rawPayload });
+      consent: method.consentSnapshot ?? {}, payload: { ...input.rawPayload, _eventOccurredAt: input.occurredAt } });
     const caseId = method.consentSnapshot?.recoveryCaseId;
     if (typeof caseId === "string" && caseId && method.subscriptionId && active) {
       await store.schedule(caseId, method.providerMethodRef, input.occurredAt, "recovery_redeem");
@@ -60,7 +70,13 @@ export function createPostgresPaymentWebhookMethodRefPort(db: PaymentProviderExe
 /** Published method facts update the addressed stored row; they confer no ownership. */
 export async function applyPostgresPaymentMethodLifecycleEvent(db: PaymentProviderExecutor, event: PaymentMethodLifecycleEvent) {
   const store = createPostgresPaymentMethodStore(db), ref = await store.read(event.providerKind, event.providerMethodRef);
-  if (!ref) return { outcome: "skipped", reason: "method_ref_absent" };
+  if (!ref) {
+    if (endsStoredMethodUsability(event.kind)) {
+      await store.recordTombstone(event, event.kind);
+      return { outcome: "tombstoned", reason: "method_ref_absent" };
+    }
+    return { outcome: "skipped", reason: "method_ref_absent" };
+  }
   const facts = event.replacement ?? null;
   const expiry = facts?.expiresAt ? Date.parse(facts.expiresAt) : NaN, at = Date.parse(event.occurredAt);
   const expired = Number.isFinite(expiry) && Number.isFinite(at) && expiry <= at;
@@ -73,7 +89,7 @@ export async function applyPostgresPaymentMethodLifecycleEvent(db: PaymentProvid
   await store.upsert({ key: lifecycleKey(event), clientId: ref.client_id, subscriptionId: ref.subscription_id, provider: event.providerKind,
     methodKind: ref.method_kind, customer: ref.provider_customer_ref, reference: event.providerMethodRef, mandate: ref.provider_mandate_ref,
     status: ref.status, active: ref.active, expiresAt: facts.expiresAt ?? ref.expires_at,
-    consent: { ...ref.consent_snapshot, ...methodFactSnapshotKeys(facts) }, payload: ref.raw_provider_payload });
+    consent: { ...ref.consent_snapshot, ...methodFactSnapshotKeys(facts) }, payload: { ...ref.raw_provider_payload, _eventOccurredAt: event.occurredAt } });
   return { outcome: "metadata_refreshed", reason: null };
 }
 

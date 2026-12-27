@@ -85,13 +85,24 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
   // use up the attempts; stop once this run made limit attempts.
   const progress = () => result.sent + result.failed + result.requeued;
   const start = progress();
-  let after: { renewalAt: string; subscriptionId: string } | null = null;
-  pages: for (;;) {
-    const candidates: Record<string, unknown>[] = (await db.query(`SELECT *,to_char(next_cycle_at AT TIME ZONE 'UTC',
-      'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS renewal_at
-      FROM public.dunning_lifecycle_scan_at_risk_page_service($1,$2,$3,$4::timestamptz,$5::uuid)`,
-    [policy.atRiskMinDays, policy.atRiskMaxDays, limit, after?.renewalAt ?? null, after?.subscriptionId ?? null])).rows;
-    for (const row of candidates) {
+  const hasRevokedScan = (await db.query(
+    "SELECT EXISTS (SELECT FROM pg_catalog.pg_proc WHERE pronamespace='public'::regnamespace AND proname='dunning_lifecycle_scan_revoked_method_notices_service') AS installed",
+  )).rows[0]?.installed === true;
+  const passes: readonly ("window" | "revoked_event")[] = hasRevokedScan ? ["window", "revoked_event"] : ["window"];
+  for (const pass of passes) {
+    let after: { renewalAt: string; subscriptionId: string } | null = null;
+    pages: for (;;) {
+      if (progress() - start >= limit) break pages;
+      const candidates: Record<string, unknown>[] = pass === "window"
+        ? (await db.query(`SELECT *,to_char(next_cycle_at AT TIME ZONE 'UTC',
+          'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS renewal_at
+          FROM public.dunning_lifecycle_scan_at_risk_page_service($1,$2,$3,$4::timestamptz,$5::uuid)`,
+        [policy.atRiskMinDays, policy.atRiskMaxDays, limit, after?.renewalAt ?? null, after?.subscriptionId ?? null])).rows
+        : (await db.query(`SELECT *,to_char(next_cycle_at AT TIME ZONE 'UTC',
+          'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS renewal_at
+          FROM public.dunning_lifecycle_scan_revoked_method_notices_service($1,$2::timestamptz,$3::uuid)`,
+        [limit, after?.renewalAt ?? null, after?.subscriptionId ?? null])).rows;
+      for (const row of candidates) {
       if (progress() - start >= limit) break pages;
       if (await options.skipSubscription?.(String(row.subscription_id))) { result.skipped++; continue; }
       const cause = row.health_state === "method_missing" ? "missing" : row.health_state === "mandate_not_chargeable_unattended" ? "mandate" : null;
@@ -197,21 +208,36 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
         }
         if (options.reconcileChanges) {
           // Recheck this subscription, irrespective of how the scan page changed during binding.
-          const current = (await db.query(`SELECT public.communications_notification_control_enabled($1::text[]) AS enabled,
-              public.dunning_lifecycle_recipient(s.client_id)=$2::jsonb AS same_recipient,
-              s.next_cycle_at=$6::timestamptz AS same_instant
-            FROM public.subscriptions s
-            JOIN LATERAL jsonb_to_record(CASE WHEN public.subscription_method_uses_recorded_refs(s.id)
-              THEN public.subscription_method_health_read(s.id) ELSE
-                (SELECT to_jsonb(m) FROM public.subscription_method_states m WHERE m.subscription_id=s.id)
-              END) method(health_state text,narrow_activation_gap boolean) ON true
-            WHERE s.id=$3::uuid AND s.client_id=$4::uuid AND s.status='active'
-              AND method.health_state=$5 AND NOT method.narrow_activation_gap
-              AND (s.next_cycle_at AT TIME ZONE 'UTC')::date=($6::timestamptz AT TIME ZONE 'UTC')::date
-              AND s.next_cycle_at BETWEEN now()+make_interval(hours=>24*$7::integer) AND now()+make_interval(hours=>24*$8::integer)
-              AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases d WHERE d.subscription_id=s.id AND d.status='open')`,
-          [[templateSlug], JSON.stringify(recipient), row.subscription_id, row.client_id, row.health_state, renewalAt,
-            policy.atRiskMinDays, policy.atRiskMaxDays])).rows[0];
+          const current = pass === "window"
+            ? (await db.query(`SELECT public.communications_notification_control_enabled($1::text[]) AS enabled,
+                public.dunning_lifecycle_recipient(s.client_id)=$2::jsonb AS same_recipient,
+                s.next_cycle_at=$6::timestamptz AS same_instant
+              FROM public.subscriptions s
+              JOIN LATERAL jsonb_to_record(CASE WHEN public.subscription_method_uses_recorded_refs(s.id)
+                THEN public.subscription_method_health_read(s.id) ELSE
+                  (SELECT to_jsonb(m) FROM public.subscription_method_states m WHERE m.subscription_id=s.id)
+                END) method(health_state text,narrow_activation_gap boolean) ON true
+              WHERE s.id=$3::uuid AND s.client_id=$4::uuid AND s.status='active'
+                AND method.health_state=$5 AND NOT method.narrow_activation_gap
+                AND (s.next_cycle_at AT TIME ZONE 'UTC')::date=($6::timestamptz AT TIME ZONE 'UTC')::date
+                AND s.next_cycle_at BETWEEN now()+make_interval(hours=>24*$7::integer) AND now()+make_interval(hours=>24*$8::integer)
+                AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases d WHERE d.subscription_id=s.id AND d.status='open')`,
+            [[templateSlug], JSON.stringify(recipient), row.subscription_id, row.client_id, row.health_state, renewalAt,
+              policy.atRiskMinDays, policy.atRiskMaxDays])).rows[0]
+            : (await db.query(`SELECT public.communications_notification_control_enabled($1::text[]) AS enabled,
+                public.dunning_lifecycle_recipient(s.client_id)=$2::jsonb AS same_recipient,
+                s.next_cycle_at=$6::timestamptz AS same_instant
+              FROM public.subscriptions s
+              JOIN LATERAL jsonb_to_record(CASE WHEN public.subscription_method_uses_recorded_refs(s.id)
+                THEN public.subscription_method_health_read(s.id) ELSE
+                  (SELECT to_jsonb(m) FROM public.subscription_method_states m WHERE m.subscription_id=s.id)
+                END) method(health_state text,narrow_activation_gap boolean) ON true
+              WHERE s.id=$3::uuid AND s.client_id=$4::uuid AND s.status='active'
+                AND method.health_state=$5 AND NOT method.narrow_activation_gap
+                AND (s.next_cycle_at AT TIME ZONE 'UTC')::date=($6::timestamptz AT TIME ZONE 'UTC')::date
+                AND s.next_cycle_at > now()
+                AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases d WHERE d.subscription_id=s.id AND d.status='open')`,
+            [[templateSlug], JSON.stringify(recipient), row.subscription_id, row.client_id, row.health_state, renewalAt])).rows[0];
           if (!current) { await suppress("method_risk_resolved"); continue; }
           if (current.enabled !== true) { await recordDisabled(); continue; }
           if (current.same_recipient !== true || current.same_instant !== true) { result.requeued++; continue; }
@@ -229,6 +255,7 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
     const last = candidates.at(-1);
     if (!last || candidates.length < limit) break;
     after = { renewalAt: String(last.renewal_at), subscriptionId: String(last.subscription_id) };
+    }
   }
 }
 
