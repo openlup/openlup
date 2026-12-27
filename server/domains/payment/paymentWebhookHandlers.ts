@@ -1,4 +1,5 @@
 import type { RefundEvidencePolicy } from "@openlup/platform/payments/contracts";
+import { errorText } from "@openlup/platform/payments";
 import type { VercelRequest, VercelResponse } from "../../_lib/types/vercel.js";
 import { sendBffError, sendBffSuccess, sendMethodNotAllowed } from "../../_lib/bff/response.js";
 import { WebhookBodyTooLargeError } from "../../_lib/payment/webhookSignature.js";
@@ -168,6 +169,7 @@ export function createProviderPaymentWebhookHandler({
       return;
     }
 
+    let inMethodRef = false;
     try {
       const ports = createPorts
         ? await createPorts(event)
@@ -213,7 +215,9 @@ export function createProviderPaymentWebhookHandler({
         });
       }
       if (ports.methodRefPort) {
+        inMethodRef = true;
         await ports.methodRefPort.upsertFromWebhook(event);
+        inMethodRef = false;
       }
       if (ports.afterProcessed) {
         await ports.afterProcessed({ event, ingested, resultStatus });
@@ -221,8 +225,10 @@ export function createProviderPaymentWebhookHandler({
       // Reached only when every setup mutation above resolved (a throw 5xx's →
       // provider redelivers into a still-'received' row). Runs on replays too,
       // so redelivery self-heals rows stuck from before this closer existed.
-      if (resultStatus === null && event.eventType.startsWith("setup.") && ports.paymentControlPort.markSetupEventProcessed) {
-        await ports.paymentControlPort.markSetupEventProcessed({ paymentEventId: ingested.paymentEventId });
+      if (resultStatus === null && event.eventType.startsWith("setup.")) {
+        if (ports.paymentControlPort.markSetupEventProcessed) {
+          await ports.paymentControlPort.markSetupEventProcessed({ paymentEventId: ingested.paymentEventId });
+        }
       }
       sendSuccess(res, {
         provider,
@@ -231,12 +237,15 @@ export function createProviderPaymentWebhookHandler({
         replayed: ingested.replayed,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       // A genuine idempotency conflict (same key, different payload) is a client
       // 409, not a transient 5xx — a 503 would make the provider retry a request
       // that can never succeed. The method-ref RPC raises this on a fingerprint
       // mismatch (SQLSTATE 23505).
-      if (/payment_method_ref_idempotency_conflict|commerce_idempotency_conflict|\b23505\b/.test(message)) {
+      const idempotencyConflict = inMethodRef || (error instanceof Error && /\b23505\b/.test(error.message))
+        ? /payment_method_ref_idempotency_conflict|commerce_idempotency_conflict|\b23505\b/.test(message)
+        : /payment_method_ref_idempotency_conflict|commerce_idempotency_conflict/.test(message);
+      if (idempotencyConflict) {
         sendBffError(res, "CONFLICT", "Webhook idempotency conflict");
         return;
       }

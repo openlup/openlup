@@ -9642,6 +9642,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/errorText.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/payments/eventConformanceRunner.ts",
       "class": "public-output"
     },

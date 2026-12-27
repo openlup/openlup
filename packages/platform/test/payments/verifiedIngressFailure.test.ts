@@ -651,3 +651,31 @@ describe("the composed PostgreSQL rail", () => {
     expect(JSON.parse(written.mock.calls[0][1] as string)).toMatchObject({ stage: "event_ingest", reason: "payment_event_receipt_unavailable" });
   });
 });
+
+describe("plain PostgREST error object routing", () => {
+  it.each([
+    [{ code: "23505", message: "duplicate key value violates unique constraint", details: null, hint: null }, 503, undefined],
+    [{ code: "P0001", message: "commerce_idempotency_conflict", details: "key mismatch" }, 409, undefined],
+    [{ code: "22023", message: "payment_control_result_terminal_intent", details: null, hint: null }, 200, "result_terminal_intent"],
+    [{ code: "22023", message: "rpc failed", details: "payment_control_result_attempt_mismatch" }, 200, "result_attempt_mismatch"],
+    [{ code: "22023", message: "rpc failed", hint: "payment_control_result_attempt_unresolved" }, 200, "result_attempt_mismatch"],
+    [Object.assign(new Error("rpc failed"), { code: "23505" }), 503, undefined],
+  ])("routes plain PostgREST error %j during result_apply to HTTP %i", async (thrown, expectedStatus, skipped) => {
+    const f = applyFails(thrown);
+    const result = await f.receive();
+    expect(result.status).toBe(expectedStatus);
+    if (skipped) {
+      expect(result.data).toMatchObject({ skipped });
+    }
+  });
+
+  it("routes plain PostgREST 23505 errors during method_reference to HTTP 409", async () => {
+    for (const thrown of [
+      { code: "23505", message: "duplicate key value violates unique constraint", details: null, hint: null },
+      Object.assign(new Error("rpc failed"), { code: "23505" }),
+    ]) {
+      const f = fixture({ methodRefPort: { upsertFromWebhook: failWith(thrown) } });
+      expect((await f.receive()).status).toBe(409);
+    }
+  });
+});

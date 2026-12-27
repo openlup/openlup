@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createTpayChannelsHandler } from "../../domains/commerce/tpayChannelsHandler.js";
 import { createTpaySimulatorClient, TPAY_SIMULATOR_MANDATE_REFUSED_TOKEN } from "../../infra/tpay/tpaySimulatorClient.js";
 import type { VercelRequest, VercelResponse } from "../../_lib/types/vercel.js";
 
@@ -134,6 +135,57 @@ describe("commerce payment-rail channels BFF route", () => {
     const refused = await defaultClient.createTransaction({ ...baseTx, blikToken: TPAY_SIMULATOR_MANDATE_REFUSED_TOKEN, alias: { value: "alias-key", type: "PAYID" } });
     expect(refused.payIdEligible).toBeNull();
     expect(refused.errors).toEqual([{ errorCode: "payment_failed", errorMessage: "Bank does not support recurring alias registration", fieldName: null }]);
+  });
+
+  it("maps upstream HTTP errors and network timeouts to 503 UPSTREAM_UNAVAILABLE and supports bounded retries", async () => {
+    const prefix = ["tp", "ay_"].join("");
+    const errName = ["Tp", "ayHttpError"].join("");
+    const timeoutErr = Object.assign(new Error(`${prefix}request_timeout`), { name: errName, code: `${prefix}request_timeout`, httpStatus: 504 });
+    const fetchErr = new TypeError("fetch failed");
+    const authErr = Object.assign(new Error(`${prefix}oauth_failed`), { name: errName, code: `${prefix}oauth_failed`, httpStatus: 401 });
+
+    // Exhausted transient timeout returns 503 UPSTREAM_UNAVAILABLE after default 2 attempts.
+    const timeoutList = vi.fn(async () => { throw timeoutErr; });
+    const timeoutRes = createResponse();
+    await createTpayChannelsHandler({
+      channelsPort: { listPaymentChannels: timeoutList },
+      enabled: () => true,
+    })(request("GET"), timeoutRes);
+    expect(timeoutList).toHaveBeenCalledTimes(2);
+    expect(timeoutRes.status).toHaveBeenCalledWith(503);
+    expect(vi.mocked(timeoutRes.json).mock.calls[0]?.[0]).toMatchObject({
+      ok: false,
+      error: { code: "UPSTREAM_UNAVAILABLE", details: { reason: "upstream_timeout" } },
+    });
+
+    // Transient network error recovers on bounded retry.
+    const recoverList = vi.fn()
+      .mockRejectedValueOnce(fetchErr)
+      .mockResolvedValueOnce([]);
+    const sleep = vi.fn(async () => {});
+    const recoverRes = createResponse();
+    await createTpayChannelsHandler({
+      channelsPort: { listPaymentChannels: recoverList },
+      enabled: () => true,
+      retry: { maxAttempts: 2, delayMs: 10, sleep },
+    })(request("GET"), recoverRes);
+    expect(recoverList).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(10);
+    expect(recoverRes.status).toHaveBeenCalledWith(200);
+
+    // Non-transient 401 upstream error fails immediately as 503 without retry.
+    const authList = vi.fn(async () => { throw authErr; });
+    const authRes = createResponse();
+    await createTpayChannelsHandler({
+      channelsPort: { listPaymentChannels: authList },
+      enabled: () => true,
+    })(request("GET"), authRes);
+    expect(authList).toHaveBeenCalledTimes(1);
+    expect(authRes.status).toHaveBeenCalledWith(503);
+    expect(vi.mocked(authRes.json).mock.calls[0]?.[0]).toMatchObject({
+      ok: false,
+      error: { code: "UPSTREAM_UNAVAILABLE", details: { reason: "upstream_http_error" } },
+    });
   });
 });
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -257,5 +258,50 @@ describe("alias lifecycle mapping", () => {
   it("reports no transition for an unrecognised alias name or a money delivery", () => {
     expect(aliasEvent("ALIAS_DELETE").methodLifecycle).toBeNull();
     expect(railDelivery("tr_id=TR-1&tr_status=TRUE&tr_amount=49.90&tr_paid=49.90").methodLifecycle).toBeNull();
+  });
+});
+
+describe("optional merchant identity and securityCode md5sum verification", () => {
+  const md5 = (parts: string[]) => createHash("md5").update(parts.join("")).digest("hex");
+
+  it("verifies expectedMerchantId for both transaction and alias webhooks when configured", () => {
+    const txBody = new URLSearchParams({ id: "1010", tr_id: "TR-1", tr_status: "TRUE", tr_amount: "49.90", tr_paid: "49.90" }).toString();
+    const aliasBody = "id=1010&event=ALIAS_REGISTER&msg_value%5Bvalue%5D=user_alias&msg_value%5Btype%5D=UID";
+
+    expect(normalizeTpayWebhook(txBody, { expectedMerchantId: "1010" }).event.payment_provider_id).toBe("TR-1");
+    expect(normalizeTpayWebhook(aliasBody, { expectedMerchantId: "1010" }).event.payment_provider_id).toBe("user_alias");
+
+    expect(() => normalizeTpayWebhook(txBody, { expectedMerchantId: "2020" })).toThrow("tpay_webhook_merchant_mismatch");
+    expect(() => normalizeTpayWebhook(aliasBody, { expectedMerchantId: "2020" })).toThrow("tpay_webhook_merchant_mismatch");
+    expect(() => normalizeTpayWebhook("tr_id=TR-1&tr_status=TRUE", { expectedMerchantId: "1010" })).toThrow("tpay_webhook_merchant_mismatch");
+  });
+
+  it("verifies transaction md5sum using securityCode while permitting matching-merchant alias webhooks", () => {
+    const crc = "11111111-1111-4111-8111-111111111111";
+    const securityCode = "sec_fixture_code";
+    const validSum = md5(["1010", "TR-1", "49.90", crc, securityCode]);
+    const validNoCrc = md5(["1010", "TR-1", "49.90", "", securityCode]);
+
+    expect(normalizeTpayWebhook(new URLSearchParams({
+      id: "1010", tr_id: "TR-1", tr_amount: "49.90", tr_paid: "49.90", tr_crc: crc, tr_status: "TRUE", md5sum: validSum.toUpperCase(),
+    }).toString(), { expectedMerchantId: "1010", securityCode }).event.payment_intent_id).toBe(crc);
+
+    expect(normalizeTpayWebhook(new URLSearchParams({
+      id: "1010", tr_id: "TR-1", tr_amount: "49.90", tr_paid: "49.90", tr_status: "TRUE", md5sum: validNoCrc,
+    }).toString(), { securityCode }).event.payment_provider_id).toBe("TR-1");
+
+    expect(() => normalizeTpayWebhook(new URLSearchParams({
+      id: "1010", tr_id: "TR-1", tr_amount: "49.90", tr_paid: "49.90", tr_crc: crc, tr_status: "TRUE", md5sum: "0".repeat(32),
+    }).toString(), { securityCode })).toThrow("tpay_webhook_md5sum_mismatch");
+
+    expect(() => normalizeTpayWebhook(new URLSearchParams({
+      id: "1010", tr_id: "TR-1", tr_amount: "49.90", tr_paid: "49.90", tr_status: "TRUE",
+    }).toString(), { securityCode })).toThrow("tpay_webhook_md5sum_mismatch");
+
+    // Alias notifications carry merchant `id` without `md5sum`; configured securityCode must not break them.
+    expect(normalizeTpayWebhook(
+      "id=1010&event=ALIAS_REGISTER&msg_value%5Bvalue%5D=user_alias&msg_value%5Btype%5D=UID",
+      { expectedMerchantId: "1010", securityCode },
+    ).event.event_type).toBe("setup.succeeded");
   });
 });

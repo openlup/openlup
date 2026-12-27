@@ -26,6 +26,10 @@ export interface TpayWebhookVerifyPortConfig {
   resolveCertificate?: TpayJwsCertificateResolver;
   /** Optional mode enforcement ("live" | "test"); when omitted, `test_mode` is not filtered. */
   mode?: "live" | "test";
+  /** Optional merchant account ID (`id` payload field); when set, notifications for other merchants are refused. */
+  expectedMerchantId?: string;
+  /** Optional Tpay merchant notification security code; when set, transaction `md5sum` is verified via timing-safe comparison. */
+  securityCode?: string;
   /** Prefix for BLIK alias correlation to payment intents; defaults to `"openlup_"`. */
   aliasPrefix?: string;
   /** Event identity dialect: `"qualified"` (default) appends outcome classes; `"legacy"` preserves bare transaction/alias IDs and chargeback refund events for existing ledgers. */
@@ -52,10 +56,16 @@ export interface TpayPaymentAdapterConfig {
     maxNotificationAgeSeconds?: number;
     /** Maximum future signed issue time relative to receipt; defaults to 300 seconds. */
     maxClockSkewSeconds?: number;
+    /** Optional merchant account ID (`id` payload field); when set, notifications for other merchants are refused. */
+    expectedMerchantId?: string;
+    /** Optional Tpay merchant notification security code; when set, transaction `md5sum` is verified via timing-safe comparison. */
+    securityCode?: string;
   };
   urls: { notificationUrl: string; successUrl: string; errorUrl: string };
   modelOActivationEnabled: boolean;
   mode: "live" | "test";
+  /** Opt-in: require explicit zero received-funds proof before classifying a failed readback as `"failed"`. */
+  requireExplicitZeroPaidOnFailure?: boolean;
   /** Prefix for generated/parsed BLIK alias values; defaults to `"openlup_"`. */
   aliasPrefix?: string;
   clock?: () => number;
@@ -194,6 +204,10 @@ export function createTpayWebhookVerifyPort(config: TpayWebhookVerifyPortConfig)
   if (!Number.isFinite(maxAge) || maxAge < 0 || !Number.isFinite(maxClockSkew) || maxClockSkew < 0
     || (config.mode !== undefined && !["test", "live"].includes(config.mode))
     || (dialect !== "qualified" && dialect !== "legacy")
+    || (config.expectedMerchantId !== undefined
+      && (typeof config.expectedMerchantId !== "string" || config.expectedMerchantId.trim().length === 0))
+    || (config.securityCode !== undefined
+      && (typeof config.securityCode !== "string" || config.securityCode.trim().length === 0))
     || typeof aliasPrefix !== "string" || aliasPrefix.trim().length === 0) {
     throw new Error("Invalid payment configuration");
   }
@@ -235,8 +249,17 @@ export function createTpayWebhookVerifyPort(config: TpayWebhookVerifyPortConfig)
           if (!Number.isFinite(received)) return refusal("malformed");
           if (received - (asserted as number) > maxAge || (asserted as number) - received > maxClockSkew) return refusal("stale");
         }
-        return mapVerifiedTpayEvent(rawBody, occurred, config.mode, supportedCurrencies, aliasPrefix, dialect);
+        return mapVerifiedTpayEvent(rawBody, occurred, config.mode, supportedCurrencies, aliasPrefix, dialect, {
+          expectedMerchantId: config.expectedMerchantId,
+          securityCode: config.securityCode,
+        });
       } catch (error) {
+        if (error instanceof Error && (
+          error.message === "tpay_webhook_merchant_mismatch"
+          || error.message === "tpay_webhook_md5sum_mismatch"
+        )) {
+          return refusal("signature");
+        }
         return refusal(error instanceof Error && error.message === "tpay_webhook_unsupported_status"
           ? "unsupported-event" : "malformed");
       }
@@ -255,6 +278,8 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
     resolveCertificate: notification.resolveCertificate,
     maxNotificationAgeSeconds: notification.maxNotificationAgeSeconds,
     maxClockSkewSeconds: notification.maxClockSkewSeconds,
+    expectedMerchantId: notification.expectedMerchantId,
+    securityCode: notification.securityCode,
     mode: config.mode,
     aliasPrefix: config.aliasPrefix,
     clock: config.clock,
@@ -270,7 +295,9 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
   const client = createTpayHttpClient({ ...config.http, now: () => now() * 1000 });
   const execution = createTpayPaymentExecutionAdapter({ client, ...config.urls,
     modelOActivationEnabled: config.modelOActivationEnabled, aliasPrefix: config.aliasPrefix });
-  const reconciliation = createTpayPaymentReconciliationProvider(client);
+  const reconciliation = createTpayPaymentReconciliationProvider(client, {
+    requireExplicitZeroPaidOnFailure: config.requireExplicitZeroPaidOnFailure,
+  });
   const validateHostInput = (input: Parameters<PaymentAttemptPort["execute"]>[0]): void => {
     if (input.mode !== config.mode || !["initial", "recovery", "renewal-unattended"].includes(input.purpose)
       || !capabilities.supportedCurrencies.includes(input.money.currency)) throw new Error("Unsupported payment input");
@@ -418,8 +445,13 @@ function mapVerifiedTpayEvent(
   supportedCurrencies: readonly string[],
   aliasPrefix: string,
   dialect: "qualified" | "legacy",
+  verificationOptions?: { expectedMerchantId?: string; securityCode?: string },
 ): Verification {
-  const webhook = normalizeTpayWebhook(rawBody, { aliasPrefix });
+  const webhook = normalizeTpayWebhook(rawBody, {
+    aliasPrefix,
+    expectedMerchantId: verificationOptions?.expectedMerchantId,
+    securityCode: verificationOptions?.securityCode,
+  });
   const event = webhook.event;
   const payload = event.raw_payload;
   if (mode !== undefined && payload.testMode !== null && payload.testMode !== undefined
@@ -475,7 +507,9 @@ function mapVerifiedTpayEvent(
     ...(historicalCaptureFingerprint ? { historicalCaptureFingerprint } : {}),
     ...(evidence.kind === "money" && evidence.outcome === "succeeded" && evidence.money
       ? { capturedAmountBasis: "provider_capture_v1" as const } : {}),
-    providerAuditPayload: payload };
+    providerAuditPayload: payload,
+    responseBody: webhook.responseBody,
+    contentType: "text/plain; charset=utf-8" };
 }
 
 /**
@@ -491,6 +525,7 @@ export { createTpayPaymentExecutionAdapter } from "./tpayPaymentExecutionAdapter
  * Reference consumer: `server/runtime/paymentProviderReadbackRegistry.ts`.
  */
 export { createTpayPaymentReconciliationProvider } from "./tpayPaymentReconciliationProvider.js";
+export type { TpayPaymentReconciliationProviderOptions } from "./tpayPaymentReconciliationProvider.js";
 
 /**
  * @experimental Reference-application support surface; may change.

@@ -63,7 +63,7 @@ export type {
   PaymentTruthOutcome, PaymentTruthRefusalClass, PaymentSourceEvidence, PaymentTruthEvent,
   PaymentReconciliationResult, PaymentTruthReadback, PaymentTruthPort, CanonicalPaymentSource,
 } from "./truth.js";
-export type { PaymentIngressPort } from "./evidence.js";
+export type { PaymentIngressPort, PaymentIngressResult } from "./evidence.js";
 export type {
   PaymentReadbackIdentityMismatch, ProviderReconciliationStatusKind, ProviderReconciliationStatus,
   PaymentProviderReconciliationProvider, ClaimedPaymentAttempt, PaymentProviderReconciliationPort,

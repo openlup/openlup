@@ -85,6 +85,8 @@ export function createTpayConformanceFixture() {
         ...(outcome === "succeeded" && observedMoney ? { capturedAmountBasis: "provider_capture_v1" as const } : {}),
         providerAuditPayload: { provider: "tpay", eventKind: "transaction", transactionTitle: fixture.title,
           hiddenDescription: fixture.intentRef, transactionAmount: original ?? null, paidAmount: paid ?? null, currency: reportedCurrency ?? null, status, testMode: null },
+        responseBody: "TRUE",
+        contentType: "text/plain; charset=utf-8",
       };
       return { input, expected };
     }

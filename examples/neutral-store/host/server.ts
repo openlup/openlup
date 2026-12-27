@@ -514,6 +514,12 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       headers: request.headers,
       receivedAt: new Date().toISOString(),
     });
+    if (result.responseBody !== undefined) {
+      response.statusCode = result.status;
+      response.setHeader('Content-Type', result.contentType ?? 'text/plain; charset=utf-8');
+      response.end(result.responseBody);
+      return;
+    }
     sendJson(response, result.status, result.data);
     return;
   }

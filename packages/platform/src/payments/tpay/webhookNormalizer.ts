@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { paidMajorToMinor, readTransactionAmountEvidence } from "./tpayTransactionPayload.js";
 import type {
   PaymentMethodLifecycleEvent,
@@ -85,14 +86,51 @@ type NormalizedTpayProviderWebhook = {
 
 export function normalizeTpayWebhook(
   rawBody: string,
-  options?: { aliasPrefix?: string },
+  options?: { aliasPrefix?: string; expectedMerchantId?: string; securityCode?: string },
 ): NormalizedTpayWebhook {
   const payload = parsePayload(rawBody);
   const aliasEvent = payload.event;
+  verifyWebhookCredentials(payload, Boolean(aliasEvent), options);
   if (aliasEvent) {
     return normalizeAliasWebhook(payload, options?.aliasPrefix);
   }
   return normalizeTransactionWebhook(payload);
+}
+
+function verifyWebhookCredentials(
+  payload: Record<string, string>,
+  isAliasEvent: boolean,
+  options?: { expectedMerchantId?: string; securityCode?: string },
+): void {
+  if (options?.expectedMerchantId !== undefined) {
+    if (!timingSafeTextEqual(payload.id, options.expectedMerchantId)) {
+      throw new Error("tpay_webhook_merchant_mismatch");
+    }
+  }
+  if (!isAliasEvent && options?.securityCode !== undefined) {
+    const merchantId = payload.id;
+    const trId = payload.tr_id;
+    const trAmount = payload.tr_amount;
+    const trCrc = payload.tr_crc ?? "";
+    const actualMd5 = payload.md5sum?.toLowerCase();
+    if (!merchantId || !trId || !trAmount || !actualMd5) {
+      throw new Error("tpay_webhook_md5sum_mismatch");
+    }
+    const expectedMd5 = createHash("md5")
+      .update(`${merchantId}${trId}${trAmount}${trCrc}${options.securityCode}`)
+      .digest("hex");
+    if (!timingSafeTextEqual(actualMd5, expectedMd5)) {
+      throw new Error("tpay_webhook_md5sum_mismatch");
+    }
+  }
+}
+
+function timingSafeTextEqual(actual: string | undefined, expected: string): boolean {
+  if (typeof actual !== "string") return false;
+  const actualBuf = Buffer.from(actual, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(actualBuf, expectedBuf);
 }
 
 export function toNormalizedProviderTpayWebhook(

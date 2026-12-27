@@ -654,3 +654,57 @@ describe("refusal readback without a readable cause", () => {
     expect(normalize({ transactionId: "tx_other", status }).rawPayload).not.toHaveProperty("failureEvidence");
   });
 });
+
+describe("requireExplicitZeroPaidOnFailure opt-in", () => {
+  it("quarantines failed readbacks missing paid proof when opted in while accepting explicit zero paid", async () => {
+    const missingPaid = {
+      transactionId: "tx_missing_paid",
+      title: "TR-missing-paid",
+      status: "failed",
+      transactionPaymentUrl: null,
+      amount: 149,
+      currency: "PLN",
+      requestId: "req-missing-paid",
+      payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "103" }] },
+    };
+    const defaultResult = normalize(missingPaid);
+    expect(defaultResult).toMatchObject({ status: "failed", failureReason: "tpay_decline_103" });
+
+    const strictResult = normalize(missingPaid, { requireExplicitZeroPaidOnFailure: true });
+    expect(strictResult).toMatchObject({
+      status: "unknown",
+      failureReason: "provider_amount_mismatch",
+      amountMinor: 14900,
+    });
+    expect(strictResult.rawPayload).not.toHaveProperty("failureEvidence.refusalVerified", true);
+
+    const strictProvider = createTpayPaymentReconciliationProvider(
+      { getTransaction: async () => missingPaid },
+      { requireExplicitZeroPaidOnFailure: true },
+    );
+    await expect(strictProvider.readPayment({ providerPaymentId: "tx_missing_paid" })).resolves.toMatchObject({
+      status: "unknown",
+      failureReason: "provider_amount_mismatch",
+    });
+    await expect(strictProvider.readRecoveryPayment({
+      providerPaymentId: "tx_missing_paid",
+      attempt: { amountMinor: 14900, currency: "PLN" } as never,
+    })).resolves.toMatchObject({
+      manualReviewRequired: true,
+      clientAction: null,
+      status: { status: "unknown", failureReason: "provider_amount_mismatch" },
+    });
+
+    for (const zeroPaid of [
+      { paidAmount: "0.00" },
+      { tr_paid: "0.00" },
+      { paidAmountMinor: 0 },
+      { payments: { ...missingPaid.payments, amountPaid: 0 } },
+    ]) {
+      expect(normalize({ ...missingPaid, ...zeroPaid }, { requireExplicitZeroPaidOnFailure: true })).toMatchObject({
+        status: "failed",
+        failureReason: "tpay_decline_103",
+      });
+    }
+  });
+});

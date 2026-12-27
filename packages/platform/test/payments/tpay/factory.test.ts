@@ -1,4 +1,4 @@
-import { X509Certificate } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { beforeAll, expect, it, vi } from "vitest";
 import { aliasValue, createTpayPaymentAdapter, createTpayWebhookVerifyPort, tpayPaymentCapabilities,
   type TpayPaymentAdapterConfig } from "../../../src/payments/tpay/index.js";
@@ -987,4 +987,105 @@ it("hardens fetchTpayCertificate against non-ok body leaks, oversized Content-Le
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
+});
+
+it("enforces optional expectedMerchantId and securityCode on valid JWS webhooks and returns plain-text TRUE ack", async () => {
+  const securityCode = "sec_fixture";
+  const crc = "11111111-1111-4111-8111-111111111111";
+  const md5sum = createHash("md5").update(`1010TR-125.99${crc}${securityCode}`).digest("hex");
+  const validTx = `id=1010&tr_id=TR-1&tr_status=TRUE&tr_amount=25.99&tr_paid=25.99&tr_crc=${crc}&tr_currency=PLN&md5sum=${md5sum}&test_mode=1`;
+  const otherMerchantTx = `id=9999&tr_id=TR-1&tr_status=TRUE&tr_amount=25.99&tr_paid=25.99&tr_crc=${crc}&tr_currency=PLN&md5sum=${md5sum}&test_mode=1`;
+  const wrongMd5Tx = `id=1010&tr_id=TR-1&tr_status=TRUE&tr_amount=25.99&tr_paid=25.99&tr_crc=${crc}&tr_currency=PLN&md5sum=${"a".repeat(32)}&test_mode=1`;
+  const validAlias = "id=1010&event=ALIAS_REGISTER&msg_value%5Bvalue%5D=openlup_11111111-1111-4111-8111-111111111111";
+  const otherMerchantAlias = "id=9999&event=ALIAS_REGISTER&msg_value%5Bvalue%5D=openlup_11111111-1111-4111-8111-111111111111";
+
+  const baseConfig = config();
+  const adapter = createTpayPaymentAdapter({
+    ...baseConfig,
+    notification: { ...baseConfig.notification, expectedMerchantId: "1010", securityCode },
+  });
+  expect(await verify(adapter, validTx)).toMatchObject({
+    kind: "money",
+    outcome: "succeeded",
+    responseBody: "TRUE",
+    contentType: "text/plain; charset=utf-8",
+  });
+  expect(await verify(adapter, validAlias)).toMatchObject({
+    kind: "method",
+    outcome: "registered",
+    responseBody: "TRUE",
+    contentType: "text/plain; charset=utf-8",
+  });
+  expect(await verify(adapter, otherMerchantTx)).toEqual({ kind: "refusal", reason: "signature" });
+  expect(await verify(adapter, otherMerchantAlias)).toEqual({ kind: "refusal", reason: "signature" });
+  expect(await verify(adapter, wrongMd5Tx)).toEqual({ kind: "refusal", reason: "signature" });
+
+  // Verified ingress preserves plain-text responseBody/contentType alongside JSON `data`.
+  const ingress = createVerifiedPaymentIngress({
+    provider: "tpay",
+    verifyPort: adapter.verifyPort,
+    paymentControlPort: {
+      ingestPaymentEvent: async () => ({
+        paymentEventId: "ev-tpay-1",
+        paymentIntentId: crc,
+        paymentAttemptId: "attempt-1",
+        replayed: false,
+      }),
+      applyPaymentResult: async () => ({ replayed: false }),
+    },
+  });
+  const ack = await ingress.receive({
+    rawBody: Buffer.from(validTx),
+    headers: { "x-jws-signature": fixture.signature(validTx) },
+    receivedAt: new Date(instant * 1000).toISOString(),
+  });
+  expect(ack).toEqual({
+    status: 200,
+    data: { provider: "tpay", providerEventId: "TR-1:succeeded", paymentEventId: "ev-tpay-1", replayed: false },
+    responseBody: "TRUE",
+    contentType: "text/plain; charset=utf-8",
+  });
+
+  // Invalid empty merchant ID or security code fails configuration validation.
+  expect(() => createTpayWebhookVerifyPort({
+    rootCertificatePem: fixture.rootCertificatePem,
+    allowedCertificateUrlPrefix: prefix,
+    expectedMerchantId: "  ",
+  })).toThrow("Invalid payment configuration");
+  expect(() => createTpayWebhookVerifyPort({
+    rootCertificatePem: fixture.rootCertificatePem,
+    allowedCertificateUrlPrefix: prefix,
+    securityCode: "",
+  })).toThrow("Invalid payment configuration");
+});
+
+it("supports opt-in requireExplicitZeroPaidOnFailure on Tpay adapter readbackPort", async () => {
+  const good = config();
+  let response: Record<string, unknown> = {
+    transactionId: "api-1", title: "TR-1", status: "failed", amount: "25.99", currency: "PLN",
+    payments: { attempts: [{ date: "12.08.2026 12:00", paymentErrorCode: "103" }] },
+  };
+  good.http.fetchImpl = vi.fn(async url => ({
+    ok: true,
+    status: 200,
+    text: async () => "",
+    json: async () => url.endsWith("/oauth/auth") ? { access_token: "fixture", expires_in: 7200 } : response,
+  }));
+  const adapter = createTpayPaymentAdapter({ ...good, requireExplicitZeroPaidOnFailure: true });
+  const input = {
+    identity: { provider: "tpay", providerPaymentRef: "api-1", intentRef: "intent", attemptRef: "attempt" },
+    expectedMoney: { amountMinor: 2599, currency: "PLN" },
+    purpose: "recovery" as const,
+    includeDiagnostic: true as const,
+  };
+  expect(await adapter.readbackPort.readPayment(input)).toMatchObject({
+    kind: "unknown",
+    reason: "indeterminate",
+    diagnostic: "capture_review",
+  });
+  response = { ...response, paidAmount: "0.00" };
+  expect(await adapter.readbackPort.readPayment(input)).toMatchObject({
+    kind: "failed",
+    observedMoney: { amountMinor: 2599, currency: "PLN" },
+  });
 });

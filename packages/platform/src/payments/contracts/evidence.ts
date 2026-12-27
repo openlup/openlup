@@ -23,6 +23,10 @@ type VerifiedIdentity = {
    * transient secrets, handoffs or customer authorization; excluded from identity/fingerprint.
    * Typed evidence takes precedence over overlapping audit facts. */
   providerAuditPayload?: Readonly<Record<string, unknown>>;
+  /** Optional provider-declared acknowledgement body (for example `"TRUE"`). */
+  responseBody?: string;
+  /** Optional MIME type when `responseBody` is declared (for example `"text/plain; charset=utf-8"`). */
+  contentType?: string;
 };
 
 /** Original payment money and stable operation identity accompany every reversal. */
@@ -164,9 +168,16 @@ export interface PaymentAbsencePort {
 }
 
 /** Transport-neutral acknowledgement; hosts write their own HTTP response. */
+export type PaymentIngressResult = {
+  status: 200 | 400 | 409 | 503;
+  data: Record<string, unknown>;
+  /** Optional provider-declared acknowledgement body (e.g. `"TRUE"`). */
+  responseBody?: string;
+  /** Optional MIME type when `responseBody` is set (e.g. `"text/plain; charset=utf-8"`). */
+  contentType?: string;
+};
+
+/** Transport-neutral acknowledgement; hosts write their own HTTP response. */
 export interface PaymentIngressPort {
-  receive(input: Parameters<PaymentVerifyNormalizePort["verifyAndNormalize"]>[0]): Promise<{
-    status: 200 | 400 | 409 | 503;
-    data: Record<string, unknown>;
-  }>;
+  receive(input: Parameters<PaymentVerifyNormalizePort["verifyAndNormalize"]>[0]): Promise<PaymentIngressResult>;
 }
