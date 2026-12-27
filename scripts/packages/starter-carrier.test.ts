@@ -779,15 +779,20 @@ describe("committed carriers (B1)", () => {
     expect(names.length).toBeGreaterThanOrEqual(5);
     for (const name of names) expect(existsSync(join(repository, STARTER_CARRIER_ROOT, name, "snapshot.json"))).toBe(true);
     const coreVersion = (JSON.parse(readFileSync(join(repository, "packages/core/package.json"), "utf8")) as { version: string }).version;
-    const preparedTag = `openlup-core-v${coreVersion}`;
-    const preparedUntagged = git(repository, "tag", "--list", preparedTag) === "";
+    const currentTag = `openlup-core-v${coreVersion}`;
+    // Current core version may hold snapshot.json alone between tagging and its post-qualification carrier PR (DISTRIBUTION_EVIDENCE.md).
     const pairTags = names.filter((name) =>
       !["openlup-core-v1.1.0", "openlup-core-v1.2.0", "openlup-core-v1.3.0", "openlup-core-v1.4.0", "openlup-core-v1.5.0", "openlup-core-v1.5.1"].includes(name)
-      && !(preparedUntagged && name === preparedTag));
+      && name !== currentTag);
     expect(pairTags).toContain("openlup-core-v1.12.0");
     for (const name of pairTags) {
       expect(existsSync(join(repository, STARTER_CARRIER_ROOT, name, "manifest.json")), `${name} missing manifest.json`).toBe(true);
       expect(existsSync(join(repository, STARTER_CARRIER_ROOT, name, "package-lock.json")), `${name} missing package-lock.json`).toBe(true);
+    }
+    if (names.includes(currentTag)) {
+      const hasManifest = existsSync(join(repository, STARTER_CARRIER_ROOT, currentTag, "manifest.json"));
+      const hasLock = existsSync(join(repository, STARTER_CARRIER_ROOT, currentTag, "package-lock.json"));
+      expect(hasManifest, `${currentTag} must retain manifest.json and package-lock.json together`).toBe(hasLock);
     }
     const copy = temporary("starter-carrier-b1-");
     for (const path of ["packages/core/package.json", "examples/neutral-store/ownership.json"]) put(copy, path, readFileSync(join(repository, path)));
