@@ -16,7 +16,7 @@ import {
   type CarrierTrackingSweepDeliveryRecord,
 } from "../../src/shipping/index.js";
 
-const NOW_ISO = "2026-12-20T12:00:00Z";
+const NOW_ISO = "2024-06-20T12:00:00Z";
 
 function createStubTrackingPort(
   handler: (trackingNumber: string, carrierCode?: string) => Promise<CarrierTrackingResult> | CarrierTrackingResult,
@@ -46,7 +46,7 @@ function makeSnapshot(
     status,
     checkpoints: [
       {
-        occurredAtIso: "2026-12-18T10:00:00Z",
+        occurredAtIso: "2024-06-18T10:00:00Z",
         status,
         message: `Status ${status}`,
       },
@@ -66,16 +66,16 @@ describe("carrierTrackingSweep", () => {
   });
 
   it("validates timezone-explicit ISO-8601 timestamps strictly", () => {
-    expect(parseTimezoneExplicitIsoTimestamp("2026-12-19T14:30:00Z")).toBe("2026-12-19T14:30:00Z");
-    expect(parseTimezoneExplicitIsoTimestamp("2026-12-19T15:30:00.250+01:00")).toBe(
-      "2026-12-19T15:30:00.250+01:00",
+    expect(parseTimezoneExplicitIsoTimestamp("2024-06-19T14:30:00Z")).toBe("2024-06-19T14:30:00Z");
+    expect(parseTimezoneExplicitIsoTimestamp("2024-06-19T15:30:00.250+01:00")).toBe(
+      "2024-06-19T15:30:00.250+01:00",
     );
     expect(parseTimezoneExplicitIsoTimestamp(undefined)).toBeNull();
     expect(parseTimezoneExplicitIsoTimestamp("")).toBeNull();
     expect(parseTimezoneExplicitIsoTimestamp("not-a-date")).toBeNull();
-    expect(parseTimezoneExplicitIsoTimestamp("2026-12-19T14:30:00")).toBeNull();
-    expect(parseTimezoneExplicitIsoTimestamp("2026-02-30T14:30:00Z")).toBeNull();
-    expect(parseTimezoneExplicitIsoTimestamp("2026-13-01T14:30:00Z")).toBeNull();
+    expect(parseTimezoneExplicitIsoTimestamp("2024-06-19T14:30:00")).toBeNull();
+    expect(parseTimezoneExplicitIsoTimestamp("2024-02-30T14:30:00Z")).toBeNull();
+    expect(parseTimezoneExplicitIsoTimestamp("2024-13-01T14:30:00Z")).toBeNull();
   });
 
   it("enforces the default age window (24h..45d) and passes window bounds to listCandidates", async () => {
@@ -89,19 +89,19 @@ describe("carrierTrackingSweep", () => {
         fulfillmentId: "too-young",
         trackingNumber: "TRK-YOUNG",
         carrierCode: "parcel_post",
-        dispatchedAtIso: "2026-12-19T13:00:00Z", // 23h old
+        dispatchedAtIso: "2024-06-19T13:00:00Z", // 23h old
       },
       {
         fulfillmentId: "too-old",
         trackingNumber: "TRK-OLD",
         carrierCode: "parcel_post",
-        dispatchedAtIso: "2026-11-04T12:00:00Z", // 46d old
+        dispatchedAtIso: "2024-05-05T12:00:00Z", // 46d old
       },
       {
         fulfillmentId: "in-window",
         trackingNumber: "TRK-OK",
         carrierCode: "parcel_post",
-        dispatchedAtIso: "2026-12-19T12:00:00Z", // exactly 24h old
+        dispatchedAtIso: "2024-06-19T12:00:00Z", // exactly 24h old
       },
     ]);
 
@@ -116,8 +116,8 @@ describe("carrierTrackingSweep", () => {
     });
 
     expect(listCandidates).toHaveBeenCalledWith({
-      dispatchedAfterIso: "2026-11-05T12:00:00.000Z",
-      dispatchedBeforeIso: "2026-12-19T12:00:00.000Z",
+      dispatchedAfterIso: "2024-05-06T12:00:00.000Z",
+      dispatchedBeforeIso: "2024-06-19T12:00:00.000Z",
       limit: 50,
     });
     expect(lookedUp).toEqual(["TRK-OK"]);
@@ -136,28 +136,28 @@ describe("carrierTrackingSweep", () => {
         fulfillmentId: "checked-recently",
         trackingNumber: "TRK-RECENT",
         carrierCode: "parcel_post",
-        dispatchedAtIso: "2026-12-10T00:00:00Z",
-        lastCheckedAtIso: "2026-12-19T10:00:00Z",
+        dispatchedAtIso: "2024-06-10T00:00:00Z",
+        lastCheckedAtIso: "2024-06-19T10:00:00Z",
       },
       {
         fulfillmentId: "never-checked-newer",
         trackingNumber: "TRK-NEVER-NEW",
         carrierCode: "parcel_post",
-        dispatchedAtIso: "2026-12-15T00:00:00Z",
+        dispatchedAtIso: "2024-06-15T00:00:00Z",
         lastCheckedAtIso: null,
       },
       {
         fulfillmentId: "never-checked-oldest",
         trackingNumber: "TRK-NEVER-OLD",
         carrierCode: "parcel_post",
-        dispatchedAtIso: "2026-12-05T00:00:00Z",
+        dispatchedAtIso: "2024-06-05T00:00:00Z",
       },
       {
         fulfillmentId: "checked-earlier",
         trackingNumber: "TRK-EARLIER",
         carrierCode: "parcel_post",
-        dispatchedAtIso: "2026-12-08T00:00:00Z",
-        lastCheckedAtIso: "2026-12-18T10:00:00Z",
+        dispatchedAtIso: "2024-06-08T00:00:00Z",
+        lastCheckedAtIso: "2024-06-18T10:00:00Z",
       },
     ];
 
@@ -187,7 +187,7 @@ describe("carrierTrackingSweep", () => {
         lookedUp.push(trk);
         return {
           ok: true,
-          snapshot: makeSnapshot(trk, "delivered", { deliveredAtIso: "2026-12-19T08:00:00Z" }),
+          snapshot: makeSnapshot(trk, "delivered", { deliveredAtIso: "2024-06-19T08:00:00Z" }),
         };
       }),
       listCandidates: async () => [
@@ -195,34 +195,34 @@ describe("carrierTrackingSweep", () => {
           fulfillmentId: "already-delivered",
           trackingNumber: "TRK-DELIVERED",
           carrierCode: "parcel_post",
-          dispatchedAtIso: "2026-12-12T10:00:00Z",
-          deliveredAt: "2026-12-15T10:00:00Z",
+          dispatchedAtIso: "2024-06-12T10:00:00Z",
+          deliveredAt: "2024-06-15T10:00:00Z",
         },
         {
           fulfillmentId: "superseded-parcel",
           trackingNumber: "TRK-SUPERSEDED",
           carrierCode: "parcel_post",
-          dispatchedAtIso: "2026-12-12T10:00:00Z",
+          dispatchedAtIso: "2024-06-12T10:00:00Z",
           superseded: true,
         },
         {
           fulfillmentId: "blank-tracking",
           trackingNumber: "   ",
           carrierCode: "parcel_post",
-          dispatchedAtIso: "2026-12-12T10:00:00Z",
+          dispatchedAtIso: "2024-06-12T10:00:00Z",
         },
         {
           fulfillmentId: "missing-carrier",
           trackingNumber: "TRK-NO-CARRIER",
           carrierCode: null,
-          dispatchedAtIso: "2026-12-12T10:00:00Z",
+          dispatchedAtIso: "2024-06-12T10:00:00Z",
         },
         {
           fulfillmentId: "eligible-1",
           orderId: "ord-1",
           trackingNumber: " TRK-VALID ",
           carrierCode: " parcel_post ",
-          dispatchedAtIso: "2026-12-12T10:00:00Z",
+          dispatchedAtIso: "2024-06-12T10:00:00Z",
         },
       ],
       recordDelivery,
@@ -236,7 +236,7 @@ describe("carrierTrackingSweep", () => {
         orderId: "ord-1",
         trackingNumber: "TRK-VALID",
         carrierCode: "parcel_post",
-        deliveredAtIso: "2026-12-19T08:00:00Z",
+        deliveredAtIso: "2024-06-19T08:00:00Z",
         idempotencyKey: "carrier-tracking-sweep:eligible-1:TRK-VALID:delivered",
       }),
     );
@@ -257,15 +257,15 @@ describe("carrierTrackingSweep", () => {
       undefined,
       "",
       "not-a-timestamp",
-      "2026-12-19T09:00:00", // missing timezone
-      "2026-02-30T09:00:00Z", // invalid calendar date
+      "2024-06-19T09:00:00", // missing timezone
+      "2024-02-30T09:00:00Z", // invalid calendar date
     ];
 
     const candidates: CarrierTrackingSweepCandidate[] = badTimestamps.map((ts, index) => ({
       fulfillmentId: `ful-${index}`,
       trackingNumber: `TRK-${index}`,
       carrierCode: "parcel_post",
-      dispatchedAtIso: "2026-12-12T10:00:00Z",
+      dispatchedAtIso: "2024-06-12T10:00:00Z",
     }));
 
     const result = await runCarrierTrackingSweep({
@@ -317,7 +317,7 @@ describe("carrierTrackingSweep", () => {
       orderId: `ord-${index}`,
       trackingNumber: `TRK-${status}`,
       carrierCode: "parcel_post",
-      dispatchedAtIso: new Date(Date.parse("2026-12-10T10:00:00Z") + index * 60_000).toISOString(),
+      dispatchedAtIso: new Date(Date.parse("2024-06-10T10:00:00Z") + index * 60_000).toISOString(),
     }));
 
     const result = await runCarrierTrackingSweep({
@@ -328,7 +328,7 @@ describe("carrierTrackingSweep", () => {
         // the sweep must refuse to treat it as delivered.
         return {
           ok: true,
-          snapshot: makeSnapshot(trk, status, { deliveredAtIso: "2026-12-18T10:00:00Z" }),
+          snapshot: makeSnapshot(trk, status, { deliveredAtIso: "2024-06-18T10:00:00Z" }),
         };
       }),
       listCandidates: async () => candidates,
@@ -376,14 +376,14 @@ describe("carrierTrackingSweep", () => {
         }
         return {
           ok: true,
-          snapshot: makeSnapshot(trk, "delivered", { deliveredAtIso: "2026-12-19T10:00:00Z" }),
+          snapshot: makeSnapshot(trk, "delivered", { deliveredAtIso: "2024-06-19T10:00:00Z" }),
         };
       }),
       listCandidates: async () => [
-        { fulfillmentId: "ful-fail", trackingNumber: "TRK-FAIL", carrierCode: "parcel_post", dispatchedAtIso: "2026-12-10T00:00:00Z" },
-        { fulfillmentId: "ful-throw", trackingNumber: "TRK-THROW", carrierCode: "parcel_post", dispatchedAtIso: "2026-12-11T00:00:00Z" },
-        { fulfillmentId: "ful-write-err", trackingNumber: "TRK-WRITE-ERR", carrierCode: "parcel_post", dispatchedAtIso: "2026-12-12T00:00:00Z" },
-        { fulfillmentId: "ful-ok", trackingNumber: "TRK-OK", carrierCode: "parcel_post", dispatchedAtIso: "2026-12-13T00:00:00Z" },
+        { fulfillmentId: "ful-fail", trackingNumber: "TRK-FAIL", carrierCode: "parcel_post", dispatchedAtIso: "2024-06-10T00:00:00Z" },
+        { fulfillmentId: "ful-throw", trackingNumber: "TRK-THROW", carrierCode: "parcel_post", dispatchedAtIso: "2024-06-11T00:00:00Z" },
+        { fulfillmentId: "ful-write-err", trackingNumber: "TRK-WRITE-ERR", carrierCode: "parcel_post", dispatchedAtIso: "2024-06-12T00:00:00Z" },
+        { fulfillmentId: "ful-ok", trackingNumber: "TRK-OK", carrierCode: "parcel_post", dispatchedAtIso: "2024-06-13T00:00:00Z" },
       ],
       recordDelivery,
     });

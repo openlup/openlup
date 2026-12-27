@@ -5,8 +5,11 @@ import type {
   CarrierTrackingStatus,
 } from "./contracts/carrierTracking.js";
 
+// settings-candidate: excluded (runtime operational sweep safety default overridden via RunCarrierTrackingSweepInput; not a merchant storefront policy setting)
 export const DEFAULT_CARRIER_TRACKING_SWEEP_MIN_TRANSIT_HOURS = 24;
+// settings-candidate: excluded (runtime operational sweep safety default overridden via RunCarrierTrackingSweepInput; not a merchant storefront policy setting)
 export const DEFAULT_CARRIER_TRACKING_SWEEP_MAX_AGE_DAYS = 45;
+// settings-candidate: excluded (runtime operational sweep safety default overridden via RunCarrierTrackingSweepInput; not a merchant storefront policy setting)
 export const DEFAULT_CARRIER_TRACKING_SWEEP_BATCH_LIMIT = 50;
 
 const HOUR_MS = 3_600_000;

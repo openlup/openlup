@@ -125,7 +125,7 @@ describe("carrier-tracking-sweep cron", () => {
 
   it("claims job lease, polls CarrierTrackingPort, records confirmed arrival only, and finishes run", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-20T12:00:00Z"));
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2024-06-20T12:00:00Z"));
     try {
       const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
       const query = createFakeQuery([
@@ -135,23 +135,23 @@ describe("carrier-tracking-sweep cron", () => {
             {
               id: "ship-delivered",
               order_id: "ord-1",
-              handed_over_at: "2026-12-15T10:00:00Z",
+              handed_over_at: "2024-06-15T10:00:00Z",
               delivered_at: null,
-              created_at: "2026-12-15T09:00:00Z",
+              created_at: "2024-06-15T09:00:00Z",
             },
             {
               id: "ship-rts",
               order_id: "ord-2",
-              handed_over_at: "2026-12-16T10:00:00Z",
+              handed_over_at: "2024-06-16T10:00:00Z",
               delivered_at: null,
-              created_at: "2026-12-16T09:00:00Z",
+              created_at: "2024-06-16T09:00:00Z",
             },
             {
               id: "ship-superseded",
               order_id: "ord-3",
-              handed_over_at: "2026-12-14T10:00:00Z",
+              handed_over_at: "2024-06-14T10:00:00Z",
               delivered_at: null,
-              created_at: "2026-12-14T09:00:00Z",
+              created_at: "2024-06-14T09:00:00Z",
             },
           ],
         },
@@ -167,21 +167,21 @@ describe("carrier-tracking-sweep cron", () => {
               external_id: "TRK-DEL",
               carrier_ref: "parcel_post",
               provider_kind: "synthetic",
-              recorded_at: "2026-12-15T10:00:00Z",
+              recorded_at: "2024-06-15T10:00:00Z",
             },
             {
               shipment_id: "ship-rts",
               external_id: "TRK-RTS",
               carrier_ref: "parcel_post",
               provider_kind: "synthetic",
-              recorded_at: "2026-12-16T10:00:00Z",
+              recorded_at: "2024-06-16T10:00:00Z",
             },
             {
               shipment_id: "ship-superseded",
               external_id: "TRK-SUP",
               carrier_ref: "parcel_post",
               provider_kind: "synthetic",
-              recorded_at: "2026-12-14T10:00:00Z",
+              recorded_at: "2024-06-14T10:00:00Z",
             },
           ],
         },
@@ -219,10 +219,10 @@ describe("carrier-tracking-sweep cron", () => {
                 trackingNumber: "TRK-DEL",
                 carrierCode: "parcel_post",
                 status: "delivered",
-                deliveredAtIso: "2026-12-18T14:00:00Z",
+                deliveredAtIso: "2024-06-18T14:00:00Z",
                 checkpoints: [
                   {
-                    occurredAtIso: "2026-12-18T14:00:00Z",
+                    occurredAtIso: "2024-06-18T14:00:00Z",
                     status: "delivered",
                     message: "Delivered",
                   },
@@ -238,7 +238,7 @@ describe("carrier-tracking-sweep cron", () => {
               status: "return_to_sender",
               checkpoints: [
                 {
-                  occurredAtIso: "2026-12-18T11:00:00Z",
+                  occurredAtIso: "2024-06-18T11:00:00Z",
                   status: "return_to_sender",
                   message: "Returning to sender",
                 },
@@ -281,7 +281,7 @@ describe("carrier-tracking-sweep cron", () => {
       expect(arrivalCalls[0]?.args).toEqual({
         p_key: "carrier-tracking-sweep:ship-delivered:TRK-DEL:delivered",
         p_shipment: "ship-delivered",
-        p_arrived: "2026-12-18T14:00:00Z",
+        p_arrived: "2024-06-18T14:00:00Z",
         p_evidence: "evidence:carrier-tracking-sweep:ship-delivered:TRK-DEL",
       });
 
