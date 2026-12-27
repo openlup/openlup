@@ -19543,7 +19543,7 @@
     },
     {
       "path": "db/platform/migrations/20261227140001_return_amounts.sql",
-      "sha256": "b7d2e58e88cfe7544424df34eeddd9ec4b18ac3008a8808416993122e21e3040",
+      "sha256": "9692f33bcd7c55969c4d2211d33ec7d9037f11e20ae7ac0fc79156045c7bd74e",
       "functions": [
         {
           "signature": "public.commerce_return_approve(text,uuid,uuid,text,bigint,text)",
@@ -19553,7 +19553,7 @@
         {
           "signature": "public.commerce_validate_return_amount(uuid,bigint,boolean)",
           "beforeSha256": null,
-          "afterSha256": "870feb295a0ba5bd4b3cef8875e2f6ac52af12f7077057617f7d3af7d3da9426"
+          "afterSha256": "a96011d7bef7f96584f79e28e84c87cf98992da7a2298b43adce58a90d97b260"
         },
         {
           "signature": "public.commerce_check_return_amount()",
@@ -19716,7 +19716,7 @@
     },
     {
       "path": "supabase/migrations/20261227140002_managed_return_amounts.sql",
-      "sha256": "e9f0379af902b223205415f3477dab385032a49ea5f11e3986dadf717f3e9552",
+      "sha256": "c7202403d0833e225df5161b48963d7b13d27bb70be1a519761b909d3e0b2456",
       "prefixSha256": "400fecd8e96308c60628e026e247b13ed750fb93c23cb454ae66cc5e46e839da"
     }
   ]

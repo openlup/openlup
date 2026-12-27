@@ -454,6 +454,50 @@ SELECT public.commerce_return_request_create(
   'other', NULL, 'f2b00000-0000-4000-8000-000000000001'
 ) AS r;
 SELECT is((SELECT r->>'status' FROM _w2a_ret_3), 'requested', 'rejected request quantity is excluded from cumulative cap');
+SAVEPOINT uneven;
+RESET ROLE;
+DO $$
+DECLARE
+  target uuid := gen_random_uuid();
+  item uuid := gen_random_uuid();
+  actor uuid := 'f2b90000-0000-4000-8000-000000000001';
+  first_id uuid := gen_random_uuid();
+  second_id uuid := gen_random_uuid();
+  payment uuid := gen_random_uuid();
+  intent uuid := gen_random_uuid();
+  attempt uuid := gen_random_uuid();
+BEGIN
+  INSERT INTO public.commerce_orders(id,client_id,status,currency,subtotal_cents,discount_cents,shipping_cents,total_cents)
+    VALUES(target,'f2b10000-0000-4000-8000-000000000001','paid','XTS',202,1,10,211);
+  INSERT INTO public.commerce_order_items(id,order_id,quantity,unit_price_cents,total_cents,discount_allocated_cents,
+    effective_total_cents,effective_net_cents,product_snapshot,variant_snapshot)
+    VALUES(item,target,2,101,202,1,201,186,'{"sku":"ODD"}','{}');
+  INSERT INTO public.commerce_return_requests(id,order_id,status,reason_code,requested_by,idempotency_key)
+    SELECT id,target,'requested','damaged','f2b00000-0000-4000-8000-000000000001',id::text FROM unnest(ARRAY[first_id,second_id]) id;
+  INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,sku,quantity,restock_disposition)
+    SELECT id,item,'ODD',1,'restock' FROM unnest(ARRAY[first_id,second_id]) id;
+  PERFORM public.commerce_return_approve('first-odd',first_id,actor,'partial',100,NULL);
+  PERFORM public.commerce_return_approve('second-odd',second_id,actor,'partial',101,NULL);
+  PERFORM set_config('test.first_return',first_id::text,true);
+  INSERT INTO public.commerce_payments(id,order_id,provider,status,amount_cents,currency)
+    VALUES(payment,target,'stripe','succeeded',211,'XTS');
+  INSERT INTO public.commerce_payment_intents(id,target_kind,order_id,payment_id,status,amount_cents,currency)
+    VALUES(intent,'one_time_order',target,payment,'succeeded',211,'XTS');
+  INSERT INTO public.commerce_payment_attempts(id,payment_intent_id,payment_id,provider,idempotency_key,status,amount_cents,currency)
+    VALUES(attempt,intent,payment,'stripe',attempt::text,'succeeded',211,'XTS');
+  PERFORM set_config('test.attempt',attempt::text,true);
+END;
+$$;
+SELECT throws_ok($$SELECT public.commerce_return_correct_amount('correct-odd',current_setting('test.first_return')::uuid,
+  'f2b90000-0000-4000-8000-000000000001',100,0,101,'Do not consume shipping')$$,
+  '22023','commerce_return_amount_exceeded','the extra cent stays with the second returned unit');
+INSERT INTO public.inbound_provider_events(provider,provider_event_id,event_type,payment_attempt_id,signature_verified)
+  VALUES('stripe','odd-dispute','payment.disputed',current_setting('test.attempt')::uuid,true);
+SELECT throws_ok($$SELECT public.commerce_return_correct_amount('correct-odd',current_setting('test.first_return')::uuid,
+  'f2b90000-0000-4000-8000-000000000001',100,0,99,'Payment under review')$$,
+  '22023','commerce_return_payment_review','a verified event linked only by attempt blocks correction');
+ROLLBACK TO SAVEPOINT uneven;
+
 SAVEPOINT partial_approval;
 SELECT throws_ok($$SELECT public.commerce_return_approve('partial-last',(SELECT (r->>'returnRequestId')::uuid FROM _w2a_ret_3),
   'f2b90000-0000-4000-8000-000000000001','partial',1081,NULL)$$,

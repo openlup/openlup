@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { Pool, type PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createPostgresCommerceReturnsPort } from '@openlup/platform/commerce/server/postgres';
+import { createPostgresCommerceReturnsPort, createPostgresReturnAmountCorrectionPort } from '@openlup/platform/commerce/server/postgres';
 import { createPostgresMigrationRunner } from '../../server/adapters/postgres/migrationRunner.js';
 import { qualifiedPostgresStartupOptions, qualifiedAdminPostgresStartupOptions,
   type QualifiedPostgresInstallation, type QualifiedAdminPostgresInstallation } from '../../server/adapters/postgres/qualifiedInstall.js';
@@ -19,6 +19,7 @@ type Executor = Pool | PoolClient;
 type Subject = { principal: string; client: string; order: string; actor: string; items: string[]; lines: { orderItemId: string; quantity: number }[] };
 const call = async (db: Executor, sql: string, args: unknown[] = []) => (await db.query(sql, args)).rows[0].value;
 for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) describe(`return request commands on ${profile}`, () => {
+  let oldApproval: { f: Subject; id: string };
   let container: PostgresContainer, owner: Pool, runtime: Pool;
   const pools: Pool[] = [];
   let historical: Awaited<ReturnType<typeof subject>>, historicalResult: { returnRequestId: string }, historicalRows: unknown;
@@ -64,6 +65,9 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
       const result = await request(f, raw, f.lines, 'legacy');
       upgrade[label] = { f, key, id: result.returnRequestId };
     }
+    const old = await subject(), decision = await request(old, randomUUID(), [old.lines[0]]);
+    await approve(old, decision.returnRequestId, randomUUID(), 'partial', 101);
+    oldApproval = { f: old, id: decision.returnRequestId };
     historicalRows = await rows();
     expect((await owner.query("SELECT 1 FROM pg_attribute WHERE attrelid='public.commerce_return_lines'::regclass AND attname='sku'")).rows).toEqual([]);
     await runner().apply();
@@ -254,6 +258,15 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     } finally { await db.query('ROLLBACK'); db.release(); }
   });
 
+  it('repairs an excessive pre-upgrade decision without repeating its approval', async () => {
+    const { f, id } = oldApproval, port = createPostgresReturnAmountCorrectionPort(runtime);
+    expect(await port.amountState(id)).toEqual({ revision: 0, amountMinor: 101 });
+    await port.correctAmount({ returnRequestId: id, actorUserId: f.actor, expectedMinor: 101,
+      revision: 0, idempotencyKey: randomUUID(), amountMinor: 100, reason: 'Correct pre-upgrade amount' });
+    expect(await port.amountState(id)).toEqual({ revision: 1, amountMinor: 100 });
+    expect(await events(id)).toEqual([]);
+  });
+
   it('caps a partial approval at the returned share before writing a decision', async () => {
     const f = await subject(), key = randomUUID();
     const { returnRequestId: id } = await request(f, randomUUID(), [f.lines[0]]);
@@ -265,7 +278,7 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
   });
 
   it('serializes competing corrections, replays a receipt and refuses an obsolete version after ABA', async () => {
-    const f = await subject(), port = createPostgresCommerceReturnsPort(runtime);
+    const f = await subject(), port = createPostgresReturnAmountCorrectionPort(runtime);
     const { returnRequestId: id } = await request(f);
     expect(await port.amountState(id)).toBeNull();
     await approve(f, id, randomUUID(), 'partial', 99);

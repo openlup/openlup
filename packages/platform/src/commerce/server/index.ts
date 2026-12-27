@@ -37,7 +37,7 @@ export type { OrderReviewMediaMime, OrderReviewRawUploadSession, OrderReviewRawU
 export { createPostgresOrderReviewLifecyclePort, createPostgresOrderReviewAdminReadPort } from "./orderReviewLifecycle.js";
 export { createPostgresOrderReviewMediaPort } from "./orderReviewMedia.js";
 export type { OrderReviewMediaTransactionLane } from "./orderReviewMedia.js";
-export { createSupabaseCommerceReturnsPort } from "./supabaseCommerceReturnsPort.js";
+export { createSupabaseCommerceReturnsPort, createSupabaseReturnAmountCorrectionPort } from "./supabaseCommerceReturnsPort.js";
 export type { CommerceReturnsRpcClient } from "./supabaseCommerceReturnsPort.js";
 export { createSupabaseOrderFeedbackSubmitPort } from "./orderFeedbackSubmit.js";
 export type { OrderFeedbackSubmitRpcClient, OrderFeedbackSubmitPort } from "./orderFeedbackSubmit.js";

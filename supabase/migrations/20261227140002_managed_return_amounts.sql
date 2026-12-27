@@ -1,4 +1,6 @@
 -- Approval records intent. No reservation here can authorize a payment.
+-- Assign rounding remainders only once. Older rows have no recorded allocation.
+ALTER TABLE public.commerce_return_requests ADD COLUMN approved_share_cents bigint;
 CREATE TABLE public.commerce_return_amount_corrections (
   return_id uuid NOT NULL REFERENCES public.commerce_return_requests(id),
   revision integer NOT NULL CHECK (revision>0),
@@ -21,6 +23,7 @@ DECLARE
   reserved numeric;
   ceiling_minor numeric;
   invalid boolean;
+  conservative_minor numeric;
 BEGIN
   IF NEW.status<>'approved' OR NEW.refund_mode IS DISTINCT FROM 'partial' THEN RETURN NEW; END IF;
   IF current_setting('transaction_isolation')<>'read committed' THEN
@@ -38,7 +41,9 @@ BEGIN
         OR (p.status='succeeded' AND (p.amount_cents,p.currency) IS DISTINCT FROM (purchase.total_cents,purchase.currency))))
     OR EXISTS (SELECT FROM public.commerce_payment_intents i WHERE i.order_id=purchase.id
       AND (i.status IN ('partially_refunded','refunded','disputed')
-        OR EXISTS (SELECT FROM public.inbound_provider_events e WHERE e.payment_intent_id=i.id
+        OR EXISTS (SELECT FROM public.inbound_provider_events e WHERE
+          (e.payment_intent_id=i.id OR EXISTS (SELECT FROM public.commerce_payment_attempts a
+            WHERE a.id=e.payment_attempt_id AND a.payment_intent_id=i.id))
           AND e.event_type IN ('payment.refunded','payment.disputed') AND e.signature_verified)))
   THEN RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023'; END IF;
 
@@ -54,13 +59,20 @@ BEGIN
     SELECT id,refund_mode,amount,
       bool_or(gross IS NULL OR units<=0 OR prior+CASE WHEN id=NEW.id THEN quantity ELSE 0 END>units) AS bad,
       sum(CASE WHEN id=NEW.id THEN floor(gross::numeric*(prior+quantity)/units)-floor(gross::numeric*prior/units)
-        ELSE floor(gross::numeric*quantity/units) END) AS share
+        ELSE floor(gross::numeric*quantity/units) END) AS share,
+      sum(floor(gross::numeric*quantity/units)) AS conservative
     FROM claims GROUP BY id,refund_mode,amount
   )
   SELECT max(share) FILTER (WHERE id=NEW.id),
     coalesce(sum(CASE WHEN refund_mode='full' THEN share ELSE amount END) FILTER (WHERE id<>NEW.id),0),
-    bool_or(bad) INTO ceiling_minor,reserved,invalid FROM shares;
-  IF invalid OR ceiling_minor IS NULL OR NEW.refund_amount_cents IS NULL OR NEW.refund_amount_cents>ceiling_minor
+    bool_or(bad),max(conservative) FILTER (WHERE id=NEW.id)
+    INTO ceiling_minor,reserved,invalid,conservative_minor FROM shares;
+  IF OLD.status='approved' THEN
+    NEW.approved_share_cents := coalesce(OLD.approved_share_cents,conservative_minor);
+  ELSE
+    NEW.approved_share_cents := ceiling_minor;
+  END IF;
+  IF invalid OR ceiling_minor IS NULL OR NEW.refund_amount_cents IS NULL OR NEW.refund_amount_cents>NEW.approved_share_cents
     OR NEW.refund_amount_cents+reserved>available THEN
     RAISE EXCEPTION 'commerce_return_amount_exceeded' USING ERRCODE='22023';
   END IF;

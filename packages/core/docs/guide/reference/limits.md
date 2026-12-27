@@ -618,9 +618,35 @@ conflicting commands refuse; native receipts retain replay identity.
 A customer requests configured reason codes and positive item quantities from
 their own paid or fulfilled order and keeps the returned reference. Full, partial
 and no-refund decisions record intent; partial requires an explicit nonnegative
-amount. A repeated decision retains its original note. Every decision and replay
+amount in minor units. A partial approval above the returned items’ paid share or
+the available order budget fails with `commerce_return_amount_exceeded`. Fix
+the input and resubmit. An earlier confirmed payment reversal may match this
+return. Link the existing refund before considering any further payment.
+A repeated decision retains its original note. Every decision and replay
 rechecks the Commerce operator after fresh membership admission. No decision
 changes a subscription.
+
+### Correct an approved partial amount
+
+Bind `createPostgresReturnAmountCorrectionPort` or
+`createSupabaseReturnAmountCorrectionPort` on the server after applying the
+matching database migration. Authorize the operator before reading
+`amountState(returnRequestId)`. A null result means there is no approved
+partial amount to edit. Show the amount and revision to the operator.
+Use `createAdminReturnCorrectAmountHandler` with the host’s admin authorization
+to accept the return ID (`returnRequestId`), previous amount (`expectedMinor`),
+`revision`, new `amountMinor`, `reason` and a fresh `idempotencyKey`.
+Reuse that key only for an identical retry. If the version is stale, read again
+and obtain a fresh decision. The audit records both amounts and the actor.
+The original decision event remains historical. Read the current amount
+before acting on a delayed notification.
+
+A correction never pays, restocks or moves a renewal. Review ambiguous payment
+evidence separately. Portable blocks correction after a recorded reversal.
+Managed blocks recorded refunds and disputes, including pending verified events.
+An older Managed approval without an allocation uses whole minor units rounded
+down per line. A portable line refund still requires an exact match to the
+payable items and physical receipt. Keep compensation separate from refunds.
 
 ## Optional payment guidance
 

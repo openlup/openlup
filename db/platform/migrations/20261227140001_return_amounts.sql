@@ -28,7 +28,7 @@ BEGIN
   END IF;
   SELECT * INTO STRICT purchase FROM public.commerce_orders WHERE id=(SELECT order_id FROM public.commerce_return_requests WHERE id=p_request) FOR UPDATE;
   available := purchase.total_amount_minor;
-  IF available IS NULL OR purchase.status NOT IN ('paid','fulfilled') THEN
+  IF available IS NULL OR purchase.status NOT IN ('paid','fulfillment_pending','fulfilled','refunded') THEN
     RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023';
   END IF;
   balance := public.payment_order_refund_balance(purchase.id);
@@ -37,25 +37,43 @@ BEGIN
       OR p_correcting THEN
       RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023';
     END IF;
+    -- A merchant can name an existing payout after it settled. Only credit
+    -- an unlinked settlement with the exact paid amount and returned items.
     available := least(available,(balance->>'remainingMinor')::bigint);
+    IF EXISTS (
+      SELECT FROM (
+        SELECT id,intent_id,amount_minor,positions FROM public.payment_simulator_refunds
+        UNION ALL
+        SELECT id,intent_id,amount_minor,positions FROM public.payment_order_refund_requests WHERE status='settled'
+      ) x JOIN public.commerce_settlement_intents i ON i.id=x.intent_id
+      WHERE i.order_id=purchase.id AND i.status='settled' AND x.amount_minor=p_amount
+        AND NOT EXISTS (SELECT FROM public.commerce_return_receipts h WHERE h.refund_id=x.id)
+        AND (SELECT jsonb_object_agg(pos->>'sourceOrdinal',pos->'quantity') FROM jsonb_array_elements(x.positions) pos)
+          = (SELECT jsonb_object_agg(ordinal,units) FROM (
+              SELECT coalesce(t.source_line_ordinal,t.line_ordinal) AS ordinal,sum(l.quantity) AS units
+              FROM public.commerce_return_lines l JOIN public.commerce_order_items t ON t.id=l.order_item_id
+              WHERE l.return_request_id=p_request GROUP BY 1
+            ) items)
+    ) THEN available := least(purchase.total_amount_minor,available+p_amount); END IF;
+  ELSIF purchase.status='refunded' THEN
+    RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023';
   END IF;
 
   -- Price the units of this return and reserve only outstanding sibling decisions.
   WITH claims AS (
     SELECT r.id,r.refund_mode,r.refund_amount_minor AS amount,l.order_item_id,l.quantity,
-      i.line_amount_minor AS gross,i.quantity AS units,
+      i.unit_amount_minor AS unit_price,i.quantity AS units,
       coalesce(sum(l.quantity) FILTER (WHERE r.id<>p_request) OVER (PARTITION BY l.order_item_id),0) AS prior
     FROM public.commerce_return_requests r JOIN public.commerce_return_lines l ON l.return_request_id=r.id
     LEFT JOIN public.commerce_order_items i ON i.id=l.order_item_id AND i.order_id=r.order_id
-    WHERE r.order_id=(SELECT order_id FROM public.commerce_return_requests WHERE id=p_request) AND (r.id=p_request OR (r.status='approved' AND r.refund_mode<>'none'))
+    WHERE r.order_id=purchase.id AND (r.id=p_request OR (r.status='approved' AND r.refund_mode<>'none'))
       AND NOT EXISTS (SELECT FROM public.commerce_return_receipts h WHERE h.return_request_id=r.id
         AND h.refund_id IS NOT NULL AND (EXISTS (SELECT FROM public.payment_simulator_refunds s WHERE s.id=h.refund_id)
           OR EXISTS (SELECT FROM public.payment_order_refund_requests x WHERE x.id=h.refund_id AND x.status='settled')))
   ), shares AS (
     SELECT id,refund_mode,amount,
-      bool_or(gross IS NULL OR units<=0 OR prior+CASE WHEN id=p_request THEN quantity ELSE 0 END>units) AS bad,
-      sum(CASE WHEN id=p_request THEN floor(gross::numeric*(prior+quantity)/units)-floor(gross::numeric*prior/units)
-        ELSE floor(gross::numeric*quantity/units) END) AS share
+      bool_or(unit_price IS NULL OR units<=0 OR prior+CASE WHEN id=p_request THEN quantity ELSE 0 END>units) AS bad,
+      sum(unit_price::numeric*quantity) AS share
     FROM claims GROUP BY id,refund_mode,amount
   )
   SELECT max(share) FILTER (WHERE id=p_request),

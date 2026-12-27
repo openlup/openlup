@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createSupabaseCommerceReturnsPort, type CommerceReturnsRpcClient } from "../../src/commerce/server/supabaseCommerceReturnsPort.js";
+import { createSupabaseReturnAmountCorrectionPort, createSupabaseCommerceReturnsPort, type CommerceReturnsRpcClient } from "../../src/commerce/server/supabaseCommerceReturnsPort.js";
 
 type RpcResult = { data: unknown; error: { code?: string; message?: string } | null };
 const OK: RpcResult = { data: { returnRequestId: "ret-1", status: "requested", replayed: false }, error: null };
@@ -97,4 +97,17 @@ describe("returns RPC conformance", () => {
     const { port } = client({ data: null, error: { message: "private upstream detail" } });
     await expect(port.createRequest(REQUEST)).rejects.toThrow("commerce_return_request_create_failed:unknown");
   });
+});
+
+it("reads the approval version and sends only the named correction arguments", async () => {
+  const rpc = vi.fn().mockResolvedValueOnce({ data: { amountMinor: 101, revision: 3 }, error: null }).mockResolvedValueOnce(OK);
+  const port = createSupabaseReturnAmountCorrectionPort({ rpc });
+  expect(await port.amountState("ret-1")).toEqual({ amountMinor: 101, revision: 3 });
+  await port.correctAmount({ returnRequestId: "ret-1", actorUserId: "operator", reason: "Price", expectedMinor: 101,
+    revision: 3, amountMinor: 100, idempotencyKey: "correction-1" });
+  expect(rpc.mock.calls).toEqual([
+    ["commerce_return_amount_state", { p_request: "ret-1" }],
+    ["commerce_return_correct_amount", { p_key: "correction-1", p_request: "ret-1", p_actor: "operator",
+      p_expected: 101, p_revision: 3, p_amount: 100, p_reason: "Price" }],
+  ]);
 });
