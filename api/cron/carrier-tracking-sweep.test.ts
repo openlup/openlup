@@ -6,7 +6,7 @@ import {
   compareIsoTimestamps,
   createSupabaseCarrierTrackingSweepStore,
   normalizeIsoUtcPreservingPrecision,
-} from "../_cron/carrierTrackingSweepStore.js";
+} from "../../server/adapters/supabase/carrierTrackingSweepStore.js";
 import { runCarrierTrackingSweepCron } from "./carrier-tracking-sweep.js";
 
 const BASE_ENV = {
@@ -209,7 +209,7 @@ function fakeGatewayFactory(client: unknown) {
 describe("carrier-tracking-sweep cron", () => {
   it("aligns strictly with the managed Supabase schema rail and never touches portable tables or replacement attestation", () => {
     const cronSource = readFileSync("api/cron/carrier-tracking-sweep.ts", "utf8");
-    const storeSource = readFileSync("api/_cron/carrierTrackingSweepStore.ts", "utf8");
+    const storeSource = readFileSync("server/adapters/supabase/carrierTrackingSweepStore.ts", "utf8");
     expect(cronSource).not.toMatch(/@supabase\/supabase-js|createClient\s*\(/);
     expect(cronSource).toContain("createSupabaseDataGateway");
     expect(cronSource).toContain(".asService(");

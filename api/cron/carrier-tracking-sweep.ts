@@ -13,7 +13,7 @@ import type { DataGatewayPort } from "../../src/domains/platform-runtime/ports.j
 import {
   createSupabaseCarrierTrackingSweepStore,
   type CarrierTrackingSweepSupabaseClient,
-} from "../_cron/carrierTrackingSweepStore.js";
+} from "../../server/adapters/supabase/carrierTrackingSweepStore.js";
 import {
   rpcSweepError,
   runManagedSweepCron,
