@@ -202,7 +202,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       }
     }
     pair.evidence.customizations = Object.fromEntries(Object.entries(owned).map(([path, bytes]) => [path, hash(bytes)]));
-    assertCompleteStarter(app, from);
+    assertCompleteStarter(app, from, sourceManifest);
   });
   const workspace = mkdtempSync(join(consumer, "distribution-cli-proof-"));
   const executable = join(consumer, "node_modules/.bin/openlup");
@@ -391,7 +391,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     const killed = spawnSync(process.execPath, ["--import", preload, executable, "upgrade", "apply", ...options], { cwd: app, env: isolatedConsumerEnv() });
     assert.ifError(killed.error); assert.equal(killed.signal, "SIGKILL");
     assert.equal(readFileSync(join(app, changed[0].path), "utf8"), to.files[changed[0].path]);
-    assert.throws(() => assertCompleteStarter(app, to), /incomplete_application_upgrade/);
+    assert.throws(() => assertCompleteStarter(app, to, targetManifest), /incomplete_application_upgrade/);
   });
   const checkUpgradeFiles = () => {
     for (const [path, bytes] of Object.entries(owned))
@@ -527,7 +527,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   }
   rmSync(workspace, { recursive: true, force: true });
   return () => phase("installed-application-and-owned-bytes", () => {
-    assertCompleteStarter(app, to); checkUpgradeFiles();
+    assertCompleteStarter(app, to, targetManifest); checkUpgradeFiles();
     if (renewalEntry) phase("installed-renewal-enable-setting", () => {
       const output = execFileSync(join(app, "node_modules/.bin/openlup"),
         ["settings", "--app", "./owned/settings-host.ts", "show", "renewal.enabled", "--json"],

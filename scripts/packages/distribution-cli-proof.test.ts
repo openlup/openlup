@@ -1072,6 +1072,54 @@ it.each([true, false])("reconciles owned package.json across adjacent upgrades w
   expect(() => assertCompleteStarter(app, starterUpgradeSnapshot(target, "999999.0.0"))).not.toThrow();
 });
 
+it.each([true, false])("detects incomplete upgrade when package.json is owned and only ownership.json changes, pristine=%s", pristine => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const baseOwnership = {
+    managed: ["ownership.json"],
+    owned: ["package.json", "owned/store.config.ts", "owned/fragments.ts"],
+    generated: [],
+  };
+  write("ownership.json", { ...baseOwnership, managed: ["ownership.json"] });
+  candidate("ownership.json", { ...baseOwnership, managed: ["ownership.json"], owned: [...baseOwnership.owned, "owned/extra.ts"] });
+  candidate("owned/extra.ts", "// Default owned addition.\n");
+  for (const save of [write, candidate]) {
+    save("owned/store.config.ts", "#3d6657");
+    save("owned/fragments.ts", "offer-intro");
+  }
+  const sourceManifest = JSON.stringify({
+    name: "neutral-store-application",
+    private: true,
+    dependencies: { "@openlup/core": "1.19.0", "@openlup/platform": "1.19.0" },
+  }, null, 2) + "\n";
+  const targetManifest = JSON.stringify({
+    name: "neutral-store-application",
+    private: true,
+    dependencies: { "@openlup/core": "1.20.0", "@openlup/platform": "1.20.0" },
+  }, null, 2) + "\n";
+  write("package.json", sourceManifest);
+  candidate("package.json", targetManifest);
+  write("node_modules/@openlup/core/package.json", { version: "1.19.0" });
+  write("node_modules/@openlup/platform/package.json", { version: "1.19.0" });
+  mkdirSync(join(target, "node_modules/.bin"));
+  symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
+  const toSnapshot = starterUpgradeSnapshot(target, "999999.0.0");
+  // Simulate a single-file managed rename completing while owned package.json and node_modules remain on 1.19.0.
+  write("ownership.json", toSnapshot.files["ownership.json"]!);
+  expect(() => assertCompleteStarter(app, toSnapshot, targetManifest)).toThrow("incomplete_application_upgrade");
+  write("ownership.json", { ...baseOwnership, managed: ["ownership.json"] });
+
+  const evidence = { phases: [] as { name: string; result: string }[] };
+  const finish = proveDistributionCliConsumer(target, { from: app, to: target, fromVersion: "1.19.0", toVersion: "999999.0.0", evidence, pristine });
+  expect(evidence.phases).toContainEqual({ name: "interrupt-and-refuse", result: "PASS" });
+  expect(evidence.phases).toContainEqual({ name: "owned-manifest-reconciliation", result: "PASS" });
+  assert.equal(typeof finish, "function");
+  // package.json now holds 1.20.0 while node_modules still holds 1.19.0.
+  expect(() => finish!()).toThrow("incomplete_application_upgrade");
+  write("node_modules/@openlup/core/package.json", { version: "1.20.0" });
+  write("node_modules/@openlup/platform/package.json", { version: "1.20.0" });
+  expect(() => finish!()).not.toThrow();
+});
+
 it.each([
   { files: starterFixtureQuoteFiles, phase: "fixture-quote", customization: "quote", pristine: true },
   { files: starterFixtureQuoteFiles, phase: "fixture-quote", customization: "quote", pristine: false },
