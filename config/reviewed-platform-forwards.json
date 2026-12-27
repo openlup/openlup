@@ -19624,6 +19624,11 @@
       "path": "supabase/migrations/20261226120000_managed_automatic_promotion_claims.sql",
       "sha256": "1fc28148e4d4f9694235a59da606885d37f933a2b9fd248a790e167a4d8221b7",
       "prefixSha256": "29d3a563c06da720a28387ba8f655151d7da367c10aae3fe503f52c24fe81394"
+    },
+    {
+      "path": "supabase/migrations/20261226120002_managed_renewal_pause_dunning_hardening.sql",
+      "sha256": "902611fd49fecf09a65f02dbfaf7297aa0a35af7fd6a3c7e49041eaf8acad193",
+      "prefixSha256": "f60566c3f56180f0fe02215b3f2482ed643e301b51148c1b36181ea970c69690"
     }
   ]
 }
