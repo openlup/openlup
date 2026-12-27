@@ -16,7 +16,7 @@ import type { ScheduledJobDeclaration } from "./jobRegistry.js";
 import { verifyCronAuth } from "./vercelScheduler.js";
 import { createNoopAdvisoryLock, type AdvisoryLock } from "./advisoryLock.js";
 
-type CronEnv = Record<string, string | undefined> & { CRON_SECRET?: string };
+type CronEnv = Record<string, string | undefined> & { CRON_SECRET?: string; CRON_SECRET_PREVIOUS?: string };
 
 /** Minimal node-cron surface we depend on (keeps the package optional at type level). */
 export interface CronScheduler {

@@ -18,8 +18,10 @@ export function bearerToken(req: PlatformHttpRequest): string | null {
   return header.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? null;
 }
 
-/** True when the presented token equals the configured secret, compared in constant time. */
-export function cronSecretMatches(presented: string | null, expected: string): boolean {
+/** True when the presented token equals the configured secret (or optional previous rotation secret), compared in constant time. */
+export function cronSecretMatches(presented: string | null, expected: string, previous?: string): boolean {
   if (typeof presented !== "string" || !hasCronSecret(expected)) return false;
-  return timingSafeEqualString(presented, expected);
+  const primaryMatches = timingSafeEqualString(presented, expected);
+  const previousMatches = hasCronSecret(previous) && timingSafeEqualString(presented, previous);
+  return primaryMatches || previousMatches;
 }

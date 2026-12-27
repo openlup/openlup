@@ -18,8 +18,8 @@ export interface ScheduledJobBackstopState {
 }
 
 export interface ScheduledJobHttpEntryOptions {
-  /** Environment whose CRON_SECRET authenticates the caller, read on each request. */
-  env: () => { CRON_SECRET?: string };
+  /** Environment whose CRON_SECRET (and optional CRON_SECRET_PREVIOUS) authenticates the caller, read on each request. */
+  env: () => { CRON_SECRET?: string; CRON_SECRET_PREVIOUS?: string };
   /** Evidence recorded for HTTP invocations, for example the hosting platform's cron. */
   invocationSource: string;
   /** The job-lease port, required when the job declares a lease. */

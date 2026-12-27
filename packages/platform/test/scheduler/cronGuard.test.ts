@@ -88,4 +88,15 @@ describe("cron credential comparison", () => {
       status: 503, body: { ok: false, error: "cron_secret_required" },
     });
   });
+
+  it("authorizes CRON_SECRET_PREVIOUS during rotation while failing closed when CRON_SECRET is blank or CRON_SECRET_PREVIOUS is blank", () => {
+    const env = { CRON_SECRET: "next-key", CRON_SECRET_PREVIOUS: "prev-key" };
+    expect(authorizeCron(headerRequest("Bearer next-key"), env)).toBeNull();
+    expect(authorizeCron(headerRequest("Bearer prev-key"), env)).toBeNull();
+    expect(authorizeCron(headerRequest("Bearer wrong-key"), env)).toEqual(denied);
+    expect(authorizeCron(headerRequest("Bearer prev-key"), { CRON_SECRET: "   ", CRON_SECRET_PREVIOUS: "prev-key" })).toEqual({
+      status: 503, body: { ok: false, error: "cron_secret_required" },
+    });
+    expect(authorizeCron(headerRequest("Bearer "), { CRON_SECRET: "next-key", CRON_SECRET_PREVIOUS: "   " })).toEqual(denied);
+  });
 });

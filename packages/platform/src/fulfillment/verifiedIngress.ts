@@ -108,17 +108,18 @@ export async function verifyAndNormalizeFulfillmentObservation(input: {
     issueAccountingInvoice: input.lifecycle.issueAccountingInvoice ? () => input.lifecycle.issueAccountingInvoice!(ref.fulfillmentRef) : undefined,
     onTrackingRecorded: result => { trackingRefs += result.replayed ? 0 : 1; trackingReadBacks += result.readBack ? 1 : 0; },
   };
-  if (!observationStatusPolicy.handsOver(localStatus)) await applyFulfillmentObservationEffects({ ...effects, trackingRefs: [] }, observationStatusPolicy);
-  else {
-    try { await applyFulfillmentObservationEffects(effects, observationStatusPolicy); }
-    catch (error) {
-      if (input.lifecycle.classifyFailure(error) !== "state_conflict") throw error;
-      const cause = input.lifecycle.supersededCause ? input.lifecycle.supersededCause(error)
-        : error && typeof error === "object" && "reason" in error ? error.reason : null;
-      const supersededCause = safeDiagnosticCode(cause) ?? "fulfillment_state_conflict";
-      await input.localPersistence.markProcessed(observation.eventKey, { status: "processed", supersededCause });
-      return { kind: "superseded", receiptId, counts, supersededCause, observation, replayed: inbound.replayed || statusEvidence.replayed, trackingRefs, trackingReadBacks };
-    }
+  try {
+    await applyFulfillmentObservationEffects(
+      observationStatusPolicy.handsOver(localStatus) ? effects : { ...effects, trackingRefs: [] },
+      observationStatusPolicy,
+    );
+  } catch (error) {
+    if (input.lifecycle.classifyFailure(error) !== "state_conflict") throw error;
+    const cause = input.lifecycle.supersededCause ? input.lifecycle.supersededCause(error)
+      : error && typeof error === "object" && "reason" in error ? error.reason : null;
+    const supersededCause = safeDiagnosticCode(cause) ?? "fulfillment_state_conflict";
+    await input.localPersistence.markProcessed(observation.eventKey, { status: "processed", supersededCause });
+    return { kind: "superseded", receiptId, counts, supersededCause, observation, replayed: inbound.replayed || statusEvidence.replayed, trackingRefs, trackingReadBacks };
   }
   await input.localPersistence.markProcessed(observation.eventKey, { status: "processed" });
   return { kind: "processed", receiptId, counts, observation, replayed: inbound.replayed || statusEvidence.replayed, trackingRefs, trackingReadBacks, ...(deliveryReadBack ? { deliveryReadBack: true as const } : {}) };

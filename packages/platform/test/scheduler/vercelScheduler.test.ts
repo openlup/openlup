@@ -33,6 +33,13 @@ describe("verifyCronAuth (fail-closed)", () => {
   it("returns true only on an exact match", () => {
     expect(verifyCronAuth(req("Bearer right"), { CRON_SECRET: "right" })).toBe(true);
   });
+  it("accepts CRON_SECRET_PREVIOUS during rotation and fails closed when CRON_SECRET is unset or blank", () => {
+    expect(verifyCronAuth(req("Bearer old"), { CRON_SECRET: "new", CRON_SECRET_PREVIOUS: "old" })).toBe(true);
+    expect(verifyCronAuth(req("Bearer new"), { CRON_SECRET: "new", CRON_SECRET_PREVIOUS: "old" })).toBe(true);
+    expect(verifyCronAuth(req("Bearer nope"), { CRON_SECRET: "new", CRON_SECRET_PREVIOUS: "old" })).toBe(false);
+    expect(verifyCronAuth(req("Bearer old"), { CRON_SECRET: "   ", CRON_SECRET_PREVIOUS: "old" })).toBe(false);
+    expect(verifyCronAuth(req("Bearer old"), { CRON_SECRET_PREVIOUS: "old" })).toBe(false);
+  });
 });
 
 describe("createVercelScheduler", () => {

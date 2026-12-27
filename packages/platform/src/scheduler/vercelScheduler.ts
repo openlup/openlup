@@ -14,15 +14,15 @@ import type { ScheduledJobDeclaration } from "./jobRegistry.js";
 import { createDeclarativeHttpScheduler } from "./declarativeHttpScheduler.js";
 import { bearerToken, cronSecretMatches } from "./cronSecret.js";
 
-type CronEnv = Record<string, string | undefined> & { CRON_SECRET?: string };
+type CronEnv = Record<string, string | undefined> & { CRON_SECRET?: string; CRON_SECRET_PREVIOUS?: string };
 
 export { bearerToken } from "./cronSecret.js";
 
 /**
  * Verify a cron invocation is authentic. Fail-CLOSED:
- *  - CRON_SECRET unset                         -> false (never authorize when no secret configured)
- *  - presented Bearer token != CRON_SECRET     -> false
- *  - presented Bearer token == CRON_SECRET     -> true
+ *  - CRON_SECRET unset                                                   -> false (never authorize when no secret configured)
+ *  - presented Bearer token matches CRON_SECRET or CRON_SECRET_PREVIOUS  -> true
+ *  - presented Bearer token mismatches                                   -> false
  * This is the single canonical check that replaces the per-handler inline comparisons.
  */
 export function verifyCronAuth(req: PlatformHttpRequest, env: CronEnv): boolean {
@@ -30,7 +30,7 @@ export function verifyCronAuth(req: PlatformHttpRequest, env: CronEnv): boolean 
   if (!expected) {
     return false;
   }
-  return cronSecretMatches(bearerToken(req), expected);
+  return cronSecretMatches(bearerToken(req), expected, env.CRON_SECRET_PREVIOUS);
 }
 
 export interface VercelSchedulerAdapter extends SchedulerPort {

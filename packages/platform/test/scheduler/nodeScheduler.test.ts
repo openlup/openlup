@@ -300,14 +300,16 @@ describe("Node scheduler", () => {
     await adapter.stopAll();
   });
 
-  it("verifies bearer credentials and refuses a missing configured secret", () => {
+  it("verifies bearer credentials including CRON_SECRET_PREVIOUS rotation and refuses a missing or blank primary secret", () => {
     const { cron } = timers();
     const request = (authorization?: string) => ({ headers: { authorization } }) as HttpRequest;
-    const adapter = createNodeScheduler({ cron, jobs, env: { CRON_SECRET: "timer-key" } });
+    const adapter = createNodeScheduler({ cron, jobs, env: { CRON_SECRET: "timer-key", CRON_SECRET_PREVIOUS: "old-timer-key" } });
     expect(adapter.verifyInvocation(request("Bearer timer-key"))).toBe(true);
+    expect(adapter.verifyInvocation(request("Bearer old-timer-key"))).toBe(true);
     expect(adapter.verifyInvocation(request("Bearer other-key"))).toBe(false);
     expect(adapter.verifyInvocation(request())).toBe(false);
     expect(createNodeScheduler({ cron, jobs, env: {} }).verifyInvocation(request("Bearer timer-key"))).toBe(false);
+    expect(createNodeScheduler({ cron, jobs, env: { CRON_SECRET: "   ", CRON_SECRET_PREVIOUS: "old-timer-key" } }).verifyInvocation(request("Bearer old-timer-key"))).toBe(false);
   });
 
   it("enforces cluster lockMode fail-closed while preserving process default for direct callers", () => {

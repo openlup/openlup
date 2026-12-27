@@ -7,7 +7,7 @@ import type { PlatformHttpRequest, SchedulerPort } from "@openlup/core/platform-
 import type { ScheduledJobDeclaration } from "./jobRegistry.js";
 import { bearerToken, cronSecretMatches } from "./cronSecret.js";
 
-type CronEnv = Record<string, string | undefined> & { CRON_SECRET?: string };
+type CronEnv = Record<string, string | undefined> & { CRON_SECRET?: string; CRON_SECRET_PREVIOUS?: string };
 
 /** @experimental Declarative HTTP cron adapter bound to a deployment's job declarations. */
 export interface DeclarativeHttpSchedulerAdapter extends SchedulerPort {
@@ -47,7 +47,7 @@ export function createDeclarativeHttpScheduler(
       if (!expected) {
         return false;
       }
-      return cronSecretMatches(bearerToken(req), expected);
+      return cronSecretMatches(bearerToken(req), expected, env.CRON_SECRET_PREVIOUS);
     },
   };
 }

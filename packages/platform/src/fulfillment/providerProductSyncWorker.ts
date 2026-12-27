@@ -1,8 +1,26 @@
 import type { FulfillmentProductSyncPort, FulfillmentProductSyncProvider } from "./contracts/index.js";
+import { reference, safeDiagnosticCode } from "./dispatchProjection.js";
 type PackKind = "unit" | "collective";
 type PackUpsertConflict = Awaited<ReturnType<FulfillmentProductSyncPort["upsertPulledPack"]>>["conflict"];
 type ReconciliationConflict = Parameters<FulfillmentProductSyncPort["recordReconciliationEvidence"]>[0]["conflictKind"];
 type SyncIdentity = Parameters<FulfillmentProductSyncPort["recordReconciliationEvidence"]>[0]["identity"];
+type ProductSyncFailureStage =
+  | "ensure_product"
+  | "get_product_packs"
+  | "add_product_pack"
+  | "mark_pack_synced"
+  | "upsert_pulled_pack"
+  | "record_reconciliation_evidence"
+  | "resolve_reconciliation_evidence";
+interface ProductSyncFailureDiagnostic {
+  mode: "push" | "pull";
+  skuRef: string | null;
+  stage: ProductSyncFailureStage;
+  status: number | null;
+  code: string | null;
+  reason: string;
+  retryable: boolean;
+}
 interface ProductSyncResult {
   ok: boolean;
   pushedProducts: number;
@@ -16,6 +34,7 @@ interface ProductSyncResult {
   providerCalls: number;
   syncRunId: string;
   reason?: string;
+  errors?: ProductSyncFailureDiagnostic[];
 }
 
 function packKindForQuantity(quantity: number): PackKind {
@@ -33,6 +52,36 @@ function reconciliationKindFor(conflict: PackUpsertConflict): ReconciliationConf
     default:
       return null;
   }
+}
+
+function recordProductSyncFailure(
+  result: ProductSyncResult,
+  mode: "push" | "pull",
+  sku: string,
+  stage: ProductSyncFailureStage,
+  error: unknown,
+): void {
+  result.ok = false;
+  result.failures += 1;
+  result.reason = result.reason ?? "product_sync_operation_failed";
+  const fields = error && typeof error === "object"
+    ? (error as { status?: unknown; code?: unknown; reason?: unknown; retryable?: unknown })
+    : null;
+  const status = typeof fields?.status === "number" && Number.isInteger(fields.status) && fields.status >= 100 && fields.status <= 599
+    ? fields.status
+    : null;
+  const code = safeDiagnosticCode(fields?.code);
+  const reason = safeDiagnosticCode(fields?.reason) ?? "product_sync_operation_failed";
+  const retryable = fields?.retryable === true;
+  (result.errors ??= []).push({
+    mode,
+    skuRef: reference(sku),
+    stage,
+    status,
+    code,
+    reason,
+    retryable,
+  });
 }
 
 export async function runFulfillmentProductSyncWorker(input: {
@@ -72,6 +121,7 @@ async function runPush(
 ): Promise<void> {
   const localProducts = await input.port.listLocalProductPacks();
   for (const product of localProducts) {
+    let stage: ProductSyncFailureStage = "ensure_product";
     try {
       const ensured = await input.provider.ensureProduct(product.sku);
       result.providerCalls += 1;
@@ -82,19 +132,20 @@ async function runPush(
       result.pushedProducts += ensured.replayed ? 0 : 1;
       if (ensured.replayed) result.replayed += 1;
 
+      stage = "get_product_packs";
       const existingEans = new Set((await input.provider.getProductPacks(product.sku)).map((pack) => pack.ean));
       result.providerCalls += 1;
       for (const pack of product.packs) {
         if (existingEans.has(pack.ean)) continue;
+        stage = "add_product_pack";
         await input.provider.addProductPack(product.sku, { ean: pack.ean, quantity: pack.quantity });
         result.providerCalls += 1;
+        stage = "mark_pack_synced";
         await input.port.markPackSynced({ sku: product.sku, ean: pack.ean });
         result.pushedPacks += 1;
       }
     } catch (error) {
-      result.ok = false;
-      result.failures += 1;
-      result.reason = result.reason ?? "product_sync_operation_failed";
+      recordProductSyncFailure(result, "push", product.sku, stage, error);
     }
   }
 }
@@ -108,6 +159,7 @@ async function runPull(
   const skus = await input.provider.listStockedSkus();
   result.providerCalls += 1;
   for (const sku of skus.filter((value) => value.trim())) {
+    let stage: ProductSyncFailureStage = "get_product_packs";
     try {
       const providerPacks = await input.provider.getProductPacks(sku);
       result.providerCalls += 1;
@@ -115,6 +167,7 @@ async function runPull(
       const activeConflicts = new Set<ReconciliationConflict>();
 
       for (const pack of providerPacks.filter((entry) => entry.ean.trim())) {
+        stage = "upsert_pulled_pack";
         const upsert = await input.port.upsertPulledPack({
           sku,
           ean: pack.ean,
@@ -128,6 +181,7 @@ async function runPull(
           continue;
         }
         activeConflicts.add(conflictKind);
+        stage = "record_reconciliation_evidence";
         const evidence = await input.port.recordReconciliationEvidence({
           requestKey: input.compatibility.evidenceKey(sku, pack.ean, conflictKind),
           sku,
@@ -140,15 +194,14 @@ async function runPull(
         else result.reconciliations += 1;
       }
 
+      stage = "resolve_reconciliation_evidence";
       await input.port.resolveReconciliationEvidence({
         sku,
         activeConflictKinds: [...activeConflicts],
         syncRunId,
       });
     } catch (error) {
-      result.ok = false;
-      result.failures += 1;
-      result.reason = result.reason ?? "product_sync_operation_failed";
+      recordProductSyncFailure(result, "pull", sku, stage, error);
     }
   }
 }

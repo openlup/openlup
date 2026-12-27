@@ -4,8 +4,23 @@ const CAMPAIGN_KEYS = ["utm_source", "utm_medium", "utm_campaign", "utm_content"
 const CAMPAIGN_VALUE = /^[A-Za-z0-9_-]{1,100}$/;
 const NO_ADDITIONAL_PATHS: ReadonlySet<string> = new Set();
 
+function safeDecodePathname(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
+  }
+}
+
 export function normalizeAnalyticsPathname(pathname: string): string {
-  const withLeadingSlash = pathname.startsWith("/") ? pathname : `/${pathname}`;
+  const decoded = safeDecodePathname(pathname).replace(/\/+/g, "/");
+  const withLeadingSlash = decoded.startsWith("/") ? decoded : `/${decoded}`;
   const withoutTrailingSlash = withLeadingSlash.length > 1
     ? withLeadingSlash.replace(/\/+$/, "") : withLeadingSlash;
   return withoutTrailingSlash.toLowerCase();
@@ -16,11 +31,14 @@ export function createAnalyticsRoutePolicy(input: AnalyticsRoutePolicyInput) {
   const manifestPaths = new Set(input.publicPaths.map(normalizeAnalyticsPathname));
   const redirectPaths = new Set(input.redirectSources.filter(source => !source.includes(":"))
     .map(normalizeAnalyticsPathname));
+  const privatePathPrefixes = input.privatePathPrefixes.map(normalizeAnalyticsPathname);
+  const privateAuthPaths = new Set(input.privateAuthPaths.map(normalizeAnalyticsPathname));
+  const capabilityPathPrefixes = input.capabilityPathPrefixes.map(normalizeAnalyticsPathname);
   function isSensitiveAnalyticsPath(pathname: string): boolean {
-    const capabilityPath = pathname.toLowerCase();
-    return input.privatePathPrefixes.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`))
-      || input.privateAuthPaths.includes(pathname)
-      || input.capabilityPathPrefixes.some(prefix => capabilityPath === prefix || capabilityPath.startsWith(`${prefix}/`));
+    const normalized = normalizeAnalyticsPathname(pathname);
+    return privatePathPrefixes.some(prefix => normalized === prefix || normalized.startsWith(`${prefix}/`))
+      || privateAuthPaths.has(normalized)
+      || capabilityPathPrefixes.some(prefix => normalized === prefix || normalized.startsWith(`${prefix}/`));
   }
   function isOptionalAnalyticsRouteEligible(pathname: string): boolean {
     return !isSensitiveAnalyticsPath(pathname);

@@ -138,6 +138,8 @@ export interface OutboxDispatchRunResult {
     runMs: number;
     byEventType: Record<string, Record<string, number>>;
     discardedEventIds: string[];
+    /** @experimental Count of per-row store mark or release errors isolated during the drain loop. */
+    markErrors?: number;
     queue?: Record<string, unknown>;
     /** @experimental Control configuration revision applied to this dispatch run. */
     configRevision?: number;
@@ -373,7 +375,7 @@ export declare function executeHandler(handler: OutboxHandler, row: OutboxEventR
 ```ts
 import type { StandardSchemaV1 } from "@openlup/core/standard-schema";
 import type { OutboxHandler } from "./contracts.js";
-/** @beta Opt-in validation retries invalid payloads; it never changes untyped handlers. */
+/** @beta Opt-in validation discards invalid payloads; it never changes untyped handlers. */
 export declare function withPayloadSchema<Payload extends Record<string, unknown>>(handler: OutboxHandler, schema: StandardSchemaV1<unknown, Payload>): OutboxHandler;
 ```
 ## dist/worker.d.ts

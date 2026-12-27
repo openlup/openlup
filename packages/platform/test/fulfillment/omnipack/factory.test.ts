@@ -473,11 +473,13 @@ it("keeps sync failures as safe typed Errors and readback as a closed result", a
     expect(error).toBeInstanceOf(Error); expect(error.phase).toBe("sync"); safe({ message: error.message, ...error });
   }
 });
-it("admits donor SKUs with encoded paths, deduplicates reads and counts unsafe segments as failures", async () => {
-  const skus = ["SKU/1", " SKU ?#% ", "żółć", "A".repeat(129), "SKU/1", "", " ", ".", "..", "\ud800"];
+it("rejects non-ASCII and invalid opaque SKU path segments fail-closed in listStockedSkus and productSync operations", async () => {
+  const validSkus = ["SKU-A", "SKU_1:2.3"];
+  const invalidSkus = ["SKU/1", " SKU ?#% ", "żółć", "A".repeat(129), "", " ", ".", "..", "\ud800"];
+  const skus = [...validSkus, "SKU-A", ...invalidSkus];
   const f = fixture(url => jsonResponse(url.endsWith("/stock")
     ? { _embedded: { stockItems: skus.map(sku => ({ sku })) } } : { packs: [] }));
-  expect(await f.adapter.productSync.listStockedSkus()).toEqual([...new Set(skus.filter(sku => sku.trim()))]);
+  expect(await f.adapter.productSync.listStockedSkus()).toEqual(validSkus);
   f.fetchImpl.mockClear();
   const result = await runFulfillmentProductSyncWorker({ provider: f.adapter.productSync, mode: "pull",
     port: { listLocalProductPacks: async () => [], markPackSynced: async () => {},
@@ -485,16 +487,18 @@ it("admits donor SKUs with encoded paths, deduplicates reads and counts unsafe s
       recordReconciliationEvidence: async () => ({ replayed: false }), resolveReconciliationEvidence: async () => ({ resolved: 0 }) },
     compatibility: { identity: () => ({ providerRef: "omnipack", syncRunId: "sync-a", collectedAt: now, sourceRevision: null, revisionSource: "collection" }),
       evidenceKey: () => "unused" } });
-  expect(result).toMatchObject({ ok: false, pulledSkus: 4, providerCalls: 5, failures: 3, reason: "product_sync_operation_failed" });
+  expect(result).toMatchObject({ ok: true, pulledSkus: 2, providerCalls: 3, failures: 0 });
   expect(f.fetchImpl.mock.calls.map(([url]) => url.toString())).toEqual([
     "https://warehouse.example.test/stock",
-    ...skus.slice(0, 4).map(sku => `https://warehouse.example.test/products/${encodeURIComponent(sku)}`),
+    ...validSkus.map(sku => `https://warehouse.example.test/products/${encodeURIComponent(sku)}`),
   ]);
-  for (const sku of skus.slice(-3)) {
+  for (const sku of invalidSkus) {
     const error = await f.adapter.productSync.getProductPacks(sku).catch(error => error);
     expect(error).toBeInstanceOf(Error); expect(error).toMatchObject({ reason: "malformed", phase: "sync", providerFailure: false });
+    const addError = await f.adapter.productSync.addProductPack(sku, { ean: "12345678", quantity: 1 }).catch(error => error);
+    expect(addError).toBeInstanceOf(Error); expect(addError).toMatchObject({ reason: "malformed", phase: "sync", providerFailure: false });
   }
-  expect(f.fetchImpl).toHaveBeenCalledTimes(5);
+  expect(f.fetchImpl).toHaveBeenCalledTimes(3);
 });
 
 it("refuses unsafe host paths and invalid numeric configuration at construction before credentials or HTTP", () => {
