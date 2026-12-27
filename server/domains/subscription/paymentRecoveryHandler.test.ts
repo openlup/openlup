@@ -358,6 +358,7 @@ describe("expired payment recovery link reissue handler", () => {
     const cases: Array<[string, Awaited<ReturnType<PaymentRecoveryPort["findTokenEvidenceByHash"]>>, boolean, number]> = [
       ["missing token row", null, true, 0],
       ["other customer token", tokenEvidence({ authUserId: OTHER_USER_ID, expiresAt: "2029-06-06T11:00:00.000Z" }), true, 0],
+      ["used expired token", tokenEvidence({ usedAt: "2029-06-06T10:30:00.000Z", revokedAt: null, expiresAt: "2029-06-06T11:00:00.000Z" }), true, 0],
       ["revoked expired token", tokenEvidence({ revokedAt: "2029-06-06T11:00:00.000Z", expiresAt: "2029-06-06T11:30:00.000Z" }), true, 0],
       ["still unexpired token", tokenEvidence({ expiresAt: "2029-06-06T12:30:00.000Z" }), true, 0],
       ["expired token with dunning mail off", tokenEvidence({ expiresAt: "2029-06-06T11:00:00.000Z" }), false, 0],

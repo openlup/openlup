@@ -43,7 +43,14 @@ const DEFAULT_RECOVERY_PATH = "/konto/platnosc/napraw";
 
 function normalizeRecoveryPath(path: string | undefined): string {
   const trimmed = path?.trim();
-  if (!trimmed || !trimmed.startsWith("/") || trimmed.includes("?") || trimmed.includes("#")) {
+  if (
+    !trimmed ||
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("?") ||
+    trimmed.includes("#")
+  ) {
     return DEFAULT_RECOVERY_PATH;
   }
   return trimmed;
@@ -266,10 +273,11 @@ async function issueCustomerRecoveryToken(
   const liveToken = options.liveRecoveryTokenReader
     ? await options.liveRecoveryTokenReader.findLiveRecoveryToken({ caseId, subscriptionId })
     : null;
-  if (liveToken && Date.parse(liveToken.expiresAt) > Date.now()) {
+  const trimmedLiveToken = liveToken?.token.trim() ?? "";
+  if (liveToken && trimmedLiveToken.length > 0 && Date.parse(liveToken.expiresAt) > Date.now()) {
     return {
       recoverable: true,
-      recoveryUrlPath: `${options.recoveryPath}?token=${encodeURIComponent(liveToken.token)}`,
+      recoveryUrlPath: `${options.recoveryPath}?token=${encodeURIComponent(trimmedLiveToken)}`,
       caseId,
       expiresAt: liveToken.expiresAt,
       nextRetryAt: nullableText(caseRow.next_retry_at),

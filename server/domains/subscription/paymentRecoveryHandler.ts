@@ -209,6 +209,7 @@ export function createExpiredPaymentRecoveryResendHandler({
     if (
       dunningMailEnabled() &&
       evidence &&
+      !evidence.usedAt &&
       !evidence.revokedAt &&
       expired &&
       evidence.authUserId === auth.userId
