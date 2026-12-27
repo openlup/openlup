@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   HANDOVER_LOCAL_STATUSES,
+  OmnipackDeliveredWithoutTrackingWitnessError,
   STOCK_CONSUMED_LOCAL_STATUSES,
   applyFulfillmentEffects,
   canonicalStatusToken,
@@ -217,5 +218,89 @@ describe("fulfillment effect boundary", () => {
     });
 
     expect(calls).toEqual([]);
+  });
+
+  it("uses a unique active parcel witness when delivered arrives with empty trackingRefs", async () => {
+    const calls: Array<{ trackingNumber: string; status: string }> = [];
+    await applyFulfillmentEffects({
+      port: {
+        markProviderStockConsumed: async () => ({ replayed: false }),
+        markHandedOver: async () => ({ replayed: false }),
+        findActiveTrackingWitness: async () => [{
+          trackingNumber: "TRK-WITNESS-1",
+          trackingUrl: "https://carrier.example/TRK-WITNESS-1",
+          carrierKind: "inpost",
+          service: "INPOST_PACZKOMAT",
+        }],
+        recordTrackingReference: async (input) => {
+          calls.push({ trackingNumber: input.trackingNumber, status: input.status });
+          return { replayed: false, readBack: true };
+        },
+      },
+      localStatus: "delivered",
+      ids: { orderId: "order-1", fulfillmentOrderId: "ful-1" },
+      payload: { occurredAt: "2025-07-15T12:00:00Z" },
+      trackingRefs: [],
+      stockIdempotencyKey: "stock-key",
+      handoffIdempotencyKey: "handoff-key",
+      trackingIdempotencyKey: (trackingNumber) => `tracking-key:${trackingNumber}`,
+    });
+
+    expect(calls).toEqual([{ trackingNumber: "TRK-WITNESS-1", status: "delivered" }]);
+  });
+
+  it("throws explicit unwitnessed errors when delivered has empty trackingRefs and 0 or >1 witnesses", async () => {
+    for (const [witnesses, expectedReason] of [
+      [[], "omnipack_delivered_without_tracking_witness"],
+      [[{ trackingNumber: "TRK-1" }, { trackingNumber: "TRK-2" }], "omnipack_delivered_ambiguous_tracking_witness"],
+    ] as const) {
+      let recorded = false;
+      const err = await applyFulfillmentEffects({
+        port: {
+          markProviderStockConsumed: async () => ({ replayed: false }),
+          markHandedOver: async () => ({ replayed: false }),
+          findActiveTrackingWitness: async () => [...witnesses],
+          recordTrackingReference: async () => {
+            recorded = true;
+            return { replayed: false, readBack: true };
+          },
+        },
+        localStatus: "delivered",
+        ids: { orderId: "order-1", fulfillmentOrderId: "ful-1" },
+        payload: {},
+        trackingRefs: [],
+        stockIdempotencyKey: "stock-key",
+        handoffIdempotencyKey: "handoff-key",
+        trackingIdempotencyKey: () => "tracking-key",
+      }).catch((caught) => caught);
+
+      expect(err).toBeInstanceOf(OmnipackDeliveredWithoutTrackingWitnessError);
+      expect((err as OmnipackDeliveredWithoutTrackingWitnessError).reason).toBe(expectedReason);
+      expect(recorded).toBe(false);
+    }
+  });
+
+  it("does not consult tracking witness for in_transit with empty trackingRefs", async () => {
+    let witnessCalled = false;
+    await applyFulfillmentEffects({
+      port: {
+        markProviderStockConsumed: async () => ({ replayed: false }),
+        markHandedOver: async () => ({ replayed: false }),
+        findActiveTrackingWitness: async () => {
+          witnessCalled = true;
+          return [];
+        },
+        recordTrackingReference: async () => ({ replayed: false, readBack: true }),
+      },
+      localStatus: "in_transit",
+      ids: { orderId: "order-1", fulfillmentOrderId: "ful-1" },
+      payload: {},
+      trackingRefs: [],
+      stockIdempotencyKey: "stock-key",
+      handoffIdempotencyKey: "handoff-key",
+      trackingIdempotencyKey: () => "tracking-key",
+    });
+
+    expect(witnessCalled).toBe(false);
   });
 });

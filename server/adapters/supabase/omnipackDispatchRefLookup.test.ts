@@ -55,16 +55,16 @@ describe("Supabase OmniPack dispatch ref lookup", () => {
       orderNumber: "  ORD-1  ",
     }, "webhook")).rejects.toThrow("omnipack_webhook_dispatch_ref_correlation_conflict");
 
-    // The merchant read is scoped and trimmed, and picks its single ref deterministically once an
-    // order may hold more than one - the same selection `omnipack_dispatch_begin` makes.
+    // The merchant read is scoped and trimmed, and reads all order dispatch refs
+    // deterministically without blindly taking LIMIT 1.
     expect(client.calls).toContainEqual(expect.objectContaining({
       table: "commerce_orders",
       filters: { order_number: "ORD-1" },
     }));
     expect(client.calls.find((call) => call.table === "omnipack_dispatch_refs" && call.filters.order_id)).toMatchObject({
       orders: [["created_at", { ascending: false }], ["id", { ascending: false }]],
-      limit: 1,
     });
+    expect(client.calls.find((call) => call.table === "omnipack_dispatch_refs" && call.filters.order_id)?.limit).toBeUndefined();
   });
 
   it("correlates by order, so a second parcel of the same order is not a conflict", async () => {
@@ -193,12 +193,175 @@ describe("Supabase OmniPack dispatch ref lookup", () => {
       "omnipack_reconciliation_dispatch_ref_read_failed:DB_DOWN",
     );
   });
+
+  it("throws ambiguous error when multiple distinct parcels exist on an order without a parcel witness", async () => {
+    const client = lookupClient({
+      order: { id: "order-1" },
+      merchantRefs: [
+        dispatchRef("ref-1", "fulfillment-1", "order-1", "provider-1", { orderNumber: "ORD-1", sequenceNo: 1 }),
+        dispatchRef("ref-0", "fulfillment-0", "order-1", "provider-0", { orderNumber: "ORD-1", sequenceNo: 0 }),
+      ],
+    });
+
+    await expect(findDispatchRef(client, {
+      providerOrderId: null,
+      orderNumber: "ORD-1",
+    }, "reconciliation")).rejects.toThrow("omnipack_reconciliation_dispatch_ref_ambiguous_parcel");
+
+    await expect(findDispatchRef(client, {
+      providerOrderId: null,
+      orderNumber: "ORD-1",
+    }, "webhook")).rejects.toThrow("omnipack_webhook_dispatch_ref_ambiguous_parcel");
+  });
+
+  it("resolves when only one active dispatch ref exists alongside cancelled/failed attempts", async () => {
+    const client = lookupClient({
+      order: { id: "order-1" },
+      merchantRefs: [
+        { ...dispatchRef("ref-1", "fulfillment-1", "order-1", "provider-1", { orderNumber: "ORD-1", sequenceNo: 1 }), status: "created" },
+        { ...dispatchRef("ref-0", "fulfillment-0", "order-1", null, { orderNumber: "ORD-1", sequenceNo: 0 }), status: "cancelled" },
+        { ...dispatchRef("ref-x", "fulfillment-x", "order-1", null, { orderNumber: "ORD-1", sequenceNo: 2 }), status: "failed" },
+      ],
+    });
+
+    await expect(findDispatchRef(client, {
+      providerOrderId: null,
+      orderNumber: "ORD-1",
+    }, "reconciliation")).resolves.toEqual({
+      dispatchRefId: "ref-1",
+      fulfillmentOrderId: "fulfillment-1",
+      orderId: "order-1",
+      providerOrderId: "provider-1",
+    });
+  });
+
+  it("narrows multiple parcels using parcelSequenceNo witness", async () => {
+    const client = lookupClient({
+      order: { id: "order-1" },
+      merchantRefs: [
+        dispatchRef("ref-1", "fulfillment-1", "order-1", "provider-1", { orderNumber: "ORD-1", sequenceNo: 1 }),
+        dispatchRef("ref-0", "fulfillment-0", "order-1", "provider-0", { orderNumber: "ORD-1", sequenceNo: 0 }),
+      ],
+    });
+
+    await expect(findDispatchRef(client, {
+      providerOrderId: null,
+      orderNumber: "ORD-1",
+      parcelSequenceNo: 0,
+    }, "reconciliation")).resolves.toEqual({
+      dispatchRefId: "ref-0",
+      fulfillmentOrderId: "fulfillment-0",
+      orderId: "order-1",
+      providerOrderId: "provider-0",
+    });
+  });
+
+  it("narrows multiple parcels using fulfilmentNumber witness from status evidence or dispatch response", async () => {
+    const fromEvidence = lookupClient({
+      order: { id: "order-1" },
+      merchantRefs: [
+        dispatchRef("ref-1", "fulfillment-1", "order-1", "provider-1", { orderNumber: "ORD-1", sequenceNo: 1 }),
+        dispatchRef("ref-0", "fulfillment-0", "order-1", "provider-0", { orderNumber: "ORD-1", sequenceNo: 0 }),
+      ],
+      statusEvidenceRows: [
+        { fulfillment_order_id: "fulfillment-0", sanitized_payload: { fulfilmentNumber: "FUL-ORIGINAL" } },
+        { fulfillment_order_id: "fulfillment-1", sanitized_payload: { fulfilmentNumber: "FUL-REPLACEMENT" } },
+      ],
+    });
+
+    await expect(findDispatchRef(fromEvidence, {
+      providerOrderId: null,
+      orderNumber: "ORD-1",
+      fulfilmentNumber: "FUL-ORIGINAL",
+    }, "reconciliation")).resolves.toEqual({
+      dispatchRefId: "ref-0",
+      fulfillmentOrderId: "fulfillment-0",
+      orderId: "order-1",
+      providerOrderId: "provider-0",
+    });
+
+    const fromDispatchResponse = lookupClient({
+      order: { id: "order-1" },
+      merchantRefs: [
+        {
+          ...dispatchRef("ref-1", "fulfillment-1", "order-1", "provider-1", { orderNumber: "ORD-1", sequenceNo: 1 }),
+          sanitized_response: { fulfilmentNumber: "FUL-REPLACEMENT" },
+        },
+        {
+          ...dispatchRef("ref-0", "fulfillment-0", "order-1", "provider-0", { orderNumber: "ORD-1", sequenceNo: 0 }),
+          sanitized_response: { fulfilmentNumber: "FUL-ORIGINAL" },
+        },
+      ],
+    });
+
+    await expect(findDispatchRef(fromDispatchResponse, {
+      providerOrderId: null,
+      orderNumber: "ORD-1",
+      fulfilmentNumber: "FUL-ORIGINAL",
+    }, "webhook")).resolves.toEqual({
+      dispatchRefId: "ref-0",
+      fulfillmentOrderId: "fulfillment-0",
+      orderId: "order-1",
+      providerOrderId: "provider-0",
+    });
+  });
+
+  it("narrows multiple parcels using trackingNumber witness from shipment_external_refs", async () => {
+    const client = lookupClient({
+      order: { id: "order-1" },
+      merchantRefs: [
+        dispatchRef("ref-1", "fulfillment-1", "order-1", "provider-1", { orderNumber: "ORD-1", sequenceNo: 1 }),
+        dispatchRef("ref-0", "fulfillment-0", "order-1", "provider-0", { orderNumber: "ORD-1", sequenceNo: 0 }),
+      ],
+      trackingRefs: [
+        { fulfillment_order_id: "fulfillment-0", provider_tracking_id: "TRK-ORIG" },
+        { fulfillment_order_id: "fulfillment-1", provider_tracking_id: "TRK-REPL" },
+      ],
+    });
+
+    await expect(findDispatchRef(client, {
+      providerOrderId: null,
+      orderNumber: "ORD-1",
+      trackingNumbers: ["TRK-ORIG"],
+    }, "reconciliation")).resolves.toEqual({
+      dispatchRefId: "ref-0",
+      fulfillmentOrderId: "fulfillment-0",
+      orderId: "order-1",
+      providerOrderId: "provider-0",
+    });
+  });
+
+  it("fails closed when parcel witnesses contradict each other across parcels", async () => {
+    const client = lookupClient({
+      order: { id: "order-1" },
+      merchantRefs: [
+        dispatchRef("ref-1", "fulfillment-1", "order-1", "provider-1", { orderNumber: "ORD-1", sequenceNo: 1 }),
+        dispatchRef("ref-0", "fulfillment-0", "order-1", "provider-0", { orderNumber: "ORD-1", sequenceNo: 0 }),
+      ],
+      statusEvidenceRows: [
+        { fulfillment_order_id: "fulfillment-0", sanitized_payload: { fulfilmentNumber: "FUL-ORIGINAL" } },
+      ],
+      trackingRefs: [
+        { fulfillment_order_id: "fulfillment-1", provider_tracking_id: "TRK-REPL" },
+      ],
+    });
+
+    await expect(findDispatchRef(client, {
+      providerOrderId: null,
+      orderNumber: "ORD-1",
+      fulfilmentNumber: "FUL-ORIGINAL",
+      trackingNumbers: ["TRK-REPL"],
+    }, "webhook")).rejects.toThrow("omnipack_webhook_dispatch_ref_ambiguous_parcel");
+  });
 });
 
 interface LookupFixture {
   order?: unknown;
   providerRef?: unknown;
   merchantRef?: unknown;
+  merchantRefs?: unknown[];
+  statusEvidenceRows?: unknown[];
+  trackingRefs?: unknown[];
   providerError?: { code?: string } | null;
 }
 
@@ -256,6 +419,19 @@ function lookupClient(fixture: LookupFixture = {}) {
           return { data: fixture.merchantRef ?? null, error: null };
         },
         then(resolve: (value: unknown) => void) {
+          if (table === "omnipack_dispatch_refs") {
+            const rows = fixture.merchantRefs ?? (fixture.merchantRef ? [fixture.merchantRef] : []);
+            resolve({ data: rows, error: null });
+            return;
+          }
+          if (table === "omnipack_status_evidence") {
+            resolve({ data: fixture.statusEvidenceRows ?? [], error: null });
+            return;
+          }
+          if (table === "shipment_external_refs") {
+            resolve({ data: fixture.trackingRefs ?? [], error: null });
+            return;
+          }
           resolve({ data: null, error: null });
         },
       };

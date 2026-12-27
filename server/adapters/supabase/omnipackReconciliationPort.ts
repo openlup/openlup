@@ -4,11 +4,22 @@ import { parseOmnipackDispatchAcceptanceResult } from "../../domains/fulfillment
 import type {
   OmnipackReconciliationDeliveryCarrier,
   OmnipackReconciliationDispatchRef,
-  OmnipackReconciliationFulfilment,
   OmnipackReconciliationPort,
 } from "../../domains/fulfillment/omnipackReconciliationWorker.js";
-import { omnipackReconciliationWriteError } from "../../domains/fulfillment/omnipackReconciliationError.js";
-import { findOmnipackDispatchRef } from "./omnipackDispatchRefLookup.js";
+import {
+  OmnipackReconciliationWriteError,
+  omnipackReconciliationWriteError,
+} from "../../domains/fulfillment/omnipackReconciliationError.js";
+import {
+  OmnipackDispatchRefAmbiguousError,
+  findOmnipackDispatchRef,
+} from "./omnipackDispatchRefLookup.js";
+import {
+  findActiveFulfillmentTrackingWitness,
+  recordFulfillmentTrackingReference,
+} from "./fulfillmentTrackingRefStore.js";
+
+const PROVIDER_KIND = "omnipack";
 
 export interface OmnipackReconciliationSupabaseClient {
   from(table: string): SupabaseQueryBuilder;
@@ -27,6 +38,8 @@ interface SupabaseQueryBuilder extends PromiseLike<SupabaseQueryResult> {
   limit(count: number): SupabaseQueryBuilder;
   insert(values: Record<string, unknown>): SupabaseQueryBuilder;
   upsert(values: Record<string, unknown>, options?: Record<string, unknown>): SupabaseQueryBuilder;
+  update?(values: Record<string, unknown>): SupabaseQueryBuilder;
+  delete?(): SupabaseQueryBuilder;
   maybeSingle(): PromiseLike<SupabaseQueryResult>;
 }
 
@@ -46,7 +59,18 @@ export function createSupabaseOmnipackReconciliationPort(
 ): OmnipackReconciliationPort {
   const port: OmnipackReconciliationPort = {
     async findDispatchRef(fulfilment): Promise<OmnipackReconciliationDispatchRef | null> {
-      return findOmnipackDispatchRef(client, fulfilment, "reconciliation");
+      try {
+        return await findOmnipackDispatchRef(client, fulfilment, "reconciliation");
+      } catch (error) {
+        if (error instanceof OmnipackDispatchRefAmbiguousError) {
+          throw new OmnipackReconciliationWriteError(
+            "dispatch_ref_lookup",
+            "23505",
+            "omnipack_dispatch_ref_ambiguous_parcel",
+          );
+        }
+        throw error;
+      }
     },
 
     async readLocalFulfillmentStatus(fulfillmentOrderId): Promise<string | null> {
@@ -144,48 +168,24 @@ export function createSupabaseOmnipackReconciliationPort(
       return { replayed: (data as Record<string, unknown> | null)?.replayed === true };
     },
 
+    async findActiveTrackingWitness(input) {
+      return findActiveFulfillmentTrackingWitness(client, input, PROVIDER_KIND, "omnipack_reconciliation");
+    },
+
     async recordTrackingReference(input): Promise<{ replayed: boolean; readBack: boolean }> {
-      const ref = await client
-        .from("shipment_external_refs")
-        .upsert({
-          order_id: input.orderId,
-          // The reference belongs to the parcel this event is about, not to the order: an
-          // order with a replacement carries one per parcel and readers resolve by parcel.
-          fulfillment_order_id: input.fulfillmentOrderId,
-          provider_kind: "omnipack",
-          provider_tracking_id: input.trackingNumber,
-          tracking_url: input.trackingUrl,
-          carrier_kind: input.carrierKind,
-          service: input.service,
-          active: true,
-        }, { onConflict: "provider_kind,provider_tracking_id" })
-        .select("order_id, provider_kind, provider_tracking_id, tracking_url, carrier_kind, service, active")
-        .maybeSingle();
-      if (ref.error) throw new Error(`omnipack_reconciliation_tracking_ref_write_failed:${ref.error.code ?? "unknown"}`);
-
-      const readBack = await client
-        .from("shipment_external_refs")
-        .select("order_id, provider_kind, provider_tracking_id, tracking_url, carrier_kind, service, active")
-        .eq("provider_kind", "omnipack")
-        .eq("provider_tracking_id", input.trackingNumber)
-        .maybeSingle();
-      if (readBack.error) throw new Error(`omnipack_reconciliation_tracking_ref_readback_failed:${readBack.error.code ?? "unknown"}`);
-      const row = readBack.data as Record<string, unknown> | null;
-
-      const { data, error } = await client.rpc("commerce_fulfillment_record_tracking_event", {
-        p_idempotency_key: input.idempotencyKey,
-        p_fulfillment_order_id: input.fulfillmentOrderId,
-        p_status: input.status,
-        p_provider_tracking_id: input.trackingNumber,
-        p_raw_event: input.rawEvent,
-        p_actor_user_id: null,
-        p_metadata: { source: "omnipack_reconciliation" },
+      return recordFulfillmentTrackingReference({
+        client,
+        input,
+        providerKind: PROVIDER_KIND,
+        errorPrefix: "omnipack_reconciliation",
+        rpcSource: "omnipack_reconciliation",
+        onOwnershipConflict: (reason, code) => {
+          throw new OmnipackReconciliationWriteError("tracking_reference", code ?? "23505", reason);
+        },
+        onRpcError: (error) => {
+          throw omnipackReconciliationWriteError("tracking_event", error);
+        },
       });
-      if (error) throw new Error(`omnipack_reconciliation_tracking_event_write_failed:${error.code ?? "unknown"}`);
-      return {
-        replayed: (data as Record<string, unknown> | null)?.replayed === true,
-        readBack: row?.order_id === input.orderId && row.provider_tracking_id === input.trackingNumber && row.active === true,
-      };
     },
 
     async markHandedOver(input): Promise<{ status: string; replayed: boolean }> {
@@ -235,7 +235,7 @@ export function createSupabaseOmnipackReconciliationPort(
       const existing = await client
         .from("inbound_provider_events")
         .select("id")
-        .eq("provider", "omnipack")
+        .eq("provider", PROVIDER_KIND)
         .eq("provider_event_id", input.idempotencyKey)
         .maybeSingle();
       if (existing.error) throw new Error(`omnipack_reconciliation_quarantine_read_failed:${existing.error.code ?? "unknown"}`);
@@ -244,11 +244,11 @@ export function createSupabaseOmnipackReconciliationPort(
       const inserted = await client
         .from("inbound_provider_events")
         .insert({
-          provider: "omnipack",
+          provider: PROVIDER_KIND,
           provider_event_id: input.idempotencyKey,
           event_type: "fulfilment.reconciliation",
           processing_status: "ignored",
-          payload: { provider: "omnipack", fulfilment: input.fulfilment },
+          payload: { provider: PROVIDER_KIND, fulfilment: input.fulfilment },
           error: { reason: input.reason },
           signature_verified: true,
           received_via: "omnipack.reconciliation.v0",

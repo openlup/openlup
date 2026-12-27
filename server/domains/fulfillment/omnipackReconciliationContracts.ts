@@ -1,4 +1,5 @@
 import type { OmnipackDeliveryCarrierEvidence } from "./omnipackTrackingReferences.js";
+import type { FulfillmentEffectTrackingReference } from "./omnipackStatusVocabulary.js";
 import type {
   OmnipackDispatchAcceptanceInput,
   OmnipackDispatchAcceptanceResult,
@@ -60,6 +61,10 @@ export interface OmnipackReconciliationPort {
     occurredAt: string | null;
     sanitizedPayload: Record<string, unknown>;
   }): Promise<{ replayed: boolean }>;
+  findActiveTrackingWitness?(input: {
+    orderId: string;
+    fulfillmentOrderId: string;
+  }): Promise<readonly FulfillmentEffectTrackingReference[]>;
   recordTrackingReference(input: {
     idempotencyKey: string;
     orderId: string;

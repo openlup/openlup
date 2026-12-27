@@ -332,6 +332,132 @@ describe("OmniPack webhook handler", () => {
     expect(verifyOmnipackWebhookToken(request("POST", {}, { "x-omnipack-webhook-token": "secret" }), "secret")).toBe(true);
     expect(verifyOmnipackWebhookToken(request("POST", {}, { authorization: "Bearer wrong" }), "secret")).toBe(false);
   });
+
+  it("uses unique active tracking witness when order.delivered arrives without shipments", async () => {
+    const port = fakePort({
+      findActiveTrackingWitness: vi.fn(async () => [{
+        trackingNumber: "TRK-WITNESS-1",
+        trackingUrl: "https://inpost.example/track/TRK-WITNESS-1",
+        carrierKind: "inpost",
+        service: "INPOST_PACZKOMAT",
+      }]),
+    });
+    const handler = createOmnipackWebhookHandler({
+      expectedEvent: "order.delivered",
+      enabled: () => true,
+      verifyToken: () => true,
+      port,
+      parsePayload: async (req) => parsedWebhook(req.body),
+    });
+    const res = createResponse();
+
+    await handler(request("POST", { ...ORDER_DELIVERED, shipments: [] }), res);
+
+    expect(port.findActiveTrackingWitness).toHaveBeenCalledWith({
+      orderId: "order-1",
+      fulfillmentOrderId: FULFILLMENT_ORDER_ID,
+    });
+    expect(port.recordTrackingReference).toHaveBeenCalledWith(expect.objectContaining({
+      trackingNumber: "TRK-WITNESS-1",
+      status: "delivered",
+    }));
+    expect(port.markInboundEventProcessed).toHaveBeenCalledWith({
+      inboundProviderEventId: INBOUND_EVENT_ID,
+      processingStatus: "processed",
+      error: {},
+    });
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      ok: true,
+      data: expect.objectContaining({ status: "processed", trackingRefs: 1, trackingReadBacks: 1 }),
+    }));
+  });
+
+  it("marks unwitnessed order.delivered without shipments as ignored instead of fabricating delivery", async () => {
+    for (const [witnesses, expectedReason] of [
+      [[], "omnipack_delivered_without_tracking_witness"],
+      [[{ trackingNumber: "TRK-1" }, { trackingNumber: "TRK-2" }], "omnipack_delivered_ambiguous_tracking_witness"],
+    ] as const) {
+      const port = fakePort({
+        findActiveTrackingWitness: vi.fn(async () => [...witnesses]),
+      });
+      const handler = createOmnipackWebhookHandler({
+        expectedEvent: "order.delivered",
+        enabled: () => true,
+        verifyToken: () => true,
+        port,
+        parsePayload: async (req) => parsedWebhook(req.body),
+      });
+      const res = createResponse();
+
+      await handler(request("POST", { ...ORDER_DELIVERED, shipments: [] }), res);
+
+      expect(port.recordTrackingReference).not.toHaveBeenCalled();
+      expect(port.markInboundEventProcessed).toHaveBeenCalledWith({
+        inboundProviderEventId: INBOUND_EVENT_ID,
+        processingStatus: "ignored",
+        error: { reason: expectedReason },
+      });
+      expect(res.status).not.toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+        ok: true,
+        data: expect.objectContaining({ status: "unwitnessed_delivery", reason: expectedReason }),
+      }));
+    }
+  });
+
+  it("settles tracking ownership and ambiguous dispatch conflicts cleanly instead of 500-looping", async () => {
+    const trackingConflictPort = fakePort({
+      recordTrackingReference: vi.fn(async () => {
+        throw new OmnipackFulfillmentStateConflict("tracking_reference_owned_by_another_order");
+      }),
+    });
+    const trackingHandler = createOmnipackWebhookHandler({
+      expectedEvent: "order.shipped",
+      enabled: () => true,
+      verifyToken: () => true,
+      port: trackingConflictPort,
+      parsePayload: async (req) => parsedWebhook(req.body),
+    });
+    const trackingRes = createResponse();
+
+    await trackingHandler(request("POST", ORDER_SHIPPED), trackingRes);
+
+    expect(trackingConflictPort.markInboundEventProcessed).toHaveBeenCalledWith({
+      inboundProviderEventId: INBOUND_EVENT_ID,
+      processingStatus: "ignored",
+      error: { stateConflict: "tracking_reference_owned_by_another_order" },
+    });
+    expect(trackingRes.json).toHaveBeenCalledWith(expect.objectContaining({
+      ok: true,
+      data: expect.objectContaining({ status: "state_conflict", reason: "tracking_reference_owned_by_another_order" }),
+    }));
+
+    const dispatchConflictPort = fakePort({
+      findDispatchRef: vi.fn(async () => {
+        throw new OmnipackFulfillmentStateConflict("omnipack_webhook_dispatch_ref_ambiguous_parcel");
+      }),
+    });
+    const dispatchHandler = createOmnipackWebhookHandler({
+      expectedEvent: "order.delivered",
+      enabled: () => true,
+      verifyToken: () => true,
+      port: dispatchConflictPort,
+      parsePayload: async (req) => parsedWebhook(req.body),
+    });
+    const dispatchRes = createResponse();
+
+    await dispatchHandler(request("POST", ORDER_DELIVERED), dispatchRes);
+
+    expect(dispatchConflictPort.markInboundEventProcessed).toHaveBeenCalledWith({
+      inboundProviderEventId: INBOUND_EVENT_ID,
+      processingStatus: "ignored",
+      error: { stateConflict: "omnipack_webhook_dispatch_ref_ambiguous_parcel" },
+    });
+    expect(dispatchRes.json).toHaveBeenCalledWith(expect.objectContaining({
+      ok: true,
+      data: expect.objectContaining({ status: "state_conflict", reason: "omnipack_webhook_dispatch_ref_ambiguous_parcel" }),
+    }));
+  });
 });
 
 const SHIPMENT_ACCEPTED = {
