@@ -4,13 +4,13 @@ import type { VercelRequest, VercelResponse } from "../../../_lib/types/vercel.j
 import {
   authorizeAdminBooleanWithUser,
   createAdminAuthClient,
-  createServiceRoleClient,
   readBearerToken,
   readSupabaseAdminAuthEnv,
   readSupabaseAdminServiceEnv,
   type AdminRole,
   type SupabaseAuthClient,
 } from "../../../_lib/admin-domain/auth.js";
+import { createAuthorizedServiceRoleClient } from "../../../_lib/admin-domain/authorizedServiceClient.js";
 
 export interface FulfillmentAdminAuthContext {
   client: SupabaseAuthClient;
@@ -48,24 +48,13 @@ export function createAuthorizedFulfillmentServiceContext(
   const auth = createFulfillmentAdminAuthContext(req);
   const serviceEnv = readSupabaseAdminServiceEnv();
   if (!auth || !serviceEnv) return null;
-  let authorizedClient: SupabaseAuthClient | null = null;
-  const serviceClient = new Proxy({} as SupabaseAuthClient, {
-    get(_target, prop) {
-      if (!authorizedClient) {
-        throw new Error("Fulfillment service client accessed before authorization");
-      }
-      const value = Reflect.get(authorizedClient, prop, authorizedClient);
-      return typeof value === "function" ? value.bind(authorizedClient) : value;
-    },
-  });
+  const { authorize, client } = createAuthorizedServiceRoleClient<SupabaseAuthClient>(
+    () => authorizeFulfillmentAdmin(auth.client, auth.accessToken, allowedRoles),
+    serviceEnv,
+  );
   return {
-    async authorizeAdmin() {
-      const allowed = await authorizeFulfillmentAdmin(auth.client, auth.accessToken, allowedRoles);
-      if (!allowed) return false;
-      authorizedClient ??= createServiceRoleClient(serviceEnv) as unknown as SupabaseAuthClient;
-      return true;
-    },
-    serviceClient,
+    authorizeAdmin: authorize,
+    serviceClient: client,
   };
 }
 

@@ -16598,6 +16598,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/_lib/admin-domain/authorizedServiceClient.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/_lib/admin-domain/customerReadGovernance.test.ts",
       "class": "public-output"
     },
