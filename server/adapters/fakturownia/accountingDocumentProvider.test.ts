@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createFakturowniaAccountingDocumentProvider } from "./accountingDocumentProvider.js";
-import { createFakturowniaClient as createAccountingHttpClient } from "../../infra/fakturownia/client.js";
+import {
+  createFakturowniaClient as createAccountingHttpClient,
+  type FakturowniaClient,
+} from "../../infra/fakturownia/client.js";
 
 describe("accounting document provider adapter", () => {
   it("recovers an accepted invoice before retrying the provider create", async () => {
@@ -167,14 +170,13 @@ describe("accounting document provider adapter", () => {
   });
 
   it("recovers corrections by short correctionOid or full correctionRef and enforces oid_unique on create", async () => {
-    const client = clientStub({
-      findInvoiceByOid: vi.fn(async () => null),
-      createCorrection: vi.fn(async () => ({
-        providerInvoiceId: "corr-new",
-        providerInvoiceNumber: "KOR/NEW/2026",
-        raw: { id: 10, kind: "correction", from_invoice_id: "fv-1" },
-      })),
-    });
+    const findInvoiceByOid = vi.fn<FakturowniaClient["findInvoiceByOid"]>(async () => null);
+    const createCorrection = vi.fn<FakturowniaClient["createCorrection"]>(async () => ({
+      providerInvoiceId: "corr-new",
+      providerInvoiceNumber: "KOR/NEW/2024",
+      raw: { id: 10, kind: "correction", from_invoice_id: "fv-1" },
+    }));
+    const client = clientStub({ findInvoiceByOid, createCorrection });
     const provider = createFakturowniaAccountingDocumentProvider(client);
     const correctionRef = "accounting-correction:00000000-0000-4000-8000-000000000001";
     const correctionOid = "cor-1234567890abcdef1234567890abcdef1234";
@@ -186,8 +188,8 @@ describe("accounting document provider adapter", () => {
       correctionOid,
       recoveryLookupRequired: false,
     });
-    expect(client.findInvoiceByOid).not.toHaveBeenCalled();
-    expect(client.createCorrection).toHaveBeenCalledWith({
+    expect(findInvoiceByOid).not.toHaveBeenCalled();
+    expect(createCorrection).toHaveBeenCalledWith({
       invoice: expect.objectContaining({
         kind: "correction",
         from_invoice_id: "fv-1",
@@ -198,11 +200,11 @@ describe("accounting document provider adapter", () => {
 
     const recoveredFullRef = {
       providerInvoiceId: "corr-legacy",
-      providerInvoiceNumber: "KOR/LEGACY/2026",
+      providerInvoiceNumber: "KOR/LEGACY/2024",
       raw: { id: 11, kind: "correction", from_invoice_id: "fv-1" },
     };
-    client.createCorrection.mockClear();
-    client.findInvoiceByOid.mockResolvedValueOnce(null).mockResolvedValueOnce(recoveredFullRef);
+    createCorrection.mockClear();
+    findInvoiceByOid.mockResolvedValueOnce(null).mockResolvedValueOnce(recoveredFullRef);
     await expect(provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
       correctionReason: "order_refunded",
       correctedProviderInvoiceId: "fv-1",
@@ -210,13 +212,13 @@ describe("accounting document provider adapter", () => {
       correctionOid,
       recoveryLookupRequired: true,
     })).resolves.toEqual(recoveredFullRef);
-    expect(client.findInvoiceByOid).toHaveBeenNthCalledWith(1, correctionOid);
-    expect(client.findInvoiceByOid).toHaveBeenNthCalledWith(2, correctionRef);
-    expect(client.createCorrection).not.toHaveBeenCalled();
+    expect(findInvoiceByOid).toHaveBeenNthCalledWith(1, correctionOid);
+    expect(findInvoiceByOid).toHaveBeenNthCalledWith(2, correctionRef);
+    expect(createCorrection).not.toHaveBeenCalled();
 
-    client.findInvoiceByOid.mockResolvedValueOnce({
+    findInvoiceByOid.mockResolvedValueOnce({
       providerInvoiceId: "corr-wrong-parent",
-      providerInvoiceNumber: "KOR/WRONG/2026",
+      providerInvoiceNumber: "KOR/WRONG/2024",
       raw: { id: 12, kind: "correction", from_invoice_id: "fv-other" },
     });
     await expect(provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
@@ -226,7 +228,7 @@ describe("accounting document provider adapter", () => {
       correctionOid,
       recoveryLookupRequired: true,
     })).rejects.toThrow("accounting_correction_parent_mismatch");
-    expect(client.createCorrection).not.toHaveBeenCalled();
+    expect(createCorrection).not.toHaveBeenCalled();
   });
 });
 
@@ -345,18 +347,18 @@ describe("accounting HTTP client transport hardening", () => {
   it("scrubs provider responses using a strict non-PII technical allowlist", async () => {
     const providerPayload = {
       id: 42,
-      number: "FV/42/2026",
+      number: "FV/42/2024",
       kind: "vat",
       status: "issued",
-      issue_date: "2026-07-16",
-      sell_date: "2026-07-16",
-      payment_to: "2026-07-30",
+      issue_date: "2024-07-16",
+      sell_date: "2024-07-16",
+      payment_to: "2024-07-30",
       currency: "XTS",
       oid: "ORDER-42",
       from_invoice_id: null,
       correction_reason: null,
-      created_at: "2026-07-16T10:00:00Z",
-      updated_at: "2026-07-16T10:01:00Z",
+      created_at: "2024-07-16T10:00:00Z",
+      updated_at: "2024-07-16T10:01:00Z",
       price_net: "100.00",
       price_gross: "108.00",
       price_tax: "8.00",
@@ -384,18 +386,18 @@ describe("accounting HTTP client transport hardening", () => {
     const created = await client.createInvoice({ invoice: {} });
     expect(created.raw).toEqual({
       id: 42,
-      number: "FV/42/2026",
+      number: "FV/42/2024",
       kind: "vat",
       status: "issued",
-      issue_date: "2026-07-16",
-      sell_date: "2026-07-16",
-      payment_to: "2026-07-30",
+      issue_date: "2024-07-16",
+      sell_date: "2024-07-16",
+      payment_to: "2024-07-30",
       currency: "XTS",
       oid: "ORDER-42",
       from_invoice_id: null,
       correction_reason: null,
-      created_at: "2026-07-16T10:00:00Z",
-      updated_at: "2026-07-16T10:01:00Z",
+      created_at: "2024-07-16T10:00:00Z",
+      updated_at: "2024-07-16T10:01:00Z",
       price_net: "100.00",
       price_gross: "108.00",
       price_tax: "8.00",
@@ -437,19 +439,19 @@ function invoiceSnapshot() {
   };
 }
 
-function clientStub(overrides: Record<string, unknown> = {}) {
+function clientStub(overrides: Partial<FakturowniaClient> = {}): FakturowniaClient {
   return {
-    createInvoice: vi.fn(async () => ({
+    createInvoice: vi.fn<FakturowniaClient["createInvoice"]>(async () => ({
       providerInvoiceId: "invoice-created",
       providerInvoiceNumber: "FV/CREATED/2026",
       raw: {},
     })),
-    findInvoiceByOid: vi.fn(async () => null),
-    createCorrection: vi.fn(),
-    sendInvoiceEmail: vi.fn(),
-    downloadInvoicePdf: vi.fn(),
-    downloadKsefAttachment: vi.fn(),
-    getInvoiceKsefStatus: vi.fn(),
+    findInvoiceByOid: vi.fn<FakturowniaClient["findInvoiceByOid"]>(async () => null),
+    createCorrection: vi.fn<FakturowniaClient["createCorrection"]>(),
+    sendInvoiceEmail: vi.fn<FakturowniaClient["sendInvoiceEmail"]>(),
+    downloadInvoicePdf: vi.fn<FakturowniaClient["downloadInvoicePdf"]>(),
+    downloadKsefAttachment: vi.fn<FakturowniaClient["downloadKsefAttachment"]>(),
+    getInvoiceKsefStatus: vi.fn<FakturowniaClient["getInvoiceKsefStatus"]>(),
     ...overrides,
   };
 }

@@ -27,7 +27,38 @@ describe("accounting handlers", () => {
     });
   });
 
-  it("issues an invoice request through the shared BFF envelope with operator attribution", async () => {
+  it("issues an invoice request through the shared BFF envelope", async () => {
+    const port = {
+      requestInvoiceIssue: vi.fn(async () => ({
+        invoice: invoiceSummary(),
+        replayed: false,
+      })),
+      recordProviderSyncEvent: vi.fn(),
+      recordPaymentSettlement: vi.fn(),
+    };
+    const handler = createAccountingInvoiceIssueHandler({
+      authorizeAdmin: async () => ({ ok: true, userId: "admin-1" }),
+      accountingPort: port,
+      mutationsEnabled: () => true,
+    });
+    const res = response();
+
+    await handler(request(issueRequest()), res);
+
+    expect(port.requestInvoiceIssue).toHaveBeenCalledWith(issueRequest(), {
+      operatorUserId: "admin-1",
+    });
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({
+      ok: true,
+      data: {
+        invoice: invoiceSummary(),
+        replayed: false,
+      },
+    });
+  });
+
+  it("forwards operatorUserId to optional recordAdminAuditEvent hook on invoice issue", async () => {
     const port = {
       requestInvoiceIssue: vi.fn(async () => ({
         invoice: invoiceSummary(),
@@ -47,9 +78,6 @@ describe("accounting handlers", () => {
 
     await handler(request(issueRequest()), res);
 
-    expect(port.requestInvoiceIssue).toHaveBeenCalledWith(issueRequest(), {
-      operatorUserId: "admin-1",
-    });
     expect(recordAdminAuditEvent).toHaveBeenCalledWith({
       operatorUserId: "admin-1",
       orderId: issueRequest().orderId,
@@ -61,13 +89,6 @@ describe("accounting handlers", () => {
       replayed: false,
     });
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith({
-      ok: true,
-      data: {
-        invoice: invoiceSummary(),
-        replayed: false,
-      },
-    });
   });
 
   it("validates settlement math before calling the port", async () => {
