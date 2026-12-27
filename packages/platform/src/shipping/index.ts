@@ -94,3 +94,21 @@ export type {
   AddressValidationCapabilities,
   AddressValidationPort,
 } from "./contracts/addressValidation.js";
+export {
+  DEFAULT_CARRIER_TRACKING_SWEEP_MIN_TRANSIT_HOURS,
+  DEFAULT_CARRIER_TRACKING_SWEEP_MAX_AGE_DAYS,
+  DEFAULT_CARRIER_TRACKING_SWEEP_BATCH_LIMIT,
+  buildCarrierTrackingDeliveredIdempotencyKey,
+  parseTimezoneExplicitIsoTimestamp,
+  runCarrierTrackingSweep,
+} from "./carrierTrackingSweep.js";
+export type {
+  CarrierTrackingSweepCandidate,
+  CarrierTrackingSweepCandidateQuery,
+  CarrierTrackingSweepCursor,
+  CarrierTrackingSweepDeliveryRecord,
+  CarrierTrackingSweepAnomalyKind,
+  CarrierTrackingSweepAnomaly,
+  CarrierTrackingSweepResult,
+  RunCarrierTrackingSweepInput,
+} from "./carrierTrackingSweep.js";

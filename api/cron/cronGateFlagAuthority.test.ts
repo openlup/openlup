@@ -24,11 +24,12 @@ function readCron(file: string): { jobName?: string; gateFlag?: string } {
 
 // Sweep crons gate via resolveSweepConfig(env).<field>.enabled, so there is no
 // literal `env.X !== "true"` in the cron file — they are validated separately.
-const SWEEP_JOB_TO_FIELD: Record<string, "reservation" | "reservationAutoExpiry" | "paymentEvent" | "subscriptionActivation"> = {
+const SWEEP_JOB_TO_FIELD: Record<string, "reservation" | "reservationAutoExpiry" | "paymentEvent" | "subscriptionActivation" | "carrierTracking"> = {
   "commerce-reservation-sweep": "reservation",
   "commerce-reservation-auto-expiry": "reservationAutoExpiry",
   "commerce-payment-event-sweep": "paymentEvent",
   "subscription-activation-sweep-runtime": "subscriptionActivation",
+  "carrier-tracking-sweep": "carrierTracking",
 };
 
 describe("cron gate flag matches its jobCatalog requiresFlag (anti-drift)", () => {

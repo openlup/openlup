@@ -24,6 +24,7 @@ export interface SweepConfig {
   reservationAutoExpiry: { enabled: boolean; windowMinutes: number };
   paymentEvent: { enabled: boolean; graceMinutes: number };
   subscriptionActivation: { enabled: boolean; windowMinutes: number };
+  carrierTracking: { enabled: boolean; minTransitHours: number; maxAgeDays: number };
 }
 
 /** `Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : fallback` — verbatim. */
@@ -61,6 +62,11 @@ export function resolveSweepConfig(env: SweepEnv = process.env): SweepConfig {
       // 1440 via an explicit override, so only environments falling back to
       // this default ever saw the short window.
       windowMinutes: positiveMinutes(Number(env.SUBSCRIPTION_ACTIVATION_WINDOW_MINUTES), 1440),
+    },
+    carrierTracking: {
+      enabled: env.CARRIER_TRACKING_SWEEP_ENABLED === "true",
+      minTransitHours: positiveMinutes(Number(env.CARRIER_TRACKING_SWEEP_MIN_TRANSIT_HOURS), 24),
+      maxAgeDays: positiveMinutes(Number(env.CARRIER_TRACKING_SWEEP_MAX_AGE_DAYS), 45),
     },
   };
 }

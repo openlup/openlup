@@ -32,6 +32,7 @@ type Env = {
   SUPABASE_SERVICE_ROLE_KEY?: string;
   SUPABASE_URL?: string;
   VITE_SUPABASE_URL?: string;
+  CARRIER_TRACKING_SWEEP_ENABLED?: string;
   CHANNEL_ORDER_PULL_ENABLED?: string;
   COMMERCE_ABANDONED_CART_ENABLED?: string;
   COMMERCE_CHECKOUT_RECOVERY_ENABLED?: string;
@@ -165,6 +166,7 @@ export async function runPlatformWatchdogRoute(
             createSupabaseObservabilityEvidencePort(
             client as never,
             {
+              CARRIER_TRACKING_SWEEP_ENABLED: env.CARRIER_TRACKING_SWEEP_ENABLED === "true",
               CHANNEL_ORDER_PULL_ENABLED: env.CHANNEL_ORDER_PULL_ENABLED === "true",
               COMMERCE_ABANDONED_CART_ENABLED: env.COMMERCE_ABANDONED_CART_ENABLED === "true",
               COMMERCE_CHECKOUT_RECOVERY_ENABLED: env.COMMERCE_CHECKOUT_RECOVERY_ENABLED === "true",

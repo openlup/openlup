@@ -197,6 +197,7 @@ const entryNotes = notes(`
 /api/cron/accounting-invoice-delivery | Process delivery of issued invoices
 /api/cron/accounting-invoices | Process invoice issuance
 /api/cron/accounting-ksef-status | Read invoice processing status from KSeF
+/api/cron/carrier-tracking-sweep | Poll undelivered parcels via CarrierTrackingPort | Requires host registration, cron bearer authorization and \`CARRIER_TRACKING_SWEEP_ENABLED\` before sweep work
 /api/cron/channel-order-pull | Pull orders from a sales channel
 /api/cron/checkout-recovery-dispatch | Dispatch checkout recovery communications
 /api/cron/commerce-payment-event-sweep | Clean up stale payment events
