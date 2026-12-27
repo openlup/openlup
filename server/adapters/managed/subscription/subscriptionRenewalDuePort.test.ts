@@ -74,7 +74,7 @@ describe("createManagedSubscriptionRenewalDuePort", () => {
           client_id: "client-retry",
           next_cycle_at: "2028-07-20T08:00:00.000Z",
           currency: "XTS",
-          provider_kind: "stripe",
+          provider_kind: "example",
           provider_customer_ref: "cus_retry",
           provider_method_ref: "pm_retry",
           method_kind: "card",

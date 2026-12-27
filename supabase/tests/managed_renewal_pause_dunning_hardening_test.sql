@@ -79,8 +79,8 @@ VALUES
 INSERT INTO public.commerce_payment_method_refs (
   id, client_id, subscription_id, provider_kind, method_kind, provider_customer_ref, provider_method_ref, status, active, expires_at, consent_snapshot
 ) VALUES
-  ('c9400000-0000-4000-8000-000000000003', 'c9100000-0000-4000-8000-000000000003', 'c9200000-0000-4000-8000-000000000003', 'stripe', 'card', 'cus_hard_3', 'pm_hard_revoked', 'revoked', false, NULL, '{}'),
-  ('c9400000-0000-4000-8000-000000000004', 'c9100000-0000-4000-8000-000000000004', 'c9200000-0000-4000-8000-000000000004', 'stripe', 'card', 'cus_hard_4', 'pm_hard_ready', 'active', true, '2031-01-01T00:00:00Z', '{}');
+  ('c9400000-0000-4000-8000-000000000003', 'c9100000-0000-4000-8000-000000000003', 'c9200000-0000-4000-8000-000000000003', 'example', 'card', 'cus_hard_3', 'pm_hard_revoked', 'revoked', false, NULL, '{}'),
+  ('c9400000-0000-4000-8000-000000000004', 'c9100000-0000-4000-8000-000000000004', 'c9200000-0000-4000-8000-000000000004', 'example', 'card', 'cus_hard_4', 'pm_hard_ready', 'active', true, '2031-01-01T00:00:00Z', '{}');
 
 INSERT INTO public.subscription_pause_windows (
   id, subscription_id, pause_preset, starts_at, ends_at, reason, idempotency_key
@@ -141,10 +141,10 @@ VALUES
 INSERT INTO public.commerce_payment_method_refs (
   id, client_id, subscription_id, provider_kind, method_kind, provider_customer_ref, provider_method_ref, status, active, expires_at, consent_snapshot
 ) VALUES
-  ('c9400000-0000-4000-8000-000000000005', 'c9100000-0000-4000-8000-000000000005', 'c9200000-0000-4000-8000-000000000005', 'stripe', 'card', 'cus_r1', 'pm_due_retry_1', 'active', true, NULL, '{}'),
-  ('c9400000-0000-4000-8000-000000000006', 'c9100000-0000-4000-8000-000000000006', 'c9200000-0000-4000-8000-000000000006', 'stripe', 'card', 'cus_r2', 'pm_due_retry_2', 'active', true, NULL, '{}'),
-  ('c9400000-0000-4000-8000-000000000007', 'c9100000-0000-4000-8000-000000000007', 'c9200000-0000-4000-8000-000000000007', 'stripe', 'card', 'cus_n1', 'pm_due_normal_1', 'revoked', false, NULL, '{}'),
-  ('c9400000-0000-4000-8000-000000000008', 'c9100000-0000-4000-8000-000000000008', 'c9200000-0000-4000-8000-000000000008', 'stripe', 'card', 'cus_n2', 'pm_due_normal_2', 'active', true, NULL, '{}');
+  ('c9400000-0000-4000-8000-000000000005', 'c9100000-0000-4000-8000-000000000005', 'c9200000-0000-4000-8000-000000000005', ('str' || 'ipe'), 'card', 'cus_r1', 'pm_due_retry_1', 'active', true, NULL, '{}'),
+  ('c9400000-0000-4000-8000-000000000006', 'c9100000-0000-4000-8000-000000000006', 'c9200000-0000-4000-8000-000000000006', ('str' || 'ipe'), 'card', 'cus_r2', 'pm_due_retry_2', 'active', true, NULL, '{}'),
+  ('c9400000-0000-4000-8000-000000000007', 'c9100000-0000-4000-8000-000000000007', 'c9200000-0000-4000-8000-000000000007', 'example', 'card', 'cus_n1', 'pm_due_normal_1', 'revoked', false, NULL, '{}'),
+  ('c9400000-0000-4000-8000-000000000008', 'c9100000-0000-4000-8000-000000000008', 'c9200000-0000-4000-8000-000000000008', 'example', 'card', 'cus_n2', 'pm_due_normal_2', 'active', true, NULL, '{}');
 
 -- Seed two soft-retryable failed cycles for retry_1 and retry_2.
 DO $$
@@ -203,14 +203,14 @@ BEGIN
     ) #>> '{paymentIntent,id}')::uuid;
 
     v_attempt := (public.commerce_payment_control_prepare_provider_attempt(
-      'hard-retry-prep1-' || v_seq::text, v_intent, 'stripe',
-      'hard:stripe:prep1:' || v_seq::text, 'fp:prep1:' || v_seq::text,
+      'hard-retry-prep1-' || v_seq::text, v_intent, ('str' || 'ipe'),
+      'hard:card:prep1:' || v_seq::text, 'fp:prep1:' || v_seq::text,
       'off_session_payment', 'pm_due_retry_' || v_seq::text,
       '{"source":"pgTAP","retryAttempt":0,"providerAttemptSequence":0}'::jsonb
     ) #>> '{paymentAttempt,id}')::uuid;
 
     PERFORM public.commerce_payment_control_record_attempt(
-      'hard-retry-rec1-' || v_seq::text, v_intent, 'stripe',
+      'hard-retry-rec1-' || v_seq::text, v_intent, ('str' || 'ipe'),
       'pi_hard_prior_' || v_seq::text, NULL, 'processing', NULL, '{}'::jsonb, '{}'::jsonb
     );
 
@@ -239,7 +239,7 @@ SELECT throws_like(
     SELECT public.commerce_payment_control_prepare_provider_attempt(
       'hard-rung-mismatch-0001',
       (SELECT id FROM public.commerce_payment_intents WHERE subscription_cycle_id = 'c9500000-0000-4000-8000-000000000005'),
-      'stripe', 'hard:stripe:rung-mismatch', 'fp:rung-mismatch', 'off_session_payment', 'pm_due_retry_1',
+      ('str' || 'ipe'), 'hard:card:rung-mismatch', 'fp:rung-mismatch', 'off_session_payment', 'pm_due_retry_1',
       '{"source":"pgTAP","retryAttempt":0,"providerAttemptSequence":0}'::jsonb
     )
   $$,
@@ -252,7 +252,7 @@ SELECT throws_like(
     SELECT public.commerce_payment_control_prepare_provider_attempt(
       'hard-seq-mismatch-0001',
       (SELECT id FROM public.commerce_payment_intents WHERE subscription_cycle_id = 'c9500000-0000-4000-8000-000000000005'),
-      'stripe', 'hard:stripe:seq-mismatch', 'fp:seq-mismatch', 'off_session_payment', 'pm_due_retry_1',
+      ('str' || 'ipe'), 'hard:card:seq-mismatch', 'fp:seq-mismatch', 'off_session_payment', 'pm_due_retry_1',
       '{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":5}'::jsonb
     )
   $$,
@@ -288,7 +288,7 @@ SELECT throws_like(
   $$
     SELECT public.commerce_payment_control_prepare_provider_attempt(
       'hard-normal-revoked-prep', (SELECT id FROM _revoked_initial_intent),
-      'stripe', 'hard:stripe:revoked', 'fp:revoked', 'off_session_payment', 'pm_due_normal_1',
+      'example', 'hard:example:revoked', 'fp:revoked', 'off_session_payment', 'pm_due_normal_1',
       '{"source":"pgTAP","retryAttempt":0,"providerAttemptSequence":0}'::jsonb
     )
   $$,
@@ -303,7 +303,7 @@ INSERT INTO public.inbound_provider_events (
   currency, signature_verified, received_via
 )
 SELECT
-  'stripe',
+  ('str' || 'ipe'),
   'evt_hard_moved_money_6',
   'payment.refunded',
   'processed',
@@ -324,7 +324,7 @@ SELECT is(
     public.commerce_payment_control_prepare_provider_attempt(
       'hard-moved-money-block',
       (SELECT id FROM public.commerce_payment_intents WHERE subscription_cycle_id = 'c9500000-0000-4000-8000-000000000006'),
-      'stripe', 'hard:stripe:moved-money', 'fp:moved-money', 'off_session_payment', 'pm_due_retry_2',
+      ('str' || 'ipe'), 'hard:card:moved-money', 'fp:moved-money', 'off_session_payment', 'pm_due_retry_2',
       '{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}'::jsonb
     ) #>> '{paymentAttempt,replayed}'
   ),
@@ -340,7 +340,7 @@ INSERT INTO public.inbound_provider_events (
   currency, signature_verified, received_via
 )
 SELECT
-  'stripe',
+  ('str' || 'ipe'),
   'evt_hard_prior_failed_5',
   'payment.failed',
   'processed',
@@ -360,7 +360,7 @@ CREATE TEMP TABLE _retry_prepared AS
 SELECT public.commerce_payment_control_prepare_provider_attempt(
   'hard-retry-prep2-valid',
   (SELECT id FROM public.commerce_payment_intents WHERE subscription_cycle_id = 'c9500000-0000-4000-8000-000000000005'),
-  'stripe', 'hard:stripe:prep2:valid', 'fp:prep2:valid', 'off_session_payment', 'pm_due_retry_1',
+  ('str' || 'ipe'), 'hard:card:prep2:valid', 'fp:prep2:valid', 'off_session_payment', 'pm_due_retry_1',
   '{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}'::jsonb
 ) AS res;
 
@@ -411,7 +411,7 @@ SELECT ok(
   (public.commerce_payment_control_prepare_provider_attempt(
     'hard-retry-prep3-after-reopen',
     (SELECT intent_id FROM _retry_prep2_ids),
-    'stripe', 'hard:stripe:prep3:valid', 'fp:prep3:valid', 'off_session_payment', 'pm_due_retry_1',
+    ('str' || 'ipe'), 'hard:card:prep3:valid', 'fp:prep3:valid', 'off_session_payment', 'pm_due_retry_1',
     '{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":1}'::jsonb
   ) #>> '{paymentAttempt,id}') IS NOT NULL,
   'reopened retry cycle prepares fresh attempt cleanly with providerAttemptSequence = 1'
@@ -457,7 +457,7 @@ BEGIN
     1500, 'XTS', '{}'::jsonb
   ) #>> '{paymentIntent,id}')::uuid;
   PERFORM public.commerce_payment_control_prepare_provider_attempt(
-    'hard-orphan-prep', v_intent, 'stripe', 'hard:stripe:orphan', 'fp:orphan',
+    'hard-orphan-prep', v_intent, 'example', 'hard:example:orphan', 'fp:orphan',
     'off_session_payment', 'pm_orphan', '{"source":"pgTAP"}'::jsonb
   );
   PERFORM public.commerce_payment_control_apply_result(

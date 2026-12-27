@@ -225,12 +225,12 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       await db.query(
         `WITH fp AS (
            INSERT INTO public.providers (kind, capability, display_name, status, enabled_for_region)
-           VALUES ('omnipack', 'fulfillment', 'Synthetic renewal', 'active', ARRAY['XX'])
+           VALUES ('synthetic_fulfillment', 'fulfillment', 'Synthetic renewal', 'active', ARRAY['XX'])
            ON CONFLICT (kind) DO UPDATE SET enabled_for_region = EXCLUDED.enabled_for_region
            RETURNING kind
          )
          INSERT INTO public.inventory_locations (code, display_name, kind, status, region, fulfillable, provider_kind)
-         SELECT 'omnipack-stock-master', 'Synthetic renewal stock', 'third_party_logistics', 'active', 'XX', true, kind FROM fp
+         SELECT 'synthetic-stock-master', 'Synthetic renewal stock', 'third_party_logistics', 'active', 'XX', true, kind FROM fp
          ON CONFLICT (code) DO UPDATE SET region = EXCLUDED.region, fulfillable = true`,
       );
       await db.query(
@@ -241,11 +241,11 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       );
       await db.query(
         `SELECT public.fulfillment_provider_upsert_stock_current(
-           'drift-stock-1', 'omnipack', 'DRIFT-SKU-1', 10, 10, 0,
+           'drift-stock-1', 'synthetic_fulfillment', 'DRIFT-SKU-1', 10, 10, 0,
            now(), now() + interval '6 hours', 'drift-stock-run', '{"source":"vitest"}'::jsonb
          ),
          public.fulfillment_provider_upsert_stock_current(
-           'drift-stock-2', 'omnipack', 'DRIFT-SKU-2', 10, 10, 0,
+           'drift-stock-2', 'synthetic_fulfillment', 'DRIFT-SKU-2', 10, 10, 0,
            now(), now() + interval '6 hours', 'drift-stock-run', '{"source":"vitest"}'::jsonb
          )`,
       );
@@ -256,7 +256,7 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       );
       await db.query(
         `INSERT INTO public.commerce_payment_method_refs (id, client_id, subscription_id, provider_kind, method_kind, provider_customer_ref, provider_method_ref, status, active, consent_snapshot)
-         VALUES ('a8500000-0000-4000-8000-000000000001', $1, $2, 'stripe', 'card', 'cus_drift_1', 'pm_drift_1', 'active', true, '{}')`,
+         VALUES ('a8500000-0000-4000-8000-000000000001', $1, $2, 'example', 'card', 'cus_drift_1', 'pm_drift_1', 'active', true, '{}')`,
         [clientId, subId],
       );
 
@@ -316,7 +316,7 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       ).rows[0].id as string;
       await db.query(
         `SELECT public.commerce_payment_control_prepare_provider_attempt(
-          'drift-prep-1', $1, 'stripe', 'drift:stripe:1', 'fp:drift:1', 'off_session_payment', 'pm_drift_1', '{"retryAttempt":0,"providerAttemptSequence":0}'::jsonb
+          'drift-prep-1', $1, 'example', 'drift:example:1', 'fp:drift:1', 'off_session_payment', 'pm_drift_1', '{"retryAttempt":0,"providerAttemptSequence":0}'::jsonb
         )`,
         [intentId],
       );
