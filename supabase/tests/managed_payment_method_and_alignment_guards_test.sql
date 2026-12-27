@@ -39,7 +39,7 @@ INSERT INTO public.clients (id, email, auth_user_id, first_name, last_name) VALU
   ('e9100000-0000-4000-8000-000000000001', 'wave1-pm@example.invalid', 'e9000000-0000-4000-8000-000000000001', 'Alex', 'Tester');
 
 INSERT INTO public.addresses (id, client_id, kind, line1, city, postal_code, country) VALUES
-  ('e9110000-0000-4000-8000-000000000001', 'e9100000-0000-4000-8000-000000000001', 'shipping', 'ul. Prosta 1', 'Warszawa', '00-001', 'PL');
+  ('e9110000-0000-4000-8000-000000000001', 'e9100000-0000-4000-8000-000000000001', 'shipping', 'Example Street 1', 'Example City', '12345', 'ZZ');
 
 INSERT INTO public.subscriptions (id, client_id, shipping_address_id, cadence_days, currency, status, started_at, next_cycle_at, payment_method_kind, payment_method_ref) VALUES
   ('e9200000-0000-4000-8000-000000000001', 'e9100000-0000-4000-8000-000000000001', 'e9110000-0000-4000-8000-000000000001', 28, 'XTS', 'active', now() - interval '30 days', now() + interval '10 days', 'card', 'pm_init'),
