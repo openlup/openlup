@@ -48,6 +48,32 @@ export function isOperatorOnlyPreflightReason(reason: string): boolean {
 type PreflightIntentInput = Parameters<PaymentControlRuntimePort["createIntent"]>[0];
 type PreflightIntentResult = Awaited<ReturnType<PaymentControlRuntimePort["createIntent"]>>;
 
+/** Build canonical subscription-cycle payment-intent input shared across preflight and off-session charge paths. */
+export function buildRenewalCycleIntentInput(
+  due: DueSubscription,
+  cycleKey: string,
+  cycleNumber: number,
+  orderId: string,
+  subscriptionCycleId: string,
+  totalGrossMinor: number,
+): PreflightIntentInput {
+  return {
+    idempotencyKey: `${cycleKey}:payment-intent`,
+    targetKind: "subscription_cycle",
+    orderId,
+    subscriptionId: due.subscriptionId,
+    subscriptionCycleId,
+    amountMinor: totalGrossMinor,
+    currency: acceptedCycleCurrency(due.currency),
+    metadata: {
+      source: "subscription.renewal.cron.v0",
+      runtimeIdempotencyKey: cycleKey,
+      cycleNumber,
+      scheduledAt: due.nextCycleAt,
+    },
+  };
+}
+
 const preflightPolicy = createDefaultRenewalPreflightPolicy<
   DueSubscription,
   PreflightIntentInput,
@@ -56,22 +82,15 @@ const preflightPolicy = createDefaultRenewalPreflightPolicy<
   isOperatorOnly: isOperatorOnlyPreflightReason,
   logOperatorBlock: (fields) =>
     console.warn("[subscription-renewal] operator-only preflight block; skipping customer dunning", fields),
-  intentInput: (due, cycleKey, snapshots, cycleOrder, totalGrossMinor, reason) => ({
-    idempotencyKey: `${cycleKey}:payment-intent`,
-    targetKind: "subscription_cycle",
-    orderId: cycleOrder.orderUuid,
-    subscriptionId: due.subscriptionId,
-    subscriptionCycleId: cycleOrder.cycleId,
-    amountMinor: totalGrossMinor,
-    currency: acceptedCycleCurrency(due.currency),
-    metadata: {
-      source: "subscription.renewal.preflight.v0",
-      runtimeIdempotencyKey: cycleKey,
-      cycleNumber: snapshots.cycleNumber,
-      scheduledAt: due.nextCycleAt,
-      preflightBlockReason: reason,
-    },
-  }),
+  intentInput: (due, cycleKey, snapshots, cycleOrder, totalGrossMinor) =>
+    buildRenewalCycleIntentInput(
+      due,
+      cycleKey,
+      snapshots.cycleNumber,
+      cycleOrder.orderUuid,
+      cycleOrder.cycleId,
+      totalGrossMinor,
+    ),
   identity: (due, executionKey, intent, cycleOrder, totalGrossMinor) =>
     buildProviderAttemptIdentity({
       provider: due.providerKind?.trim() || "unknown",

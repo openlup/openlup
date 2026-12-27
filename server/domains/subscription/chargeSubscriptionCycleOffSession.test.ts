@@ -1017,4 +1017,67 @@ describe("chargeSubscriptionCycleOffSession", () => {
     const applyCall = futureFixture.rpcCalls.find((c) => c.name === "commerce_payment_control_apply_result");
     expect(applyCall?.args.p_occurred_at).toBe(futureClockIso);
   });
+
+  it("uses identical createIntent metadata after a preflight block so repaired-method charge replays without idempotency conflict", async () => {
+    const intents = new Map<string, string>();
+    const basePort = makePaymentPort();
+    const fingerprintingPaymentPort = {
+      ...basePort,
+      createIntent: vi.fn(async (input) => {
+        const fingerprint = JSON.stringify({
+          targetKind: input.targetKind,
+          orderId: input.orderId,
+          subscriptionId: input.subscriptionId,
+          subscriptionCycleId: input.subscriptionCycleId,
+          amountMinor: input.amountMinor,
+          currency: input.currency,
+          metadata: input.metadata,
+        });
+        const existing = intents.get(input.idempotencyKey);
+        if (existing !== undefined) {
+          if (existing !== fingerprint) {
+            throw new Error("payment_control_intent_idempotency_conflict");
+          }
+          return { paymentIntentId: INTENT_ID, paymentId: PAYMENT_ID, status: "created" as const, replayed: true };
+        }
+        intents.set(input.idempotencyKey, fingerprint);
+        return { paymentIntentId: INTENT_ID, paymentId: PAYMENT_ID, status: "created" as const, replayed: false };
+      }),
+    };
+
+    const blockedFixture = makeClient({ cycleRows: [] });
+    const blockedPort = mockExecutionPort({ attemptStatus: "processing" });
+    const blocked = await chargeSubscriptionCycleOffSession(
+      {
+        persistence: createManagedSubscriptionRenewalPersistencePort(blockedFixture.client),
+        deliveryAlignment: blockedFixture.client,
+        chargeFailurePropagation: propagationOver(blockedFixture.client),
+        paymentPort: fingerprintingPaymentPort,
+        executionPort: blockedPort,
+        capability: cardRail,
+        now: () => "2028-06-09T01:00:00.000Z",
+      },
+      due({ providerMethodRef: null }),
+    );
+    expect(blocked).toMatchObject({ outcome: "failed", reason: "missing_provider_method_ref" });
+    expect(blockedPort.execute).not.toHaveBeenCalled();
+
+    const retryFixture = makeClient({ replayedCycle: true });
+    const retryPort = mockExecutionPort({ attemptStatus: "processing" });
+    const charged = await chargeSubscriptionCycleOffSession(
+      {
+        persistence: createManagedSubscriptionRenewalPersistencePort(retryFixture.client),
+        deliveryAlignment: retryFixture.client,
+        chargeFailurePropagation: propagationOver(retryFixture.client),
+        paymentPort: fingerprintingPaymentPort,
+        executionPort: retryPort,
+        capability: cardRail,
+        now: () => "2028-06-10T01:00:00.000Z",
+      },
+      due({ providerMethodRef: "pm_repaired" }),
+    );
+    expect(charged).toMatchObject({ outcome: "charged" });
+    expect(retryPort.execute).toHaveBeenCalledTimes(1);
+    expect(intents.size).toBe(1);
+  });
 });
