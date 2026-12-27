@@ -335,7 +335,7 @@ describe("outboxDispatchRegistry composed-handler golden masters", () => {
     )).resolves.toEqual({ kind: "discard", reason: "second_discarded", benign: true });
   });
 
-  it("does not hand the execution context to composed parts (today's phase loss, pinned not fixed)", async () => {
+  it("forwards the execution context to both composed parts", async () => {
     const first = vi.fn(async (..._args: unknown[]) => ({ kind: "processed" as const }));
     const second = vi.fn(async (..._args: unknown[]) => ({ kind: "processed" as const }));
     const registry = compose(
@@ -343,11 +343,12 @@ describe("outboxDispatchRegistry composed-handler golden masters", () => {
       { eventType: COMMERCE_ORDER_DRAFT_CREATED_EVENT_TYPE, timeoutMs: 1000, handle: second },
     );
     const signal = new AbortController().signal;
+    const execution = { setPhase: vi.fn() };
 
-    await registry.get(COMMERCE_ORDER_DRAFT_CREATED_EVENT_TYPE)?.handle(composedRow, signal, { setPhase: vi.fn() });
+    await registry.get(COMMERCE_ORDER_DRAFT_CREATED_EVENT_TYPE)?.handle(composedRow, signal, execution);
 
-    expect(first.mock.calls).toEqual([[composedRow, signal]]);
-    expect(second.mock.calls).toEqual([[composedRow, signal]]);
+    expect(first.mock.calls).toEqual([[composedRow, signal, execution]]);
+    expect(second.mock.calls).toEqual([[composedRow, signal, execution]]);
   });
 });
 
