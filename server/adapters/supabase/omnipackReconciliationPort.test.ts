@@ -392,6 +392,127 @@ describe("Supabase OmniPack reconciliation port", () => {
       domainReason: "commerce_fulfillment_tracking_before_handoff_forbidden",
     });
     expect(preExistingClient.calls.some((call) => call.op === "delete")).toBe(false);
+    expect(preExistingClient.calls.some((call) => call.op === "update")).toBe(false);
+  });
+
+  it("falls back to soft deactivation when delete is denied with 42501 or throws, and rolls back reactivated inactive refs", async () => {
+    const deniedClient = fakeClient({
+      trackingExisting: null,
+      deleteError: { code: "42501", message: "permission denied for table shipment_external_refs" },
+      rpcError: { code: "22023", message: "commerce_fulfillment_tracking_after_delivered_forbidden" },
+    });
+    const deniedPort = createSupabaseOmnipackReconciliationPort(
+      deniedClient as unknown as OmnipackReconciliationSupabaseClient,
+    );
+
+    const deniedErr = await deniedPort.recordTrackingReference({
+      idempotencyKey: "k-denied",
+      orderId: "order-1",
+      fulfillmentOrderId: "ful-1",
+      trackingNumber: "TRK-DENIED",
+      trackingUrl: null,
+      carrierKind: null,
+      service: null,
+      status: "in_transit",
+      rawEvent: {},
+    }).catch((caught) => caught);
+
+    expect(deniedErr).toBeInstanceOf(OmnipackReconciliationWriteError);
+    expect(deniedErr).toMatchObject({
+      operation: "tracking_event",
+      code: "22023",
+      domainReason: "commerce_fulfillment_tracking_after_delivered_forbidden",
+    });
+    expect(deniedClient.calls).toContainEqual(expect.objectContaining({
+      table: "shipment_external_refs",
+      op: "update",
+      values: { active: false },
+      filters: expect.objectContaining({
+        provider_kind: PROVIDER,
+        provider_tracking_id: "TRK-DENIED",
+        order_id: "order-1",
+        fulfillment_order_id: "ful-1",
+      }),
+    }));
+
+    const throwingClient = fakeClient({
+      trackingExisting: null,
+      deleteThrows: true,
+      rpcError: { code: "22023", message: "commerce_fulfillment_tracking_before_handoff_forbidden" },
+    });
+    const throwingPort = createSupabaseOmnipackReconciliationPort(
+      throwingClient as unknown as OmnipackReconciliationSupabaseClient,
+    );
+
+    const throwingErr = await throwingPort.recordTrackingReference({
+      idempotencyKey: "k-throw",
+      orderId: "order-1",
+      fulfillmentOrderId: "ful-1",
+      trackingNumber: "TRK-THROW",
+      trackingUrl: null,
+      carrierKind: null,
+      service: null,
+      status: "in_transit",
+      rawEvent: {},
+    }).catch((caught) => caught);
+
+    expect(throwingErr).toBeInstanceOf(OmnipackReconciliationWriteError);
+    expect(throwingErr).toMatchObject({
+      operation: "tracking_event",
+      domainReason: "commerce_fulfillment_tracking_before_handoff_forbidden",
+    });
+    expect(throwingClient.calls).toContainEqual(expect.objectContaining({
+      table: "shipment_external_refs",
+      op: "update",
+      values: { active: false },
+      filters: expect.objectContaining({
+        provider_kind: PROVIDER,
+        provider_tracking_id: "TRK-THROW",
+        order_id: "order-1",
+        fulfillment_order_id: "ful-1",
+      }),
+    }));
+
+    const inactiveRetryClient = fakeClient({
+      trackingExisting: {
+        id: "ext-inactive",
+        order_id: "order-1",
+        fulfillment_order_id: "ful-1",
+        provider_kind: PROVIDER,
+        provider_tracking_id: "TRK-INACTIVE",
+        active: false,
+      },
+      rpcError: { code: "22023", message: "commerce_fulfillment_tracking_after_delivered_forbidden" },
+    });
+    const inactiveRetryPort = createSupabaseOmnipackReconciliationPort(
+      inactiveRetryClient as unknown as OmnipackReconciliationSupabaseClient,
+    );
+
+    const inactiveErr = await inactiveRetryPort.recordTrackingReference({
+      idempotencyKey: "k-inactive",
+      orderId: "order-1",
+      fulfillmentOrderId: "ful-1",
+      trackingNumber: "TRK-INACTIVE",
+      trackingUrl: null,
+      carrierKind: null,
+      service: null,
+      status: "in_transit",
+      rawEvent: {},
+    }).catch((caught) => caught);
+
+    expect(inactiveErr).toBeInstanceOf(OmnipackReconciliationWriteError);
+    expect(inactiveRetryClient.calls.some((call) => call.op === "delete")).toBe(false);
+    expect(inactiveRetryClient.calls).toContainEqual(expect.objectContaining({
+      table: "shipment_external_refs",
+      op: "update",
+      values: { active: false },
+      filters: expect.objectContaining({
+        provider_kind: PROVIDER,
+        provider_tracking_id: "TRK-INACTIVE",
+        order_id: "order-1",
+        fulfillment_order_id: "ful-1",
+      }),
+    }));
   });
 
   it("queries active tracking witnesses scoped to the parcel", async () => {
@@ -524,6 +645,8 @@ function fakeClient(options: {
   trackingReadBack?: Record<string, unknown> | null;
   trackingWitnessRows?: Array<Record<string, unknown>>;
   fulfillmentRow?: Record<string, unknown> | null;
+  deleteError?: { code?: string; message?: string } | null;
+  deleteThrows?: boolean;
   rpcResult?: Record<string, unknown>;
   rpcError?: { code?: string; message?: string };
 } = {}) {
@@ -564,6 +687,11 @@ function fakeClient(options: {
           }
           return builder;
         }),
+        update: vi.fn((values: Record<string, unknown>) => {
+          state.op = "update";
+          state.values = values;
+          return builder;
+        }),
         delete: vi.fn(() => {
           state.op = "delete";
           return builder;
@@ -591,8 +719,18 @@ function fakeClient(options: {
           if (table === "inbound_provider_events" && state.op === "select") return Promise.resolve(result(null));
           return Promise.resolve(result({ id: "row-1" }));
         }),
-        then(resolve: (value: unknown) => void) {
+        then(resolve: (value: unknown) => void, reject?: (reason?: unknown) => void) {
           calls.push({ table, op: state.op, values: state.values, filters: state.filters });
+          if (table === "shipment_external_refs" && state.op === "delete") {
+            if (options.deleteThrows) {
+              reject?.(new Error("delete_transport_error"));
+              return;
+            }
+            if (options.deleteError) {
+              resolve({ data: null, error: options.deleteError });
+              return;
+            }
+          }
           if (table === "omnipack_dispatch_refs" && state.op === "select") {
             const rows = options.dispatchRefs ?? (options.dispatchRef ? [options.dispatchRef] : []);
             resolve(result(rows));

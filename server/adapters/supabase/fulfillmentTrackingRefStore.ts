@@ -75,6 +75,8 @@ export async function recordFulfillmentTrackingReference(params: {
     assertOwnerMatches(existingRow, input, onOwnershipConflict);
   }
   const insertedNewRef = existingRow === null;
+  const reactivatedInactiveRef = existingRow !== null && existingRow.active !== true;
+  const needsDeactivationRollback = insertedNewRef || reactivatedInactiveRef;
 
   const upsertResult = await client
     .from("shipment_external_refs")
@@ -109,7 +111,7 @@ export async function recordFulfillmentTrackingReference(params: {
     .eq("provider_tracking_id", input.trackingNumber)
     .maybeSingle();
   if (readBackResult.error) {
-    if (insertedNewRef) await cleanupNewlyInsertedTrackingRef(client, providerKind, input);
+    if (needsDeactivationRollback) await rollbackTrackingRef(client, providerKind, input, insertedNewRef);
     throw new Error(`${errorPrefix}_tracking_ref_readback_failed:${readBackResult.error.code ?? "unknown"}`);
   }
 
@@ -118,7 +120,7 @@ export async function recordFulfillmentTrackingReference(params: {
     try {
       assertOwnerMatches(row, input, onOwnershipConflict);
     } catch (conflictError) {
-      if (insertedNewRef) await cleanupNewlyInsertedTrackingRef(client, providerKind, input);
+      if (needsDeactivationRollback) await rollbackTrackingRef(client, providerKind, input, insertedNewRef);
       throw conflictError;
     }
   }
@@ -133,8 +135,8 @@ export async function recordFulfillmentTrackingReference(params: {
     p_metadata: { source: rpcSource },
   });
   if (error) {
-    if (insertedNewRef) {
-      await cleanupNewlyInsertedTrackingRef(client, providerKind, input);
+    if (needsDeactivationRollback) {
+      await rollbackTrackingRef(client, providerKind, input, insertedNewRef);
     }
     onRpcError(error);
   }
@@ -200,20 +202,33 @@ function assertOwnerMatches(
   }
 }
 
-async function cleanupNewlyInsertedTrackingRef(
+async function rollbackTrackingRef(
   client: TrackingRefSupabaseClient,
   providerKind: string,
   input: Pick<RecordFulfillmentTrackingReferenceInput, "orderId" | "fulfillmentOrderId" | "trackingNumber">,
+  insertedNewRef: boolean,
 ): Promise<void> {
+  if (insertedNewRef) {
+    const deleteTable = client.from("shipment_external_refs");
+    if (typeof deleteTable.delete === "function") {
+      try {
+        const deleteResult = await deleteTable
+          .delete()
+          .eq("provider_kind", providerKind)
+          .eq("provider_tracking_id", input.trackingNumber)
+          .eq("order_id", input.orderId)
+          .eq("fulfillment_order_id", input.fulfillmentOrderId);
+        if (!deleteResult?.error) return;
+      } catch {
+        // Fall through to soft-deactivation when DELETE throws or is denied.
+      }
+    }
+  }
+  const updateTable = client.from("shipment_external_refs");
+  if (typeof updateTable.update !== "function") return;
   try {
-    const table = client.from("shipment_external_refs");
-    const cleanupQuery = typeof table.delete === "function"
-      ? table.delete()
-      : typeof table.update === "function"
-        ? table.update({ active: false })
-        : null;
-    if (!cleanupQuery) return;
-    await cleanupQuery
+    await updateTable
+      .update({ active: false })
       .eq("provider_kind", providerKind)
       .eq("provider_tracking_id", input.trackingNumber)
       .eq("order_id", input.orderId)
