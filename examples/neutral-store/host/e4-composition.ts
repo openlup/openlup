@@ -549,9 +549,20 @@ export function composeShipmentCapabilities(pool: Pool, authorize: (context: Act
 }
 
 
+function billingTaxPolicyForCountry(country?: string) {
+  const normalizedCountry = country?.trim().toUpperCase();
+  if (normalizedCountry === 'US') {
+    return {
+      normalizeTaxId: (value: string) => value.replace(/\D/g, '') || null,
+      isValidTaxId: (value: string) => /^\d{9}$/.test(value),
+    };
+  }
+  return billingTaxPolicy;
+}
+
 /** The native port rechecks the session principal/client pair on every billing read. */
 function scopedBilling(pool: Pool, scope: { principalId: string; clientId: string }, country?: string) {
-  const tax = country ? savedAddressValidation(country) : billingTaxPolicy;
+  const tax = billingTaxPolicyForCountry(country);
   const port = createPostgresCustomerBillingProfilePort(pool, scope, { tax, now: () => new Date().toISOString() });
   const profiles = async (clientId: string) => {
     if (clientId !== scope.clientId) throw new Error('starter_account_owner_required');

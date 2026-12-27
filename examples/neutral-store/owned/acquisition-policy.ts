@@ -42,17 +42,8 @@ export function accountPolicyForMarket(country: string) {
   return country === 'US' ? { ...customerAccountPolicy, phone: { callingCode: '1', localDigits: 10 } } : customerAccountPolicy;
 }
 
-const isValidTenDigitTaxChecksum = (value: string) => {
-  if (!/^\d{10}$/.test(value)) return false;
-  const checksum = [6,5,7,2,3,4,5,6,7].reduce((sum, weight, index) => sum + weight * Number(value[index]), 0) % 11;
-  return checksum !== 10 && checksum === Number(value[9]);
-};
-
-/** United States phone and ZIP formats for saved addresses, plus country-aware tax identifier rules. */
+/** United States phone and ZIP formats for saved addresses, plus a demonstration tax identifier checksum. */
 export function savedAddressValidation(country: string) {
-  const normalizedCountry = country.trim().toUpperCase();
-  const isUs = normalizedCountry === 'US';
-  const usesTenDigitChecksum = normalizedCountry === 'ZZ' || (!isUs && normalizedCountry.length === 2 && normalizedCountry !== 'DE' && normalizedCountry !== 'GB' && normalizedCountry !== 'FR');
   return { country, countryAliases: ['example'], phonePrefix: customerAccountPolicy.phone.callingCode,
     local: {
       // Five digits, or ZIP+4; nine digits typed without the hyphen get one.
@@ -63,26 +54,15 @@ export function savedAddressValidation(country: string) {
         return /^\d{10}$/.test(digits) ? `+1${digits}` : /^1\d{10}$/.test(digits) ? `+${digits}` : null;
       },
     },
-    normalizeTaxId: (value: string | null) => {
-      const trimmed = (value ?? '').trim();
-      if (!trimmed) return null;
-      if (usesTenDigitChecksum) {
-        return trimmed.replace(/\D/g, '') || null;
-      }
-      if (isUs) return trimmed.replace(/\D/g, '') || null;
-      return trimmed.replace(/[\s-]+/g, '').toUpperCase() || null;
-    },
-    isValidTaxId: (value: string) => usesTenDigitChecksum
-      ? isValidTenDigitTaxChecksum(value)
-      : isUs ? /^\d{9}$/.test(value) : /^[A-Z0-9]{4,32}$/.test(value),
+    normalizeTaxId: (value: string | null) => (value ?? '').replace(/\D/g, '') || null,
+    isValidTaxId: (value: string) => /^\d{10}$/.test(value)
+      && [6,5,7,2,3,4,5,6,7].reduce((sum, weight, index) => sum + weight * Number(value[index]), 0) % 11 === Number(value[9]),
     messages: { name: 'Invalid recipient', country: 'Invalid country', phone: 'Invalid phone', postalCode: 'Invalid postal code', taxId: 'Invalid demonstration tax identifier' } };
 }
 
-/** Owned demonstration tax policy; delegates normalization and checksum rules to the store policy. */
-export const billingTaxPolicy = {
-  normalizeTaxId: (value: string) => savedAddressValidation('ZZ').normalizeTaxId(value),
-  isValidTaxId: (value: string) => savedAddressValidation('ZZ').isValidTaxId(value),
-};
+/** Owned demonstration tax policy; the native schema also enforces its fixed checksum. */
+export const billingTaxPolicy = { normalizeTaxId: (value: string) => value.replace(/\D/g, '') || null,
+  isValidTaxId: (value: string) => savedAddressValidation('ZZ').isValidTaxId(value) };
 
 
 /** Explicit synthetic identities only; no real instrument or provider taxonomy. */

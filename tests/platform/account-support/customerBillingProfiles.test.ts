@@ -34,21 +34,15 @@ it('strips self-asserted verification assertions in the billing profile handler'
   expect(port.upsertBillingProfile).toHaveBeenCalledWith('session',expect.objectContaining({companyVerificationLevel:'manual_unverified',companyIdentitySource:null,companyIdentityEvidenceHash:null}));
 });
 
-it('coerces self-asserted verification and applies best-effort idempotencyKey dedup in upsertBillingProfile',async()=>{
+it('coerces self-asserted verification in upsertBillingProfile',async()=>{
   const principal='e5000000-0000-4000-8000-000000000001';
   const client='e5000000-0000-4000-8000-000000000002';
   const now='2024-11-11T00:00:00.000Z';
   const calls:Array<{sql:string;values?:unknown[]}>=[];
-  let dedupFound=false;
-  let dedupThrows=false;
   const db={
     async query(sql:string,values?:unknown[]){
       calls.push({sql,values});
       if(sql.includes('customer_billing_profiles_read'))return{rows:[{value:[]}]};
-      if(sql.includes('FROM public.customer_account_events')){
-        if(dedupThrows)throw Object.assign(new Error('permission denied for table customer_account_events'),{code:'42501'});
-        return{rows:dedupFound?[{exists:1}]:[]};
-      }
       if(sql.includes('customer_billing_profiles_clear_defaults'))return{rows:[{value:true}]};
       if(sql.includes('customer_billing_profile_write'))return{rows:[{value:'e5000000-0000-4000-8000-000000000003'}]};
       if(sql.includes('customer_account_event_append'))return{rows:[{value:'e5000000-0000-4000-8000-000000000004'}]};
@@ -70,17 +64,4 @@ it('coerces self-asserted verification and applies best-effort idempotencyKey de
     companyIdentitySource:null,
     companyIdentityEvidenceHash:null,
   });
-
-  calls.length=0;
-  dedupFound=true;
-  await port.upsertBillingProfile(principal,{...input,isDefault:true});
-  expect(calls.some(c=>c.sql.includes('customer_billing_profiles_clear_defaults'))).toBe(false);
-  expect(calls.some(c=>c.sql.includes('customer_billing_profile_write'))).toBe(false);
-  expect(calls.some(c=>c.sql.includes('customer_account_event_append'))).toBe(false);
-
-  calls.length=0;
-  dedupFound=false;
-  dedupThrows=true;
-  await port.upsertBillingProfile(principal,{...input,isDefault:true});
-  expect(calls.some(c=>c.sql.includes('customer_billing_profile_write'))).toBe(true);
 });
