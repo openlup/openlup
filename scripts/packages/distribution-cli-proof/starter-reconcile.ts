@@ -377,13 +377,27 @@ export function reconcileStarterAgentGuide(app: string, target: string) {
   return { path: starterAgentGuide, bytes };
 }
 
-/** Refuse serving a mixed file snapshot or a declared/installed package mismatch. */
-export function assertCompleteStarter(directory: string, snapshot: ReturnType<typeof starterUpgradeSnapshot>): void {
+function sortedOpenlupDependencies(manifest: string): [string, unknown][] {
+  const dependencies = JSON.parse(manifest).dependencies ?? {};
+  return Object.entries(dependencies)
+    .filter(([name]) => name.startsWith("@openlup/"))
+    .sort(([left], [right]) => left.localeCompare(right));
+}
+
+/** Refuse serving a mixed file snapshot, un-upgraded OpenLup manifest dependencies, or a declared/installed package mismatch. */
+export function assertCompleteStarter(directory: string, snapshot: ReturnType<typeof starterUpgradeSnapshot>, expectedManifest?: string): void {
   const matches = Object.entries(snapshot.files).every(([path, content]) => existsSync(join(directory, path)) && readFileSync(join(directory, path), "utf8") === content);
-  const dependencies = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).dependencies;
-  const installed = Object.entries(dependencies).filter(([name]) => name.startsWith("@openlup/")).every(([name, version]) =>
+  const actualManifest = readFileSync(join(directory, "package.json"), "utf8");
+  const actualOpenlup = sortedOpenlupDependencies(actualManifest);
+  let expectedOpenlup = true;
+  if (expectedManifest !== undefined) {
+    const targetOpenlup = sortedOpenlupDependencies(expectedManifest);
+    expectedOpenlup = actualOpenlup.length === targetOpenlup.length && actualOpenlup.every(([name, version], index) =>
+      targetOpenlup[index]?.[0] === name && targetOpenlup[index]?.[1] === version);
+  }
+  const installed = actualOpenlup.every(([name, version]) =>
     existsSync(join(directory, "node_modules", name, "package.json")) && JSON.parse(readFileSync(join(directory, "node_modules", name, "package.json"), "utf8")).version === version);
-  assert(matches && installed, "incomplete_application_upgrade");
+  assert(matches && expectedOpenlup && installed, "incomplete_application_upgrade");
 }
 
 export const reminderInstallationTest = "test/installation.test.ts";
