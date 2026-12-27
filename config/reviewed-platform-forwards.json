@@ -19634,6 +19634,16 @@
       "path": "supabase/migrations/20261227120000_managed_payment_method_and_alignment_guards.sql",
       "sha256": "8064a68b99a3ce579d1ce5db6888202f919a994a5a325e2ef7c356912158c250",
       "prefixSha256": "8d9ff0c88d2d2ea595d5d0c0e1922e776fce5093430359856e3b369a8e959b71"
+    },
+    {
+      "path": "supabase/migrations/20261227130000_managed_billing_returns_outbox_hardening.sql",
+      "sha256": "f97200649a1e30aa648825f40909fc7e414e59a00be8691fdd8f33a60974c5bc",
+      "prefixSha256": "2f1dc4797e0c094a1e8e10b8486eeee3d24f669be56f031b60c72199ae5537e3"
+    },
+    {
+      "path": "supabase/migrations/20261227140000_managed_security_rls_and_guards.sql",
+      "sha256": "0b9b62767a5eb32547b2b9525201141358197ce339a8d9cd070cc7ee3cd8c58e",
+      "prefixSha256": "e1f583aa93b1b35755175c28f86c3c6f62068017f3085da13579277b3592b416"
     }
   ]
 }
