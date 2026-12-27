@@ -24,21 +24,47 @@ import { readSingleSubscriptionPaymentMethodEvidence } from "./customerSubscript
 import { resolveSubscriptionBundleActionProtocol } from "../../domains/customers/subscriptionGenericBundleActions.js";
 import type { CustomerSubscriptionActionRequest } from "../../../src/domains/customers/selfServiceContracts.js";
 
+interface LiveRecoveryTokenReader {
+  findLiveRecoveryToken: (input: { caseId: string; subscriptionId: string }) => Promise<{ token: string; expiresAt: string } | null>;
+}
+
 interface SubscriptionFacadeDeps {
   customerClient: SupabaseClient;
   serviceClient: SupabaseClient;
   subscriptionRepricer?: SubscriptionRepricer;
   genericBundleActionsEnabled?: boolean;
+  recoveryPath?: string;
+  liveRecoveryTokenReader?: LiveRecoveryTokenReader;
 }
 
 type SubscriptionFacadePort = CustomerSubscriptionPreviewPort & CustomerPaymentRecoveryStartPort;
+
+const DEFAULT_RECOVERY_PATH = "/konto/platnosc/napraw";
+
+function normalizeRecoveryPath(path: string | undefined): string {
+  const trimmed = path?.trim();
+  if (
+    !trimmed ||
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("?") ||
+    trimmed.includes("#")
+  ) {
+    return DEFAULT_RECOVERY_PATH;
+  }
+  return trimmed;
+}
 
 export function createSupabaseCustomerSubscriptionFacadePort({
   customerClient,
   serviceClient,
   subscriptionRepricer,
   genericBundleActionsEnabled = false,
+  recoveryPath,
+  liveRecoveryTokenReader,
 }: SubscriptionFacadeDeps): SubscriptionFacadePort {
+  const configuredRecoveryPath = normalizeRecoveryPath(recoveryPath);
   return {
     async previewAction(userId, input) {
       const client = await readLinkedClient(customerClient, userId);
@@ -146,7 +172,10 @@ export function createSupabaseCustomerSubscriptionFacadePort({
       if (!subscription) {
         return { recoverable: false, reason: "subscription_not_found" } satisfies CustomerPaymentRecoveryStartResponse;
       }
-      const recovery = await issueCustomerRecoveryToken(serviceClient, input.subscriptionId);
+      const recovery = await issueCustomerRecoveryToken(serviceClient, input.subscriptionId, {
+        recoveryPath: configuredRecoveryPath,
+        liveRecoveryTokenReader,
+      });
       if (!recovery) {
         return { recoverable: false, reason: "no_open_dunning_case" } satisfies CustomerPaymentRecoveryStartResponse;
       }
@@ -224,6 +253,7 @@ async function requeueLatestCustomerDunningNotification(
 async function issueCustomerRecoveryToken(
   serviceClient: SupabaseClient,
   subscriptionId: string,
+  options: { recoveryPath: string; liveRecoveryTokenReader?: LiveRecoveryTokenReader },
 ): Promise<CustomerPaymentRecoveryStartResponse | null> {
   const { data: caseRow, error: caseError } = await serviceClient
     .from("subscription_dunning_cases")
@@ -240,6 +270,20 @@ async function issueCustomerRecoveryToken(
   const clientId = text(caseRow.client_id);
   if (!caseId || !clientId) return null;
 
+  const liveToken = options.liveRecoveryTokenReader
+    ? await options.liveRecoveryTokenReader.findLiveRecoveryToken({ caseId, subscriptionId })
+    : null;
+  const trimmedLiveToken = liveToken?.token.trim() ?? "";
+  if (liveToken && trimmedLiveToken.length > 0 && Date.parse(liveToken.expiresAt) > Date.now()) {
+    return {
+      recoverable: true,
+      recoveryUrlPath: `${options.recoveryPath}?token=${encodeURIComponent(trimmedLiveToken)}`,
+      caseId,
+      expiresAt: liveToken.expiresAt,
+      nextRetryAt: nullableText(caseRow.next_retry_at),
+    };
+  }
+
   const token = `rcv_${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "")}`;
   const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
@@ -255,7 +299,7 @@ async function issueCustomerRecoveryToken(
 
   return {
     recoverable: true,
-    recoveryUrlPath: `/konto/platnosc/napraw?token=${encodeURIComponent(token)}`,
+    recoveryUrlPath: `${options.recoveryPath}?token=${encodeURIComponent(token)}`,
     caseId,
     expiresAt,
     nextRetryAt: nullableText(caseRow.next_retry_at),

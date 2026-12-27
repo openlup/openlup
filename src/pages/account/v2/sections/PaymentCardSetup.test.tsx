@@ -20,7 +20,7 @@ void fixtureI18n.init({
     submitting: "Zapisujemy…",
     errorPrefix: "Nie udało się zapisać karty",
     saved: "Zapisano nową kartę.",
-    savedInRecovery: "Zapisano nową kartę. Ponowimy płatność.",
+    savedRequiresRecoveryLink: "Zapisano nową kartę. Aby opłacić zaległą płatność, użyj linku naprawczego z wiadomości e-mail.",
     startError: "Nie udało się rozpocząć aktualizacji karty.",
     configMissing: "Płatność kartą jest teraz niedostępna.",
   } } } } } } },
@@ -152,5 +152,19 @@ describe("PaymentCardSetup (CJ63-A)", () => {
     await waitFor(() => expect(diagnosticReporter.reportCustomerJourneyDiagnostic).toHaveBeenLastCalledWith(
       expect.objectContaining({ action: "account_card_setup", phase: "settled", code: "failed" }), "tok",
     ));
+  });
+
+  it("does not promise automatic overdue retry when tokenless setup runs during an open recovery case", async () => {
+    startCustomerCardSetup.mockResolvedValueOnce({
+      contractVersion: "customer.payment-method-setup.v1",
+      setup: { clientSecret: "seti_secret", setupIntentId: "seti_1", subscriptionId: SUB },
+    });
+    renderWithI18n(<PaymentCardSetup subscriptionId={SUB} accessToken="tok" inOpenRecovery />);
+
+    fireEvent.click(screen.getByText("Zmień kartę"));
+    fireEvent.click(await screen.findByTestId("stub-confirm-card"));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/linku naprawczego/);
+    expect(screen.getByRole("status")).not.toHaveTextContent(/Ponowimy płatność/);
   });
 });

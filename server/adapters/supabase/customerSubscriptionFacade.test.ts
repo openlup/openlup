@@ -431,6 +431,98 @@ describe("createSupabaseCustomerSubscriptionFacadePort", () => {
       subscriptionId: "sub-2",
     })).resolves.toEqual({ recoverable: false, reason: "subscription_not_found" });
   });
+
+  it("uses configurable recoveryPath and reuses live committed tokens without rotating", async () => {
+    const rpc = vi.fn(async () => ({ data: null, error: null }));
+    const port = createSupabaseCustomerSubscriptionFacadePort({
+      customerClient: fakeClient({
+        clients: { id: "client-1" },
+        subscriptions: { id: "sub-1", status: "paused", next_cycle_at: null },
+      }),
+      serviceClient: fakeClient({
+        subscription_dunning_cases: {
+          id: "case-1",
+          subscription_id: "sub-1",
+          cycle_id: "cycle-1",
+          order_id: "order-1",
+          client_id: "client-1",
+          status: "open",
+          next_retry_at: "2028-07-02T10:00:00.000Z",
+        },
+        subscription_dunning_notifications: {
+          update: vi.fn(() => queryBuilder(null)),
+        },
+      }, rpc),
+      recoveryPath: "/account/payment/recover",
+      liveRecoveryTokenReader: {
+        findLiveRecoveryToken: async () => ({
+          token: "rcv_existinglive0000000000000000000000000000",
+          expiresAt: "2099-07-02T10:00:00.000Z",
+        }),
+      },
+    });
+
+    const result = await port.startPaymentRecovery("user-1", {
+      idempotencyKey: "recover-payment-reuse-1",
+      subscriptionId: "sub-1",
+    });
+
+    expect(result).toEqual({
+      recoverable: true,
+      recoveryUrlPath: "/account/payment/recover?token=rcv_existinglive0000000000000000000000000000",
+      caseId: "case-1",
+      expiresAt: "2099-07-02T10:00:00.000Z",
+      nextRetryAt: "2028-07-02T10:00:00.000Z",
+    });
+    expect(rpc).not.toHaveBeenCalledWith("subscription_rotate_payment_recovery_token", expect.anything());
+  });
+
+  it("falls back to DEFAULT_RECOVERY_PATH on protocol-relative recoveryPath and rotates when live token is expired or empty", async () => {
+    for (const [badPath, liveToken] of [
+      ["//evil.example/recover", { token: "rcv_expired0000000000000000000000000000000", expiresAt: "2020-01-01T00:00:00.000Z" }],
+      ["/\\evil.example/recover", { token: "   ", expiresAt: "2099-07-02T10:00:00.000Z" }],
+    ] as const) {
+      const rpc = vi.fn(async () => ({ data: null, error: null }));
+      const port = createSupabaseCustomerSubscriptionFacadePort({
+        customerClient: fakeClient({
+          clients: { id: "client-1" },
+          subscriptions: { id: "sub-1", status: "paused", next_cycle_at: null },
+        }),
+        serviceClient: fakeClient({
+          subscription_dunning_cases: {
+            id: "case-1",
+            subscription_id: "sub-1",
+            cycle_id: "cycle-1",
+            order_id: "order-1",
+            client_id: "client-1",
+            status: "open",
+            next_retry_at: "2029-07-02T10:00:00.000Z",
+          },
+          subscription_dunning_notifications: {
+            update: vi.fn(() => queryBuilder(null)),
+          },
+        }, rpc),
+        recoveryPath: badPath,
+        liveRecoveryTokenReader: {
+          findLiveRecoveryToken: async () => liveToken,
+        },
+      });
+
+      const result = await port.startPaymentRecovery("user-1", {
+        idempotencyKey: "recover-payment-fallback-1",
+        subscriptionId: "sub-1",
+      });
+
+      expect(result).toMatchObject({
+        recoverable: true,
+        caseId: "case-1",
+      });
+      if (result?.recoverable === true) {
+        expect(result.recoveryUrlPath.startsWith("/konto/platnosc/napraw?token=rcv_")).toBe(true);
+      }
+      expect(rpc).toHaveBeenCalledWith("subscription_rotate_payment_recovery_token", expect.anything());
+    }
+  });
 });
 
 function fakeClient(rows: Record<string, unknown>, rpc?: ReturnType<typeof vi.fn>): SupabaseClient {

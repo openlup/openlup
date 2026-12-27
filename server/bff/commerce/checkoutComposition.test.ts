@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PSP_PROVIDER_KINDS } from "../../../src/domains/payment/pspIntegrationPlan.js";
 
-import { composeCheckoutPaymentContinuationMinter } from "./checkoutComposition.js";
+import {
+  composeCheckoutPaymentContinuationMinter,
+  runPostPaymentAccountLinkAfterProcessed,
+} from "./checkoutComposition.js";
 
 const originalSecret = process.env.COMMERCE_CHECKOUT_RESUME_TOKEN_SECRET;
 
@@ -39,6 +42,33 @@ describe("checkout continuation composition", () => {
       "openlup_existing=value; Path=/",
       expect.stringContaining("__Host-openlup_checkout_continuation="),
     ]);
+  });
+
+  it("runs best-effort post-payment account linking only on succeeded payments and never throws on linker failure", async () => {
+    const linkCustomerAccount = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, created: false, alreadyLinked: true, adminSelfLink: false })
+      .mockRejectedValueOnce(new Error("linker_timeout"));
+
+    await runPostPaymentAccountLinkAfterProcessed({
+      resultStatus: "failed",
+      customerEmail: "Buyer@Example.com",
+      linkCustomerAccount,
+    });
+    expect(linkCustomerAccount).not.toHaveBeenCalled();
+
+    await runPostPaymentAccountLinkAfterProcessed({
+      resultStatus: "succeeded",
+      customerEmail: " Buyer@Example.com ",
+      linkCustomerAccount,
+    });
+    expect(linkCustomerAccount).toHaveBeenCalledWith("buyer@example.com");
+
+    await expect(runPostPaymentAccountLinkAfterProcessed({
+      resultStatus: "succeeded",
+      customerEmail: "buyer@example.com",
+      linkCustomerAccount,
+    })).resolves.toBeUndefined();
   });
 
 });

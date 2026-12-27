@@ -1,4 +1,5 @@
 import { processEmailObservation } from "@openlup/platform/communications";
+import { evaluateHardBounceContactTask, type HardBounceContactTask } from "./hardBounceContactTask.js";
 
 export const RESEND_EVENT_MAP: Record<string, string> = {
   "email.sent": "sent",
@@ -74,6 +75,8 @@ export interface ResendWebhookHandlerDeps {
   resolveReceiverEnvironmentTag?: () => EmailEnvironmentTag;
   now?: () => number;
   receivedAt?: () => Date;
+  hasActiveSubscriptionForSend?: (emailSendId: string) => Promise<boolean>;
+  onHardBounceContactTask?: (task: HardBounceContactTask) => Promise<void>;
 }
 
 export function createResendWebhookHandler(deps: ResendWebhookHandlerDeps) {
@@ -185,6 +188,26 @@ export function createResendWebhookHandler(deps: ResendWebhookHandlerDeps) {
       });
       if (disposition.outcome === "send_not_found") {
         return { status: 200, body: { ignored: true, reason: "send_not_found" } };
+      }
+      if (eventType === "bounce" && deps.onHardBounceContactTask) {
+        try {
+          const eventTime = resolveResendEventTime(payload, request.headers.timestamp, receivedAt());
+          const hasActiveSubscription = deps.hasActiveSubscriptionForSend
+            ? await deps.hasActiveSubscriptionForSend(disposition.sendId)
+            : false;
+          const task = evaluateHardBounceContactTask({
+            mappedEventType: eventType,
+            emailSendId: disposition.sendId,
+            resendEmailId: resendId,
+            providerEventId: webhookId,
+            occurredAt: eventTime.eventAt,
+            data,
+            recipientHasActiveSubscription: hasActiveSubscription,
+          });
+          if (task) await deps.onHardBounceContactTask(task);
+        } catch {
+          // Contact-task escalation is best-effort and must never fail webhook ACK.
+        }
       }
       return { status: 200, body: { success: true } };
     } catch {

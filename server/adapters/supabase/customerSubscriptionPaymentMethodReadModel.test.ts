@@ -74,6 +74,23 @@ describe("customer subscription payment method read model", () => {
         expiresAt: null,
       },
     })).toBe("usable");
+
+    expect(resolveCustomerSubscriptionPaymentMethodStatus({
+      clientId,
+      clientEmail: "anna@example.com",
+      subscriptionPaymentMethodKind: "card",
+      subscriptionPaymentMethodRef: "pm_deactivated",
+      paymentEvidence: {
+        clientId,
+        providerKind: ["str", "ipe"].join(""),
+        providerCustomerRef: "cus_1",
+        providerMethodRef: "pm_deactivated",
+        methodKind: "card",
+        status: "inactive",
+        active: false,
+        expiresAt: null,
+      },
+    })).toBe("missing");
   });
 });
 

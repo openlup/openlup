@@ -2,6 +2,7 @@ export {
   PAYMENT_RECOVERY_CONTRACT_VERSION,
   paymentRecoveryRedeemRequestSchema,
   paymentRecoveryRedeemResponseSchema,
+  paymentRecoveryResendExpiredLinkRequestSchema,
   paymentRecoveryResendLatestLinkRequestSchema,
   paymentRecoveryResendLatestLinkResponseSchema,
   paymentRecoverySetupMethodRequestSchema,
@@ -10,6 +11,7 @@ export {
 export type {
   PaymentRecoveryRedeemRequest,
   PaymentRecoveryRedeemResponse,
+  PaymentRecoveryResendExpiredLinkRequest,
   PaymentRecoveryResendLatestLinkRequest,
   PaymentRecoveryResendLatestLinkResponse,
   PaymentRecoverySetupMethodRequest,
