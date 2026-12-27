@@ -433,5 +433,262 @@ SELECT is(
 
 RESET ROLE;
 
+-- 6. Concurrent lock-order safety across record_tombstone and deactivate (no 40P01 AB-BA deadlock).
+CREATE EXTENSION IF NOT EXISTS dblink WITH SCHEMA extensions;
+SELECT extensions.dblink_connect(
+  'pm_gate',
+  'host=' || host(inet_server_addr()) || ' port=' || inet_server_port()
+    || ' dbname=' || current_database() || ' user=postgres password=postgres'
+);
+SELECT extensions.dblink_connect(
+  'pm_a',
+  'host=' || host(inet_server_addr()) || ' port=' || inet_server_port()
+    || ' dbname=' || current_database() || ' user=postgres password=postgres'
+);
+SELECT extensions.dblink_connect(
+  'pm_b',
+  'host=' || host(inet_server_addr()) || ' port=' || inet_server_port()
+    || ' dbname=' || current_database() || ' user=postgres password=postgres'
+);
+
+SELECT extensions.dblink_exec('pm_gate', $setup$
+  INSERT INTO public.clients (id, email)
+  VALUES ('e9900000-0000-4000-8000-000000000001', 'pm-concurrency@example.invalid');
+
+  SELECT public.commerce_payment_method_ref_upsert(
+    'pm-race-setup-1', 'e9900000-0000-4000-8000-000000000001', NULL,
+    'card_rail', 'card', 'cus_race_1', 'pm_race_lock_1', NULL, 'active', true, NULL,
+    '{"recurringModel":"O"}'::jsonb, '{"_eventOccurredAt":"2029-05-10T10:00:00Z"}'::jsonb
+  );
+  SELECT public.commerce_payment_method_ref_upsert(
+    'pm-race-setup-2', 'e9900000-0000-4000-8000-000000000001', NULL,
+    'card_rail', 'card', 'cus_race_2', 'pm_race_lock_2', NULL, 'active', true, NULL,
+    '{"recurringModel":"O"}'::jsonb, '{"_eventOccurredAt":"2029-05-10T10:00:00Z"}'::jsonb
+  );
+  SELECT public.commerce_payment_method_ref_upsert(
+    'pm-race-setup-3', 'e9900000-0000-4000-8000-000000000001', NULL,
+    'card_rail', 'card', 'cus_race_3', 'pm_race_lock_3', NULL, 'active', true, NULL,
+    '{"recurringModel":"O"}'::jsonb, '{"_eventOccurredAt":"2029-05-10T10:00:00Z"}'::jsonb
+  );
+
+  CREATE OR REPLACE FUNCTION public.pgtap_pm_race_tombstone(
+    p_gate_key integer,
+    p_key text,
+    p_kind text,
+    p_ref text,
+    p_occurred_at timestamptz,
+    p_reason text
+  ) RETURNS text
+  LANGUAGE plpgsql
+  AS $function$
+  DECLARE
+    v_res jsonb;
+  BEGIN
+    IF p_gate_key IS NOT NULL THEN
+      PERFORM pg_advisory_lock_shared(p_gate_key);
+      PERFORM pg_advisory_unlock_shared(p_gate_key);
+    END IF;
+    v_res := public.commerce_payment_method_ref_record_tombstone(
+      p_key, p_kind, p_ref, p_occurred_at, p_reason, '{}'::jsonb
+    );
+    RETURN 'ok:' || COALESCE(v_res#>>'{tombstone,replayed}', 'false');
+  EXCEPTION WHEN OTHERS THEN
+    RETURN SQLSTATE || ':' || SQLERRM;
+  END
+  $function$;
+
+  CREATE OR REPLACE FUNCTION public.pgtap_pm_race_deactivate(
+    p_gate_key integer,
+    p_key text,
+    p_ref_id uuid,
+    p_reason text,
+    p_meta jsonb
+  ) RETURNS text
+  LANGUAGE plpgsql
+  AS $function$
+  DECLARE
+    v_res jsonb;
+  BEGIN
+    IF p_gate_key IS NOT NULL THEN
+      PERFORM pg_advisory_lock_shared(p_gate_key);
+      PERFORM pg_advisory_unlock_shared(p_gate_key);
+    END IF;
+    v_res := public.commerce_payment_method_ref_deactivate(
+      p_key, p_ref_id, p_reason, p_meta
+    );
+    RETURN 'ok:' || COALESCE(v_res#>>'{paymentMethodRef,status}', '');
+  EXCEPTION WHEN OTHERS THEN
+    RETURN SQLSTATE || ':' || SQLERRM;
+  END
+  $function$;
+$setup$);
+
+CREATE FUNCTION pg_temp.pm_wait_for_blocked(p_pattern text) RETURNS boolean
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_i integer;
+BEGIN
+  FOR v_i IN 1..100 LOOP
+    PERFORM pg_catalog.pg_stat_clear_snapshot();
+    IF EXISTS (
+      SELECT 1
+        FROM pg_catalog.pg_stat_activity
+       WHERE query LIKE p_pattern
+         AND query NOT LIKE '%pg_stat_activity%'
+         AND query NOT LIKE '%pm_wait_for_blocked%'
+         AND cardinality(pg_catalog.pg_blocking_pids(pid)) > 0
+    ) THEN
+      RETURN true;
+    END IF;
+    PERFORM pg_sleep(0.02);
+  END LOOP;
+  RETURN false;
+END
+$$;
+
+-- 6a. Held record_tombstone tx serializes concurrent deactivate without 40P01 deadlock.
+SELECT extensions.dblink_exec('pm_a', 'BEGIN;');
+SELECT extensions.dblink_exec('pm_a', $q$
+  DO $do$
+  BEGIN
+    PERFORM public.commerce_payment_method_ref_record_tombstone(
+      'pm-race-tomb-a', 'card_rail', 'pm_race_lock_1', '2029-05-10T11:00:00Z', 'method_revoked', '{}'::jsonb
+    );
+  END
+  $do$;
+$q$);
+SELECT extensions.dblink_send_query(
+  'pm_b',
+  $q$SELECT public.pgtap_pm_race_deactivate(
+    NULL,
+    'pm-race-deact-a',
+    (SELECT id FROM public.commerce_payment_method_refs WHERE provider_method_ref = 'pm_race_lock_1'),
+    'method_revoked',
+    '{"occurredAt":"2029-05-10T11:01:00Z"}'::jsonb
+  )$q$
+);
+SELECT ok(
+  pg_temp.pm_wait_for_blocked('%pm-race-deact-a%'),
+  'pg_blocking_pids observes direct lock serialization for deactivate behind record_tombstone'
+);
+SELECT is(
+  extensions.dblink_is_busy('pm_b'),
+  1,
+  'concurrent deactivate waits on held record_tombstone lifecycle lock'
+);
+SELECT extensions.dblink_exec('pm_a', 'COMMIT;');
+SELECT is(
+  (SELECT outcome FROM extensions.dblink_get_result('pm_b') AS r(outcome text)),
+  'ok:revoked',
+  'concurrent deactivate completes cleanly after record_tombstone commits without 40P01'
+);
+SELECT count(*) FROM extensions.dblink_get_result('pm_b') AS drained(outcome text);
+
+-- 6b. Held deactivate tx serializes concurrent record_tombstone without 40P01 deadlock.
+SELECT extensions.dblink_exec('pm_a', 'BEGIN;');
+SELECT extensions.dblink_exec('pm_a', $q$
+  DO $do$
+  BEGIN
+    PERFORM public.commerce_payment_method_ref_deactivate(
+      'pm-race-deact-b',
+      (SELECT id FROM public.commerce_payment_method_refs WHERE provider_method_ref = 'pm_race_lock_2'),
+      'method_revoked',
+      '{"occurredAt":"2029-05-10T11:02:00Z"}'::jsonb
+    );
+  END
+  $do$;
+$q$);
+SELECT extensions.dblink_send_query(
+  'pm_b',
+  $q$SELECT public.pgtap_pm_race_tombstone(
+    NULL, 'pm-race-tomb-b', 'card_rail', 'pm_race_lock_2', '2029-05-10T11:03:00Z', 'method_revoked'
+  )$q$
+);
+SELECT ok(
+  pg_temp.pm_wait_for_blocked('%pm-race-tomb-b%'),
+  'pg_blocking_pids observes direct lock serialization for record_tombstone behind deactivate'
+);
+SELECT is(
+  extensions.dblink_is_busy('pm_b'),
+  1,
+  'concurrent record_tombstone waits on held deactivate lifecycle lock'
+);
+SELECT extensions.dblink_exec('pm_a', 'COMMIT;');
+SELECT is(
+  (SELECT outcome FROM extensions.dblink_get_result('pm_b') AS r(outcome text)),
+  'ok:false',
+  'concurrent record_tombstone completes cleanly after deactivate commits without 40P01'
+);
+SELECT count(*) FROM extensions.dblink_get_result('pm_b') AS drained(outcome text);
+
+-- 6c. Simultaneous barrier race between record_tombstone and deactivate produces zero deadlocks.
+SELECT extensions.dblink_exec('pm_gate', 'DO $do$ BEGIN PERFORM pg_advisory_lock(99122701); END $do$;');
+SELECT extensions.dblink_send_query(
+  'pm_a',
+  $q$SELECT public.pgtap_pm_race_tombstone(
+    99122701, 'pm-race-tomb-c', 'card_rail', 'pm_race_lock_3', '2029-05-10T11:04:00Z', 'method_revoked'
+  )$q$
+);
+SELECT extensions.dblink_send_query(
+  'pm_b',
+  $q$SELECT public.pgtap_pm_race_deactivate(
+    99122701,
+    'pm-race-deact-c',
+    (SELECT id FROM public.commerce_payment_method_refs WHERE provider_method_ref = 'pm_race_lock_3'),
+    'method_revoked',
+    '{"occurredAt":"2029-05-10T11:05:00Z"}'::jsonb
+  )$q$
+);
+SELECT ok(
+  pg_temp.pm_wait_for_blocked('%pm-race-tomb-c%')
+    AND pg_temp.pm_wait_for_blocked('%pm-race-deact-c%'),
+  'simultaneous race parks both tombstone and deactivate on barrier lock before release'
+);
+SELECT extensions.dblink_exec('pm_gate', 'DO $do$ BEGIN PERFORM pg_advisory_unlock(99122701); END $do$;');
+SELECT is(
+  (SELECT outcome FROM extensions.dblink_get_result('pm_a') AS r(outcome text)),
+  'ok:false',
+  'simultaneous race record_tombstone succeeds without 40P01 deadlock'
+);
+SELECT count(*) FROM extensions.dblink_get_result('pm_a') AS drained(outcome text);
+SELECT is(
+  (SELECT outcome FROM extensions.dblink_get_result('pm_b') AS r(outcome text)),
+  'ok:revoked',
+  'simultaneous race deactivate succeeds without 40P01 deadlock'
+);
+SELECT count(*) FROM extensions.dblink_get_result('pm_b') AS drained(outcome text);
+SELECT is(
+  (SELECT count(*)::integer || ':' || r.active::text || ':' || r.status
+     FROM public.commerce_payment_method_refs r
+     JOIN public.commerce_payment_method_ref_tombstones t
+       ON t.provider_kind = r.provider_kind
+      AND t.provider_method_ref = r.provider_method_ref
+    WHERE r.provider_method_ref = 'pm_race_lock_3'
+    GROUP BY r.active, r.status),
+  '1:false:revoked',
+  'simultaneous race converges to revoked method ref with single tombstone'
+);
+
+SELECT extensions.dblink_exec('pm_gate', $cleanup$
+  DROP FUNCTION IF EXISTS public.pgtap_pm_race_tombstone(integer, text, text, text, timestamptz, text);
+  DROP FUNCTION IF EXISTS public.pgtap_pm_race_deactivate(integer, text, uuid, text, jsonb);
+  DELETE FROM public.commerce_idempotency_keys
+   WHERE idempotency_key IN (
+     'pm-race-setup-1', 'pm-race-setup-2', 'pm-race-setup-3',
+     'pm-race-tomb-a', 'pm-race-tomb-b', 'pm-race-tomb-c'
+   );
+  DELETE FROM public.commerce_payment_method_ref_tombstones
+   WHERE provider_kind = 'card_rail'
+     AND provider_method_ref IN ('pm_race_lock_1', 'pm_race_lock_2', 'pm_race_lock_3');
+  DELETE FROM public.commerce_payment_method_refs
+   WHERE client_id = 'e9900000-0000-4000-8000-000000000001';
+  DELETE FROM public.clients
+   WHERE id = 'e9900000-0000-4000-8000-000000000001';
+$cleanup$);
+SELECT extensions.dblink_disconnect('pm_a');
+SELECT extensions.dblink_disconnect('pm_b');
+SELECT extensions.dblink_disconnect('pm_gate');
+
 SELECT * FROM finish();
 ROLLBACK;

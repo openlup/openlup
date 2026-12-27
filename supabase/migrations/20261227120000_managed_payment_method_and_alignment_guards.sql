@@ -69,6 +69,10 @@ BEGIN
     RETURN jsonb_set(v_existing.response_payload, '{tombstone,replayed}', 'true'::jsonb, true);
   END IF;
 
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended('payment-method-lifecycle:' || v_provider_kind || ':' || v_provider_method_ref, 0)
+  );
+
   INSERT INTO public.commerce_payment_method_ref_tombstones (
     provider_kind, provider_method_ref, revoked_at, reason, provider_event_id, metadata
   )
@@ -245,6 +249,10 @@ BEGIN
     END IF;
     RETURN jsonb_set(v_existing.response_payload, '{paymentMethodRef,replayed}', 'true'::jsonb, true);
   END IF;
+
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended('payment-method-lifecycle:' || btrim(p_provider_kind) || ':' || btrim(p_provider_method_ref), 0)
+  );
 
   IF p_active AND p_subscription_id IS NULL THEN
     PERFORM 1 FROM public.clients WHERE id = p_client_id FOR NO KEY UPDATE;
@@ -438,7 +446,9 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
+  v_existing public.commerce_payment_method_refs%ROWTYPE;
   v_ref public.commerce_payment_method_refs%ROWTYPE;
+  v_current_deactivated_at timestamptz;
   v_meta jsonb := coalesce(p_metadata, '{}'::jsonb);
   v_event_at_text text := nullif(btrim(coalesce(v_meta->>'occurredAt', '')), '');
   v_event_at timestamptz := now();
@@ -462,6 +472,40 @@ BEGIN
   v_is_revoked := COALESCE(p_reason, '') IN ('method_revoked', 'payment_method_detached', 'revoked')
     OR COALESCE(v_meta->>'lifecycleKind', '') = 'method_revoked';
 
+  SELECT * INTO v_existing
+    FROM public.commerce_payment_method_refs
+   WHERE id = p_method_ref_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'payment_method_ref_not_found' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended('payment-method-lifecycle:' || v_existing.provider_kind || ':' || v_existing.provider_method_ref, 0)
+  );
+
+  SELECT deactivated_at INTO v_current_deactivated_at
+    FROM public.commerce_payment_method_refs
+   WHERE id = p_method_ref_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'payment_method_ref_not_found' USING ERRCODE = '22023';
+  END IF;
+
+  IF v_is_revoked THEN
+    INSERT INTO public.commerce_payment_method_ref_tombstones (
+      provider_kind, provider_method_ref, revoked_at, reason, provider_event_id, metadata
+    )
+    VALUES (
+      v_existing.provider_kind, v_existing.provider_method_ref, coalesce(v_current_deactivated_at, v_event_at),
+      coalesce(nullif(btrim(p_reason), ''), 'method_revoked'), v_event_id, v_meta
+    )
+    ON CONFLICT (provider_kind, provider_method_ref) DO UPDATE SET
+      revoked_at = GREATEST(public.commerce_payment_method_ref_tombstones.revoked_at, EXCLUDED.revoked_at),
+      provider_event_id = COALESCE(EXCLUDED.provider_event_id, public.commerce_payment_method_ref_tombstones.provider_event_id),
+      metadata = public.commerce_payment_method_ref_tombstones.metadata || EXCLUDED.metadata;
+  END IF;
+
   UPDATE public.commerce_payment_method_refs
      SET active = false,
          status = CASE
@@ -481,18 +525,6 @@ BEGIN
   END IF;
 
   IF v_is_revoked THEN
-    INSERT INTO public.commerce_payment_method_ref_tombstones (
-      provider_kind, provider_method_ref, revoked_at, reason, provider_event_id, metadata
-    )
-    VALUES (
-      v_ref.provider_kind, v_ref.provider_method_ref, coalesce(v_ref.deactivated_at, v_event_at),
-      coalesce(nullif(btrim(p_reason), ''), 'method_revoked'), v_event_id, v_meta
-    )
-    ON CONFLICT (provider_kind, provider_method_ref) DO UPDATE SET
-      revoked_at = GREATEST(public.commerce_payment_method_ref_tombstones.revoked_at, EXCLUDED.revoked_at),
-      provider_event_id = COALESCE(EXCLUDED.provider_event_id, public.commerce_payment_method_ref_tombstones.provider_event_id),
-      metadata = public.commerce_payment_method_ref_tombstones.metadata || EXCLUDED.metadata;
-
     FOR v_sub IN
       SELECT s.id
         FROM public.subscriptions s
