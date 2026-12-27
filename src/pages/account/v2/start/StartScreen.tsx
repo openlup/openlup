@@ -130,6 +130,9 @@ export function StartScreen({
         address={address}
         lang={lang}
         actions={actions}
+        blocked={blocked}
+        paymentBlocked={openArrears !== null}
+        paymentExpired={arrears !== null && openArrears === null}
         inFlight={inFlight}
         onManage={() => onSelectTab("subscriptions")}
       />

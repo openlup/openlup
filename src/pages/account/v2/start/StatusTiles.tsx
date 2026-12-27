@@ -4,7 +4,7 @@ import { Package, Truck, WalletCards, type LucideIcon } from "lucide-react";
 import type { CustomerAccountV2Response } from "@/domains/customers/accountV2Contracts";
 import { cn } from "@/lib/utils";
 import { orderDisplayRef } from "../../DashboardPanelUtils";
-import type { Subscription } from "../lib/subscriptionEditModel";
+import { subscriptionScheduleDisplay, type Subscription } from "../lib/subscriptionEditModel";
 import type { InFlightDelivery } from "../lib/orderFulfillment";
 import { stepLabelKey, trackingPhaseKeyForStep } from "@/domains/fulfillment/statusMap";
 import { customerStepForTerminalOrder } from "@/domains/fulfillment/types";
@@ -120,14 +120,29 @@ export function StatusTiles({
   onRepair: () => void;
 }) {
   const { t } = useTranslation("account");
+  const schedule = subscriptionScheduleDisplay(subscription);
   // `nextCycleAt` is the charge instant; the tile promises a delivery.
-  const delivery = subscription.nextCycleAt
-    ? estimateDeliveryWindow(subscription.nextCycleAt, DELIVERY_DISPATCH_POLICY)
+  const delivery = schedule.nextCycleAt
+    ? estimateDeliveryWindow(schedule.nextCycleAt, DELIVERY_DISPATCH_POLICY)
     : null;
 
   const orderPhase = recentOrder
     ? lastOrderPhase(recentOrder, t)
     : t("account:dashboard.start.tiles.lastOrderEmpty");
+
+  const deliverySub = inFlight
+    ? (schedule.nextCycleAt
+        ? t("account:dashboard.start.tiles.renewalSub", {
+            date: formatDayMonth(schedule.nextCycleAt, lang),
+          })
+        : "–")
+    : schedule.editCutoffAt
+      ? t("account:dashboard.start.tiles.editCutoffSub", {
+          date: formatDayMonthShort(schedule.editCutoffAt, lang),
+        })
+      : schedule.resumeNextCycleAt
+        ? formatDayMonth(schedule.resumeNextCycleAt, lang)
+        : "–";
 
   return (
     <div className="grid gap-4 sm:grid-cols-3">
@@ -139,15 +154,7 @@ export function StatusTiles({
             ? t(stepLabelKey(inFlight.step))
             : formatDeliveryWindowShort(delivery, lang)
         }
-        sub={
-          inFlight
-            ? t("account:dashboard.start.tiles.renewalSub", {
-                date: formatDayMonth(subscription.nextCycleAt, lang),
-              })
-            : t("account:dashboard.start.tiles.editCutoffSub", {
-                date: formatDayMonthShort(subscription.editCutoffAt, lang),
-              })
-        }
+        sub={deliverySub}
         onClick={() => onSelectTab("subscriptions")}
       />
       <Tile

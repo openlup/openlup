@@ -188,3 +188,31 @@ export function evenSplitMix(total: number, variantIds: readonly string[]): Reci
     return { variantId, qty: base + extra };
   });
 }
+
+/**
+ * Resolves status-safe schedule timestamps for customer UI surfaces so paused or
+ * cancelled subscriptions never display stale pre-pause renewal or cutoff dates.
+ */
+export function subscriptionScheduleDisplay(
+  subscription: Pick<
+    Subscription,
+    "status" | "nextCycleAt" | "editCutoffAt" | "hasScheduledCycle" | "pauseEndsAt" | "scheduledResumeNextCycleAt"
+  >,
+) {
+  const hasScheduledCycle =
+    subscription.hasScheduledCycle ??
+    (subscription.status === "active" &&
+      Boolean(subscription.nextCycleAt) &&
+      Number.isFinite(Date.parse(subscription.nextCycleAt as string)));
+  return {
+    hasScheduledCycle,
+    nextCycleAt: hasScheduledCycle ? subscription.nextCycleAt : null,
+    editCutoffAt: hasScheduledCycle ? subscription.editCutoffAt : null,
+    resumeNextCycleAt:
+      subscription.status === "paused"
+        ? (subscription.scheduledResumeNextCycleAt !== undefined
+            ? subscription.scheduledResumeNextCycleAt
+            : (subscription.pauseEndsAt ?? null))
+        : null,
+  };
+}

@@ -149,6 +149,7 @@ async function assemble<Extension, ChargeEvidence, PaymentEvidence>(
       policy.canUsePaymentMethodForRenewal
     );
     const items = lines.get(subscriptionId) ?? [], pause = pauses.get(subscriptionId);
+    const nextCycleAt = nullableText(row.next_cycle_at);
     return {
       subscriptionId,
       shippingAddressId: nullableText(row.shipping_address_id),
@@ -157,7 +158,13 @@ async function assemble<Extension, ChargeEvidence, PaymentEvidence>(
       pauseStartedAt: pause?.pauseStartedAt ?? null,
       pauseEndsAt: pause?.pauseEndsAt ?? null,
       cadenceDays: Number(row.cadence_days),
-      nextCycleAt: nullableText(row.next_cycle_at),
+      nextCycleAt,
+      ...subscriptionScheduleState({
+        status,
+        nextCycleAt,
+        pauseStartedAt: pause?.pauseStartedAt ?? null,
+        pauseEndsAt: pause?.pauseEndsAt ?? null,
+      }),
       ...(alignments.has(subscriptionId) ? { deliveryAlignment: alignments.get(subscriptionId) } : {}),
       editCutoffAt: cutoff,
       canEditUpcomingPackage: edit.canEdit,
@@ -176,6 +183,35 @@ async function assemble<Extension, ChargeEvidence, PaymentEvidence>(
 export function isCustomerVisibleSubscription(row: Row): boolean {
   return ["active", "paused", "pending_activation"].includes(text(row.status))
     || (row.status === "cancelled" && row.cancellation_source === "customer_self_service");
+}
+
+/**
+ * Reports whether `nextCycleAt` represents an active upcoming billing cycle and,
+ * for dated paused subscriptions, predicts the shifted post-pause cycle instant.
+ */
+export function subscriptionScheduleState(input: {
+  status: AccountSubscription["status"];
+  nextCycleAt: string | null;
+  pauseStartedAt: string | null;
+  pauseEndsAt: string | null;
+}): {
+  hasScheduledCycle: boolean;
+  scheduledResumeNextCycleAt: string | null;
+} {
+  const hasScheduledCycle =
+    input.status === "active" &&
+    Boolean(input.nextCycleAt) &&
+    Number.isFinite(Date.parse(input.nextCycleAt as string));
+  let scheduledResumeNextCycleAt: string | null = null;
+  if (input.status === "paused" && input.nextCycleAt && input.pauseStartedAt && input.pauseEndsAt) {
+    const nextMs = Date.parse(input.nextCycleAt);
+    const startMs = Date.parse(input.pauseStartedAt);
+    const endMs = Date.parse(input.pauseEndsAt);
+    if (Number.isFinite(nextMs) && Number.isFinite(startMs) && Number.isFinite(endMs)) {
+      scheduledResumeNextCycleAt = new Date(Math.max(nextMs + (endMs - startMs), endMs)).toISOString();
+    }
+  }
+  return { hasScheduledCycle, scheduledResumeNextCycleAt };
 }
 
 export function recurringPrice(lines: AccountSubscriptionLine[]): AccountSubscription["recurringPrice"] {

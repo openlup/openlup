@@ -3,6 +3,7 @@ import { CalendarClock } from "lucide-react";
 import type { CustomerAccountV2Response } from "@/domains/customers/accountV2Contracts";
 import {
   recipeLines,
+  subscriptionScheduleDisplay,
   type Pet,
   type Subscription,
 } from "../lib/subscriptionEditModel";
@@ -111,6 +112,8 @@ export function SubscriptionScreen({
   const notActive =
     subscription.status === "pending_activation" ||
     subscription.status === "activation_failed";
+  const schedule = subscriptionScheduleDisplay(subscription);
+  const hideScheduleCard = notActive || subscription.status === "cancelled";
   const paidActivationGap = hasPaidSubscriptionActivationGap(account.actionRequired, subscription.subscriptionId);
   const incompleteKey = paidActivationGap
     ? "paidMissingMandate"
@@ -155,11 +158,11 @@ export function SubscriptionScreen({
           onResumeAfterExpired={actions.onResume}
         />
       ) : null}
-      {subscription.deliveryAlignment && !notActive ? (
+      {subscription.deliveryAlignment && schedule.hasScheduledCycle ? (
         <DeliveryAlignmentBanner
           alignment={subscription.deliveryAlignment}
           lang={lang}
-          nextCycleAt={subscription.nextCycleAt}
+          nextCycleAt={schedule.nextCycleAt}
         />
       ) : null}
       {notActive ? (
@@ -187,7 +190,7 @@ export function SubscriptionScreen({
       />
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.82fr)]">
-        {notActive ? null : (
+        {hideScheduleCard ? null : (
           <AccountCard className="p-6 sm:p-7">
             <div className="flex items-center justify-between gap-4">
               <div>
@@ -212,7 +215,8 @@ export function SubscriptionScreen({
             ) : null}
             <div className="mt-6">
               <DeliveryTimeline
-                nextCycleAt={subscription.nextCycleAt}
+                nextCycleAt={schedule.nextCycleAt}
+                hasScheduledCycle={schedule.hasScheduledCycle}
                 cadenceDays={subscription.cadenceDays}
                 lang={lang}
                 inFlight={inFlight}

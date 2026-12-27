@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { stepLabelKey } from "@/domains/fulfillment/statusMap";
 import { estimateDeliveryWindow } from "@/domains/subscription/deliveryEstimate";
 import { DELIVERY_DISPATCH_POLICY } from "#delivery-dispatch-policy";
-import type { Subscription } from "../lib/subscriptionEditModel";
+import { subscriptionScheduleDisplay, type Subscription } from "../lib/subscriptionEditModel";
 import type { InFlightDelivery } from "../lib/orderFulfillment";
 import type { AccountLang } from "../lib/format";
 import {
@@ -35,8 +35,9 @@ export function SubscriptionHeaderSchedule({
   inFlight: InFlightDelivery | null;
 }) {
   const { t } = useTranslation("account");
-  const delivery = subscription.nextCycleAt
-    ? estimateDeliveryWindow(subscription.nextCycleAt, DELIVERY_DISPATCH_POLICY)
+  const schedule = subscriptionScheduleDisplay(subscription);
+  const delivery = schedule.nextCycleAt
+    ? estimateDeliveryWindow(schedule.nextCycleAt, DELIVERY_DISPATCH_POLICY)
     : null;
   const holidayNote = deliveryWindowNote(delivery, t);
 
@@ -47,11 +48,11 @@ export function SubscriptionHeaderSchedule({
         <p className="mt-1 font-display text-xl font-semibold text-foreground">
           {t(stepLabelKey(inFlight.step))}
         </p>
-        {subscription.nextCycleAt ? (
+        {schedule.nextCycleAt ? (
           <p className="mt-0.5 text-sm text-foreground/60">
             {t("account:dashboard.subscriptionV2.nextRenewalValue", {
-              date: formatDayMonth(subscription.nextCycleAt, lang),
-              days: daysUntil(subscription.nextCycleAt) ?? 0,
+              date: formatDayMonth(schedule.nextCycleAt, lang),
+              days: daysUntil(schedule.nextCycleAt) ?? 0,
             })}
           </p>
         ) : null}
@@ -63,7 +64,7 @@ export function SubscriptionHeaderSchedule({
     <div className="text-left sm:text-right">
       <Eyebrow>{t("account:dashboard.subscriptionV2.estimatedDeliveryEyebrow")}</Eyebrow>
       <p className="mt-1 font-display text-xl font-semibold text-foreground">
-        {subscription.nextCycleAt
+        {schedule.nextCycleAt
           ? t("account:dashboard.subscriptionV2.estimatedDeliveryValue", {
               range: formatDeliveryWindowShort(delivery, lang),
               // Counts down to the START of the window, not to the charge.
@@ -71,14 +72,18 @@ export function SubscriptionHeaderSchedule({
             })
           : "–"}
       </p>
-      {subscription.nextCycleAt ? (
+      {schedule.nextCycleAt ? (
         <p className="mt-0.5 text-sm text-foreground/60">
           {t("account:dashboard.subscriptionV2.chargeAndEditLine", {
-            charge: formatDayMonthShort(subscription.nextCycleAt, lang),
-            cutoff: formatDayMonthShort(subscription.editCutoffAt, lang),
+            charge: formatDayMonthShort(schedule.nextCycleAt, lang),
+            cutoff: formatDayMonthShort(schedule.editCutoffAt, lang),
           })}
           {/* Only rendered when a holiday actually moved the window above. */}
           {holidayNote ? ` · ${holidayNote}` : null}
+        </p>
+      ) : schedule.resumeNextCycleAt ? (
+        <p className="mt-0.5 text-sm text-foreground/60">
+          {formatDayMonth(schedule.resumeNextCycleAt, lang)}
         </p>
       ) : null}
     </div>

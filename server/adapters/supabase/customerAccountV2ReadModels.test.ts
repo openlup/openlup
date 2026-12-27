@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { CustomerAccountV2Response } from "../../../src/domains/customers/accountV2Contracts.js";
+import { subscriptionScheduleState } from "@openlup/platform/account-support";
+import {
+  customerAccountV2SubscriptionSchema,
+  type CustomerAccountV2Response,
+} from "../../../src/domains/customers/accountV2Contracts.js";
 import { buildActionRequired } from "./customerAccountActionRequiredReadModel.js";
 import {
   computeEditState,
@@ -181,6 +185,41 @@ describe("customer-visible subscription rule", () => {
   it("hides terminal statuses with no customer action", () => {
     expect(isCustomerVisibleSubscription({ status: "activation_failed" })).toBe(false);
     expect(isCustomerVisibleSubscription({ status: "completed" })).toBe(false);
+  });
+
+  it("validates additive schedule-truthfulness fields against customerAccountV2SubscriptionSchema", () => {
+    const paused = subscription({
+      status: "paused",
+      pausePreset: "2_weeks",
+      pauseStartedAt: "2031-04-04T10:00:00+00:00",
+      pauseEndsAt: "2031-04-18T10:00:00+00:00",
+      nextCycleAt: "2031-04-10T10:00:00+00:00",
+      ...subscriptionScheduleState({
+        status: "paused",
+        nextCycleAt: "2031-04-10T10:00:00+00:00",
+        pauseStartedAt: "2031-04-04T10:00:00+00:00",
+        pauseEndsAt: "2031-04-18T10:00:00+00:00",
+      }),
+    });
+    expect(customerAccountV2SubscriptionSchema.parse(paused)).toMatchObject({
+      hasScheduledCycle: false,
+      scheduledResumeNextCycleAt: "2031-04-24T10:00:00.000Z",
+    });
+
+    const cancelled = subscription({
+      status: "cancelled",
+      nextCycleAt: "2031-04-10T10:00:00+00:00",
+      ...subscriptionScheduleState({
+        status: "cancelled",
+        nextCycleAt: "2031-04-10T10:00:00+00:00",
+        pauseStartedAt: null,
+        pauseEndsAt: null,
+      }),
+    });
+    expect(customerAccountV2SubscriptionSchema.parse(cancelled)).toMatchObject({
+      hasScheduledCycle: false,
+      scheduledResumeNextCycleAt: null,
+    });
   });
 });
 
