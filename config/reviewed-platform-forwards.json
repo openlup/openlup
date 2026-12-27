@@ -12623,7 +12623,7 @@
       },
       {
         "row": "payment-method-lifecycle-ordering-and-tombstones",
-        "path": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
+        "path": "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
         "replacedFunctions": [
           {
             "signature": "public.payment_method_ref_upsert(text,uuid,uuid,text,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb)",
@@ -19536,13 +19536,13 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261226120003_payment_method_lifecycle_ordering_and_tombstones.sql",
-      "sha256": "2af00274606cfc7a1fe12dc4478182f31d7e970e2b3c48b3d538be14051cde5b",
+      "path": "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
+      "sha256": "84b7dfe45f54a5ad0b524aefebfcf8c3f7d9419fd694b1d7cb8ca84031ef1d27",
       "functions": [
         {
           "signature": "public.payment_method_ref_upsert(text,uuid,uuid,text,text,text,text,text,text,boolean,timestamptz,jsonb,jsonb)",
           "beforeSha256": "9bf4f3cef74dbb5bc7686201ae1fb7bc731b6d91b42cc2c5a00b0cdf26fbf7cc",
-          "afterSha256": "b2075dec6a2f01c90a2b058b9a33de55f8ad2fca0856042945c9ee4cb0b5662e"
+          "afterSha256": "f146479043d0a6a09871cdc7ede4f9a2e1880af854881ba0d3e10d67caf12013"
         },
         {
           "signature": "public.payment_method_ref_deactivate(text,uuid,text,jsonb)",

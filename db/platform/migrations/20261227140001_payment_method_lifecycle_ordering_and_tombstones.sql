@@ -178,6 +178,8 @@ DECLARE
   v_mandate_ref text;
   v_raw_payload jsonb;
   v_stale boolean := false;
+  v_is_group_method boolean := false;
+  v_defer_account_sibling_check boolean := false;
   inserted boolean;
   response jsonb;
 BEGIN
@@ -297,6 +299,16 @@ BEGIN
 
     -- Sibling event-time ordering: an older setup event must not displace or resurrect after a newer active/activated sibling.
     IF v_active AND v_event_at IS NOT NULL THEN
+      IF p_subscription_id IS NULL THEN
+        v_is_group_method := existing.id IS NOT NULL AND EXISTS (
+          SELECT 1 FROM public.subscription_purchase_groups g
+           WHERE g.payment_method_ref_id = existing.id
+        );
+        v_defer_account_sibling_check := NOT v_is_group_method
+          AND v_method_kind = 'card'
+          AND starts_with(p_idempotency_key, 'provider-webhook:' || btrim(p_provider_kind) || ':')
+          AND right(p_idempotency_key, length(':method-ref')) = ':method-ref';
+      END IF;
       IF (
         p_subscription_id IS NOT NULL AND EXISTS (
           SELECT 1 FROM public.payment_method_refs sibling
@@ -308,7 +320,7 @@ BEGIN
              )
         )
       ) OR (
-        p_subscription_id IS NULL AND EXISTS (
+        p_subscription_id IS NULL AND NOT v_is_group_method AND NOT v_defer_account_sibling_check AND EXISTS (
           SELECT 1 FROM public.payment_method_refs sibling
            WHERE sibling.id IS DISTINCT FROM existing.id
              AND sibling.client_id = p_client_id
@@ -418,15 +430,46 @@ BEGIN
     END IF;
     -- A group refresh is independent of the customer's ordinary default.
     IF NOT EXISTS (SELECT 1 FROM public.subscription_purchase_groups WHERE payment_method_ref_id = method.id) THEN
-      UPDATE public.payment_method_refs
-         SET active = false,
-             deactivated_at = COALESCE(deactivated_at, now()),
-             updated_at = now()
-       WHERE id <> method.id AND client_id = method.client_id AND subscription_id IS NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM public.subscription_purchase_groups g
-            WHERE g.payment_method_ref_id = payment_method_refs.id
-         );
+      IF v_defer_account_sibling_check AND v_event_at IS NOT NULL AND EXISTS (
+        SELECT 1 FROM public.payment_method_refs sibling
+         WHERE sibling.id <> method.id
+           AND sibling.client_id = method.client_id
+           AND sibling.subscription_id IS NULL
+           AND (
+             (sibling.active AND sibling.last_event_at IS NOT NULL AND sibling.last_event_at > v_event_at)
+             OR (sibling.activated_event_at IS NOT NULL AND sibling.activated_event_at > v_event_at)
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM public.subscription_purchase_groups g
+              WHERE g.payment_method_ref_id = sibling.id
+           )
+      ) THEN
+        UPDATE public.payment_method_refs
+           SET status = 'inactive',
+               active = false,
+               deactivated_at = COALESCE(existing.deactivated_at, now()),
+               activated_event_at = existing.activated_event_at,
+               updated_at = now()
+         WHERE id = method.id
+        RETURNING * INTO method;
+        response := jsonb_set(
+          jsonb_set(response, '{paymentMethodRef,status}', to_jsonb(method.status), true),
+          '{paymentMethodRef,active}', to_jsonb(method.active), true
+        );
+        UPDATE public.payment_method_ref_receipts
+           SET response_payload = response
+         WHERE scope = scope_key AND idempotency_key = p_idempotency_key;
+      ELSE
+        UPDATE public.payment_method_refs
+           SET active = false,
+               deactivated_at = COALESCE(deactivated_at, now()),
+               updated_at = now()
+         WHERE id <> method.id AND client_id = method.client_id AND subscription_id IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM public.subscription_purchase_groups g
+              WHERE g.payment_method_ref_id = payment_method_refs.id
+           );
+      END IF;
     END IF;
   END IF;
 

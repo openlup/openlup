@@ -1148,3 +1148,143 @@ it("keeps active replacement methods active across stale refreshes and detachmen
     }
   } finally { await db.query("ROLLBACK"); }
 });
+
+it("keeps group-bound account methods independent of newer account-default siblings during initial bind and refreshes", async () => {
+  await db.query("BEGIN");
+  try {
+    const f = await subject();
+    const customerRef = `cus_group_${randomUUID()}`;
+    const defaultAt = "2029-05-05T12:00:00.000Z";
+    const groupInitialAt = "2029-05-01T12:00:00.000Z";
+    const nonGroupStaleAt = "2029-05-01T10:00:00.000Z";
+    const groupRefreshAt = "2029-05-02T12:00:00.000Z";
+
+    // Register a newer ordinary account-default card first.
+    const defaultRow = await store().upsert({
+      key: `account-default:${randomUUID()}`,
+      clientId: f.client,
+      subscriptionId: null,
+      provider: "card_gateway",
+      methodKind: "card",
+      customer: customerRef,
+      reference: `pm-default-${randomUUID()}`,
+      mandate: null,
+      status: "active",
+      active: true,
+      expiresAt: null,
+      consent: { recurringModel: "O" },
+      payload: { _eventOccurredAt: defaultAt },
+    });
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE id=$1", [defaultRow.id])).rows[0])
+      .toEqual({ active: true, status: "active" });
+
+    // Negative control: an out-of-order non-group provider webhook card behind pm_default is demoted in RPC response, SQL, and receipt.
+    const staleNonGroupKey = `provider-webhook:card_gateway:evt-nongroup-${randomUUID()}:method-ref`;
+    const staleNonGroupRpc = await call(db, "payment_method_ref_upsert", [
+      staleNonGroupKey,
+      f.client,
+      null,
+      "card_gateway",
+      "card",
+      customerRef,
+      `pm-nongroup-${randomUUID()}`,
+      null,
+      "active",
+      true,
+      null,
+      JSON.stringify({ recurringModel: "O" }),
+      JSON.stringify({ _eventOccurredAt: nonGroupStaleAt }),
+    ]);
+    expect(staleNonGroupRpc.paymentMethodRef).toMatchObject({ active: false, status: "inactive" });
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE id=$1", [staleNonGroupRpc.paymentMethodRef.id])).rows[0])
+      .toEqual({ active: false, status: "inactive" });
+    expect((await db.query("SELECT response_payload->'paymentMethodRef' AS payload FROM public.payment_method_ref_receipts WHERE scope='commerce.payment_method_ref.upsert' AND idempotency_key=$1", [staleNonGroupKey])).rows[0].payload)
+      .toMatchObject({ active: false, status: "inactive" });
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE id=$1", [defaultRow.id])).rows[0])
+      .toEqual({ active: true, status: "active" });
+
+    // Out-of-order initial payment.succeeded group-capture webhook behind pm_default stays active and binds the group.
+    const orderId = (await db.query(
+      "INSERT INTO public.commerce_orders (client_id, currency_code, total_amount_minor, status, metadata) VALUES ($1, 'USD', 5000, 'paid', $2::jsonb) RETURNING id",
+      [f.client, JSON.stringify({ quoteSnapshot: { quote: { context: { paymentChannel: "offline_card", purchaseSelection: { lines: [] } } } } })],
+    )).rows[0].id as string;
+    const intentId = (await db.query(
+      "INSERT INTO public.commerce_settlement_intents (order_id, channel_key, status, amount_minor, currency_code, open_idempotency_key, settled_at) VALUES ($1, 'card_gateway', 'settled', 5000, 'USD', $2, $3::timestamptz) RETURNING id",
+      [orderId, randomUUID(), groupInitialAt],
+    )).rows[0].id as string;
+    const paymentId = (await db.query(
+      "INSERT INTO public.payment_provider_states (id, target_kind, status, payment_status, provider, provider_payment_id) VALUES ($1, 'one_time_order', 'succeeded', 'succeeded', 'card_gateway', 'pi_group_1') RETURNING payment_id",
+      [intentId],
+    )).rows[0].payment_id as string;
+    const attemptId = (await db.query(
+      "INSERT INTO public.payment_provider_attempts (settlement_intent_id, payment_id, provider, provider_attempt_id, idempotency_key, status, amount_minor, currency, request_payload) VALUES ($1, $2, 'card_gateway', 'pi_group_1', $3, 'succeeded', 5000, 'USD', '{\"mode\":\"test\",\"purpose\":\"initial\"}'::jsonb) RETURNING id",
+      [intentId, paymentId, randomUUID()],
+    )).rows[0].id as string;
+    const groupEventId = `evt-group-${randomUUID()}`;
+    await db.query(
+      "INSERT INTO public.payment_provider_attempt_evidence (provider, provider_event_id, event_type, settlement_intent_id, payment_attempt_id, provider_payment_id, signature_verified) VALUES ('card_gateway', $1, 'payment.succeeded', $2, $3, 'pi_group_1', true)",
+      [groupEventId, intentId, attemptId],
+    );
+    const transitionId = (await db.query(
+      "INSERT INTO public.commerce_settlement_transitions (intent_id, from_status, to_status, outcome, idempotency_key, occurred_at) VALUES ($1, 'open', 'settled', 'succeeded', $2, $3::timestamptz) RETURNING id",
+      [intentId, randomUUID(), groupInitialAt],
+    )).rows[0].id as string;
+    await db.query(
+      "INSERT INTO public.payment_truth_events (source_event_id, event_fingerprint, ingest_idempotency_key, settlement_intent_id, state, outcome, amount_minor, currency_code, source_evidence, settlement_transition_id, occurred_at, settled_at) VALUES ($1, $2, $3, $4, 'settled', 'captured', 5000, 'USD', $5::jsonb, $6, $7::timestamptz, $7::timestamptz)",
+      [randomUUID(), "a".repeat(64), randomUUID(), intentId, JSON.stringify({ sourceKind: "accepted_event", attemptRef: attemptId }), transitionId, groupInitialAt],
+    );
+    await db.query(
+      "INSERT INTO public.subscription_purchase_groups (order_id, cadence_days, source_ordinals, status) VALUES ($1, 28, '{1}', 'pending')",
+      [orderId],
+    );
+
+    const groupRef = `pm-group-${randomUUID()}`;
+    const groupRow = await store().upsert({
+      key: `provider-webhook:card_gateway:${groupEventId}:method-ref`,
+      clientId: f.client,
+      subscriptionId: null,
+      provider: "card_gateway",
+      methodKind: "card",
+      customer: customerRef,
+      reference: groupRef,
+      mandate: null,
+      status: "active",
+      active: true,
+      expiresAt: null,
+      consent: { recurringModel: "O" },
+      payload: { _eventOccurredAt: groupInitialAt },
+    });
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE id=$1", [groupRow.id])).rows[0])
+      .toEqual({ active: true, status: "active" });
+    expect((await db.query("SELECT payment_method_ref_id FROM public.subscription_purchase_groups WHERE order_id=$1 AND cadence_days=28", [orderId])).rows[0].payment_method_ref_id)
+      .toBe(groupRow.id);
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE id=$1", [defaultRow.id])).rows[0])
+      .toEqual({ active: true, status: "active" });
+
+    // Activate the group against the subscription and deliver a method_updated refresh newer than pm_group but still older than pm_default.
+    const cycleId = randomUUID();
+    await db.query("INSERT INTO public.subscription_cycles (id, subscription_id, scheduled_at, status) VALUES ($1, $2, $3::timestamptz, 'paid')", [cycleId, f.subscription, groupInitialAt]);
+    await db.query("SELECT public.subscription_terms_acceptance_record($1, $2, NULL, 'groups-v1', '[]', 'gross_fixed', $3::timestamptz)", [f.client, orderId, groupInitialAt]);
+    const acceptanceId = (await db.query("SELECT id FROM public.subscription_terms_acceptances WHERE order_id=$1 LIMIT 1", [orderId])).rows[0].id as string;
+    await db.query(
+      "UPDATE public.subscription_purchase_groups SET status='active', subscription_id=$2, cycle_id=$3, acceptance_id=$4, activation_key=$5, edit_window_hours=72, purchase_facts=$6::jsonb WHERE order_id=$1 AND cadence_days=28",
+      [orderId, f.subscription, cycleId, acceptanceId, randomUUID(), JSON.stringify({ settlementChannelKey: "card_gateway", methodRef: groupRef, payerAccountRef: customerRef })],
+    );
+    expect((await db.query("SELECT public.subscription_active_method_id($1) AS id", [f.subscription])).rows[0].id).toBe(groupRow.id);
+
+    expect(await applyPostgresPaymentMethodLifecycleEvent(db, {
+      providerKind: "card_gateway",
+      providerMethodRef: groupRef,
+      providerEventId: randomUUID(),
+      occurredAt: groupRefreshAt,
+      kind: "method_updated",
+      replacement: { schemeLabel: "visa", lastDigits: "4242", expiresAt: "2030-12-31T23:59:59.999Z" },
+    })).toEqual({ outcome: "metadata_refreshed", reason: null });
+
+    expect((await db.query("SELECT active, status, consent_snapshot FROM public.payment_method_refs WHERE id=$1", [groupRow.id])).rows[0])
+      .toMatchObject({ active: true, status: "active", consent_snapshot: { methodLastDigits: "4242" } });
+    expect((await db.query("SELECT public.subscription_active_method_id($1) AS id", [f.subscription])).rows[0].id).toBe(groupRow.id);
+    expect((await db.query("SELECT active, status FROM public.payment_method_refs WHERE id=$1", [defaultRow.id])).rows[0])
+      .toEqual({ active: true, status: "active" });
+  } finally { await db.query("ROLLBACK"); }
+});
