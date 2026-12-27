@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { Suspense } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { resetChunkReloadStateForTests } from "@/lib/chunkReload";
 import { lazyRoute } from "@/lib/lazyRoute";
 
 import RouteErrorBoundary from "./RouteErrorBoundary";
@@ -31,6 +32,7 @@ describe("RouteErrorBoundary", () => {
     console.error = vi.fn();
     reportCheckoutClientEvent.mockReset();
     diagnosticReporter.reportCustomerJourneyDiagnostic.mockReset();
+    resetChunkReloadStateForTests();
     try {
       window.sessionStorage.clear();
     } catch {

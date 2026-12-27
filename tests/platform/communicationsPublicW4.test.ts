@@ -108,7 +108,7 @@ async function unsubscribe(status: "applied" | "already_suppressed", url = "/api
   const handler = createUnsubscribeRouteHandler({ createClient: () => ({ from: () => query, rpc }) as unknown as UnsubscribeClient, tokenSecret: "synthetic-token-secret-0123456789" });
   const result = { status: 0, body: "", headers: {} as Record<string, string>, effects };
   const response = { setHeader: (key: string, value: string) => { result.headers[key] = value; }, status: (value: number) => { result.status = value; return response; }, send: (value: string) => { result.body = value; return response; } };
-  await handler({ method: "GET", url } as Parameters<typeof handler>[0], response as unknown as Parameters<typeof handler>[1]);
+  await handler({ method: "POST", url } as Parameters<typeof handler>[0], response as unknown as Parameters<typeof handler>[1]);
   expect(effects).toEqual(["communication_apply_unsubscribe"]);
   expect(rpc).toHaveBeenCalledWith("communication_apply_unsubscribe", expect.objectContaining({ p_email: "recipient@example.test" }));
   return result;

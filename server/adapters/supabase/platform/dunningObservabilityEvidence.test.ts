@@ -40,25 +40,63 @@ describe("dunning evidence read scopes", () => {
   it("windows, orders and caps the case-linked notice read", async () => {
     const calls: Array<[string, unknown[]]> = [];
     await selectDunningCaseNotifications(fakeClient(calls, []), [
-      caseRow({ id: "case-1", opened_at: "2026-04-01T00:00:00.000Z" }),
+      caseRow({ id: "case-1", opened_at: "2024-04-01T00:00:00.000Z" }),
     ]);
     expect(calls).toEqual([
       ["from", ["subscription_dunning_notifications"]],
       ["select", ["id,case_id,status,recipient_kind,template_slug,scheduled_at,created_at"]],
-      ["gte", ["created_at", "2026-04-01T00:00:00.000Z"]],
+      ["gte", ["created_at", "2024-04-01T00:00:00.000Z"]],
       ["order", ["created_at", { ascending: false }]],
-      ["limit", [4000]],
+      ["order", ["id", { ascending: false }]],
+      ["range", [0, 499]],
     ]);
   });
 
   it("reads unwindowed when the bound cannot be computed, and not at all with no cases", async () => {
     const undatedCalls: Array<[string, unknown[]]> = [];
     await selectDunningCaseNotifications(fakeClient(undatedCalls, []), [caseRow({ id: "case-1", opened_at: null })]);
-    expect(undatedCalls.map(([method]) => method)).toEqual(["from", "select", "order", "limit"]);
+    expect(undatedCalls.map(([method]) => method)).toEqual(["from", "select", "order", "order", "range"]);
 
     const emptyCalls: Array<[string, unknown[]]> = [];
     expect(await selectDunningCaseNotifications(fakeClient(emptyCalls, []), [])).toEqual([]);
     expect(emptyCalls).toEqual([]);
+  });
+
+  it("paginates past 4000 notifications across 2000+ cases without false-positive missing-notice alerts", async () => {
+    const cases = Array.from({ length: 2_250 }, (_, index) =>
+      caseRow({
+        id: `case-${index}`,
+        status: "expired",
+        opened_at: "2024-05-01T00:00:00.000Z",
+        expired_at: "2024-06-01T00:00:00.000Z",
+      }),
+    );
+    const allNotices = cases.flatMap((c, index) => [
+      notificationRow({
+        id: `notice-cust-${index}`,
+        case_id: c.id,
+        status: "sent",
+        recipient_kind: "customer",
+        template_slug: "subscription-payment-expired",
+        created_at: `2024-06-01T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000Z`,
+      }),
+      notificationRow({
+        id: `notice-admin-${index}`,
+        case_id: c.id,
+        status: "sent",
+        recipient_kind: "admin",
+        template_slug: "subscription-payment-failed-admin",
+        created_at: `2024-06-01T01:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000Z`,
+      }),
+    ]);
+
+    const calls: Array<[string, unknown[]]> = [];
+    const notifications = await selectDunningCaseNotifications(fakeClient(calls, allNotices), cases);
+    expect(notifications).toHaveLength(4_500);
+
+    const summary = summarizeDunning(cases, notifications, new Date("2024-06-06T10:00:00.000Z"));
+    expect(summary.expiredWithoutCustomerNoticeCount).toBe(0);
+    expect(summary.failureWithoutAdminAlertCount).toBe(0);
   });
 });
 
@@ -101,12 +139,6 @@ describe("dunning summarizers", () => {
   });
 
   it("leaves every signal's meaning unchanged when cancelled cases flow through the terminal read", () => {
-    // A cancelled case reaches the summarizer through the terminal read now,
-    // where it used to arrive in the blunt all-status slice. Its treatment must
-    // be identical either way: the cancel writers move a case out of `open`
-    // without ever setting expired_at or recovered_at (migration
-    // 20260721200002:163 and 20260721200003:807), so it can only be counted by
-    // the one signal that filters on retry_attempt instead of status.
     const cancelledCase = caseRow({
       id: "case-cancelled",
       status: "cancelled",
@@ -135,13 +167,52 @@ describe("dunning summarizers", () => {
     expect(with_.expiredWithoutCustomerNoticeCount).toBe(without.expiredWithoutCustomerNoticeCount);
     expect(with_.failedAdminNotificationCount).toBe(without.failedAdminNotificationCount);
     expect(with_.skippedAdminNotificationCount).toBe(without.skippedAdminNotificationCount);
-    // The one signal that never filtered on status still sees it, exactly as
-    // the pre-split all-status read did. Dropping it here would have been a
-    // silent undercount of unalerted payment failures.
+    // Cancelled cases are excluded from failureWithoutAdminAlertCount.
     expect(without.failureWithoutAdminAlertCount).toBe(0);
-    expect(with_.failureWithoutAdminAlertCount).toBe(1);
+    expect(with_.failureWithoutAdminAlertCount).toBe(0);
     // And the notice-window bound still widens to cover it.
     expect(oldestCaseOpenedAt([...cases, cancelledCase])).toBe("2026-05-01T00:00:00.000Z");
+  });
+
+  it("excludes recovered and cancelled cases from failureWithoutAdminAlertCount and skipped notice counts", () => {
+    const farNow = new Date("2024-06-06T10:00:00.000Z");
+    const cancelledCase = caseRow({
+      id: "case-cancelled",
+      status: "cancelled",
+      opened_at: "2024-05-01T00:00:00.000Z",
+      next_retry_at: null,
+      expired_at: null,
+      recovered_at: null,
+    });
+    const recoveredCase = caseRow({
+      id: "case-recovered",
+      status: "recovered",
+      opened_at: "2024-06-05T00:00:00.000Z",
+      recovered_at: "2024-06-06T09:00:00.000Z",
+      next_retry_at: null,
+    });
+    const openCase = caseRow({
+      id: "case-open",
+      status: "open",
+      opened_at: "2024-06-02T00:00:00.000Z",
+      next_retry_at: "2024-06-06T09:45:00.000Z",
+    });
+    const cases = [openCase, cancelledCase, recoveredCase];
+    const notices = [
+      notificationRow({ id: "n-open", case_id: "case-open", status: "sent", recipient_kind: "admin", created_at: "2024-06-06T09:00:00.000Z" }),
+      notificationRow({ id: "n-cancelled-skip", case_id: "case-cancelled", status: "skipped", recipient_kind: "admin", template_slug: "subscription-payment-failed-admin", created_at: "2024-06-06T09:00:00.000Z" }),
+      notificationRow({ id: "n-recovered-skip", case_id: "case-recovered", status: "skipped", recipient_kind: "customer", created_at: "2024-06-06T09:00:00.000Z" }),
+      notificationRow({ id: "n-open-skip", case_id: "case-open", status: "skipped", recipient_kind: "admin", template_slug: "subscription-payment-failed-admin", created_at: "2024-06-06T09:00:00.000Z" }),
+    ];
+
+    const summary = summarizeDunning(cases, notices, farNow);
+    expect(summary.recoveredCount24h).toBe(1);
+    expect(summary.failureWithoutAdminAlertCount).toBe(0);
+    expect(summary.skippedAdminNotificationCount).toBe(1);
+
+    const queue = summarizeDunningQueue(notices, cases);
+    expect(queue.skippedCount).toBe(1);
+    expect(queue.criticalSkippedCount).toBe(1);
   });
 
   it("counts overdue retries and the 24h transitions off the merged case set", () => {
@@ -178,19 +249,23 @@ function notificationRow(
 }
 
 function fakeClient(calls: Array<[string, unknown[]]>, rows: Array<Record<string, unknown>>) {
+  let rangeBounds: [number, number] | null = null;
   const builder: Record<string, unknown> = {
     then(resolve: (value: { data: unknown[]; error: null }) => void) {
-      resolve({ data: rows, error: null });
+      const sliced = rangeBounds ? rows.slice(rangeBounds[0], rangeBounds[1] + 1) : rows;
+      resolve({ data: sliced, error: null });
     },
   };
   for (const method of ["select", "eq", "gte", "in", "limit", "lte", "not", "order", "range"]) {
     builder[method] = (...args: unknown[]) => {
       calls.push([method, args]);
+      if (method === "range") rangeBounds = [Number(args[0]), Number(args[1])];
       return builder;
     };
   }
   return {
     from: (table: string) => {
+      rangeBounds = null;
       calls.push(["from", [table]]);
       return builder;
     },

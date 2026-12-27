@@ -270,6 +270,50 @@ describe("email observability evidence", () => {
     expect(health.failedByPurpose).toEqual({ transactional: 2, marketing: 1 });
   });
 
+  it("excludes marketing and newsletter bounces from transactional customerTimelineFailedCount", () => {
+    const health = summarizeEmailEvidence({
+      now: new Date("2024-06-06T10:00:00.000Z"),
+      emailEvents: [],
+      emailSends: [],
+      outboxEvents: [],
+      communicationEmailDeliveries: [
+        {
+          status: "bounced",
+          purpose: "marketing_newsletter",
+          terminal_at: "2024-06-06T09:30:00.000Z",
+        },
+        {
+          status: "bounced",
+          purpose: "marketing_launch_offer",
+          terminal_at: "2024-06-06T09:30:00.000Z",
+        },
+        {
+          status: "bounced",
+          purpose: "marketing",
+          terminal_at: "2024-06-06T09:30:00.000Z",
+        },
+        {
+          status: "bounced",
+          purpose: "transactional",
+          terminal_at: "2024-06-06T09:30:00.000Z",
+        },
+        {
+          status: "failed",
+          purpose: "marketing_newsletter",
+          terminal_at: "2024-06-06T09:30:00.000Z",
+        },
+      ],
+    });
+
+    expect(health.customerTimelineFailedCount).toBe(2);
+    expect(health.failedByPurpose).toEqual({
+      marketing_newsletter: 2,
+      marketing_launch_offer: 1,
+      marketing: 1,
+      transactional: 1,
+    });
+  });
+
   // A swallowed customer notice is a `processed` row, so every other counter in
   // this module reads it as handled. These two are the only evidence it left.
   it("counts customer notices that were settled without a send, by reason", () => {

@@ -100,9 +100,9 @@ export function summarizeEmailEvidence(input: {
       input.emailSends.filter((row) => row.status === "failed"),
       (row) => row.source ?? "unknown",
     ),
-    customerTimelineFailedCount: input.communicationEmailDeliveries.filter((row) =>
-      CUSTOMER_TIMELINE_FAILED.has(row.status),
-    ).filter((row) => actionableTerminalDeliveries.includes(row)).length,
+    customerTimelineFailedCount: actionableTerminalDeliveries.filter((row) =>
+      CUSTOMER_TIMELINE_FAILED.has(row.status) && !isMarketingBounce(row),
+    ).length,
     customerTimelineMissedCount: actionableTerminalDeliveries.filter((row) => row.status === "missed").length,
     customerTimelineOverdueCount: input.communicationEmailDeliveries.filter((row) =>
       CUSTOMER_TIMELINE_PENDING.has(row.status) &&
@@ -179,6 +179,12 @@ function isActionableTerminalDelivery(row: CommunicationEmailDeliveryEvidenceRow
   const time = new Date(timestamp).getTime();
   if (!Number.isFinite(time)) return true;
   return time >= now.getTime() - TERMINAL_CUSTOMER_EMAIL_FAILURE_WINDOW_MS;
+}
+
+function isMarketingBounce(row: CommunicationEmailDeliveryEvidenceRow): boolean {
+  if (row.status !== "bounced") return false;
+  const purpose = row.purpose?.trim().toLowerCase() ?? "";
+  return purpose === "marketing" || purpose.startsWith("marketing_") || purpose.includes("newsletter");
 }
 
 function isCurrentAuditableSend(row: EmailSendEvidenceRow): boolean {

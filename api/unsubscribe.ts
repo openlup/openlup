@@ -28,17 +28,28 @@ import type { VercelRequest, VercelResponse } from "../server/_lib/types/vercel.
 import { resolveCommunicationPreferenceBinding } from "../server/runtime/communications/preferenceBinding.js";
 import { createServiceRoleClient } from "../server/_lib/admin-domain/auth.js";
 import { verifyUnsubscribeToken } from "../src/domains/communications/unsubscribeToken.js";
-import type { CommunicationPurpose } from "../src/domains/communications/types.js";
+import {
+  COMMUNICATION_PURPOSES,
+  type CommunicationPurpose,
+} from "../src/domains/communications/types.js";
 import { emailPresentation } from "#email-presentation";
+import { defaultCommunicationPurposeRegistry } from "@openlup/platform/communications";
 import type { Locale } from "@openlup/platform/communications/contracts";
 import { renderOptOutPage, renderReferenceOptOut } from "../src/domains/communications/email/referenceContentBinding.js";
 
-/** Purposes a recipient may switch off through an unsubscribe link. */
-const UNSUBSCRIBE_PURPOSES = new Set<CommunicationPurpose>([
-  "tester_program",
-  "marketing_launch_offer",
-  "marketing_newsletter",
-]);
+/** Marketing purposes a recipient may switch off via signed token, derived from COMMUNICATION_PURPOSES. */
+const MARKETING_UNSUBSCRIBE_PURPOSES = new Set<CommunicationPurpose>(
+  COMMUNICATION_PURPOSES.filter(
+    (purpose) => defaultCommunicationPurposeRegistry.classification(purpose) === "marketing",
+  ),
+);
+
+/** Purposes a recipient may switch off through an unsubscribe link, derived from COMMUNICATION_PURPOSES. */
+const UNSUBSCRIBE_PURPOSES = new Set<CommunicationPurpose>(
+  COMMUNICATION_PURPOSES.filter(
+    (purpose) => purpose === "tester_program" || MARKETING_UNSUBSCRIBE_PURPOSES.has(purpose),
+  ),
+);
 
 export function htmlPage(title: string, message: string, locale: Locale = "pl"): string {
   return renderOptOutPage(title, message, locale);
@@ -63,7 +74,6 @@ export type UnsubscribeClient = {
 export interface UnsubscribeRouteDeps {
   createClient: () => UnsubscribeClient;
   tokenSecret?: string;
-  getMode?: "immediate" | "confirm_post";
 }
 
 function escapeHtmlValue(value: string): string {
@@ -234,11 +244,11 @@ export function createUnsubscribeRouteHandler(deps: UnsubscribeRouteDeps) {
       const isPost = req.method === "POST";
       const postForm = isPost ? await readPostFormParams(req) : null;
       lang = (params.get("lang") ?? postForm?.get("lang")) === "en" ? "en" : "pl";
-      const confirmGet = !isPost && deps.getMode === "confirm_post";
+      const confirmGet = !isPost;
 
       // Commerce/marketing path: a signed token carrying {email, purpose}. No
       // testers row required (commerce customers are not testers). The token is
-      // HMAC-signed by us; we still refuse anything but `marketing_*` purposes.
+      // HMAC-signed by us; we still refuse anything outside marketing purposes.
       const token = params.get("token") ?? postForm?.get("token") ?? null;
       const testerId = params.get("id") ?? postForm?.get("id") ?? null;
       const email = params.get("email") ?? postForm?.get("email") ?? null;
@@ -250,8 +260,7 @@ export function createUnsubscribeRouteHandler(deps: UnsubscribeRouteDeps) {
           : null;
         if (
           !payload
-          || !payload.purpose.startsWith("marketing_")
-          || !UNSUBSCRIBE_PURPOSES.has(payload.purpose as CommunicationPurpose)
+          || !MARKETING_UNSUBSCRIBE_PURPOSES.has(payload.purpose as CommunicationPurpose)
         ) {
           logOutcome("token_rejected", { secretConfigured: Boolean(deps.tokenSecret), ...(isPost ? { method: "POST" } : {}) });
           sendPage(res, 400, renderReferenceOptOut(lang, "invalid_link"));
@@ -351,7 +360,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const route = createUnsubscribeRouteHandler({
     createClient: createRuntimeClient,
     tokenSecret: env.UNSUBSCRIBE_TOKEN_SECRET || "",
-    getMode: env.UNSUBSCRIBE_GET_MODE === "confirm_post" ? "confirm_post" : "immediate",
   });
   await route(req, res);
 }

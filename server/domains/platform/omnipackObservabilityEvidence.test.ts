@@ -500,8 +500,8 @@ describe("Fulfillment provider observability evidence", () => {
       now,
       orders: [paidOrder("order-retry")],
       fulfillmentOrders: [
-        fulfillment("ful-old", "order-retry", "created"),
-        { ...fulfillment("ful-new", "order-retry", "created"), updated_at: "2026-06-10T11:00:00.000Z" },
+        { ...fulfillment("ful-old", "order-retry", "created"), sequence_no: 0 },
+        { ...fulfillment("ful-new", "order-retry", "created"), sequence_no: 1 },
       ],
       dispatchRefs: [{
         fulfillment_order_id: "ful-old",
@@ -515,6 +515,40 @@ describe("Fulfillment provider observability evidence", () => {
 
     expect(summary.paidOrderMissingDispatchRefCount).toBe(1);
     expect(summary.dispatchFailureCount).toBe(0);
+  });
+
+  it("prefers the higher sequence_no parcel even when an older parcel has a newer updated_at", () => {
+    const summary = summarizeOmniPackEvidence({
+      now: new Date("2024-06-10T12:00:00.000Z"),
+      orders: [{ ...paidOrder("order-seq"), updated_at: "2024-06-10T10:00:00.000Z" }],
+      fulfillmentOrders: [
+        {
+          id: "ful-seq-0",
+          order_id: "order-seq",
+          sequence_no: 0,
+          status: "created",
+          updated_at: "2024-06-10T11:50:00.000Z",
+        },
+        {
+          id: "ful-seq-1",
+          order_id: "order-seq",
+          sequence_no: 1,
+          status: "label_created",
+          updated_at: "2024-06-10T10:00:00.000Z",
+        },
+      ],
+      dispatchRefs: [
+        { fulfillment_order_id: "ful-seq-0", status: "failed", updated_at: "2024-06-10T11:50:00.000Z" },
+        { fulfillment_order_id: "ful-seq-1", provider_order_id: "ext-1", status: "created", updated_at: "2024-06-10T10:00:00.000Z" },
+      ],
+      statusEvidence: [],
+      stockCursors: [],
+      lowStockEvidence: [],
+    });
+
+    expect(summary.dispatchFailureCount).toBe(0);
+    expect(summary.paidOrderMissingDispatchRefCount).toBe(0);
+    expect(summary.wrongFulfillmentProviderCount).toBe(0);
   });
 });
 

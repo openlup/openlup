@@ -6,7 +6,7 @@ import {
 } from "./alertLedgerPort.js";
 
 type Result = { data: unknown; error: unknown };
-type Call = { table: string; method: string; arg?: unknown };
+type Call = { table: string; method: string; arg?: unknown; args?: unknown[] };
 
 // Minimal chainable Supabase stub: every builder method returns the same stub and
 // records the call; `maybeSingle()` and awaiting the stub both pull the next queued
@@ -18,9 +18,9 @@ function makeClient(results: Result[]) {
 
   function table(name: string) {
     const stub: Record<string, unknown> = {};
-    for (const method of ["select", "in", "eq", "order", "insert", "update", "upsert"]) {
-      stub[method] = (arg?: unknown) => {
-        calls.push({ table: name, method, arg });
+    for (const method of ["select", "in", "eq", "lte", "order", "insert", "update", "upsert"]) {
+      stub[method] = (...args: unknown[]) => {
+        calls.push({ table: name, method, arg: args[0], args });
         return stub;
       };
     }
@@ -254,5 +254,94 @@ describe("supabase alert ledger port", () => {
     expect(update?.arg).not.toHaveProperty("notification_failure_count");
     expect(update?.arg).not.toHaveProperty("snoozed_until");
     expect(update?.arg).not.toHaveProperty("acknowledged_at");
+  });
+
+  it("retries insert conflict via ignore-duplicates upsert and preserves existing row state", async () => {
+    const { client, calls } = makeClient([
+      { data: null, error: null }, // initial findAlert -> none
+      { data: null, error: null }, // concurrent writer inserted first -> ignoreDuplicates returns null
+      {
+        data: {
+          id: "a1",
+          dedupe_key: decision().dedupeKey,
+          status: "acknowledged",
+          severity: "p1",
+          last_notified_at: "2024-06-06T09:00:00.000Z",
+          snoozed_until: "2024-06-06T12:00:00.000Z",
+        },
+        error: null,
+      },
+      {
+        data: {
+          id: "a1",
+          dedupe_key: decision().dedupeKey,
+          status: "acknowledged",
+          severity: "p1",
+          last_notified_at: "2024-06-06T09:00:00.000Z",
+          snoozed_until: "2024-06-06T12:00:00.000Z",
+        },
+        error: null,
+      },
+    ]);
+
+    const alert = await createSupabaseAlertLedgerPort(client).upsertOpenAlert(decision(), now);
+
+    expect(alert).toMatchObject({ id: "a1", status: "acknowledged", snoozedUntil: "2024-06-06T12:00:00.000Z" });
+    expect(calls.some((c) => c.method === "upsert")).toBe(true);
+    expect(calls.some((c) => c.method === "update")).toBe(true);
+  });
+
+  it("retries update when status or severity changed concurrently before CAS write", async () => {
+    const { client, calls } = makeClient([
+      { data: { id: "a1", dedupe_key: decision().dedupeKey, status: "open", severity: "p1" }, error: null },
+      { data: null, error: null }, // CAS mismatch because operator acknowledged concurrently
+      { data: { id: "a1", dedupe_key: decision().dedupeKey, status: "acknowledged", severity: "p1" }, error: null },
+      { data: { id: "a1", dedupe_key: decision().dedupeKey, status: "acknowledged", severity: "p1" }, error: null },
+    ]);
+
+    const alert = await createSupabaseAlertLedgerPort(client).upsertOpenAlert(decision(), now);
+
+    expect(alert.status).toBe("acknowledged");
+    expect(calls.some((c) => c.method === "eq" && c.args?.[0] === "status" && c.args?.[1] === "acknowledged")).toBe(true);
+  });
+
+  it("guards resolveAlert with last_seen_at so newer alerts are not cleared", async () => {
+    const { client, calls } = makeClient([{ data: null, error: null }]);
+
+    await createSupabaseAlertLedgerPort(client).resolveAlert("job_missed:critical-job", now);
+
+    expect(calls).toContainEqual(
+      expect.objectContaining({
+        table: "platform_alerts",
+        method: "lte",
+        args: ["last_seen_at", now.toISOString()],
+      }),
+    );
+  });
+
+  it("batches existing lookups and isolates per-alert failures in upsertOpenAlerts", async () => {
+    const d1 = decision();
+    const d2 = { ...decision(), dedupeKey: "job_missed:second-job" };
+    const { client, calls } = makeClient([
+      {
+        data: [
+          { id: "a1", dedupe_key: d1.dedupeKey, status: "open", severity: "p1" },
+        ],
+        error: null,
+      },
+      { data: { id: "a1", dedupe_key: d1.dedupeKey, status: "open", severity: "p1" }, error: null },
+      { data: null, error: { message: "db write failed" } },
+    ]);
+
+    const outcomes = await createSupabaseAlertLedgerPort(client).upsertOpenAlerts([
+      { decision: d1, now },
+      { decision: d2, now },
+    ]);
+
+    expect(calls.some((c) => c.method === "in")).toBe(true);
+    expect(outcomes).toEqual([
+      { index: 0, kind: "persisted", alert: expect.objectContaining({ id: "a1", dedupeKey: d1.dedupeKey }) },
+      { index: 1, kind: "failed", error: expect.objectContaining({ message: "db write failed" }) },
+    ]);
   });
 });

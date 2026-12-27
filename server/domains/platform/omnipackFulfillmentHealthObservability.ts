@@ -1,5 +1,11 @@
 import type { OmniPackFulfillmentHealthAttentionEvidence } from "../../../src/domains/platform/omnipackFulfillmentHealthContracts.js";
-import { customerStepFromSignals, phaseIndexForStep } from "../../../src/domains/fulfillment/types.js";
+import {
+  customerSafeEvidenceToken,
+  customerStepFromSignals,
+  customerStepFromTimedSignals,
+  phaseIndexForStep,
+} from "../../../src/domains/fulfillment/types.js";
+import { currentParcelFor } from "../../../src/lib/currentFulfillmentParcel.js";
 import type {
   OmniPackDispatchEvidenceRow,
   OmniPackFulfillmentOrderEvidenceRow,
@@ -42,7 +48,7 @@ export function collectFulfillmentHealthAttentionEvidence(input: {
 
   for (const order of (input.orders ?? []).filter(isPaidProviderOrder)) {
     const fulfillmentOrders = fulfillmentsByOrder.get(order.id) ?? [];
-    const fulfillmentOrder = newest(fulfillmentOrders, (row) => row.updated_at ?? row.created_at);
+    const fulfillmentOrder = currentParcelFor(fulfillmentOrders, order.id);
     const fulfillmentOrderId = fulfillmentOrder?.id ?? null;
     const latestOutbox = newest(
       (outboxByOrder.get(order.id) ?? []).filter((row) => row.event_type === ORDER_PAID_EVENT_TYPE),
@@ -52,8 +58,9 @@ export function collectFulfillmentHealthAttentionEvidence(input: {
       fulfillmentOrderId ? dispatchRefsByFulfillment.get(fulfillmentOrderId) ?? [] : [],
       (row) => row.updated_at ?? row.created_at,
     );
+    const parcelStatusEvidence = fulfillmentOrderId ? evidenceByFulfillment.get(fulfillmentOrderId) ?? [] : [];
     const latestEvidence = newest(
-      fulfillmentOrderId ? evidenceByFulfillment.get(fulfillmentOrderId) ?? [] : [],
+      parcelStatusEvidence,
       (row) => row.occurred_at ?? row.created_at,
     );
     const issue = classifyHealth({
@@ -62,6 +69,7 @@ export function collectFulfillmentHealthAttentionEvidence(input: {
       latestOutbox,
       latestDispatch,
       latestEvidence,
+      statusEvidence: parcelStatusEvidence,
       now: input.now,
     });
     if (!issue) continue;
@@ -94,8 +102,20 @@ function classifyHealth(input: {
   latestOutbox: OrderPaidOutboxEventEvidenceRow | null;
   latestDispatch: OmniPackDispatchEvidenceRow | null;
   latestEvidence: OmniPackStatusEvidenceRow | null;
+  statusEvidence: OmniPackStatusEvidenceRow[];
   now: Date;
 }): { healthStatus: HealthStatus; reasons: string[]; timestamps: Array<string | null | undefined> } | null {
+  if (input.fulfillmentOrder && text(input.fulfillmentOrder.provider_kind) && text(input.fulfillmentOrder.provider_kind) !== "omnipack") {
+    return null;
+  }
+  const postDeliveryException = newestPostDeliveryException(input.fulfillmentOrder, input.statusEvidence);
+  if (postDeliveryException) {
+    return {
+      healthStatus: "needs_attention",
+      reasons: ["provider_exception_after_delivery"],
+      timestamps: [postDeliveryException.occurred_at],
+    };
+  }
   if (!shouldEvaluatePaidFulfillment(input.order.status)) return null;
   if (!input.fulfillmentOrder) {
     return {
@@ -103,9 +123,6 @@ function classifyHealth(input: {
       reasons: [reasonForOutbox(input.latestOutbox)],
       timestamps: [input.latestOutbox?.updated_at ?? input.latestOutbox?.created_at, input.order.updated_at],
     };
-  }
-  if (text(input.fulfillmentOrder.provider_kind) && text(input.fulfillmentOrder.provider_kind) !== "omnipack") {
-    return null;
   }
   if (!input.latestDispatch) {
     const commitmentAt = input.fulfillmentOrder.updated_at ?? input.fulfillmentOrder.created_at;
@@ -169,6 +186,31 @@ function classifyHealth(input: {
     };
   }
   return null;
+}
+
+function newestPostDeliveryException(
+  fulfillmentOrder: OmniPackFulfillmentOrderEvidenceRow | null,
+  evidence: OmniPackStatusEvidenceRow[],
+): OmniPackStatusEvidenceRow | null {
+  if (text(fulfillmentOrder?.status) !== "delivered" || !fulfillmentOrder?.delivered_at) return null;
+  const step = customerStepFromTimedSignals(
+    [fulfillmentOrder.status],
+    [
+      { token: "delivered", occurredAt: fulfillmentOrder.delivered_at },
+      ...evidence.map((row) => ({
+        token: customerSafeEvidenceToken(row.local_status, row.provider_status),
+        occurredAt: row.occurred_at,
+      })),
+    ],
+  );
+  if (step !== "exception") return null;
+  return newest(
+    evidence.filter((row) =>
+      customerSafeEvidenceToken(row.local_status, row.provider_status) === "exception"
+      && Boolean(row.occurred_at)
+    ),
+    (row) => row.occurred_at,
+  );
 }
 
 function isAcceptedProviderDispatchAwaitingLocalAck(

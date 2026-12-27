@@ -23,11 +23,15 @@ export async function selectAllRows<T>(
   page: (from: number, to: number) => QueryResult<T>,
   label: string,
   pageSize = 500,
+  maxRows = Number.POSITIVE_INFINITY,
 ): Promise<T[]> {
   const rows: T[] = [];
-  for (let from = 0; ; from += pageSize) {
-    const current = await selectRows(page(from, from + pageSize - 1), label);
+  for (let from = 0; rows.length < maxRows; from += pageSize) {
+    const remaining = maxRows - rows.length;
+    const take = Number.isFinite(remaining) ? Math.min(pageSize, remaining) : pageSize;
+    const current = await selectRows(page(from, from + take - 1), label);
     rows.push(...current);
-    if (current.length < pageSize) return rows;
+    if (current.length < take) return rows;
   }
+  return rows;
 }

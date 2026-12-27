@@ -10,12 +10,12 @@ describe("supabase observability evidence port", () => {
     const calls: Array<{ operation: string; args: unknown[] }> = [];
     const client = fakeClient({
       subscriptions: [
-        { id: "old-notice", status: "active", next_cycle_at: "2026-06-07T10:00:00Z" },
-        { id: "recent-notice", status: "active", next_cycle_at: "2026-06-07T10:00:00Z" },
+        { id: "old-notice", status: "active", next_cycle_at: "2024-06-07T10:00:00Z" },
+        { id: "recent-notice", status: "active", next_cycle_at: "2024-06-07T10:00:00Z" },
       ],
       subscription_events: [
-        { subscription_id: "old-notice", event_type: "subscription.delivery_reminder_queued", occurred_at: "2026-06-05T09:59:59Z" },
-        { subscription_id: "recent-notice", event_type: "subscription.delivery_reminder_queued", occurred_at: "2026-06-06T09:00:00Z" },
+        { id: "evt-1", subscription_id: "old-notice", event_type: "subscription.delivery_reminder_queued", occurred_at: "2024-06-05T09:59:59Z" },
+        { id: "evt-2", subscription_id: "recent-notice", event_type: "subscription.delivery_reminder_queued", occurred_at: "2024-06-06T09:00:00Z" },
       ],
     });
     const observed = {
@@ -24,19 +24,23 @@ describe("supabase observability evidence port", () => {
         if (table === "subscription_events") {
           const select = builder.select;
           const gte = builder.gte;
-          const limit = builder.limit;
+          const order = builder.order;
+          const range = builder.range;
           builder.select = (...args) => { calls.push({ operation: "select", args }); return select(...args); };
           builder.gte = (...args) => { calls.push({ operation: "gte", args }); return gte(...args); };
-          builder.limit = (...args) => { calls.push({ operation: "limit", args }); return limit(...args); };
+          builder.order = (...args) => { calls.push({ operation: "order", args }); return order(...args); };
+          builder.range = (...args) => { calls.push({ operation: "range", args }); return range(...args); };
         }
         return builder;
       },
     };
-    const snapshot = await createEvidencePort(observed as never, {}).collectSnapshot(new Date("2026-06-06T10:00:00Z"));
+    const snapshot = await createEvidencePort(observed as never, {}).collectSnapshot(new Date("2024-06-06T10:00:00Z"));
     expect(calls).toEqual([
       { operation: "select", args: ["subscription_id,event_type"] },
-      { operation: "gte", args: ["occurred_at", "2026-06-05T10:00:00.000Z"] },
-      { operation: "limit", args: [2000] },
+      { operation: "gte", args: ["occurred_at", "2024-06-05T10:00:00.000Z"] },
+      { operation: "order", args: ["occurred_at", { ascending: false }] },
+      { operation: "order", args: ["id", { ascending: false }] },
+      { operation: "range", args: [0, 499] },
     ]);
     expect(snapshot.subscriptions.upcomingDeliveryReminderMissingCount).toBe(1);
   });
@@ -490,10 +494,6 @@ describe("supabase observability evidence port", () => {
     expect(snapshot.payments.webhookMissingCount).toBe(0);
   });
   it("keeps the dunning signals whole once the case table outgrows a single 2000-row slice", async () => {
-    // Every one of these closed cases would have fitted inside the old blunt
-    // `.select("*").limit(2000)` read, pushing the rows that actually matter -
-    // the two transitions from the last 24h and the one open overdue case -
-    // outside whatever arbitrary 2000 the database felt like returning.
     const closedLongAgo = Array.from({ length: 2_400 }, (_, index) => ({
       id: `case-closed-${index}`,
       status: "expired",
@@ -529,10 +529,6 @@ describe("supabase observability evidence port", () => {
           next_retry_at: "2026-06-06T09:45:00.000Z",
           updated_at: "2026-06-06T09:45:00.000Z",
         },
-        // Closed by a subscription cancellation: terminal, never pruned, and
-        // carrying neither expired_at nor recovered_at. It must reach the
-        // summarizer (it is an unalerted failure) without moving either 24h
-        // counter.
         {
           id: "case-cancelled-today",
           status: "cancelled",
@@ -550,6 +546,14 @@ describe("supabase observability evidence port", () => {
           scheduled_at: "2026-06-06T09:46:00.000Z",
           created_at: "2026-06-06T09:46:00.000Z",
         },
+        {
+          id: "notice-cancelled-skip",
+          case_id: "case-cancelled-today",
+          status: "skipped",
+          recipient_kind: "admin",
+          template_slug: "subscription-payment-failed-admin",
+          created_at: "2024-06-06T09:41:00.000Z",
+        },
       ],
     }) as never, {});
 
@@ -558,15 +562,46 @@ describe("supabase observability evidence port", () => {
     expect(snapshot.dunning.expiredCount24h).toBe(1);
     expect(snapshot.dunning.recoveredCount24h).toBe(1);
     expect(snapshot.dunning.overdueRetryCount).toBe(1);
+    expect(snapshot.dunning.skippedAdminNotificationCount).toBe(0);
     expect(snapshot.queues[0]).toMatchObject({ queuedCount: 1, oldestQueuedAt: "2026-06-06T09:46:00.000Z" });
-    // Retained cases: the 2000 most recently touched closed ones (the three
-    // from today plus 1997 of the backlog) and the one open case. Only the open
-    // case has an admin notice, so 2000 lack one - the cancelled case among
-    // them, exactly as the pre-split all-status read counted it.
-    expect(snapshot.dunning.failureWithoutAdminAlertCount).toBe(2_000);
-    // ...and it is not counted as an expiry: 1997 backlog expiries plus today's
-    // one. A cancelled case leaking into this signal would read 1999.
-    expect(snapshot.dunning.expiredWithoutCustomerNoticeCount).toBe(1_998);
+    expect(snapshot.queues[0]).toMatchObject({ skippedCount: 0, criticalSkippedCount: 0 });
+    // Paginated terminal read retains all 2,400 backlog expired cases + 1 expired today;
+    // recovered and cancelled cases are excluded from failureWithoutAdminAlertCount.
+    expect(snapshot.dunning.failureWithoutAdminAlertCount).toBe(2_401);
+    expect(snapshot.dunning.expiredWithoutCustomerNoticeCount).toBe(2_401);
+  });
+
+  it("caps pagination safely at the snapshot row bound when a table exceeds 10000 rows", async () => {
+    const activeSubs = Array.from({ length: 10_500 }, (_, index) => ({
+      id: `sub-${String(index).padStart(5, "0")}`,
+      status: "active",
+      next_cycle_at: "2024-06-08T00:00:00.000Z",
+      updated_at: `2024-06-${String((index % 20) + 1).padStart(2, "0")}T00:00:00.000Z`,
+    }));
+    const port = createEvidencePort(fakeClient({
+      subscriptions: activeSubs,
+      communication_email_deliveries: [
+        ...Array.from({ length: 10_000 }, (_, index) => ({
+          id: `ced-old-${String(index).padStart(5, "0")}`,
+          status: "planned",
+          purpose: "transactional",
+          expected_send_at: "2024-06-06T09:59:00.000Z",
+          updated_at: "2024-06-01T00:00:00.000Z",
+        })),
+        {
+          id: "ced-newest-failed",
+          status: "failed",
+          purpose: "transactional",
+          terminal_at: "2024-06-06T09:30:00.000Z",
+          updated_at: "2024-06-06T09:30:00.000Z",
+        },
+      ],
+    }) as never, {});
+
+    const snapshot = await port.collectSnapshot(new Date("2024-06-06T10:00:00.000Z"));
+    expect(snapshot.subscriptions.activeWithoutPaymentMethodCount).toBe(10_000);
+    // Ordering by updated_at DESC ensures the newest failure survives a 10,000-row cap.
+    expect(snapshot.emails.customerTimelineFailedCount).toBe(1);
   });
 
   // The predicate is proved in the domain suite; what only the adapter can prove
@@ -659,8 +694,9 @@ function fakeClient(
 
 function query(rows: Array<Record<string, unknown>>) {
   const filters: Array<(row: Record<string, unknown>) => boolean> = [];
-  let orderBy: { column: string; ascending: boolean } | null = null;
+  const orderBys: Array<{ column: string; ascending: boolean }> = [];
   let limitCount: number | null = null;
+  let rangeBounds: [number, number] | null = null;
   let exactCount = false;
   let head = false;
 
@@ -686,6 +722,10 @@ function query(rows: Array<Record<string, unknown>>) {
       limitCount = count;
       return builder;
     },
+    range: (from: number, to: number) => {
+      rangeBounds = [from, to];
+      return builder;
+    },
     lte: (column: string, value: unknown) => {
       // Postgres comparison semantics: NULL never satisfies lte.
       filters.push((row) => row[column] != null && compare(row[column], value) <= 0);
@@ -702,16 +742,22 @@ function query(rows: Array<Record<string, unknown>>) {
       return builder;
     },
     order: (column: string, options?: { ascending?: boolean }) => {
-      orderBy = { column, ascending: options?.ascending !== false };
+      orderBys.push({ column, ascending: options?.ascending !== false });
       return builder;
     },
     then(resolve: (value: { data: typeof rows | null; error: null; count?: number }) => void) {
       const filtered = rows.filter((row) => filters.every((filter) => filter(row)));
-      const ordering = orderBy;
-      const sorted = ordering
-        ? [...filtered].sort((left, right) => compare(left[ordering.column], right[ordering.column]) * (ordering.ascending ? 1 : -1))
+      const sorted = orderBys.length > 0
+        ? [...filtered].sort((left, right) => {
+          for (const ordering of orderBys) {
+            const diff = compare(left[ordering.column], right[ordering.column]) * (ordering.ascending ? 1 : -1);
+            if (diff !== 0) return diff;
+          }
+          return 0;
+        })
         : filtered;
-      const limited = limitCount === null ? sorted : sorted.slice(0, limitCount);
+      const ranged = rangeBounds ? sorted.slice(rangeBounds[0], rangeBounds[1] + 1) : sorted;
+      const limited = limitCount === null ? ranged : ranged.slice(0, limitCount);
       resolve({ data: head ? null : limited, error: null, ...(exactCount ? { count: filtered.length } : {}) });
     },
   };
