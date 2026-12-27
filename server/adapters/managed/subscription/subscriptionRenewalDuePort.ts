@@ -49,7 +49,6 @@ interface DueSubscriptionRow {
   method_kind: string;
   payer_email: string | null;
   payer_name: string | null;
-  retry_attempt?: number | null;
   method_status?: string | null;
   method_active?: boolean | null;
   method_expires_at?: string | null;
@@ -136,7 +135,6 @@ function toDueSubscription(row: DueSubscriptionRow): DueSubscription {
     methodKind: row.method_kind ?? "",
     payerEmail: row.payer_email,
     payerName: row.payer_name,
-    ...(typeof row.retry_attempt === "number" ? { retryAttempt: row.retry_attempt } : {}),
     methodStatus: row.method_status ?? null,
     methodActive: typeof row.method_active === "boolean" ? row.method_active : null,
     methodExpiresAt: row.method_expires_at ?? null,

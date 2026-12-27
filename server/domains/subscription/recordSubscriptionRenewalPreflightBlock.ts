@@ -53,14 +53,16 @@ export function buildRenewalCycleIntentInput(
   due: DueSubscription,
   cycleKey: string,
   cycleNumber: number,
+  orderId: string,
+  subscriptionCycleId: string,
   totalGrossMinor: number,
 ): PreflightIntentInput {
   return {
     idempotencyKey: `${cycleKey}:payment-intent`,
     targetKind: "subscription_cycle",
-    orderId: "",
+    orderId,
     subscriptionId: due.subscriptionId,
-    subscriptionCycleId: "",
+    subscriptionCycleId,
     amountMinor: totalGrossMinor,
     currency: acceptedCycleCurrency(due.currency),
     metadata: {
@@ -80,11 +82,15 @@ const preflightPolicy = createDefaultRenewalPreflightPolicy<
   isOperatorOnly: isOperatorOnlyPreflightReason,
   logOperatorBlock: (fields) =>
     console.warn("[subscription-renewal] operator-only preflight block; skipping customer dunning", fields),
-  intentInput: (due, cycleKey, snapshots, cycleOrder, totalGrossMinor) => ({
-    ...buildRenewalCycleIntentInput(due, cycleKey, snapshots.cycleNumber, totalGrossMinor),
-    orderId: cycleOrder.orderUuid,
-    subscriptionCycleId: cycleOrder.cycleId,
-  }),
+  intentInput: (due, cycleKey, snapshots, cycleOrder, totalGrossMinor) =>
+    buildRenewalCycleIntentInput(
+      due,
+      cycleKey,
+      snapshots.cycleNumber,
+      cycleOrder.orderUuid,
+      cycleOrder.cycleId,
+      totalGrossMinor,
+    ),
   identity: (due, executionKey, intent, cycleOrder, totalGrossMinor) =>
     buildProviderAttemptIdentity({
       provider: due.providerKind?.trim() || "unknown",

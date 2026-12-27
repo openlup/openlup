@@ -132,21 +132,6 @@ export async function buildSubscriptionCycleSnapshots(
       identityPromise,
       starterStatePromise,
     ]);
-  if (
-    identityResult.status === "fulfilled" &&
-    identityResult.value.templateSnapshot &&
-    identityResult.value.pricingSnapshot &&
-    identityResult.value.orderSnapshot
-  ) {
-    return {
-      cycleNumber: identityResult.value.cycleNumber,
-      retryAttempt: identityResult.value.retryAttempt,
-      providerAttemptSequence: identityResult.value.providerAttemptSequence,
-      templateSnapshot: identityResult.value.templateSnapshot,
-      pricingSnapshot: identityResult.value.pricingSnapshot,
-      orderSnapshot: identityResult.value.orderSnapshot,
-    };
-  }
   let templateSnapshot = settledValue(templateSnapshotResult);
   const firstLineRead = settledValue(linesResult);
   let lines = firstLineRead.lines;

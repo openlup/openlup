@@ -26,11 +26,8 @@ const identity = (due: DueSubscription, key: string, intent: Intent, order: { or
   buildProviderAttemptIdentity({ provider: due.providerKind, localExecutionIdempotencyKey: key,
     paymentIntentId: intent.paymentIntentId, amountMinor: total, currency: due.currency,
     mode: "subscription_cycle", orderRef: order.orderRef });
-const intentInput = (due: DueSubscription, key: string, snapshots: { cycleNumber: number }, order: { orderUuid: string; cycleId: string }, total: number): IntentInput => ({
-  ...buildRenewalCycleIntentInput(due, key, snapshots.cycleNumber, total),
-  orderId: order.orderUuid,
-  subscriptionCycleId: order.cycleId,
-});
+const intentInput = (due: DueSubscription, key: string, snapshots: { cycleNumber: number }, order: { orderUuid: string; cycleId: string }, total: number): IntentInput =>
+  buildRenewalCycleIntentInput(due, key, snapshots.cycleNumber, order.orderUuid, order.cycleId, total);
 const policy: RenewalCyclePolicy<DueSubscription, IntentInput, Intent, PaymentExecutionProvider, PaymentExecutionInput, "O" | "M" | undefined, PaymentProviderFlow> =
   createDefaultRenewalCyclePolicy({
     validateProvider: validateProviderChargeInput,

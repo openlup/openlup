@@ -2,7 +2,7 @@
 -- call without pretending the attempt was sent to Stripe/Tpay.
 
 BEGIN;
-SELECT plan(9);
+SELECT plan(11);
 
 INSERT INTO public.clients (id, email)
 VALUES ('cf100000-0000-4000-8000-000000000001', 'blocked-preflight@example.invalid');
@@ -118,6 +118,60 @@ SELECT is(
     WHERE id = (SELECT attempt_id FROM _attempt_ids)),
   'false',
   'attempt keeps providerCall=false evidence after terminalization');
+
+INSERT INTO public.commerce_orders (id, client_id, currency, region_code, size_constraint, status, total_cents, subtotal_cents, mode)
+SELECT
+  'cf200000-0000-4000-8000-000000000002',
+  client_id,
+  currency,
+  region_code,
+  size_constraint,
+  'draft',
+  1234, 1234,
+  'one_time'
+FROM public.commerce_orders
+WHERE id = 'cf200000-0000-4000-8000-000000000001';
+
+CREATE TEMP TABLE _canonical_intent AS
+SELECT (public.commerce_payment_control_create_intent(
+  'renewal-preflight-canonical-0001:payment-intent',
+  'one_time_order',
+  'cf200000-0000-4000-8000-000000000002',
+  NULL,
+  NULL,
+  1234,
+  (SELECT currency FROM public.commerce_orders WHERE id = 'cf200000-0000-4000-8000-000000000002'),
+  '{"source":"subscription.renewal.cron.v0","runtimeIdempotencyKey":"renewal-preflight-canonical-0001","cycleNumber":1,"scheduledAt":"2028-06-09T00:00:00Z"}'::jsonb
+) -> 'paymentIntent' ->> 'id')::uuid AS intent_id;
+
+SELECT is(
+  (SELECT (public.commerce_payment_control_create_intent(
+    'renewal-preflight-canonical-0001:payment-intent',
+    'one_time_order',
+    'cf200000-0000-4000-8000-000000000002',
+    NULL,
+    NULL,
+    1234,
+    (SELECT currency FROM public.commerce_orders WHERE id = 'cf200000-0000-4000-8000-000000000002'),
+    '{"source":"subscription.renewal.cron.v0","runtimeIdempotencyKey":"renewal-preflight-canonical-0001","cycleNumber":1,"scheduledAt":"2028-06-09T00:00:00Z"}'::jsonb
+  ) -> 'paymentIntent' ->> 'replayed')::boolean),
+  true,
+  'canonical renewal metadata replays the same payment intent across preflight block and charge');
+
+SELECT throws_ok(
+  $$ SELECT public.commerce_payment_control_create_intent(
+       'renewal-preflight-canonical-0001:payment-intent',
+       'one_time_order',
+       'cf200000-0000-4000-8000-000000000002',
+       NULL,
+       NULL,
+       1234,
+       (SELECT currency FROM public.commerce_orders WHERE id = 'cf200000-0000-4000-8000-000000000002'),
+       '{"source":"subscription.renewal.preflight.v0","runtimeIdempotencyKey":"renewal-preflight-canonical-0001","cycleNumber":1,"scheduledAt":"2028-06-09T00:00:00Z","preflightBlockReason":"missing_provider_method_ref"}'::jsonb
+     ) $$,
+  '23505',
+  'payment_control_intent_idempotency_conflict',
+  'divergent preflight intent metadata triggers real payment_control_intent_idempotency_conflict');
 
 SELECT * FROM finish();
 ROLLBACK;
