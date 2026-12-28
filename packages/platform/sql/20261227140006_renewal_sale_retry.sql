@@ -666,6 +666,7 @@ DECLARE
   v_subscription_status text;
   payment_scope jsonb;
   sale_retry boolean := false;
+  locked_obligation uuid;
   v_inline_retry boolean := COALESCE(p_request_payload->>'source','')='commerce.checkout-inline-recovery.prepare.v1';
   v_expected_attempt_id uuid;
   v_hold record;
@@ -912,7 +913,7 @@ BEGIN
         RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
       END IF;
     END IF;
-    PERFORM 1 FROM public.subscription_retry_obligations o
+    SELECT o.id INTO locked_obligation FROM public.subscription_retry_obligations o
       JOIN public.subscription_retry_receipts r ON r.obligation_id=o.id AND r.kind='prepare'
         AND r.attempt_sequence=o.attempt_sequence
       JOIN public.subscription_cycles c ON c.id=o.cycle_id AND c.status='payment_pending'
@@ -927,9 +928,11 @@ BEGIN
         AND r.input->>'paymentMethodRef'=p_payment_method_ref
         AND r.input->>'providerRequestFingerprint'=p_provider_request_fingerprint
         AND (o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed' OR sale_retry)
-        AND public.subscription_retry_decision(o.id,clock_timestamp(),p_payment_method_ref)->>'reconcileReason'='prepared'
       FOR UPDATE OF o,c;
-    IF NOT FOUND THEN
+    -- The lock may have waited while another worker escalated the same
+    -- sequence without updating the obligation tuple. Decide only now.
+    IF NOT FOUND OR public.subscription_retry_decision(locked_obligation,clock_timestamp(),p_payment_method_ref)
+      ->>'reconcileReason' IS DISTINCT FROM 'prepared' THEN
       RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
     END IF;
   END IF;

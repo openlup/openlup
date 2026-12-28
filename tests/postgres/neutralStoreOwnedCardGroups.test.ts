@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
+import { postgresBackendPid, waitForPostgresBlocker } from './postgresLockWitness.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type * as Migrations from '@openlup/platform/migrations';
 import type { TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
@@ -818,6 +819,31 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
             [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload]))
             .rejects.toThrow('subscription_retry_recovery_not_authorized');
         } finally { await hold.query('ROLLBACK'); hold.release(); }
+        // A readback worker can escalate without updating the locked obligation.
+        // Wait for the real lock conflict, then let its escalation commit first.
+        const holder = await installer!.connect(), sender = await runtime!.connect();
+        try {
+          const blocker = await postgresBackendPid(holder), waiter = await postgresBackendPid(sender);
+          await holder.query('BEGIN');
+          const escalation = await holder.query(
+            "SELECT public.subscription_retry_job_escalate_prepared($1,$2,clock_timestamp(),'provider_attempt_missing') at_time",
+            [row.id, prepares[0].attemptSequence]);
+          expect(escalation.rows[0].at_time).not.toBeNull();
+          const attempt = sender.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+            [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload])
+            .then(() => 'sent', (error: Error) => error.message);
+          await waitForPostgresBlocker(holder, waiter, blocker);
+          await holder.query('COMMIT');
+          expect(await attempt).toContain('subscription_retry_recovery_not_authorized');
+          expect((await holder.query('SELECT id FROM public.payment_provider_attempts WHERE settlement_intent_id=$1', [intent])).rows).toHaveLength(1);
+          // Restore this fixture to the prepared boundary for the uncontested send.
+          await holder.query('DELETE FROM public.subscription_retry_prepared_escalations WHERE obligation_id=$1', [row.id]);
+          await holder.query('DELETE FROM public.subscription_retry_readback_leases WHERE obligation_id=$1', [row.id]);
+        } finally {
+          await holder.query('ROLLBACK');
+          holder.release();
+          sender.release();
+        }
         const markers = await Promise.all([marker(), marker()]);
         expect(markers.map(p => p.paymentAttempt.replayed).sort()).toEqual([false, true]);
         expect(markers[0].paymentAttempt.id).toBe(markers[1].paymentAttempt.id);
