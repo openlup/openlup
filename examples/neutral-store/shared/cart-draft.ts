@@ -280,19 +280,21 @@ export function selectionLineLabel(products: readonly StarterCatalogueItem[], li
 export function addProduct(config: StoreConfig, cart: CheckoutSelection, product: StarterCatalogueItem, quantity: number,
   explicitMode?: PurchaseMode) {
   const { sku, permittedPurchaseModes } = product;
+  if (explicitMode !== undefined) {
+    if (!permittedPurchaseModes.includes(explicitMode)) return cart;
+    if (cart.schemaVersion === 1 && cart.lines.length > 0 && cart.mode !== explicitMode) return cart;
+  }
   if (cart.schemaVersion === 2) {
-    const mode: PurchaseMode = explicitMode && permittedPurchaseModes.includes(explicitMode)
-      ? explicitMode
-      : config.offer.leadingMode === 'subscription'
-        ? (permittedPurchaseModes.includes('subscription') ? 'subscription' : 'one_time')
-        : (permittedPurchaseModes.includes('one_time') ? 'one_time' : 'subscription');
+    const mode: PurchaseMode = explicitMode ?? (config.offer.leadingMode === 'subscription'
+      ? (permittedPurchaseModes.includes('subscription') ? 'subscription' : 'one_time')
+      : (permittedPurchaseModes.includes('one_time') ? 'one_time' : 'subscription'));
     const line = cart.lines.find(item => item.sku === sku && item.mode === mode);
     if (line) line.quantity += quantity;
     else cart.lines.push({ sku, quantity, mode, lineKey: newLineKey() });
     return withPlan(config, cart.lines, cart.subscription);
   }
   if (!cart.lines.length) {
-    if (explicitMode && permittedPurchaseModes.includes(explicitMode)) {
+    if (explicitMode !== undefined) {
       cart.mode = explicitMode;
       cart.cadenceDays = cart.mode === 'subscription' ? config.offer.defaultCadenceDays : null;
     } else if (!permittedPurchaseModes.includes(cart.mode)) {

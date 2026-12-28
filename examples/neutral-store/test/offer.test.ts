@@ -112,6 +112,26 @@ test('subscription-first leadingMode leads with subscription on dual-mode SKUs w
     item.sku === boxA.sku ? { ...item, permittedPurchaseModes: ['subscription'] } : item);
   assert.equal(configureBox(boxStore, boxSlots, boxA.sku), undefined);
 
+  // addProduct with explicitMode fails closed without mutating the cart or silently subscribing.
+  const subOnly = { ...dual, permittedPurchaseModes: ['subscription' as const] };
+  const v2Before = withPlan(store, [], store.offer.defaultCadenceDays);
+  const v2Snapshot = structuredClone(v2Before);
+  assert.equal(addProduct(store, v2Before, subOnly, 1, 'one_time'), v2Before);
+  assert.deepEqual(v2Before, v2Snapshot);
+
+  const emptyV1Before = emptyCart(store);
+  const emptyV1Snapshot = structuredClone(emptyV1Before);
+  assert.equal(addProduct(store, emptyV1Before, subOnly, 1, 'one_time'), emptyV1Before);
+  assert.deepEqual(emptyV1Before, emptyV1Snapshot);
+
+  const nonEmptyV1Sub: Cart = {
+    schemaVersion: 1, configuration: store.id, mode: 'subscription', cadenceDays: store.offer.defaultCadenceDays,
+    lines: [{ sku: dual.sku, quantity: 1 }],
+  };
+  const nonEmptyV1Snapshot = structuredClone(nonEmptyV1Sub);
+  assert.equal(addProduct(store, nonEmptyV1Sub, dual, 1, 'one_time'), nonEmptyV1Sub);
+  assert.deepEqual(nonEmptyV1Sub, nonEmptyV1Snapshot);
+
   // Explicit one-time selection stays one_time across reload (never silently converted to recurring consent).
   const values = new Map<string, string>();
   const storage: Storage = {
