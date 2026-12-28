@@ -577,33 +577,6 @@ export async function completedPullRequestLanesForMergeGroup({
       throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
     }
 
-    if (payload.pr_base_sha !== payload.parent1_sha) {
-      // Main advanced between PR base SHA and pull_request checkout's parent1_sha.
-      // Prove pr_base_sha -> parent1_sha is a strict ancestor advance on non-CI paths
-      // disjoint from parent1_sha..tested_tree_sha so scope-gate saw a strict superset.
-      let driftDiffRaw;
-      let prTreeDiffRaw;
-      try {
-        proofGit(['merge-base', '--is-ancestor', payload.pr_base_sha, payload.parent1_sha]);
-        driftDiffRaw = proofGit(['diff', '--no-renames', '--name-status', '-z', payload.pr_base_sha, payload.parent1_sha, '--']);
-        prTreeDiffRaw = proofGit(['diff', '--no-renames', '--name-status', '-z', payload.parent1_sha, payload.tested_tree_sha, '--']);
-      } catch {
-        throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
-      }
-      const parsedDriftDiff = parseNameStatusDiff(driftDiffRaw);
-      const parsedPrTreeDiff = parseNameStatusDiff(prTreeDiffRaw);
-      if (!parsedDriftDiff || !parsedPrTreeDiff) {
-        throw new ReuseEvidenceError('unable to parse base-drift diff for pr-tested-tree verification', false);
-      }
-      const prTreePathSet = new Set(parsedPrTreeDiff.paths);
-      if (parsedDriftDiff.paths.some(path => prTreePathSet.has(path))) {
-        throw new ReuseEvidenceError('pr_base_sha..parent1_sha overlaps PR changes; cannot verify scope-gate coverage', false);
-      }
-      if (parsedDriftDiff.paths.length > 0 && hasSensitiveCiPath(parsedDriftDiff.paths)) {
-        throw new ReuseEvidenceError('main moved on CI/reuse files before pull_request checkout', false);
-      }
-    }
-
     let decision;
     let movedReason = null;
     if (payload.parent1_sha === group.base_sha) {
@@ -659,6 +632,35 @@ export async function completedPullRequestLanesForMergeGroup({
       movedReason = anyReused
         ? 'base moved on main since pull_request proof; reusing only disjoint lanes'
         : 'base moved on main since pull_request proof; all lanes require re-verification';
+    }
+
+    // Run after exact-tree / merge-tree verification so payload.tested_tree_sha is
+    // guaranteed to exist in the local Git object store on a fresh merge_group checkout.
+    if (payload.pr_base_sha !== payload.parent1_sha) {
+      // Main advanced between PR base SHA and pull_request checkout's parent1_sha.
+      // Prove pr_base_sha -> parent1_sha is a strict ancestor advance on non-CI paths
+      // disjoint from parent1_sha..tested_tree_sha so scope-gate saw a strict superset.
+      let driftDiffRaw;
+      let prTreeDiffRaw;
+      try {
+        proofGit(['merge-base', '--is-ancestor', payload.pr_base_sha, payload.parent1_sha]);
+        driftDiffRaw = proofGit(['diff', '--no-renames', '--name-status', '-z', payload.pr_base_sha, payload.parent1_sha, '--']);
+        prTreeDiffRaw = proofGit(['diff', '--no-renames', '--name-status', '-z', payload.parent1_sha, payload.tested_tree_sha, '--']);
+      } catch {
+        throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
+      }
+      const parsedDriftDiff = parseNameStatusDiff(driftDiffRaw);
+      const parsedPrTreeDiff = parseNameStatusDiff(prTreeDiffRaw);
+      if (!parsedDriftDiff || !parsedPrTreeDiff) {
+        throw new ReuseEvidenceError('unable to parse base-drift diff for pr-tested-tree verification', false);
+      }
+      const prTreePathSet = new Set(parsedPrTreeDiff.paths);
+      if (parsedDriftDiff.paths.some(path => prTreePathSet.has(path))) {
+        throw new ReuseEvidenceError('pr_base_sha..parent1_sha overlaps PR changes; cannot verify scope-gate coverage', false);
+      }
+      if (parsedDriftDiff.paths.length > 0 && hasSensitiveCiPath(parsedDriftDiff.paths)) {
+        throw new ReuseEvidenceError('main moved on CI/reuse files before pull_request checkout', false);
+      }
     }
 
     // Revalidate latest-run selection and attempt after collecting proof (TOCTOU guard).

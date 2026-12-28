@@ -357,9 +357,11 @@ runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
 reused producer never leaves a consumer without artifacts. On main pushes, expensive steps skip
 only with successful exact-commit merge-group evidence; on merge groups, all heavy jobs skip
 only when the PR's latest `pull_request` run succeeded on the exact same Git tree and
-unchanged `main` base parent (proven via the attempt-1 `pr-tested-tree` artifact with
-`pr_base_sha === parent1_sha` and every tree-bound PR check completing on attempt 1) and touched
-no CI or reuse control files. When `main` advanced cleanly after that green `pull_request`
+unchanged `main` base parent (proven via the attempt-1 `pr-tested-tree` artifact where
+`pr_base_sha === parent1_sha`, or `pr_base_sha` is an ancestor of `parent1_sha` whose
+`pr_base_sha..parent1_sha` diff is disjoint from `parent1_sha..tested_tree_sha` and touches no
+sensitive CI or reuse control files, and every tree-bound PR check completed on attempt 1) and
+touched no CI or reuse control files. When `main` advanced cleanly after that green `pull_request`
 run, `reuse-gate` reconstructs the PR tested tree via
 `git merge-tree --write-tree --no-messages`, verifies it equals `tested_tree_sha`, and
 evaluates the union of `parent1..base` and `tested_tree_sha..checkoutTree` (treating both `D`

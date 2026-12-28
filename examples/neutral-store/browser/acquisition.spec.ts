@@ -5105,9 +5105,9 @@ for (const locale of market.locales) {
     const events=async()=>(await runtime.query("SELECT id FROM public.outbox_events WHERE aggregate_id=$1 AND metadata->>'source'='buyer_payment_link'",[f.orderRef])).rows;
     expect(await events()).toHaveLength(1);
     await page.locator('main').getByRole('link',{ name:copy[locale].account,exact:true }).click();
-    await expect(page).toHaveURL(new RegExp(routes.account[locale].replace(/[.*+?^${}()|[\]\\]/gu,'\\$&')));
+    await expect(page).toHaveURL(new RegExp(`${routes.account[locale].replace(/[.*+?^${}()|[\]\\]/gu,'\\$&')}(?:[?#]|$)`));
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(routes.completion[locale].replace(/[.*+?^${}()|[\]\\]/gu,'\\$&')));
+    await expect(page).toHaveURL(new RegExp(`${routes.completion[locale].replace(/[.*+?^${}()|[\]\\]/gu,'\\$&')}(?:[?#]|$)`));
     await expect(hatch.getByRole('button',{ name:copy[locale].buyerLinkResend,exact:true })).toBeVisible();
     await page.route('**/api/actions/checkout.paymentLink',route=>route.abort());
     await hatch.getByRole('button',{ name:copy[locale].buyerLinkResend,exact:true }).click();await expect(hatch).toContainText(copy[locale].buyerLinkFailed);

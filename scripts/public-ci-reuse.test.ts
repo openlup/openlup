@@ -1094,20 +1094,51 @@ describe("exact-tree merge_group reuse", () => {
       const mgExact = r3.git("rev-parse", "HEAD");
       expect(await runWithPrBase(m0, m1, m1, mgExact)).toEqual(ALL_REUSE_LANES);
 
-      // 3b: main moved further to m2 on another doc -> partial disjoint-lane reuse recovered.
+      // 3b: main moved further to m2 on another doc -> partial disjoint-lane reuse recovered,
+      // even in a clean merge_group clone that does NOT already contain unreferenced prTestedTree.
       r3.git("checkout", "-q", "main");
       r3.put("docs/platform/THIRD.md", "# Third\n");
       const m2 = r3.commit("m2 third doc");
       r3.git("checkout", "-q", "--detach", m2);
       r3.git("merge", "--no-ff", "-q", "-m", "merge_group moved", prHead);
       const mgMoved = r3.git("rev-parse", "HEAD");
-      expect(await runWithPrBase(m0, m1, m2, mgMoved)).toEqual({
-        reuse: false,
-        reuse_install_proof: true,
-        reuse_managed_services: true,
-        reuse_pgtap: true,
-        reuse_blob_s3: true,
-      });
+      r3.git("branch", "mg-moved", mgMoved);
+      const mgDir = mkdtempSync(join(tmpdir(), "openlup-reuse-mg-clone-"));
+      try {
+        execFileSync("git", ["clone", "--no-local", "-q", r3.dir, mgDir], { encoding: "utf8" });
+        execFileSync("git", ["-C", mgDir, "checkout", "-q", "mg-moved"], { encoding: "utf8" });
+        // Confirm the unreferenced PR tested_tree_sha is absent before reuse verification runs.
+        expect(() => execFileSync("git", ["-C", mgDir, "cat-file", "-e", prTestedTree], { stdio: "ignore" })).toThrow();
+        const fMoved = mergeGroupFixture();
+        fMoved.state.pr.base.sha = m0;
+        fMoved.state.pr.head.sha = prHead;
+        fMoved.state.run.head_sha = prHead;
+        fMoved.state.listing.workflow_runs[0]!.head_sha = prHead;
+        for (const job of fMoved.state.jobs) job.head_sha = prHead;
+        fMoved.state.jobs.push(
+          { id: 60, run_id: fMoved.state.run.id, run_attempt: 1, name: "managed-services", head_sha: prHead, status: "completed", conclusion: "success" },
+          { id: 61, run_id: fMoved.state.run.id, run_attempt: 1, name: "blob-s3", head_sha: prHead, status: "completed", conclusion: "success" },
+        );
+        fMoved.state.prTreePayload.pr_base_sha = m0;
+        fMoved.state.prTreePayload.pr_head_sha = prHead;
+        fMoved.state.prTreePayload.parent1_sha = m1;
+        fMoved.state.prTreePayload.parent2_sha = prHead;
+        fMoved.state.prTreePayload.tested_tree_sha = prTestedTree;
+        fMoved.input.sha = mgMoved;
+        fMoved.input.checkout = mgMoved;
+        fMoved.input.event.merge_group.base_sha = m2;
+        fMoved.input.event.merge_group.head_sha = mgMoved;
+        fMoved.input.runGit = (args: string[]) => execFileSync("git", ["-C", mgDir, ...args], { encoding: "utf8" });
+        expect(await completedPullRequestLanesForMergeGroup(fMoved.input)).toEqual({
+          reuse: false,
+          reuse_install_proof: true,
+          reuse_managed_services: true,
+          reuse_pgtap: true,
+          reuse_blob_s3: true,
+        });
+      } finally {
+        rmSync(mgDir, { recursive: true, force: true });
+      }
 
       // 3c: overlapping change between m0 and mOverlap on the same file refuses reuse.
       r3.git("checkout", "-q", "-b", "overlap", m0);
