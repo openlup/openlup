@@ -270,8 +270,10 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
         AND CASE
           WHEN op.cycle_snapshot->>'settlementChannelKey'='sandbox' THEN EXISTS (${sandboxRetryMethod('op')})
           ELSE r.next_retry_at>=now()-make_interval(hours=>$1::integer)
-            AND (decision->>'route'='authorized' OR NOT EXISTS (SELECT 1 FROM public.subscription_retry_receipts f
-              WHERE f.obligation_id=r.id AND f.kind='failure' AND f.created_at>$2::timestamptz))
+            AND (decision->>'route'='authorized'
+              OR coalesce((public.payment_method_recovery_authority_read(r.method_recovery_authority_id)->>'retry_attempt')::integer=r.retry_attempt,false)
+              OR NOT EXISTS (SELECT 1 FROM public.subscription_retry_receipts f
+                WHERE f.obligation_id=r.id AND f.kind='failure' AND f.created_at>$2::timestamptz))
             AND coalesce(terms.authorization_ref=op.cycle_snapshot->>'authorizationRef'
               AND isfinite(terms.unattended_charge_authorized_at),false)
             AND public.subscription_method_has_recorded_ref(s.id)
@@ -279,13 +281,19 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
             AND method->>'provider_kind'=op.cycle_snapshot->>'settlementChannelKey'
             AND nullif(btrim(method->>'provider_method_ref'),'') IS NOT NULL
             AND history->>'historyComplete'='true' AND history->>'observedSuccess'='false'
-            AND (SELECT count(*)>r.attempt_sequence AND bool_and(
-                a.provider=op.cycle_snapshot->>'settlementChannelKey'
-                AND nullif(btrim(a.request_payload#>>'{providerAccount,accountRef}'),'') IS NOT NULL
-                AND a.request_payload#>>'{providerAccount,mode}' IN ('test','live')
-                AND (nullif(btrim(coalesce(a.provider_attempt_id,
-                  CASE WHEN a.response_payload->>'providerDeclined'='true' THEN a.response_payload->>'providerAttemptId' END)),'') IS NOT NULL
-                  OR nullif(btrim(a.request_payload->>'customerRef'),'') IS NOT NULL))
+            AND (SELECT count(*)>r.attempt_sequence AND coalesce(bool_and(coalesce(
+                EXISTS (SELECT 1 FROM public.subscription_retry_receipts u
+                  WHERE u.obligation_id=r.id AND u.kind='failure'
+                    AND u.input->>'paymentIntentId'=i.id::text
+                    AND u.input->>'reason'='provider_payment_unconfirmed'
+                    AND u.input->>'paymentAttemptId'=a.id::text)
+                OR (a.provider=op.cycle_snapshot->>'settlementChannelKey'
+                  AND nullif(btrim(a.request_payload#>>'{providerAccount,accountRef}'),'') IS NOT NULL
+                  AND a.request_payload#>>'{providerAccount,mode}' IN ('test','live')
+                  AND (nullif(btrim(coalesce(a.provider_attempt_id,
+                    CASE WHEN a.response_payload->>'providerDeclined'='true' THEN a.response_payload->>'providerAttemptId' END)),'') IS NOT NULL
+                    OR nullif(btrim(a.request_payload->>'customerRef'),'') IS NOT NULL)),
+                false)),false)
               FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=i.id)
         END
     ) r ON true
