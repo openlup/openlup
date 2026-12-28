@@ -1089,3 +1089,79 @@ it("supports opt-in requireExplicitZeroPaidOnFailure on Tpay adapter readbackPor
     observedMoney: { amountMinor: 2599, currency: "PLN" },
   });
 });
+
+it.each(["tr_status", "tr_amount", "tr_paid", "tr_currency", "tr_id", "test_mode", "tr_crc", "id", "md5sum"])(
+  "refuses repeated signed form field %s after decoding names", async key => {
+    const raw = body() + "&" + key + "=1&%" + key.charCodeAt(0).toString(16) + key.slice(1) + "=1";
+    expect(await verify(createTpayPaymentAdapter(config()), raw)).toMatchObject({
+      kind: "refusal", reason: "malformed", code: "tpay_webhook_ambiguous_transaction",
+    });
+  },
+);
+
+it("accepts only explicitly signed test transactions on a staging verifier", async () => {
+  const input = config();
+  input.notification.requireVerifiedTestMode = true;
+  const adapter = createTpayPaymentAdapter(input);
+  for (const extra of ["", "&test_mode=0", "&test_mode=2"]) {
+    expect(await verify(adapter, body("TRUE", extra))).toMatchObject({ kind: "refusal" });
+  }
+  expect(await verify(adapter, body("TRUE", "&test_mode=1"))).toMatchObject({ kind: "money", outcome: "succeeded" });
+  const productionPrefix = "https://secure.tpay.com/x509/";
+  const port = createTpayWebhookVerifyPort({ ...input.notification, mode: "test", clock: input.clock,
+    allowedCertificateUrlPrefix: productionPrefix });
+  const raw = body("TRUE", "&test_mode=1");
+  const signedInput = { rawBody: Buffer.from(raw), receivedAt: new Date(instant * 1000).toISOString(),
+    headers: { "x-jws-signature": fixture.signature(raw, productionPrefix + "signer.pem") } };
+  expect(await port.verifyAndNormalize(signedInput)).toMatchObject({ kind: "money" });
+  expect(await port.verifyAndNormalize({ ...signedInput, rawBody: Buffer.from(body()) })).toEqual({ kind: "refusal", reason: "signature" });
+  expect(() => createTpayPaymentAdapter({ ...input, mode: "live" })).toThrow("Invalid payment configuration");
+});
+
+it("binds refund truth to the verified original and gives different operations separate identities", async () => {
+  const input = config();
+  const originalPaymentMoney = { amountMinor: 2599, currency: "PLN" };
+  const partial = { operationId: "op-1", kind: "event-delta" as const, originalPaymentMoney,
+    refundedMoney: { amountMinor: 700, currency: "PLN" } };
+  const resolveRefundTruth = vi.fn(async () => ({ ...partial, providerPaymentRef: "TR-1" }));
+  input.notification.resolveRefundTruth = resolveRefundTruth;
+  const adapter = createTpayPaymentAdapter(input);
+  await verify(adapter);
+  expect(resolveRefundTruth).not.toHaveBeenCalled();
+  const raw = body("CHARGEBACK");
+  const first = await verify(adapter, raw);
+  expect(first).toMatchObject({ kind: "money", outcome: "refunded", refund: partial });
+  if (first.kind !== "money") throw Error("expected verified refund");
+  expect(projectVerifiedEvidence(first, { rawBody: Buffer.from(raw), headers: {},
+    receivedAt: new Date(instant * 1000).toISOString() }, "require-evidence"))
+    .toMatchObject({ eventType: "payment.refunded", refundKind: "partial" });
+  expect(await verify(adapter, raw)).toEqual(first);
+  resolveRefundTruth.mockResolvedValueOnce({ ...partial, providerPaymentRef: "TR-1", operationId: "op-2" });
+  expect(await verify(adapter, raw)).toMatchObject({ kind: "money", providerEventId: expect.not.stringMatching(/^TR-1:refunded:op-1$/u) });
+  for (const conflict of [{ providerPaymentRef: "other" }, { operationId: " " },
+    { refundedMoney: { amountMinor: 2600, currency: "PLN" } }, { refundedMoney: { amountMinor: 700, currency: "EUR" } },
+    { originalPaymentMoney: { amountMinor: 2598, currency: "PLN" } }]) {
+    resolveRefundTruth.mockResolvedValueOnce({ ...partial, providerPaymentRef: "TR-1", ...conflict });
+    expect(await verify(adapter, raw)).toMatchObject({ kind: "refusal", reason: "malformed" });
+  }
+  resolveRefundTruth.mockRejectedValueOnce(Error("offline"));
+  expect(await verify(adapter, raw)).toMatchObject({ kind: "refusal" });
+});
+
+
+it("projects confirmed original money and distinguishes a refund from a dispute", async () => {
+  const input = config();
+  const originalPaymentMoney = { amountMinor: 2599, currency: "PLN" };
+  input.notification.resolveRefundTruth = async ({ providerPaymentRef }) => ({
+    providerPaymentRef, originalPaymentMoney, operationId: "refund-2", kind: "full-reversal", reason: "refund",
+  });
+  const raw = body("CHARGEBACK");
+  const adapter = createTpayPaymentAdapter(input);
+  const event = await verify(adapter, raw);
+  if (event.kind !== "money") throw Error("expected refund");
+  expect(projectVerifiedEvidence(event, { rawBody: Buffer.from(raw), headers: {},
+    receivedAt: new Date(instant * 1000).toISOString() }, "require-evidence"))
+    .toMatchObject({ eventType: "payment.refunded", refundKind: "full" });
+  expect(await verify(adapter, raw.replace("tr_amount=25.99", "tr_amount=10.00"))).toMatchObject({ kind: "refusal" });
+  expect(await verify(adapter, raw.replace("tr_amount=25.99", "tr_amount=2.599e1"))).toMatchObject({ kind: "refusal" });
+});

@@ -3,7 +3,7 @@ import { createHash, type X509Certificate } from "node:crypto";
 import { classifyPaymentFailure, isPaymentRetryAdviceCode } from "@openlup/core/payment";
 import type { PaymentAdapter, PaymentAttemptPort, PaymentExecutionEnvelope,
   PaymentReadbackDiagnostic, PaymentReadbackEnvelope, PaymentRefusalEnvelope, PaymentVerifyNormalizePort,
-  VerifiedMethodEvidence, VerifiedPaymentEvidence } from "../contracts/index.js";
+  PaymentRefundObservation, VerifiedMethodEvidence, VerifiedPaymentEvidence } from "../contracts/index.js";
 import type { PaymentExecutionInput, PaymentExecutionResult } from "./donorContracts.js";
 import { tpayPaymentCapabilities } from "./capabilities.js";
 export { tpayPaymentCapabilities } from "./capabilities.js";
@@ -26,6 +26,14 @@ export interface TpayWebhookVerifyPortConfig {
   resolveCertificate?: TpayJwsCertificateResolver;
   /** Optional mode enforcement ("live" | "test"); when omitted, `test_mode` is not filtered. */
   mode?: "live" | "test";
+  /** For staging with a production certificate chain. Requires mode test and an explicit signed test marker. */
+  requireVerifiedTestMode?: boolean;
+  /** Resolve the exact operation from signed data. Missing or conflicting truth refuses the notification. */
+  resolveRefundTruth?: (input: {
+    providerPaymentRef: string;
+    originalPaymentMoney: PaymentRefundObservation["originalPaymentMoney"];
+    notificationFingerprint: string;
+  }) => Promise<(PaymentRefundObservation & { providerPaymentRef: string }) | null>;
   /** Optional merchant account ID (`id` payload field); when set, notifications for other merchants are refused. */
   expectedMerchantId?: string;
   /** Optional Tpay merchant notification security code; when set, transaction `md5sum` is verified via timing-safe comparison. */
@@ -48,6 +56,8 @@ export interface TpayPaymentAdapterConfig {
     method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal;
   }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string> }>; timeoutMs?: number };
   notification: {
+    requireVerifiedTestMode?: boolean;
+    resolveRefundTruth?: TpayWebhookVerifyPortConfig["resolveRefundTruth"];
     rootCertificatePem: string;
     /** HTTPS certificate directory ending in a slash; resolver must enforce redirect/egress policy. */
     allowedCertificateUrlPrefix: string;
@@ -202,6 +212,8 @@ export function createTpayWebhookVerifyPort(config: TpayWebhookVerifyPortConfig)
   const aliasPrefix = config.aliasPrefix ?? "openlup_";
   const dialect = config.eventIdentityDialect ?? "qualified";
   if (!Number.isFinite(maxAge) || maxAge < 0 || !Number.isFinite(maxClockSkew) || maxClockSkew < 0
+    || (config.requireVerifiedTestMode && config.mode !== "test")
+    || (config.resolveRefundTruth !== undefined && typeof config.resolveRefundTruth !== "function")
     || (config.mode !== undefined && !["test", "live"].includes(config.mode))
     || (dialect !== "qualified" && dialect !== "legacy")
     || (config.expectedMerchantId !== undefined
@@ -249,7 +261,9 @@ export function createTpayWebhookVerifyPort(config: TpayWebhookVerifyPortConfig)
           if (!Number.isFinite(received)) return refusal("malformed");
           if (received - (asserted as number) > maxAge || (asserted as number) - received > maxClockSkew) return refusal("stale");
         }
-        return mapVerifiedTpayEvent(rawBody, occurred, config.mode, supportedCurrencies, aliasPrefix, dialect, {
+        return await mapVerifiedTpayEvent(rawBody, occurred, config.mode, supportedCurrencies, aliasPrefix, dialect, {
+          requireVerifiedTestMode: config.requireVerifiedTestMode,
+          resolveRefundTruth: config.resolveRefundTruth,
           expectedMerchantId: config.expectedMerchantId,
           securityCode: config.securityCode,
         });
@@ -259,6 +273,9 @@ export function createTpayWebhookVerifyPort(config: TpayWebhookVerifyPortConfig)
           || error.message === "tpay_webhook_md5sum_mismatch"
         )) {
           return refusal("signature");
+        }
+        if (error instanceof Error && error.message === "tpay_webhook_ambiguous_transaction") {
+          return Object.assign(refusal("malformed"), { code: error.message });
         }
         return refusal(error instanceof Error && error.message === "tpay_webhook_unsupported_status"
           ? "unsupported-event" : "malformed");
@@ -278,6 +295,8 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
     resolveCertificate: notification.resolveCertificate,
     maxNotificationAgeSeconds: notification.maxNotificationAgeSeconds,
     maxClockSkewSeconds: notification.maxClockSkewSeconds,
+    requireVerifiedTestMode: notification.requireVerifiedTestMode,
+    resolveRefundTruth: notification.resolveRefundTruth,
     expectedMerchantId: notification.expectedMerchantId,
     securityCode: notification.securityCode,
     mode: config.mode,
@@ -438,15 +457,16 @@ function mapTpayOutcome(event: string): VerifiedPaymentEvidence["outcome"] | nul
     default: return null;
   }
 }
-function mapVerifiedTpayEvent(
+async function mapVerifiedTpayEvent(
   rawBody: string,
   occurred: string | null,
   mode: "live" | "test" | undefined,
   supportedCurrencies: readonly string[],
   aliasPrefix: string,
   dialect: "qualified" | "legacy",
-  verificationOptions?: { expectedMerchantId?: string; securityCode?: string },
-): Verification {
+  verificationOptions: Pick<TpayWebhookVerifyPortConfig,
+    "expectedMerchantId" | "securityCode" | "requireVerifiedTestMode" | "resolveRefundTruth">,
+): Promise<Verification> {
   const webhook = normalizeTpayWebhook(rawBody, {
     aliasPrefix,
     expectedMerchantId: verificationOptions?.expectedMerchantId,
@@ -454,6 +474,7 @@ function mapVerifiedTpayEvent(
   });
   const event = webhook.event;
   const payload = event.raw_payload;
+  if (verificationOptions.requireVerifiedTestMode && payload.testMode !== "1") return refusal("unsupported-event");
   if (mode !== undefined && payload.testMode !== null && payload.testMode !== undefined
     && payload.testMode !== (mode === "test" ? "1" : "0")) return refusal("unsupported-event");
   const identity = { provider: tpayPaymentProviderProfile.provider, providerOccurredAt: occurred };
@@ -484,12 +505,43 @@ function mapVerifiedTpayEvent(
       ? Math.round(Number(payload.transactionAmount.replace(",", ".")) * 100)
       : (dialect === "legacy" && payload.transactionAmount == null && money ? money.amountMinor : NaN);
     if (outcome === "refunded" && (!money || !Number.isSafeInteger(originalAmount) || originalAmount <= 0)) return refusal("malformed");
-    const providerEventId = dialect === "legacy" ? event.provider_event_id : `${event.payment_provider_id}:${outcome}`;
+    let providerEventId = dialect === "legacy" ? event.provider_event_id : `${event.payment_provider_id}:${outcome}`;
+    let refund: PaymentRefundObservation | undefined;
+    if (outcome === "refunded" && money) {
+      const originalPaymentMoney = { amountMinor: originalAmount, currency: money.currency };
+      const resolve = verificationOptions.resolveRefundTruth;
+      if (resolve) {
+        if (typeof payload.transactionAmount !== "string" || !/^\d+(?:[.,]\d{1,2})?$/u.test(payload.transactionAmount)
+          || money.amountMinor > originalAmount || !supportedCurrencies.includes(money.currency)) return refusal("malformed");
+        const truth = await resolve({
+          providerPaymentRef: event.payment_provider_id, originalPaymentMoney: { ...originalPaymentMoney },
+          notificationFingerprint: createHash("sha256").update(rawBody).digest("hex"),
+        });
+        if (!truth || truth.providerPaymentRef !== event.payment_provider_id
+          || truth.originalPaymentMoney?.amountMinor !== originalAmount || truth.originalPaymentMoney.currency !== money.currency
+          || typeof truth.operationId !== "string" || !truth.operationId.trim() || truth.operationId !== truth.operationId.trim()) {
+          return refusal("malformed");
+        }
+        const { operationId } = truth;
+        if (truth.kind === "full-reversal" && (truth.reason === "refund" || truth.reason === "chargeback")) {
+          refund = { kind: truth.kind, reason: truth.reason, operationId, originalPaymentMoney };
+        } else if (truth.kind === "event-delta" || truth.kind === "cumulative-snapshot") {
+          const value = truth.refundedMoney;
+          if (!Number.isSafeInteger(value?.amountMinor) || value.amountMinor <= 0 || value.amountMinor > originalAmount
+            || value.currency !== money.currency) return refusal("malformed");
+          refund = { kind: truth.kind, operationId, originalPaymentMoney,
+            refundedMoney: { amountMinor: value.amountMinor, currency: value.currency } };
+        } else return refusal("malformed");
+        providerEventId += ":" + encodeURIComponent(operationId);
+      } else {
+        refund = { kind: "full-reversal", reason: dialect === "legacy" ? "refund" : "chargeback",
+          operationId: `${event.payment_provider_id}:chargeback`, originalPaymentMoney };
+      }
+    }
     evidence = { ...identity, kind: "money", providerEventId,
-      providerPaymentRef: event.payment_provider_id, intentRef: event.payment_intent_id ?? null, attemptRef: null, outcome, money,
-      ...(outcome === "refunded" && money ? { refund: { kind: "full-reversal" as const,
-        reason: dialect === "legacy" ? "refund" as const : "chargeback" as const,
-        operationId: `${event.payment_provider_id}:chargeback`, originalPaymentMoney: { amountMinor: originalAmount, currency: money.currency } } } : {}),
+      providerPaymentRef: event.payment_provider_id, intentRef: event.payment_intent_id ?? null, attemptRef: null, outcome,
+      money: verificationOptions.resolveRefundTruth && refund ? refund.originalPaymentMoney : money,
+      ...(refund ? { refund } : {}),
     };
   }
   // The old receipt fell back to the requested amount. This alternate
