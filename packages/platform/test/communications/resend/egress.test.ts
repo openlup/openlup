@@ -211,7 +211,7 @@ it("sends list headers as message fields without changing the HTTP request heade
   const init = h.fetcher.mock.calls[0][1]!;
   expect(JSON.parse(String(init.body)).headers).toEqual(headers);
   expect(init.headers).not.toHaveProperty("List-Unsubscribe");
-  for (const bad of [{ "Bad Name": "x" }, { "X-Test": "x\r\nBcc: other" }, { bCc: "other" },
+  for (const bad of [{ "X-Key": "value" }, { "X-Test": "\u0007" }, { "Bad Name": "x" }, { "X-Test": "x\r\nBcc: other" }, { bCc: "other" },
     { "X-Test": "a", "x-test": "b" }, { Authorization: "value" }]) {
     expect((await h.send({ ...message, headers: bad })).outcome).toMatchObject({ ok: false, providerError: "invalid_email_headers" });
   }

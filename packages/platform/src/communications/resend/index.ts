@@ -278,8 +278,8 @@ function messageHeaders(value: Readonly<Record<string, string>>): Record<string,
   const entries = Object.entries(value);
   for (const [name, text] of entries) {
     const key = name.toLowerCase();
-    if (!/^[a-z0-9-]+$/iu.test(name) || seen.has(key) || reservedMessageHeaders.has(key) || key.startsWith("resent-")
-      || typeof text !== "string" || /[\r\n\0]/u.test(text)) return null;
+    if (!/^[A-Za-z0-9-]+$/u.test(name) || seen.has(key) || reservedMessageHeaders.has(key) || key.startsWith("resent-")
+      || typeof text !== "string" || /[^\t\P{Cc}]/u.test(text)) return null;
     seen.add(key);
   }
   return Object.fromEntries(entries);
