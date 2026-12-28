@@ -1023,3 +1023,75 @@ describe("readbackPort.readPayment active_checkout handoff recovery", () => {
     expect(header).toContain("img-src 'self' https://*.stripe.com");
   });
 });
+
+describe("uncollected invalid requests", () => {
+  const options = { acceptUncollectedInvalidRequest: true };
+  const failed = { id: "pi_fixture", status: "requires_payment_method", amount: 2599, amount_received: 0,
+    currency: "eur", client_secret: "transient_fixture", payment_method: null,
+    last_payment_error: { type: "invalid_request_error", code: "payment_intent_authentication_failure" } };
+  const read = { identity: { provider: "stripe", providerPaymentRef: failed.id, intentRef: "intent-a", attemptRef: "attempt-a" },
+    purpose: "recovery" as const, expectedMoney: request.money };
+
+  it("requires opt-in and signature, then reports a failure without issuer refusal or retry advice", async () => {
+    const { config, client, adapter } = subject(failed);
+    const input = signed(event("payment_intent.payment_failed", failed));
+    expect(await adapter.verifyPort.verifyAndNormalize(input)).toEqual({ kind: "refusal", reason: "malformed" });
+    expect(await adapter.readbackPort.readPayment(read)).toMatchObject({ kind: "unknown" });
+    const enabled = createStripePaymentAdapter({ ...config, ...options });
+    expect(await enabled.verifyPort.verifyAndNormalize({ ...input, headers: {} })).toEqual({ kind: "refusal", reason: "signature" });
+    const result = await enabled.verifyPort.verifyAndNormalize(input);
+    if (result.kind !== "money") throw new Error("expected money evidence");
+    expect(result).toMatchObject({ outcome: "failed", money: request.money });
+    expect(result).not.toHaveProperty("refusal");
+    const projected = projectVerifiedEvidence(result, input, "require-evidence");
+    expect(projected).toMatchObject({ eventType: "payment.failed", rawPayload: { failureEvidence: { disposition: "present", refusalVerified: false } } });
+    expect(projected.rawPayload).not.toHaveProperty("failureClass");
+    const observed = await enabled.readbackPort.readPayment(read);
+    expect(observed).toMatchObject({ kind: "failed", observedMoney: request.money });
+    expect(observed).not.toHaveProperty("refusal");
+    const active = await enabled.readbackPort.readPayment({ ...read, purpose: "active_checkout" });
+    expect(active).toMatchObject({ kind: "failed" });
+    expect(active).not.toHaveProperty("handoff");
+    expect(await createStripeWebhookVerifyPort({ ...config, ...options }).verifyAndNormalize(input)).toEqual(result);
+    expect(await enabled.readbackPort.readPayment({ ...read, expectedMoney: { ...request.money, amountMinor: 3 } }))
+      .toMatchObject({ kind: "unknown" });
+    expect(client.createPaymentIntent).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "payment_method_provider_timeout", "processing_error"])(
+    "accepts uncollected non-issuer evidence with code %s", async code => {
+      const intent = { ...failed, last_payment_error: { ...failed.last_payment_error, code } };
+      const { config } = subject(intent);
+      const adapter = createStripePaymentAdapter({ ...config, ...options });
+      expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.payment_failed", intent))))
+        .toMatchObject({ kind: "money", outcome: "failed" });
+      expect(await adapter.readbackPort.readPayment(read)).toMatchObject({ kind: "failed" });
+    });
+
+  it.each([
+    { amount_received: 1 }, { amount_received: undefined }, { amount_capturable: 1 }, { status: "processing" },
+    { status: "requires_action" }, { payment_method: "pm_attached" }, { payment_method: undefined },
+    { processing: { type: "card" } }, { charges: { data: [{ captured: true, amount: 2599 }] } },
+    { latest_charge: "ch_unresolved" }, { next_action: { type: "redirect" } },
+    { last_payment_error: { ...failed.last_payment_error, payment_intent: "pi_conflict" } },
+    { last_payment_error: { ...failed.last_payment_error, network_decline_code: "05" } },
+    { last_payment_error: { ...failed.last_payment_error, network_advice_code: "03" } },
+    { last_payment_error: { ...failed.last_payment_error, code: "card_declined" } },
+    { last_payment_error: { ...failed.last_payment_error, code: "payment_method_provider_decline" } },
+    { last_payment_error: { ...failed.last_payment_error, code: "other_unrecognized" } },
+    { last_payment_error: { ...failed.last_payment_error, charge: "ch_conflict" } },
+    { last_payment_error: { ...failed.last_payment_error, decline_code: "insufficient_funds" } },
+    { last_payment_error: { ...failed.last_payment_error, advice_code: "try_again_later" } },
+  ])("holds conflicting or incomplete evidence %j", async override => {
+    const intent = { ...failed, ...override };
+    const { config } = subject(intent);
+    const adapter = createStripePaymentAdapter({ ...config, ...options });
+    expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.payment_failed", intent))))
+      .toEqual({ kind: "refusal", reason: "malformed" });
+    expect(await adapter.readbackPort.readPayment(read)).toMatchObject({ kind: "unknown" });
+    const mapped = mapStripeIntent(intent, false, "readback", options);
+    expect(await createStripePaymentAdapter({ ...config, ...options,
+      client: { ...config.client, retrievePaymentIntent: async () => mapped } }).readbackPort.readPayment(read))
+      .toMatchObject({ kind: "unknown" });
+  });
+});

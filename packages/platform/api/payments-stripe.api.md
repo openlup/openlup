@@ -176,6 +176,8 @@ export interface StripeWebhookVerifyPortConfig {
     mode?: "live" | "test";
     toleranceSeconds?: number;
     clock?: () => number;
+    /** Report a verified uncollected invalid request as failed without retry advice. */
+    acceptUncollectedInvalidRequest?: boolean;
     ownAccountRef?: string;
 }
 /** The refund fields that this adapter reads. */
@@ -231,6 +233,8 @@ export interface StripePaymentAdapterConfig {
     supportedCurrencies: readonly string[];
     toleranceSeconds?: number;
     clock?: () => number;
+    /** Report a verified uncollected invalid request as failed without retry advice. */
+    acceptUncollectedInvalidRequest?: boolean;
 }
 /** Observed protocol capabilities; account activation remains host-owned. */
 export declare const stripePaymentCapabilities: Readonly<PaymentAdapterCapabilities>;
@@ -306,7 +310,9 @@ interface StripeIntentShape {
         type?: string | null;
     } | null;
 }
-export declare function mapStripeIntent(intent: StripeIntentShape, knownCardOnlyRequest?: boolean, source?: "execution" | "readback"): StripeIntentLike;
+export declare function mapStripeIntent(intent: StripeIntentShape, knownCardOnlyRequest?: boolean, source?: "execution" | "readback", options?: {
+    acceptUncollectedInvalidRequest?: boolean;
+}): StripeIntentLike;
 export declare function mapSetupIntent(intent: StripeIntentShape): StripeIntentLike;
 /** PaymentIntent.amount_received is collected money. */
 export declare function capturedAmountMinor(value: unknown): number | null;
@@ -343,6 +349,8 @@ export interface StripeIntentLike {
         decline_code?: string | null;
         advice_code?: string | null;
     } | null;
+    /** The mapper verified the original fields before reducing the provider object. */
+    uncollectedInvalidRequestVerified?: true;
     /** Verified evidence for the same payment and charge. */
     diagnosticFailureEvidence?: PaymentFailureEvidence;
 }
@@ -362,6 +370,8 @@ export declare function stripeWebhookPayload(input: {
     amountMinor: number | null;
     currency: string | null;
 }, object: unknown): Record<string, unknown>;
+/** Only a current, uncollected PaymentIntent can establish this non-issuer failure. */
+export declare function uncollectedInvalidRequest(input: unknown): boolean;
 ```
 ## dist/payments/stripe/stripePaymentReconciliationProvider.d.ts
 
@@ -400,10 +410,12 @@ export interface StripePaymentReconciliationProviderOptions {
      * `true` only for explicit caller opt-in.
      */
     readonly allowEventuallyConsistentAbsenceSearch?: boolean;
+    /** Report a verified uncollected invalid request as failed without retry advice. */
+    readonly acceptUncollectedInvalidRequest?: boolean;
 }
 export declare function createStripePaymentReconciliationProvider(client: StripePaymentIntentReader & Partial<StripePaymentIntentSearcher>, options?: StripePaymentReconciliationProviderOptions): PaymentProviderRecoveryProvider;
-export declare function readStripeIntentStatus(intent: StripeIntentLike, providerPaymentId: string, purpose?: string): ProviderReconciliationStatus;
-export declare function normalizeStripeIntent(intent: StripeIntentLike): ProviderReconciliationStatus;
+export declare function readStripeIntentStatus(intent: StripeIntentLike, providerPaymentId: string, purpose?: string, acceptUncollectedInvalidRequest?: boolean): ProviderReconciliationStatus;
+export declare function normalizeStripeIntent(intent: StripeIntentLike, acceptUncollectedInvalidRequest?: boolean): ProviderReconciliationStatus;
 /**
  * The disposition of a failed intent nobody actually refused.
  *
