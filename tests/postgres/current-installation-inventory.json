@@ -8,7 +8,7 @@
         "tail": [
           {
             "file": "db/platform/migrations/20261227140006_renewal_sale_retry.sql",
-            "sha256": "fe04adca6a87d0cb1d67c4810a612ad838d1a3f4063df5ac8e831d167693aa36"
+            "sha256": "b2d02b88172b131f4a3123675982cbe4ee90b2ed33b28b5c56572fd4dcf0311b"
           },
           {
             "file": "db/platform/migrations/20261227140005_tax_calculation_probe.sql",
@@ -1319,7 +1319,7 @@
         "tail": [
           {
             "file": "db/platform/migrations/20261227140006_renewal_sale_retry.sql",
-            "sha256": "fe04adca6a87d0cb1d67c4810a612ad838d1a3f4063df5ac8e831d167693aa36"
+            "sha256": "b2d02b88172b131f4a3123675982cbe4ee90b2ed33b28b5c56572fd4dcf0311b"
           },
           {
             "file": "db/platform/migrations/20261227140005_tax_calculation_probe.sql",
@@ -2654,7 +2654,7 @@
         "tail": [
           {
             "file": "db/platform/migrations/20261227140006_renewal_sale_retry.sql",
-            "sha256": "fe04adca6a87d0cb1d67c4810a612ad838d1a3f4063df5ac8e831d167693aa36"
+            "sha256": "b2d02b88172b131f4a3123675982cbe4ee90b2ed33b28b5c56572fd4dcf0311b"
           },
           {
             "file": "db/platform/migrations/20261227140005_tax_calculation_probe.sql",
@@ -3989,7 +3989,7 @@
         "tail": [
           {
             "file": "db/platform/migrations/20261227140006_renewal_sale_retry.sql",
-            "sha256": "fe04adca6a87d0cb1d67c4810a612ad838d1a3f4063df5ac8e831d167693aa36"
+            "sha256": "b2d02b88172b131f4a3123675982cbe4ee90b2ed33b28b5c56572fd4dcf0311b"
           },
           {
             "file": "db/platform/migrations/20261227140005_tax_calculation_probe.sql",
@@ -5316,7 +5316,7 @@
         "tail": [
           {
             "file": "db/platform/migrations/20261227140006_renewal_sale_retry.sql",
-            "sha256": "fe04adca6a87d0cb1d67c4810a612ad838d1a3f4063df5ac8e831d167693aa36"
+            "sha256": "b2d02b88172b131f4a3123675982cbe4ee90b2ed33b28b5c56572fd4dcf0311b"
           },
           {
             "file": "db/platform/migrations/20261227140005_tax_calculation_probe.sql",

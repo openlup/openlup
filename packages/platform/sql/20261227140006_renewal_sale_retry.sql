@@ -1178,31 +1178,13 @@ $$;
 REVOKE ALL ON FUNCTION public.renewal_sale_retry(uuid,text,jsonb) FROM PUBLIC;
 
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean) FROM anon';
+  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean), public.renewal_sale_retry_state(uuid,boolean), public.renewal_sale_retry(uuid,text,jsonb) FROM anon';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean) FROM authenticated';
+  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean), public.renewal_sale_retry_state(uuid,boolean), public.renewal_sale_retry(uuid,text,jsonb) FROM authenticated';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean) FROM service_role';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_retry_state(uuid,boolean) FROM anon';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_retry_state(uuid,boolean) FROM authenticated';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_retry_state(uuid,boolean) FROM service_role';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_retry(uuid,text,jsonb) FROM anon';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_retry(uuid,text,jsonb) FROM authenticated';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_retry(uuid,text,jsonb) FROM service_role';
+  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean), public.renewal_sale_retry_state(uuid,boolean), public.renewal_sale_retry(uuid,text,jsonb) FROM service_role';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
   EXECUTE 'GRANT EXECUTE ON FUNCTION public.renewal_sale_retry(uuid,text,jsonb) TO service_role';
