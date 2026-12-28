@@ -12722,6 +12722,25 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "renewal-attempt-isolation",
+        "path": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e"
+          },
+          {
+            "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19686,6 +19705,22 @@
           "signature": "public.commerce_check_return_amount()",
           "beforeSha256": "82ad71c71ce0dbbc218bb4f4e4758125ce7f2715423fed3625bb6c2f115d5121",
           "afterSha256": "2ab48605208dc21c39e51c038a3af123845e6f1e4237e44702a13fd5e501429d"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+      "sha256": "747280a8cb91b4de6074376145eb4350b1b171ed7fc90e1585697cf6af7a3a28",
+      "functions": [
+        {
+          "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+          "beforeSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e",
+          "afterSha256": "6dd5bc0f69f3541a36f693539da3a3ad8b6a64f92d28d050675ef132157b2965"
+        },
+        {
+          "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+          "beforeSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e",
+          "afterSha256": "2f60b6a0146f2b316d70b6fac76f2393f4e462329d2c26cf20b532ae32cf981c"
         }
       ]
     }

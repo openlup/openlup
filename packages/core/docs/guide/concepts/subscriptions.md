@@ -416,6 +416,16 @@ return `deferred` before reservation/preparation, without a terminal refusal
 write. The operation stays claimed until lease expiry before the same schedule
 is offered again. Static terms refusals remain terminal.
 
+With the native renewal attempt isolation forward installed, an open payer
+session on the same cycle blocks a new unattended charge. The retry decision
+reports an unconfirmed outcome while the session is open. Reconcile the
+session before retrying. A verified payment takes precedence over a refusal.
+Closing an unpaid session leaves the original retry date and method checks
+in force. The subscription stays active.
+
+Only an unattended charge can use an automatic retry authorization. For a
+customer repairing a method, use the separate setup flow described below.
+
 ### Check tax evidence before retrying a US renewal
 
 US net renewals stay manual by default. The experimental

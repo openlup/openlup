@@ -1337,6 +1337,19 @@ describe("reviewed native execution boundaries", () => {
       expect(await workerCharges()).toBe(0);
       expect(await record()).toEqual({ kind: "recorded", result: "succeeded", replayed: true });
     });
+    it("waits for the payer session to close before sending the promised retry", async () => {
+      await refuseRenewal("direct", "insufficient_funds");
+      const promised = await recovery(), payer = randomUUID();
+      expect(promised).toMatchObject({ state: "waiting", retry: expect.any(Date), subscription: "active" });
+      await env.owner.query(`INSERT INTO public.payment_provider_attempts
+        (id,settlement_intent_id,payment_id,provider,idempotency_key,status,amount_minor,currency,request_payload)
+        SELECT $2,settlement_intent_id,payment_id,provider,$2::uuid::text,'requires_action',amount_minor,currency,'{"providerFlow":"one_time_payment"}'
+        FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`, [prepared.settlementIntentId, payer]);
+      expect(await workerCharges()).toBe(0);
+      expect(await recovery()).toEqual(promised);
+      await env.owner.query("UPDATE public.payment_provider_attempts SET status='expired' WHERE id=$1", [payer]);
+      expect(await workerCharges()).toBe(1);
+    });
     it("shows that the retry charges when nobody runs the command", async () => {
       await refuseRenewal("direct", "insufficient_funds");
       expect(await workerCharges()).toBe(1);
@@ -1720,9 +1733,19 @@ describe("reviewed native execution boundaries", () => {
       await leaseEnds();
       await local.control.recordAttempt({ idempotencyKey: `blocked:${f.operation}`, paymentIntentId: prepared.settlementIntentId, provider: rail.provider,
         providerAttemptId: null, providerSessionId: null, attemptStatus: "blocked_preflight", nextActionKind: null, requestPayload: {}, responsePayload: { providerCall: false } });
-      await local.control.prepareProviderAttempt({ idempotencyKey: `second:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
+      await expect(local.control.prepareProviderAttempt({ idempotencyKey: `second:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
         provider: rail.provider, providerIdempotencyKey: `second-provider:${f.operation}`, providerRequestFingerprint: f.fingerprint,
-        providerFlow: "off_session_payment", paymentMethodRef: primary, requestPayload: {} });
+        providerFlow: "off_session_payment", paymentMethodRef: primary, requestPayload: {} })).rejects.toThrow("payment_control_renewal_attempt_unresolved");
+      // Older versions could prepare that second attempt after a blocked
+      // preflight moved the pointer. Retain the three-attempt settlement proof.
+      await env.owner.query(`WITH retained AS (
+        INSERT INTO public.payment_provider_attempts
+          (settlement_intent_id,payment_id,provider,idempotency_key,status,amount_minor,currency,request_payload,response_payload)
+        SELECT settlement_intent_id,payment_id,provider,$2,'created',amount_minor,currency,
+          request_payload || jsonb_build_object('providerIdempotencyKey',$3::text),response_payload
+        FROM public.payment_provider_attempts WHERE id=$1 RETURNING id,settlement_intent_id)
+        UPDATE public.payment_provider_states s SET active_attempt_id=r.id,status='processing',payment_status='pending'
+        FROM retained r WHERE s.id=r.settlement_intent_id`, [attemptId, `second:${f.operation}`, `second-provider:${f.operation}`]);
       for (let repeat = 0; repeat < 2; repeat += 1) expect(await local.ingress.receive(event)).toMatchObject({ status: 200 });
       const { operation, attempts } = await references();
       expect({ operation, named: attempts.filter((reference: string | null) => reference !== null), saved: attempts.length, settled: (await state())[0].status })

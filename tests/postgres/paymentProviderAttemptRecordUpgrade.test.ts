@@ -945,6 +945,25 @@ async function portableRenewalOrRetry(store: AccountMutationsStore, f: Declined,
 
 const authority = "db/platform/migrations/20261219231833_retry_authority.sql";
 
+it("keeps the existing retry promise and active subscription across attempt isolation", async () => {
+  const isolation = manifest.forward.find(unit => unit.file.endsWith("_renewal_attempt_isolation.sql"))!.file;
+  const seed = await installAccountMutationsBeforeForward(manifest, isolation, "bootstrap", "attempt-isolation");
+  try {
+    const at = (await seed.owner.query("SELECT now()-interval '1 hour' AS at")).rows[0].at.toISOString();
+    const f = await portableRetrySubject(seed, "soft_retryable", { at, hours: 168 });
+    const store = createPostgresRetryStore(seed.runtime);
+    const before = (await store.read(f.operation))!;
+    const due = new Date(Date.parse(at) + 168 * 3600000).toISOString();
+    expect(new Date(before.nextRetryAt!).toISOString()).toBe(due);
+    expect((await seed.runner.apply()).applied[0]).toBe(isolation);
+    expect(await store.read(f.operation)).toEqual(before);
+    expect((await seed.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscription])).rows)
+      .toEqual([{ status: "active" }]);
+    expect(await store.candidates(1, new Date(Date.parse(due) - 1).toISOString())).toEqual([]);
+    expect(await store.candidates(1, due)).toMatchObject([{ operationId: f.operation }]);
+  } finally { await seed.close(); }
+}, timeout);
+
 it("restores waiting promises shortened by a predecessor method callback before reserving stock", async () => {
   const seed = await installAccountMutationsBeforeForward(manifest, authority, "bootstrap", "waiting-retry");
   const store = createPostgresRetryStore(seed.runtime);
