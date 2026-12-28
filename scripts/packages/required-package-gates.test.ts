@@ -368,11 +368,11 @@ syncBuiltinESMExports();
       expect(resolvePackageGateVitestWorkers("75%", 4)).toBe("3");
       expect(resolvePackageGateVitestWorkers("37.5%", 16)).toBe("6");
       expect(resolvePackageGateVitestWorkers("25%", 2)).toBe("1");
-      expect(resolvePackageGateVitestWorkers(undefined, 4)).toBe("3");
-      expect(resolvePackageGateVitestWorkers("", 8)).toBe("3");
+      expect(resolvePackageGateVitestWorkers(undefined, 4)).toBe("2");
+      expect(resolvePackageGateVitestWorkers("", 8)).toBe("2");
       expect(resolvePackageGateVitestWorkers(undefined, 2)).toBe("2");
       expect(resolvePackageGateVitestWorkers(undefined, 1)).toBe("1");
-      expect(resolvePackageGateVitestWorkers("0", 4)).toBe("3");
+      expect(resolvePackageGateVitestWorkers("0", 4)).toBe("2");
     } finally {
       if (previous === undefined) delete processEnvironment.VITEST_MAX_WORKERS;
       else processEnvironment.VITEST_MAX_WORKERS = previous;

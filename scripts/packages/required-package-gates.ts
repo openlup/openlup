@@ -22,7 +22,7 @@ export function resolvePackageGateVitestWorkers(
   if (percent) {
     return String(Math.max(1, Math.min(normalizedCores, Math.round((Number(percent[1]) / 100) * normalizedCores))));
   }
-  return String(Math.min(normalizedCores, normalizedCores >= 4 ? 3 : 2));
+  return String(Math.min(normalizedCores, 2));
 }
 
 const NPM_CLI = resolveNpmCli();
