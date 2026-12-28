@@ -251,4 +251,52 @@ test('one command writes the store of a brief, repeats without a change and refu
   assert.equal(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).buyer.address_region, 'NY', 'a checkout in the United States needs a state');
   assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
     { one_time: '/cart?mode=one_time&line=MAG-60%3A1', subscription: '/cart?mode=subscription&line=MAG-60%3A1' });
+
+  // The proof skips out-of-stock products when selecting an entry for each offered mode.
+  rmSync(join(app, 'volume'));
+  const skipped = structuredClone(next);
+  skipped.products[0]!.stock = 0;
+  skipped.products.push({ ...structuredClone(skipped.products[0]!), slug: 'omega', sku: 'OMEGA-30', name: 'Omega', subscribable: true, stock: 5 });
+  const skippedRun = await up(skipped);
+  assert.equal(skippedRun.status, 0, skippedRun.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
+    { one_time: '/cart?mode=one_time&line=SHAKER%3A1', subscription: '/cart?mode=subscription&line=OMEGA-30%3A1' });
+
+  // A one-time-only brief only requires a sellable one-time product and skips leading zero-stock items.
+  rmSync(join(app, 'volume'));
+  const oneTimeOnly = structuredClone(next);
+  delete (oneTimeOnly as { plans?: unknown }).plans;
+  oneTimeOnly.products[0]!.subscribable = false;
+  oneTimeOnly.products[0]!.stock = 0;
+  const oneTimeRun = await up(oneTimeOnly);
+  assert.equal(oneTimeRun.status, 0, oneTimeRun.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
+    { one_time: '/cart?mode=one_time&line=SHAKER%3A1' });
+
+  // When an offered mode has no sellable product, nothing is written and the refusal guides the fix.
+  rmSync(join(app, 'volume'));
+  const beforeOutOfStock = owned();
+  const allEmpty = structuredClone(next);
+  for (const product of allEmpty.products) product.stock = 0;
+  const emptyRefused = await up(allEmpty);
+  assert.equal(emptyRefused.status, 2, emptyRefused.stderr);
+  assert.match(emptyRefused.stderr, /^starter_brief_stock_unavailable\nObserved: No sellable product \(stock above 0\) is available for one_time, subscription\.\nCause: .+\nFix: .+stock above 0.+\nRecheck: Run `\.\/lifecycle up --brief <file>`\.$/mu);
+  assert.deepEqual(owned(), beforeOutOfStock);
+  const emptyJson = JSON.parse((await up(allEmpty, '--json')).stdout);
+  assert.equal(emptyJson.state, 'violated');
+  assert.equal(emptyJson.findings[0].code, 'starter_brief_stock_unavailable');
+
+  const subscriptionEmpty = structuredClone(next);
+  subscriptionEmpty.products[0]!.stock = 0;
+  const subRefused = await up(subscriptionEmpty);
+  assert.equal(subRefused.status, 2, subRefused.stderr);
+  assert.match(subRefused.stderr, /^starter_brief_stock_unavailable\nObserved: No sellable product \(stock above 0\) is available for subscription\.\n/mu);
+  assert.deepEqual(owned(), beforeOutOfStock);
+
+  // Replenishing stock restores a valid selection entry on the next apply.
+  subscriptionEmpty.products[0]!.stock = 12;
+  const replenished = await up(subscriptionEmpty);
+  assert.equal(replenished.status, 0, replenished.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
+    { one_time: '/cart?mode=one_time&line=MAG-60%3A1', subscription: '/cart?mode=subscription&line=MAG-60%3A1' });
 });

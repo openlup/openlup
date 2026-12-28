@@ -304,19 +304,58 @@ const minimalShippedProof: StorefrontProofFile = deepFreeze({
   recheck: 'npm run proof:postgres -- --scenario {scenario}',
 });
 
+function stockOf(config: StoreConfig | undefined): Readonly<Record<string, number>> | undefined {
+  const purchase = config && isRecord(config.purchase) ? config.purchase : undefined;
+  const stock = purchase && isRecord(purchase.stock) ? purchase.stock : undefined;
+  const quantities = stock && isRecord(stock.quantities) ? stock.quantities : undefined;
+  return quantities as Readonly<Record<string, number>> | undefined;
+}
+
+const isOutOfStock = (quantities: Readonly<Record<string, number>>, sku: string) =>
+  Object.hasOwn(quantities, sku) && typeof quantities[sku] === 'number' && !(quantities[sku]! > 0);
+
+function selectionEntrySkus(entryPath: string): string[] {
+  const query = entryPath.indexOf('?');
+  if (query < 0) return [];
+  const params = new URLSearchParams(entryPath.slice(query + 1));
+  const perLine = params.get('mode') === 'per_line';
+  return params.getAll('line').flatMap(value => {
+    const split = value.lastIndexOf(':');
+    if (split < 0) return [];
+    const head = value.slice(0, split);
+    if (!perLine) return [head];
+    const match = /^[A-Za-z0-9_-]{1,64}:(?:one_time|subscription):(.+)$/u.exec(head);
+    return match ? [match[1]!] : [];
+  });
+}
+
 export async function buildShippedProofFromConfigurations(configurations: Record<string, StoreConfig>): Promise<StorefrontProofFile> {
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
   const locale = config.market.defaultLocale;
   // The external gate builds these links from the target's configuration, so nothing here may import an owned file.
   const { products, minUnits } = config.offer;
-  // A remote target's plan is not validated; without a readable one the link keeps the first product and minimum.
+  // A remote target's plan is not validated; without a readable one the link keeps the first sellable product and minimum.
   const offers: unknown = config.subscriptionOffers;
   const plan = isRecord(offers) && isRecord(offers.classic) && isRecord(offers.classic.days) && isRecord(offers.classic.bySku)
     ? config.subscriptionOffers.classic : undefined;
+  const stockQuantities = stockOf(config);
+  const sellableProducts = stockQuantities
+    ? products.filter(product => !isOutOfStock(stockQuantities, product.sku))
+    : products;
+  const sellableOffer = { ...config.offer, products: sellableProducts };
   const entry = (mode: 'one_time' | 'subscription') => {
-    const { cadence, lines: [first, ...others] } = minimumCart(config.offer, plan, mode)
-      ?? { cadence: null, lines: [{ sku: products.find(product => product.permittedPurchaseModes.includes(mode))!.sku, quantity: minUnits }] };
+    const fallbackSku = sellableProducts.find(product => product.permittedPurchaseModes.includes(mode))?.sku;
+    const cart = minimumCart(sellableOffer, plan, mode)
+      ?? (fallbackSku ? { cadence: null, lines: [{ sku: fallbackSku, quantity: minUnits }] } : undefined);
+    if (!cart) {
+      throw refusal('starter_storefront_selection_unsellable', `${proofPath}#routes.selectionEntry.${mode}`,
+        `No sellable product (stock above 0) is available for ${mode} in configuration ${JSON.stringify(id)}.`,
+        'The storefront proof needs a product with positive stock for each offered purchase mode.',
+        'Set stock above 0 for at least one product in each offered purchase mode, or replenish stock.',
+        proofRecheck);
+    }
+    const { cadence, lines: [first, ...others] } = cart;
     return [buildSelectionEntryPath(locale, mode, first!.sku, first!.quantity),
       ...others.map(({ sku, quantity }) => `line=${encodeURIComponent(`${sku}:${quantity}`)}`),
       ...(cadence === null || cadence === config.offer.defaultCadenceDays ? [] : [`cadence=${cadence}`])].join('&');
@@ -581,6 +620,19 @@ export async function readStorefrontProof(
       `${proofPath} names the configuration ${JSON.stringify(unknown)}, which is outside the configured proof profiles.`,
       'The proof installs the configuration it names, so it must be one of the store configurations.',
       `Name one of ${known.join(', ')}.`, tierRecheck(tier));
+  }
+  const stockQuantities = stockOf(configurations[configuration]);
+  if (stockQuantities) {
+    for (const [mode, entryPath] of Object.entries(proofFile.routes?.selectionEntry ?? {})) {
+      const empty = selectionEntrySkus(entryPath).filter(sku => isOutOfStock(stockQuantities, sku));
+      if (empty.length > 0) {
+        throw refusal('starter_storefront_selection_unsellable', `${proofPath}#routes.selectionEntry.${mode}`,
+          `The ${mode} selection entry references out-of-stock SKU${empty.length === 1 ? '' : 's'}: ${empty.join(', ')}.`,
+          'The storefront proof needs products with positive stock in each selection entry.',
+          'Set stock above 0 for the referenced SKU (or replenish stock), or point routes.selectionEntry to a sellable SKU.',
+          tierRecheck(tier));
+      }
+    }
   }
   const command = proofFile.host?.commands;
   const create = isRecord(command) ? command.create : command;

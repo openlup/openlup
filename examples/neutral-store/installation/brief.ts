@@ -88,6 +88,23 @@ function kept({ store, market, plans, products }: StoreBrief): Record<string, un
   return facts;
 }
 
+/** Selects the first sellable product (`stock > 0`) for each purchase mode offered by the brief. */
+function selectionEntryForBrief(brief: StoreBrief): Record<string, string> {
+  const sellable = (product: StoreBrief['products'][number]) => product.stock > 0;
+  const candidates: readonly (readonly [mode: 'one_time' | 'subscription', sku: string | undefined])[] = [
+    ['one_time', brief.products.find(sellable)?.sku],
+    ...(brief.products.some(product => product.subscribable)
+      ? [['subscription', brief.products.find(product => product.subscribable && sellable(product))?.sku] as const]
+      : []),
+  ];
+  const missing = candidates.filter(([, sku]) => !sku).map(([mode]) => mode);
+  if (missing.length) {
+    throw refused('starter_brief_stock_unavailable', 'products',
+      `No sellable product (stock above 0) is available for ${missing.join(', ')}.`);
+  }
+  return Object.fromEntries(candidates.map(([mode, sku]) => [mode, `/cart?${new URLSearchParams({ mode, line: `${sku}:1` })}`]));
+}
+
 async function applyBrief(root: string, brief: StoreBrief, key: string, current: StoreBrief | null, images: ReadonlyMap<string, Media>, volume?: string) {
   if (volume && !current) throw refused('starter_brief_store_exists', 'database', `The database volume ${volume} already exists, and this directory has no store from a brief.`);
   if (volume && current) {
@@ -96,6 +113,11 @@ async function applyBrief(root: string, brief: StoreBrief, key: string, current:
     if (fields.length) throw refused('starter_brief_change_refused', briefFile,
       `The brief changes ${fields.slice(0, 10).join(', ')}${fields.length > 10 ? ` and ${fields.length - 10} more fields` : ''}.`);
   }
+  // The browser proof opens the store by its ID and one sellable product per offered mode until the database exists.
+  // Resolve it before writing anything, so a refusal leaves every file unchanged.
+  const proofFile = resolve(root, 'owned/storefront-proof.json'), proofText = await readFile(proofFile, 'utf8').catch(() => undefined);
+  const proof = proofText === undefined ? undefined : JSON.parse(proofText);
+  const selectionEntry = proof && !volume ? selectionEntryForBrief(brief) : undefined;
   const source = `import type { StoreBrief } from '@openlup/platform/lifecycle';
 
 /** \`./lifecycle up --brief <file>\` writes this file. Change the brief and run that command again. */
@@ -116,12 +138,7 @@ export const briefKey: string = '${key}';
   // The images come first, so an interrupted run never leaves a store that names a missing image.
   if (await copyImages(images, media)) changed = true;
   await write(file, source);
-  // The browser proof opens the store by its ID and one product, so it follows the brief until the database exists.
-  const proofFile = resolve(root, 'owned/storefront-proof.json'), proofText = await readFile(proofFile, 'utf8').catch(() => undefined);
-  const proof = proofText === undefined ? undefined : JSON.parse(proofText);
-  if (proof && !volume) {
-    const entry = (mode: string, sku: string | undefined) => sku && { [mode]: `/cart?${new URLSearchParams({ mode, line: `${sku}:1` })}` };
-    const selectionEntry = { ...entry('one_time', brief.products[0]?.sku), ...entry('subscription', brief.products.find(product => product.subscribable)?.sku) };
+  if (proof && selectionEntry) {
     await write(proofFile, JSON.stringify({ ...proof, configurations: [brief.store.id],
       // Checkout in the United States needs a state.
       buyer: { ...proof.buyer, address_region: 'NY' }, routes: { ...proof.routes, selectionEntry } }, null, 2) + '\n');
