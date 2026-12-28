@@ -12736,6 +12736,11 @@
             "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
             "searchPath": "pg_catalog, pg_temp",
             "beforeSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e"
+          },
+          {
+            "signature": "public.payment_provider_attempt_record(text,uuid,text,text,text,text,text,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "84e6d27fb13736c0ab9624a24bdb7d67e79b24240b24b8d8b198b97a273b8dc4"
           }
         ],
         "createdFunctions": [],
@@ -19710,17 +19715,22 @@
     },
     {
       "path": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
-      "sha256": "747280a8cb91b4de6074376145eb4350b1b171ed7fc90e1585697cf6af7a3a28",
+      "sha256": "5294dce3211d901bcaa0035d7917cf6dfdcbfbc20cc5022c07ba14b0a4cae816",
       "functions": [
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e",
-          "afterSha256": "6dd5bc0f69f3541a36f693539da3a3ad8b6a64f92d28d050675ef132157b2965"
+          "afterSha256": "6d470f6fad3ee90144c432af08127a9f827c005b472b93f32482a4887d952d22"
         },
         {
           "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
           "beforeSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e",
           "afterSha256": "2f60b6a0146f2b316d70b6fac76f2393f4e462329d2c26cf20b532ae32cf981c"
+        },
+        {
+          "signature": "public.payment_provider_attempt_record(text,uuid,text,text,text,text,text,jsonb,jsonb)",
+          "beforeSha256": "84e6d27fb13736c0ab9624a24bdb7d67e79b24240b24b8d8b198b97a273b8dc4",
+          "afterSha256": "9087a920135daf3b93a5d3e4cc9c29d189e6817e3e4e56b0c1877eae360457f7"
         }
       ]
     }

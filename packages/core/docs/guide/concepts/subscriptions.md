@@ -423,7 +423,9 @@ session before retrying. A verified payment takes precedence over a refusal.
 Closing an unpaid session leaves the original retry date and method checks
 in force. The subscription stays active.
 
-Only an unattended charge can use an automatic retry authorization. For a
+Only an unattended charge can authorize or use an automatic retry. A failed
+payer session requires reconciliation. An imported payer attempt cannot
+replace the active automatic attempt. For a
 customer repairing a method, use the separate setup flow described below.
 
 ### Check tax evidence before retrying a US renewal
