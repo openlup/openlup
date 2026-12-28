@@ -108,3 +108,9 @@ it("maps the resolved history without changing the default document model", () =
   expect(resolveInvoiceDocumentHistory(input, history => history.documents.map(row => row.invoiceId))).toEqual(["one"]);
   expect(resolveInvoiceDocumentHistory(input).documents[0].invoiceId).toBe("one");
 });
+
+it("keeps the unary history callback compatible with array iteration", () => {
+  const row = { invoices: [] };
+  const expected = resolveInvoiceDocumentHistory(row);
+  expect([row, row].map(resolveInvoiceDocumentHistory)).toEqual([expected, expected]);
+});

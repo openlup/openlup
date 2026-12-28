@@ -165,7 +165,7 @@ export function resolveInvoiceDocumentHistory<T>({
     current: documents.find((document) => document.isCurrent) ?? null,
     documents,
   };
-  return map ? map(history) : history;
+  return typeof map === "function" ? map(history) : history;
 }
 
 function currentInvoiceEligible(

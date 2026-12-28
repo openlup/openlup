@@ -100,7 +100,7 @@ async function runDeliveryJob<Claim, Result extends DeliveryOutcome>(input: Deli
       } catch (error) {
         const code = error instanceof Error ? pdfErrorCodes.find(value => value === error.message) : undefined;
         if (code && input.onPdfError) {
-          try { await input.onPdfError(claim, code); }
+          try { void Promise.resolve(input.onPdfError(claim, code)).catch(() => undefined); }
           catch { /* Diagnostics cannot replace the original fenced failure. */ }
         }
         throw error;

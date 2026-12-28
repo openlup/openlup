@@ -106,3 +106,12 @@ it("observes a typed PDF validation failure without changing the retry or sendin
   expect(input.failedBeforeSend).toHaveBeenCalledWith(claim, expect.objectContaining({ message: "invoice_pdf_empty" }), 900);
   expect(send).not.toHaveBeenCalled();
 });
+
+it("settles the failed attempt even while the PDF observer remains pending", async () => {
+  const { input } = binding({ kind: "provider_accepted", receiptRef: "a", proof });
+  input.download.mockResolvedValueOnce({ ...pdf, content: new Uint8Array() });
+  const result = runInvoiceDeliveryJob({ ...input, onPdfError: () => new Promise<void>(() => {}) });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(input.failedBeforeSend).toHaveBeenCalledTimes(1);
+  expect(await result).toMatchObject({ failures: 1 });
+});
