@@ -1,6 +1,9 @@
 -- A comparison can use an expired calculation. Returning its facts never authorizes a sale.
+-- Match the tax store's bounded adapter-money verification. Recompiling the
+-- validator for every locked decision can consume the whole dispatch lease.
+-- Function-local configuration restores the caller's setting on return.
 CREATE FUNCTION public.tax_calculation_read_probe_v1(p_calculation_id uuid, p_evidence_digest text) RETURNS jsonb
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET jit = off SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   verified jsonb;
   request jsonb;

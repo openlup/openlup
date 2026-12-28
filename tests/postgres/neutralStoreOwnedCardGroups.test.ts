@@ -788,6 +788,19 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       expect(await saleAction('claim')).toBeNull();
       expect(await saleAction('check', {generation: randomUUID()})).toBeNull();
       expect((await saleAction('check', {generation})).claim).toEqual(claim);
+      // Preserve the caller's planner policy, including for the next statement
+      // on the same connection. No timing threshold depends on runner speed.
+      const probe = await installer!.connect();
+      try {
+        await probe.query('BEGIN');
+        await probe.query('SET LOCAL jit = on');
+        const result = await probe.query(`SELECT public.tax_calculation_read_probe_v1(t.tax_calculation_id,$2)->'result'->>'kind' kind,
+          (SELECT 'jit=off'=ANY(proconfig) FROM pg_catalog.pg_proc
+            WHERE oid='public.tax_calculation_read_probe_v1(uuid,text)'::regprocedure) bounded
+          FROM public.tax_transactions t WHERE t.order_id=$1`, [row.order_id, predecessor]);
+        expect(result.rows).toEqual([{ kind: 'final', bounded: true }]);
+        expect((await probe.query('SHOW jit')).rows).toEqual([{ jit: 'on' }]);
+      } finally { await probe.query('ROLLBACK'); probe.release(); }
       const source = (await installer!.query(`SELECT public.tax_calculation_read_probe_v1(t.tax_calculation_id,$2) x,
         o.operation_fingerprint as fingerprint, a.request_payload payload, a.provider
         FROM public.tax_transactions t JOIN public.subscription_retry_obligations o ON o.order_id=t.order_id
