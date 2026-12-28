@@ -105,9 +105,14 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
   }
 
   /** Runs on one transaction, only when the renewal is still as it was before the provider was asked. */
-  const unchanged = (row: RenewalPaymentRow, work: (tx: SubscriptionQueryExecutor) => Promise<void>) => input.withTransaction(async tx => {
+  const unchanged = (row: RenewalPaymentRow, work: (tx: SubscriptionQueryExecutor) => Promise<void>, observed?: Payment[]) => input.withTransaction(async tx => {
     await tx.query("SELECT public.payment_provider_lock_aggregate($1::uuid)", [row.intentId]);
-    if (JSON.stringify(await readRenewalPayment(tx, { operationId: row.operationId })) !== JSON.stringify(row)) return false;
+    if (JSON.stringify(await readRenewalPayment(tx, { operationId: row.operationId })) !== JSON.stringify(row)) {
+      // The reply belongs to the attempt we asked about. Keep its warning
+      // under the lock without applying a result to the next attempt.
+      if (observed) await recordQuestion(row, "unclear", observed, false, tx);
+      return false;
+    }
     await work(tx);
     return true;
   });
@@ -128,15 +133,15 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     return (await readRenewalPayment(tx, { operationId: row.operationId }))!;
   }
   const unsettled = new Error("subscription_renewal_payment_not_applied");
-  const recordQuestion = async (row: RenewalPaymentRow, providerStatus: string, answers: Payment[] = [], complete?: boolean) => {
-    if (row.attemptId) await input.reconciliationFor(db).recordEvidence({ idempotencyKey: `renewal-settle:${row.operationId}:${randomUUID()}`, provider, providerPaymentId: null,
+  const recordQuestion = async (row: RenewalPaymentRow, providerStatus: string, answers: Payment[] = [], complete?: boolean, executor = db) => {
+    if (row.attemptId) await input.reconciliationFor(executor).recordEvidence({ idempotencyKey: `renewal-settle:${row.operationId}:${randomUUID()}`, provider, providerPaymentId: null,
       paymentIntentId: row.intentId, paymentAttemptId: row.attemptId, localStatus: row.attemptStatus!, providerStatus, correctionStatus: "observed", checkedAt: at(),
       payload: { source: "renewal_payment_settle", ...(complete === undefined ? {} : { complete }),
         payments: answers.map(({ reference, state, refusal }) => ({ reference, state,
           ...(complete !== undefined && state === "refused" ? { failureClass: refusal?.code ?? "indeterminate" } : {}) })) } });
   };
 
-  const book = (row: RenewalPaymentRow, { reference, read }: Payment) => unchanged(row, async tx => {
+  const book = (row: RenewalPaymentRow, { reference, read }: Payment, observed?: Payment[]) => unchanged(row, async tx => {
     if (!read || !("observedMoney" in read)) throw unsettled;
     const occurredAt = nativeInstant(read.providerOccurredAt!);
     await apply(tx, row, await attach(tx, row, reference), reference, { resultStatus: "succeeded", providerStatus: "succeeded", occurredAt, failureReason: null,
@@ -145,14 +150,14 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     await closePaidRenewal(tx, row.intentId, reference, outcome => input.settlement(tx).recordTerminalOutcome(outcome));
     const stored = await readRenewalPayment(tx, { operationId: row.operationId });
     if (stored?.intentStatus !== "settled" || (stored.state !== "succeeded" && stored.retry !== "recovered")) throw unsettled;
-  });
+  }, observed);
 
-  const refuse = (row: RenewalPaymentRow, reference: string | null, providerStatus: string, failureReason: string, failureClass: PaymentFailureClass, refusal?: Payment["refusal"]) => unchanged(row, async tx => {
+  const refuse = (row: RenewalPaymentRow, reference: string | null, providerStatus: string, failureReason: string, failureClass: PaymentFailureClass, refusal?: Payment["refusal"], observed?: Payment[]) => unchanged(row, async tx => {
     const attempt = await attach(tx, row, reference);
     const stored = await apply(tx, row, attempt, reference ?? attempt, { resultStatus: "failed", providerStatus, occurredAt: at(), failureReason, failureClass,
       payload: { providerPaymentRef: reference, ...(refusal ? { refusal } : {}) } });
     if (stored.retry !== "waiting") throw unsettled;
-  });
+  }, observed);
 
   /** Sends the money of a proven second payment back, once. True when the customer has it. */
   async function giveBack(row: RenewalPaymentRow, { reference, named }: Payment, age: number): Promise<boolean> {
@@ -232,7 +237,7 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
       return settleOthers();
     }
     if (paid.length) {
-      if (!await book(row, paid.find(answer => own && answer.names.some(name => own.names.includes(name))) ?? paid[0]!)) return;
+      if (!await book(row, paid.find(answer => own && answer.names.some(name => own.names.includes(name))) ?? paid[0]!, sale ? answers : undefined)) return;
       count.paid++;
       row = (await readRenewalPayment(db, { operationId }))!;
       return settleOthers();
@@ -257,7 +262,7 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     const payment = answers.find(answer => own?.reference === answer.reference) ?? (own?.reference ? undefined : unassigned[0]);
     let result: Parameters<typeof refuse> | null = null;
     if (payment?.state === "refused" || payment?.state === "closed") {
-      result = [row, payment.reference, "failed", payment.state === "refused" ? "provider_failed" : "provider_payment_closed", payment.refusal?.code ?? "indeterminate", payment.refusal];
+      result = [row, payment.reference, "failed", payment.state === "refused" ? "provider_failed" : "provider_payment_closed", payment.refusal?.code ?? "indeterminate", payment.refusal, sale ? answers : undefined];
     } else if (payment?.state === "unfinished") {
       if (age >= QUIET_MS) result = [row, payment.reference, "unfinished", "off_session_sca_required", "sca_required"];
     } else if (found.complete && !payment) {

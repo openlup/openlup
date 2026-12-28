@@ -190,6 +190,44 @@ describe("postgresProviderRenewalBinding read deduplication", () => {
     }));
   });
 
+  it.each(["paid", "hard"] as const)("retains a concurrent %s answer on the original enrolled attempt under lock", async kind => {
+    const { options, scope, paymentRail } = createFixture("pending", undefined, true, true);
+    const paid = kind === "paid", at = options.now();
+    const attempt = { paymentAttempt: { id: attemptId, idempotencyKey: "own", providerAttemptId: "pi", provider: scope.providerKey,
+      status: paid ? "failed" : "processing" }, requestPayload: { paymentScope: scope, customerRef: "customer" } };
+    let locked = false;
+    const executor: SubscriptionQueryExecutor = { async query(sql) {
+      if (sql.includes("subscription_renewal_payments_due")) return { rows: [{ operation_id: operationId, events: [], returned: [], since: at }] };
+      if (sql.includes("payment_provider_lock_aggregate")) { locked = true; return { rows: [] }; }
+      if (sql.includes("commerce_checkout_payment_guidance_snapshot")) return { rows: [{ id: operationId, intent_id: intentId,
+        currency_code: "USD", amount_minor: 4900, payable: true, own: "own", net_fixed: true, complete: true, attempt, attempts: [attempt],
+        state: paid || locked ? "refused" : "attempt_prepared", retry: paid ? locked ? "prepared" : "waiting" : locked ? "waiting" : null }] };
+      if (sql.includes("subscription_events")) return { rows: [] };
+      return options.executor.query(sql);
+    } };
+    const tx = { query: executor.query };
+    const record = vi.fn().mockResolvedValue({ reconciliationId: "question" });
+    paymentRail.adapter.readbackPort.findPayments = async () => ({ complete: true, providerPaymentRefs: ["pi"] });
+    vi.mocked(paymentRail.adapter.readbackPort.readPayment).mockResolvedValue({
+      observedMoney: { amountMinor: 4900, currency: "USD" }, providerOccurredAt: at, providerAccountRef: scope.accountRef,
+      ...(paid ? { kind: "succeeded", capturedAmountBasis: "provider_capture_v1" } as const
+        : { kind: "failed", refusal: { code: "hard_do_not_retry" } } as const),
+    });
+    const worker = createPostgresProviderRenewalSettle({ ...options, executor, withTransaction: work => work(tx),
+      reconciliationFor: owner => {
+        expect(locked).toBe(true);
+        expect(owner).toBe(tx);
+        return { ...paymentRail.reconciliation, recordEvidence: record };
+      } });
+    expect(await worker.settlePayments()).toMatchObject({ paid: 0, refused: 0, failures: [] });
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ paymentAttemptId: attemptId, paymentIntentId: intentId,
+      providerStatus: "unclear", payload: { source: "renewal_payment_settle", complete: false,
+        payments: [paid ? { reference: "pi", state: "paid" } : { reference: "pi", state: "refused", failureClass: "hard_do_not_retry" }] } }));
+    expect(paymentRail.controlFor).not.toHaveBeenCalled();
+    expect(paymentRail.reconciliation.applyTerminalResult).not.toHaveBeenCalled();
+  });
+
   it.each([null, "2026-09-01T12:04:00.000Z"])("keeps an unfinished enrolled failure distinct at the same clock (%s)", async providerOccurredAt => {
     const { binding, paymentRail, locked } = createFixture("pending", undefined, true, true);
     const read = vi.mocked(paymentRail.adapter.readbackPort.readPayment);
