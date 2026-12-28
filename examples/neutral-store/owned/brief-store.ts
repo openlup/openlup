@@ -37,8 +37,9 @@ export function storeFromBrief(brief: StoreBrief, key: string, base: Omit<StoreI
     };
   });
   const hasOneTime = products.some(product => product.permittedPurchaseModes.includes('one_time'));
+  const allOneTime = products.every(product => product.permittedPurchaseModes.includes('one_time'));
   const hasSubscription = products.some(product => product.permittedPurchaseModes.includes('subscription'));
-  const leadingMode = brief.offer?.leadingMode ?? (hasOneTime ? 'one_time' : 'subscription');
+  const leadingMode = brief.offer?.leadingMode ?? (allOneTime ? 'one_time' : 'subscription');
   const commercialProfile = brief.offer?.profile
     ?? (!hasSubscription ? 'one_time_only' : leadingMode === 'subscription' ? 'subscription_first' : 'one_time_with_subscriptions');
   const permittedPurchaseModes = brief.offer?.permittedPurchaseModes?.length

@@ -13,6 +13,7 @@ import { evaluateOffer, emptyCart, shortageText, taxExclusiveCadenceDays, usable
 import { createBrowserCart } from '../client/cart.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { addProduct, createBrowserCart as createOwnedBrowserCart, purchaseHref, withPlan } from '../shared/cart-draft.ts';
+import { configureBox, pick } from '../templates/configure-box.ts';
 
 function cart(config: StoreConfig): Cart {
   return { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
@@ -84,6 +85,32 @@ test('subscription-first leadingMode leads with subscription on dual-mode SKUs w
     assert.equal(addedV2OneTime.lines[0]?.mode, 'one_time');
     assert.equal(addedV2OneTime.subscription, undefined);
   }
+
+  // configureBox keeps extraSku strictly one_time even when leadingMode is subscription (including US tax_exclusive).
+  const boxStore = structuredClone(selectDemoConfiguration());
+  boxStore.offer.leadingMode = 'subscription';
+  boxStore.offer.commercialProfile = 'subscription_first';
+  boxStore.offer.purchaseSelectionVersion = 2;
+  boxStore.offer.bundleOffers = [pick];
+  boxStore.quote.acquisition.enabled = false;
+  const [boxA, boxB, boxC] = boxStore.offer.products;
+  assert.ok(boxA && boxB && boxC);
+  const boxSlots = [boxA.sku, boxB.sku, boxC.sku, boxC.sku, boxC.sku, boxC.sku];
+  const quizSelection = configureBox(boxStore, boxSlots, boxA.sku);
+  assert.ok(quizSelection);
+  assert.deepEqual(quizSelection.lines.map(({ mode, sku }) => ({ mode, sku })), [
+    { mode: 'subscription', sku: undefined },
+    { mode: 'one_time', sku: boxA.sku },
+  ]);
+  const usBoxStore = structuredClone(boxStore);
+  Object.assign(usBoxStore.market, { country: 'US', currency: 'USD' });
+  Object.assign(usBoxStore.purchase, { taxBasis: 'tax_exclusive', taxExclusive: { mode: 'test' } });
+  const usQuizSelection = configureBox(usBoxStore, boxSlots, boxB.sku);
+  assert.ok(usQuizSelection);
+  assert.equal(usQuizSelection.lines.find(line => line.sku === boxB.sku)?.mode, 'one_time');
+  boxStore.offer.products = boxStore.offer.products.map(item =>
+    item.sku === boxA.sku ? { ...item, permittedPurchaseModes: ['subscription'] } : item);
+  assert.equal(configureBox(boxStore, boxSlots, boxA.sku), undefined);
 
   // Explicit one-time selection stays one_time across reload (never silently converted to recurring consent).
   const values = new Map<string, string>();

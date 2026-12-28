@@ -631,6 +631,7 @@ it('refuses unbound external payment and tax providers with zero vendor calls an
       localDefault: false,
     });
     const payDb = await createStoreDatabase(externalPaymentConfig);
+    try {
     const payBindings = await composeNativeBindings(payDb.runtimeUrl, createOriginPolicy(externalPaymentConfig, 4319), externalPaymentConfig, acceptanceKey);
     try {
       expect(payBindings.sandboxPayments).toBe(false);
@@ -753,6 +754,8 @@ it('refuses unbound external payment and tax providers with zero vendor calls an
       expect((await payDb.owner.query('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0].n).toBe(0);
     } finally {
       await taxBindings.close();
+    }
+    } finally {
       await payDb.close();
     }
 
