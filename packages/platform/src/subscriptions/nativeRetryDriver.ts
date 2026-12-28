@@ -57,6 +57,12 @@ export interface NativeRetryDriverOptions {
   /** Canonical renewal operation UUIDs admitted by the host for fresh attempts.
    * Snapshot on each run. Restriction leaves readback and failure propagation active. */
   freshOperationIds?: ReadonlySet<string>;
+  /** Trusted US test sale policy. Requires an explicit freshOperationIds set.
+   * Keep the exact database lease only for this invocation of the ordinary provider rail. */
+  saleRetry?: {
+    digest: string;
+    execute(input: RenewalExecutionRequest, deadline: string): ReturnType<RenewalPaymentRail["execute"]>;
+  };
   /** Return true to leave a subscription for another worker. Its attempts are neither started nor read back. */
   skipSubscription?: SkipSubscription;
   /** Elapsed ms after prepare before an unresolved prepared attempt escalates out of polling (default: 15m). */
@@ -139,12 +145,21 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       $1::uuid,$2::integer,$3::timestamptz)::text AS deadline`, [obligationId, attemptSequence, now]);
     return typeof claimed.rows[0]?.deadline === "string" ? claimed.rows[0].deadline : null;
   }
-  async function ownsReadback(prepared: NativeRetryPreparation, deadline: string) {
+  async function ownsReadback(prepared: NativeRetryPreparation, deadline: string, saleHandoff = false) {
     // A slow dispatcher can outlive its lease. The deadline identifies its
     // claim because the next claimant must use a later as-of time.
+    // A terminal transition can leave the same deadline in place.
+    const live = saleHandoff ? ` AND clock_timestamp() < $3::timestamptz
+      AND EXISTS (SELECT FROM public.subscription_retry_obligations
+        WHERE id=$1::uuid AND attempt_sequence=$2::integer AND state='prepared')` : "";
     return (await options.executor.query(`SELECT public.subscription_retry_job_current_deadline(
-      $1::uuid,$2::integer)=$3::timestamptz AS owned`, [prepared.obligationId, prepared.attemptSequence, deadline])).rows[0]?.owned === true;
+      $1::uuid,$2::integer)=$3::timestamptz${live} AS owned`, [prepared.obligationId, prepared.attemptSequence, deadline])).rows[0]?.owned === true;
   }
+  const configured = options.saleRetry;
+  const profile = configured && options.freshOperationIds && typeof configured.execute === "function"
+    && typeof configured.digest === "string" && /^[a-f0-9]{64}$/u.test(configured.digest)
+    ? { digest: configured.digest, execute: configured.execute.bind(configured) } : null;
+  let saleInstalled = false;
   let queueInstalled = false;
   let decisionInstalled = false;
   let escalationInstalled = false;
@@ -155,16 +170,20 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
     to_regprocedure('public.subscription_retry_job_candidates(timestamp with time zone,integer,text)') IS NOT NULL
     AND to_regprocedure('public.subscription_retry_job_claim_readback(uuid,integer,timestamp with time zone)') IS NOT NULL
     AND to_regprocedure('public.subscription_retry_job_current_deadline(uuid,integer)') IS NOT NULL AS installed,
-    to_regprocedure('public.subscription_retry_decision(uuid,timestamp with time zone,text)') IS NOT NULL AS decision_installed`,
+    to_regprocedure('public.subscription_retry_decision(uuid,timestamp with time zone,text)') IS NOT NULL AS decision_installed,
+    to_regprocedure('public.renewal_sale_retry(uuid,text,jsonb)') IS NOT NULL
+      AND to_regprocedure('public.renewal_sale_dispatch(uuid,uuid,uuid,text,timestamp with time zone)') IS NOT NULL AS sale_installed`,
     )).rows[0];
     queueInstalled = schema?.installed === true;
     decisionInstalled = schema?.decision_installed === true;
+    saleInstalled = queueInstalled && decisionInstalled && schema?.sale_installed === true;
   }
   async function select(now: string, limit: number, fresh: ReadonlySet<string> | undefined): Promise<Record<string, unknown>[]> {
     // Classify before limiting. Prepared reconciliation must never consume the
     // fresh queue, even when the caller can process only one row per invocation.
     const queued = queueInstalled;
-    const population = options.population ?? "native";
+    const sale = saleInstalled && fresh ? profile : null;
+    const population = sale ? `sale-retry:${sale.digest}` : options.population ?? "native";
     const selected = !queued ? [] : decisionInstalled
       ? (await options.executor.query(`SELECT * FROM public.subscription_retry_job_candidates(
       $1::timestamptz,$2::integer,$3::text)`, [now, limit, population])).rows
@@ -186,9 +205,16 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         eligible += " AND o.renewal_operation_id=ANY($6::uuid[])";
         values.push([...fresh]);
       }
+      // A blocked earlier row must not hide an admitted sale at batch size one.
+      const gross = "COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'pricingMode','gross_fixed')<>'net_fixed'";
+      const saleSlot = sale ? `OR (NOT (${gross}) AND o.state='waiting' AND o.next_retry_at<=$1::timestamptz
+        AND o.renewal_operation_id=ANY($3::uuid[])
+        AND public.subscription_retry_decision(o.id,$1::timestamptz)->'saleRetry'
+          @> jsonb_build_object('step','bound','policy',$6::text))` : "";
+      if (sale) values.push(sale.digest);
       const extra = await options.executor.query(`SELECT o.*,op.cycle_snapshot,
         latest.receipt_key AS failure_key,latest.input AS failure_input,
-        (latest.receipt_key IS NOT NULL
+        (${gross} AND latest.receipt_key IS NOT NULL
           AND (c.id IS NULL OR COALESCE(c.retry_attempt<(latest.result->>'retry_attempt')::integer,true))) AS failure_propagation_pending,
         prep.receipt_key AS prepare_key,prep.result AS preparation
       FROM public.subscription_retry_obligations o
@@ -202,12 +228,13 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       LEFT JOIN public.subscription_retry_receipts prep ON prep.obligation_id=o.id
         AND prep.kind='prepare' AND prep.attempt_sequence=o.attempt_sequence
       WHERE (o.renewal_quarantined_until IS NULL OR o.renewal_quarantined_until<=$1::timestamptz)
-        AND COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'pricingMode','gross_fixed')<>'net_fixed'
         AND o.id<>ALL($5::uuid[])
+        AND ((${gross}
         AND ((NOT $4::boolean AND o.state='prepared')
           OR (o.state='waiting' AND ((o.next_retry_at<=$1::timestamptz
             AND ${eligible})
             OR (latest.receipt_key IS NOT NULL AND (c.id IS NULL OR c.retry_attempt<(latest.result->>'retry_attempt')::integer)))))
+        ) ${saleSlot})
       ORDER BY o.next_retry_at NULLS FIRST,o.id LIMIT $2::integer`, values);
       rows.push(...extra.rows);
     }
@@ -215,7 +242,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
   }
   async function run(now: string, limit: number, config: { diagnostics?: boolean } = {}) {
     // No wait once it is known, so the copy below shows the operations at the moment of the call.
-    if (!decisionInstalled) await probe();
+    if (!decisionInstalled || (profile && !saleInstalled)) await probe();
     // One copy for the whole run, so an operation that is added meanwhile waits for the next one.
     const fresh = options.freshOperationIds && new Set(options.freshOperationIds);
     const rows = await unskippedPage(limit, options.skipSubscription, page => select(now, page, fresh),
@@ -270,9 +297,15 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       let attemptSeqForEscalation = Number(raw.attempt_sequence);
       try {
         const selectedPrepared = queued && raw.state === "prepared";
+        const wire = raw.cycle_snapshot as Record<string, unknown>;
+        const admittedSale = profile && saleInstalled && fresh && raw.failure_propagation_pending === false;
+        // The queue uses the stored mode. Do not lease a manual net row.
+        // Rotate a prepared row even when its frozen fingerprint cannot decode.
+        if (!admittedSale && (wire?.pricingSnapshot as { pricingMode?: unknown } | undefined)?.pricingMode === "net_fixed") continue;
         if (selectedPrepared && !await claimReadback(options.executor, String(raw.id), Number(raw.attempt_sequence), now)) continue;
-        const preDecoded = options.decode(raw.cycle_snapshot as Record<string, unknown>);
-        if (preDecoded.pricingSnapshot.pricingMode === "net_fixed") continue;
+        const snapshot = options.decode(wire);
+        const net = snapshot.pricingSnapshot.pricingMode === "net_fixed";
+        if (net && !admittedSale) continue;
         if (raw.failure_propagation_pending !== false && raw.failure_key && raw.failure_input) {
           await propagateFailure(operationId, String(raw.failure_key), raw.failure_input as NativeRetryFailure);
         }
@@ -283,7 +316,6 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         inPrepared = row.state === "prepared";
         attemptSeqForEscalation = row.externalAttemptSequence;
         if (inPrepared && !preparedSince) preparedSince = retryRowUpdatedAt(row);
-        const snapshot = preDecoded;
         if (snapshot.cycle.status !== "correlated" || snapshot.cycle.logicalCycleNumber !== row.logicalCycleNumber
           || snapshot.cycle.nativeRenewalCounter !== row.nativeRenewalCounter) throw new Error("subscription_renewal_cycle_correlation_required");
         let prepared: NativeRetryPreparation;
@@ -328,6 +360,8 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
             || input.amountMinor !== snapshot.pricingSnapshot.totalAmountMinor || input.currency !== snapshot.pricingSnapshot.currency) {
             throw new Error("subscription_retry_frozen_mandate_mismatch");
           }
+          if (net && (!/^sale-retry:[0-9a-f-]{36}$/u.test(input.executionIdempotencyKey)
+            || input.executionIdempotencyKey !== input.externalIdempotencyKey)) continue;
           options.validateInput(input);
           const request: NativeRetryRequest = { paymentIntentId, orderRef,
             amountMinor: input.amountMinor, currency: input.currency, idempotencyKey: input.executionIdempotencyKey,
@@ -339,8 +373,12 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
             // Make the preparation and poll deadline visible together. Commit
             // both before dispatch, with no locks held during provider work.
             const preparation = await createPostgresRetryStore(db, options.retryCadence).prepare(operationId, prepareKey, request, now);
-            const deadline = await claimReadback(db, preparation.obligationId, preparation.attemptSequence, now);
-            return { preparation, deadline };
+            // The run clock can already be older than a complete lease.
+            const deadline = net ? (await db.query(`SELECT public.subscription_retry_job_claim_readback(
+              $1::uuid,$2::integer,clock_timestamp())::text AS deadline`,
+              [preparation.obligationId, preparation.attemptSequence])).rows[0]?.deadline
+              : await claimReadback(db, preparation.obligationId, preparation.attemptSequence, now);
+            return { preparation, deadline: typeof deadline === "string" ? deadline : null };
           }) : { preparation: await store.prepare(operationId, prepareKey, request, now), deadline: null };
           prepared = admission.preparation;
           // Preparation commits before dispatch. A superseded lease or a
@@ -355,7 +393,11 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
               addResult(operationId, "frozen_mandate_mismatch");
               continue;
             }
-            await options.payments.execute(input);
+            if (net) {
+              if (!profile || !admission.deadline || prepared.replayed !== false) continue;
+              if (!await ownsReadback(prepared, admission.deadline, true)) continue;
+              await profile.execute(input, admission.deadline);
+            } else await options.payments.execute(input);
           }
           if (queued && (!admission.deadline || (prepared.execute && !await ownsReadback(prepared, admission.deadline)))) continue;
         }
@@ -373,6 +415,16 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
           else if (evidence.status === "pending") reason = "provider_pending";
           if (inPrepared && await escalateIfTimedOut(operationId, String(raw.id), attemptSeqForEscalation, preparedSince, reason)) continue;
           addResult(operationId, "awaiting_provider", reason);
+          continue;
+        }
+        // The provider owns both terminal writes for a sale. Never manufacture
+        // another failure or recovery from a readback or open a dunning case.
+        if (net && (evidence.status === "succeeded" || evidence.status === "failed")) {
+          const latest = await store.read(operationId);
+          if (latest?.state === "recovered" && latest.disposition === "paid") addResult(operationId, "succeeded");
+          else if (evidence.status === "failed" && latest?.state === "waiting"
+            && latest.externalAttemptSequence === prepared.attemptSequence) addResult(operationId, "refused");
+          else addResult(operationId, "awaiting_provider", "recovery_requires_review");
           continue;
         }
         if (evidence.status === "succeeded" && evidence.amountMinor === snapshot.pricingSnapshot.totalAmountMinor

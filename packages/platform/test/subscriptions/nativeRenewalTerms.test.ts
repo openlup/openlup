@@ -359,6 +359,144 @@ describe("retained renewal pricing characterization", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it("leases an unreadable prepared gross row so the next row can reconcile at limit one", async () => {
+    const codec = createNativeRenewalCodec();
+    const snapshot = codec.freeze(row(), { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) });
+    const good = { id: client, renewal_operation_id: client, state: "prepared", attempt_sequence: 1,
+      settlement_intent_id: client, logical_cycle_number: snapshot.cycle.logicalCycleNumber,
+      cycle_snapshot: codec.encode(snapshot), prepare_key: "prepared", failure_propagation_pending: false,
+      preparation: { obligationId: client, attemptSequence: 1, settlementIntentId: client } };
+    const leases: unknown[] = [];
+    const executor = { query: async (sql: string, values?: unknown[]) => {
+      if (sql.includes("to_regprocedure")) return { rows: [{ installed: true, decision_installed: true }] };
+      if (sql.includes("subscription_retry_job_candidates(")) return { rows: [leases.length ? good :
+        { ...good, id: sub, renewal_operation_id: sub, cycle_snapshot: { ...good.cycle_snapshot, corrupt: true } }] };
+      if (sql.includes("subscription_retry_job_claim_readback(")) {
+        leases.push(values?.[0]);
+        return { rows: [{ deadline: at }] };
+      }
+      if (sql.includes("subscription_retry_read(")) return { rows: [{ response: good }] };
+      throw new Error("unexpected retry write");
+    } };
+    const readOutcome = vi.fn().mockResolvedValue({ status: "pending", disposition: "ambiguous" });
+    const driver = createNativeRetryDriver({ executor, withTransaction: work => work(executor),
+      decode: wire => {
+        if (wire.corrupt) throw new Error("subscription_renewal_fingerprint_mismatch");
+        return snapshot;
+      },
+      readFrozenMandate: vi.fn(), retryInput: vi.fn(), validateInput: vi.fn(), classifyFailure: vi.fn(),
+      payments: { execute: vi.fn(), readOutcome }, failureTemplate: "failure", recoveredTemplate: "recovery", recoveryPath: null,
+    });
+    await driver.run(at, 1);
+    await driver.run(at, 1);
+    expect(leases).toEqual([sub, client]);
+    expect(readOutcome).toHaveBeenCalledOnce();
+  });
+
+  it.each(["winner", "lost", "replay", "expired", "replaced", "terminal"])("refills a blocked slot with a fresh sale and passes only the committed lease (%s)", async state => {
+    const codec = createNativeRenewalCodec(), digest = "a".repeat(64);
+    const snapshot = codec.freeze(row(), { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) });
+    const key = "sale-retry:" + sub, deadline = "2040-03-01T10:00:00.123456Z";
+    const sale = { id: sub, renewal_operation_id: sub, state: "waiting", attempt_sequence: 0,
+      settlement_intent_id: client, order_id: sub, logical_cycle_number: snapshot.cycle.logicalCycleNumber,
+      failure_propagation_pending: false, next_retry_at: at, cycle_snapshot: codec.encode(snapshot),
+      failure_class: "soft_retryable", operation_fingerprint: "fingerprint" };
+    const order: string[] = [];
+    let lastMandateRead = false;
+    const executor = { query: vi.fn(async (sql: string, args?: unknown[]) => {
+      if (sql.includes("to_regprocedure")) return { rows: [{ installed: true, decision_installed: true, sale_installed: true }] };
+      if (sql.includes("subscription_retry_job_candidates(")) return { rows: [{ ...sale, id: client, renewal_operation_id: client }] };
+      if (sql.includes("jsonb_build_object('step','bound','policy',$6::text)") && args?.[5] === digest) return { rows: [sale] };
+      if (sql.includes("subscription_retry_read(")) return { rows: [{ response: order.length
+        ? { ...sale, state: "prepared", attempt_sequence: 1 } : sale }] };
+      if (sql.includes("subscription_method_uses_recorded_refs")) return { rows: [{ method_ref: "pm" }] };
+      if (sql.includes("subscription_retry_prepare(")) {
+        order.push("prepare");
+        return { rows: [{ response: { execute: state !== "replay", replayed: state === "replay", obligationId: sub,
+          attemptSequence: 1, settlementIntentId: client } }] };
+      }
+      if (sql.includes("subscription_retry_job_claim_readback(") && sql.includes("clock_timestamp()")) return { rows: [{ deadline }] };
+      if (sql.includes("subscription_retry_job_current_deadline(") && args?.[2] === deadline) {
+        expect(args.slice(0, 2)).toEqual([sub, 1]);
+        const expired = state === "expired" && sql.includes("clock_timestamp() < $3::timestamptz");
+        const terminal = state === "terminal" && sql.includes("state='prepared'") && sql.includes("attempt_sequence=$2");
+        const superseded = lastMandateRead && (state === "replaced" || expired || terminal);
+        return { rows: [{ owned: state !== "lost" && !superseded }] };
+      }
+      throw new Error("unexpected command");
+    }) };
+    const input = { paymentIntentId: client, orderRef: sub, orderId: sub, paymentMethodRef: "pm", clientId: client,
+      amountMinor: snapshot.pricingSnapshot.totalAmountMinor, currency: snapshot.pricingSnapshot.currency, mode: "test",
+      requestFingerprint: "fingerprint", executionIdempotencyKey: key, externalIdempotencyKey: key,
+      cycleIdempotencyKey: sub, flow: "off_session_payment", payer: null, recurringModel: null, customerRef: "buyer" };
+    const execute = vi.fn(), send = vi.fn(async () => {
+      order.push("sent");
+      return { status: "pending" as const, externalAttemptRef: null };
+    });
+    const driver = createNativeRetryDriver({ executor, withTransaction: async work => {
+      const result = await work(executor);
+      order.push("commit");
+      return result;
+    }, freshOperationIds: new Set([sub]), saleRetry: { digest, execute: send },
+      decode: () => ({ ...snapshot, pricingSnapshot: { ...snapshot.pricingSnapshot, pricingMode: "net_fixed" } }),
+      readFrozenMandate: async () => {
+        lastMandateRead = order.includes("commit");
+        return { authorized: true, authorizationRef: snapshot.authorizationRef, paymentMethodRef: "pm" };
+      },
+      retryInput: () => input, validateInput: vi.fn(), classifyFailure: vi.fn(),
+      payments: { execute, readOutcome: vi.fn().mockResolvedValue({ status: "pending", disposition: "ambiguous" }) },
+      failureTemplate: "failure", recoveredTemplate: "recovery", recoveryPath: null,
+    });
+    const results = await driver.run(at, 1);
+    expect(results).not.toContainEqual(expect.objectContaining({ status: "error" }));
+    expect(order).toEqual(state === "winner" ? ["prepare", "commit", "sent"] : ["prepare", "commit"]);
+    expect(send.mock.calls).toEqual(state === "winner" ? [[input, deadline]] : []);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["default", "missing-set", "invalid", "predecessor", "prepared"])(
+    "keeps prepared net sales readback-only with driver profile %s", async state => {
+      const digest = "d".repeat(64), codec = createNativeRenewalCodec();
+      const snapshot = codec.freeze(row(), { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) });
+      const prepared = {
+        id: sub, renewal_operation_id: sub, state: "prepared", attempt_sequence: 1, settlement_intent_id: client,
+        failure_propagation_pending: false, cycle_snapshot: { ...codec.encode(snapshot), pricingSnapshot: { ...snapshot.pricingSnapshot, pricingMode: "net_fixed" } },
+        prepare_key: "sale-retry:" + sub,
+        preparation: { obligationId: sub, attemptSequence: 1, settlementIntentId: client },
+        logical_cycle_number: snapshot.cycle.logicalCycleNumber, operation_fingerprint: "fingerprint",
+      };
+      const population = state === "prepared" ? "sale-retry:" + digest : "native";
+      const executor = { query: vi.fn(async (sql: string, _args?: unknown[]) => {
+        if (sql.includes("to_regprocedure")) return { rows: [{
+          installed: true, decision_installed: true, sale_installed: state !== "predecessor",
+        }] };
+        if (sql.includes("subscription_retry_job_candidates(")) return { rows: [prepared] };
+        if (sql.includes("subscription_retry_job_claim_readback(")) return { rows: [{ deadline: at }] };
+        if (sql.includes("subscription_retry_read(")) return { rows: [{ response: prepared }] };
+        throw new Error("unexpected retry write");
+      }) };
+      const execute = vi.fn(), readOutcome = vi.fn(async () => ({
+        status: "failed" as const, disposition: "observed" as const, operationId: sub, eventKey: "event",
+        requestFingerprint: "fingerprint", verifiedEvidenceRef: "evidence", externalAttemptRef: "attempt",
+        occurredAt: at, observedAt: at, firstRecordedAt: at, amountMinor: snapshot.pricingSnapshot.totalAmountMinor,
+        currency: snapshot.pricingSnapshot.currency, reason: "declined",
+      }));
+      const driver = createNativeRetryDriver({ executor, withTransaction: work => work(executor),
+        decode: () => ({ ...snapshot, pricingSnapshot: { ...snapshot.pricingSnapshot, pricingMode: "net_fixed" } }),
+        ...(state === "missing-set" ? {} : { freshOperationIds: new Set<string>() }),
+        ...(state === "default" ? {} : { saleRetry: { digest: state === "invalid" ? "x" : digest, execute } }),
+        readFrozenMandate: vi.fn(), retryInput: vi.fn(), validateInput: vi.fn(), classifyFailure: vi.fn(),
+        payments: { execute, readOutcome }, failureTemplate: "failure", recoveredTemplate: "recovery", recoveryPath: null,
+      });
+      const results = await driver.run(at, 1, { diagnostics: true });
+      expect(executor.query.mock.calls[1]?.[1]).toEqual([at, 1, population]);
+      expect(results).toEqual(state === "prepared"
+        ? [{ operationId: sub, status: "awaiting_provider", reason: "recovery_requires_review" }] : []);
+      expect(readOutcome).toHaveBeenCalledTimes(state === "prepared" ? 1 : 0);
+      expect(execute).not.toHaveBeenCalled();
+      expect(executor.query.mock.calls).toHaveLength(state === "prepared" ? 5 : 2);
+    });
+
   it("skips propagateFailure transaction in retry driver when failure_propagation_pending is false and runs it when true", async () => {
     const codec = createNativeRenewalCodec(), schedule = { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) };
     const snapshot = codec.freeze(row(), schedule);
