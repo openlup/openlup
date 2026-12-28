@@ -835,8 +835,12 @@ changed promotion, allocation or shipping policy requires another
 review. A free delivery keeps its tax coverage and service identity.
 
 A store from a brief without `shipping.freeFrom` saves the largest possible
-threshold, 21,474,836.47 in its currency. An order whose products cost exactly
-that amount has no delivery fee, nor has a renewal at that amount or more.
+threshold, 21,474,836.47 in its currency, which means delivery is never free.
+When a positive flat delivery fee is configured, omitting `shipping.freeFrom`
+never grants free shipping: estimates and previews keep the flat fee, and
+quotes and renewal schedules whose products reach 21,474,836.47 or more fail
+closed as unavailable (`starter_quote_unavailable`) rather than waiving
+delivery.
 
 Apply `20261207140021_tax_calculation_posting.sql` before updating the
 starter. A restart can then recover posting references from the verified

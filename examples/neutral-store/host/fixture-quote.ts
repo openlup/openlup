@@ -10,7 +10,7 @@ import { localRateTable, makeTaxQuoteRequest, verifyTaxQuoteResult } from '@open
 import type { StoreConfig } from '../shared/config.ts';
 import { resolveLocale } from '../shared/locales.ts';
 import { evaluateOffer, isRecord, parseCheckoutCart, validateCheckoutCart, type OfferEstimate, type OfferResult, type RenewalSchedule } from '../shared/offer.ts';
-import { estimateOffer } from '../shared/offer-estimate.ts';
+import { estimateOffer, reachesNeverFree } from '../shared/offer-estimate.ts';
 import { demoAcquisitionPromotion, demoBundlePromotion } from '../shared/quote-config.ts';
 import { projectBundleAllocation, makeRenewalSchedule, renewalNotice } from './quote-composition.ts';
 import { projectStarterQuoteView } from './quote-view.ts';
@@ -181,6 +181,7 @@ export async function fixtureQuote(config: StoreConfig, cart: unknown, clock: nu
   const shipping = clock < Date.parse(config.quote.policy.effectiveFrom) ? undefined : {
     version: 'shipping-threshold.v1' as const, currency, flatMinor: flatShippingMinor, freeThresholdMinor: freeShippingFromMinor,
   };
+  if (reachesNeverFree(shipping, subtotalMinor)) return unavailable();
   const shippingMinor = (shipping && productPayableMinor < freeShippingFromMinor ? flatShippingMinor : 0) + shippingAdjustment;
   const assignmentRef = 'fixture:fiscal-profile';
   const deliverySelectionRef = 'fixture:delivery';

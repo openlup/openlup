@@ -20,6 +20,7 @@ import { assertSubscriptionPricePolicyDigest, createCatalogPriceSetupHandler, cr
   deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import { installationFinding } from '../shared/refusals.ts';
 import { isRecord } from '../shared/offer.ts';
+import { neverFreeFromMinor } from '../shared/offer-estimate.ts';
 import { additionSource, buildProduct, productDraftSummary, readProductForm, successorDraft } from './catalogue-form.ts';
 import { verifyStarterMedia } from './catalogue-media.ts';
 import type { ActionBinding, ActionContext, ApplicationBindings } from './bindings.ts';
@@ -140,13 +141,16 @@ async function activationRefusal(stock: PgQueryExecutor, db: PgQueryExecutor, co
 
 type Policy = z.output<typeof catalogueSchemas.pricePolicy>;
 
-function comparePrice(base: number, policy: Policy, { config }: ActionContext) {
+export function comparePrice(base: number, policy: Policy, { config }: ActionContext) {
   const recurring = deriveSubscriptionUnitPrice(base, policy);
-  // Shipping is constant above the threshold, even if the two-unit subtotal exceeds int32.
-  const shipping = (quantity: number) => resolveThresholdShipping({
-    version: 'shipping-threshold.v1', currency: config.market.currency,
-    flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor,
-  }, Math.min(config.offer.freeShippingFromMinor, recurring * quantity)).grossMinor;
+  const { freeShippingFromMinor, shippingMinor } = config.offer;
+  // Shipping is constant above an explicit threshold, even if the two-unit subtotal exceeds int32.
+  const shipping = (quantity: number) => freeShippingFromMinor === neverFreeFromMinor
+    ? shippingMinor
+    : resolveThresholdShipping({
+      version: 'shipping-threshold.v1', currency: config.market.currency,
+      flatMinor: shippingMinor, freeThresholdMinor: freeShippingFromMinor,
+    }, Math.min(freeShippingFromMinor, recurring * quantity)).grossMinor;
   return { base, recurring, shipping28: shipping(1), shipping56: shipping(2) };
 }
 

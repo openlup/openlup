@@ -22,6 +22,7 @@ import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts
 import { createQuoteShipping } from '../owned/quote-shipping.ts';
 import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, productCarts, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
+import { reachesNeverFree } from '../shared/offer-estimate.ts';
 import type { ActionContext } from './bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { resolveLocale, type Locale } from '../shared/locales.ts';
@@ -460,6 +461,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const snapshot = await port.createServerAuthoritativeQuote(pricedRequest, {
       clientId: eligibility.clientId, pricingPolicy, ...(expansion ? { bundlePricing: expansion.bundlePricing } : {}),
     });
+    if (reachesNeverFree(snapshot.quote.context.shippingTerms, snapshot.quote.subtotalGross.amountMinor)) throw new Error('starter_quote_unavailable');
     if (coupon && (snapshot.quote.discounts.length !== 1 || snapshot.quote.discounts[0]?.promotionId !== coupon.id
       || snapshot.quote.discounts[0].code !== coupon.code || snapshot.quote.discounts[0].appliesTo !== 'order_total'
       || snapshot.quote.discountTotalGross.amountMinor <= 0))
@@ -690,6 +692,7 @@ export function makeRenewalSchedule(input: {
   const { shipping, nextProductMinor, regularCadenceDays } = input;
   const delivery = (amount: number) => shipping ? resolveThresholdShipping(shipping, amount).grossMinor : input.shippingMinor;
   const regular = input.lines.reduce((sum, line) => sum + line.quantity * line.unitMinor, 0);
+  if (reachesNeverFree(shipping, Math.max(nextProductMinor, regular))) throw new Error('starter_quote_unavailable');
   const nextShippingMinor = delivery(nextProductMinor), regularShippingMinor = delivery(regular);
   const amounts = {
     nextTotalMinor: nextProductMinor + nextShippingMinor, nextShippingMinor,
