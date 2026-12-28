@@ -580,7 +580,8 @@ jobs:
         with:
           name: install-packages
           path: ${{ runner.temp }}/package-gates
-      # These are the only pins of the public recipe catalogue. The .ts pin is a commit of its main branch.
+      # These are the only pins of the public recipe catalogue. The .ts pin is openlup/recipes#17;
+      # fresh-store-proof.ts checks every enumerated recipe at that pin plus pre-write version-range refusal.
       - name: Check out recipes with .ts imports
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
