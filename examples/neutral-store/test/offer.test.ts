@@ -9,10 +9,10 @@ import { configurations } from './fixtures/demo-mode.ts';
 import { demoConfigurations, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { readStarterDiagnostic } from '../shared/refusals.ts';
-import { evaluateOffer, shortageText, taxExclusiveCadenceDays, usablePostalCode, validateCart, type Cart } from '../shared/offer.ts';
+import { evaluateOffer, emptyCart, shortageText, taxExclusiveCadenceDays, usablePostalCode, validateCart, type Cart } from '../shared/offer.ts';
 import { createBrowserCart } from '../client/cart.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import { createBrowserCart as createOwnedBrowserCart, purchaseHref, withPlan } from '../shared/cart-draft.ts';
+import { addProduct, createBrowserCart as createOwnedBrowserCart, purchaseHref, withPlan } from '../shared/cart-draft.ts';
 
 function cart(config: StoreConfig): Cart {
   return { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
@@ -36,6 +36,127 @@ test('the main button links a plan that the market permits when tax is added at 
   store.quote.acquisition.enabled = true;
   assert.equal(plan(), null, 'the host refuses every subscription with an introductory offer');
   assert.deepEqual(taxExclusiveCadenceDays, GOVERNED_US_CADENCE_DAYS);
+});
+
+test('subscription-first leadingMode leads with subscription on dual-mode SKUs while preserving explicit one-time choices', async () => {
+  const store = offerFixture(selectDemoConfiguration());
+  store.offer.leadingMode = 'subscription';
+  store.offer.commercialProfile = 'subscription_first';
+  store.offer.purchaseSelectionVersion = 2;
+  store.quote.acquisition.enabled = false;
+  const dual = { ...store.offer.products[0]!, permittedPurchaseModes: ['one_time' as const, 'subscription' as const] };
+  const oneTimeOnly = { ...store.offer.products[1]!, permittedPurchaseModes: ['one_time' as const] };
+  store.offer.products = [dual, oneTimeOnly];
+
+  const locale = store.market.defaultLocale;
+  assert.deepEqual(emptyCart(store), {
+    schemaVersion: 1, configuration: store.id, mode: 'subscription', cadenceDays: store.offer.defaultCadenceDays, lines: [],
+  });
+  const href = new URL(purchaseHref(store, dual, locale), 'http://store.example');
+  assert.equal(href.searchParams.get('mode'), 'subscription');
+  assert.equal(href.searchParams.get('line'), `${dual.sku}:1`);
+  assert.equal(href.searchParams.get('cadence'), String(store.offer.defaultCadenceDays));
+  const oneTimeHref = new URL(purchaseHref(store, oneTimeOnly, locale), 'http://store.example');
+  assert.equal(oneTimeHref.searchParams.get('mode'), 'one_time');
+  assert.equal(oneTimeHref.searchParams.get('cadence'), null);
+
+  const addedV1 = addProduct(store, emptyCart(store), dual, 1);
+  assert.equal(addedV1.schemaVersion, 1);
+  if (addedV1.schemaVersion === 1) {
+    assert.equal(addedV1.mode, 'subscription');
+    assert.equal(addedV1.cadenceDays, store.offer.defaultCadenceDays);
+  }
+  const addedV1OneTime = addProduct(store, emptyCart(store), oneTimeOnly, 1);
+  assert.equal(addedV1OneTime.schemaVersion, 1);
+  if (addedV1OneTime.schemaVersion === 1) {
+    assert.equal(addedV1OneTime.mode, 'one_time');
+    assert.equal(addedV1OneTime.cadenceDays, null);
+  }
+  const addedV2 = addProduct(store, withPlan(store, [], store.offer.defaultCadenceDays), dual, 1);
+  assert.equal(addedV2.schemaVersion, 2);
+  if (addedV2.schemaVersion === 2) {
+    assert.equal(addedV2.lines[0]?.mode, 'subscription');
+    assert.equal(addedV2.subscription?.cadenceDays, store.offer.defaultCadenceDays);
+  }
+  const addedV2OneTime = addProduct(store, withPlan(store, []), oneTimeOnly, 1);
+  assert.equal(addedV2OneTime.schemaVersion, 2);
+  if (addedV2OneTime.schemaVersion === 2) {
+    assert.equal(addedV2OneTime.lines[0]?.mode, 'one_time');
+    assert.equal(addedV2OneTime.subscription, undefined);
+  }
+
+  // Explicit one-time selection stays one_time across reload (never silently converted to recurring consent).
+  const values = new Map<string, string>();
+  const storage: Storage = {
+    get length() { return values.size; },
+    clear: () => values.clear(),
+    getItem: key => values.get(key) ?? null,
+    key: index => [...values.keys()][index] ?? null,
+    removeItem: key => { values.delete(key); },
+    setItem: (key, value) => { values.set(key, value); },
+  };
+  const events = new EventTarget();
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    localStorage: storage,
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+  } });
+  const explicitOneTime: Cart = {
+    schemaVersion: 1, configuration: store.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: dual.sku, quantity: 1 }],
+  };
+  let firstCart: ReturnType<typeof createOwnedBrowserCart> | undefined;
+  let reloadedCart: ReturnType<typeof createOwnedBrowserCart> | undefined;
+  try {
+    firstCart = createOwnedBrowserCart(store, () => {});
+    assert.equal(firstCart.get().schemaVersion, 1);
+    assert.deepEqual(firstCart.get(), emptyCart(store));
+    firstCart.set(explicitOneTime);
+    firstCart.close();
+    reloadedCart = createOwnedBrowserCart(store, () => {});
+    assert.deepEqual(reloadedCart.get(), explicitOneTime);
+  } finally {
+    firstCart?.close();
+    reloadedCart?.close();
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+
+  // Owned-client UnitPrice and HomeView lead with subscription when leadingMode is subscription.
+  const { createElement } = await import('react');
+  const { renderToString } = await import('react-dom/server');
+  const { createServer: createViteServer } = await import('vite');
+  const { fileURLToPath } = await import('node:url');
+  const unitRoot = fileURLToPath(new URL('../templates/owned-client/unit', import.meta.url));
+  const sharedRoot = fileURLToPath(new URL('../shared', import.meta.url));
+  const vite = await createViteServer({
+    root: unitRoot, configFile: false, server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent',
+    resolve: { alias: { '@starter/shared': sharedRoot } },
+  });
+  try {
+    const { HomeView, ProductView } = await vite.ssrLoadModule('/src/storefront-views.tsx') as {
+      HomeView: (props: Record<string, unknown>) => React.ReactElement;
+      ProductView: (props: Record<string, unknown>) => React.ReactElement;
+    };
+    const subOffer = { mode: 'subscription', price: '37.00', priceCurrency: store.market.currency,
+      url: 'http://store.example/cart?mode=subscription', recurringPrice: '37.00', billingDurationDays: 28 };
+    const oneTimeOffer = { mode: 'one_time', price: '39.01', priceCurrency: store.market.currency,
+      url: 'http://store.example/cart?mode=one_time' };
+    const homeHtml = renderToString(createElement(HomeView, { config: store, locale, products: [dual], catalogueError: null }));
+    assert.match(homeHtml, /mode=subscription&amp;line=[^"]*?&amp;cadence=28/u);
+    const subFirstPdp = renderToString(createElement(ProductView, {
+      config: store, locale, products: [dual], slug: dual.slug, selections: [], catalogueError: null, offers: [oneTimeOffer, subOffer],
+    }));
+    assert.match(subFirstPdp, /data-openlup-value="unit_price"[^>]*>[^<]*37[.,]00/u);
+    assert.match(subFirstPdp, /data-openlup-value="recurring_total"[^>]*>[^<]*37[.,]00/u);
+    const oneTimeFirst = { ...store, offer: { ...store.offer, leadingMode: 'one_time' as const } };
+    const oneTimeFirstPdp = renderToString(createElement(ProductView, {
+      config: oneTimeFirst, locale, products: [dual], slug: dual.slug, selections: [], catalogueError: null, offers: [oneTimeOffer, subOffer],
+    }));
+    assert.match(oneTimeFirstPdp, /data-openlup-value="unit_price"[^>]*>[^<]*39[.,]01/u);
+  } finally {
+    await vite.close();
+  }
 });
 
 test('a shortage says what the buyer can do, by the smallest quantity the store sells', () => {

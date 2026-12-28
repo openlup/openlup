@@ -90,11 +90,13 @@ function kept({ store, market, plans, products, tax }: StoreBrief): Record<strin
     'store.mode': store.mode,
     market,
     plans: plans ?? null,
-    'tax.mode': tax.mode,
+    ...(tax.mode !== 'not_calculated_test_only' ? { 'tax.mode': tax.mode } : {}),
     'products (order or number)': products.map(({ sku }) => sku),
   };
   for (const { sku, slug, priceMinor, subscribable, oneTime, stock, netWeightG, gtin } of products) {
-    for (const [name, value] of Object.entries({ slug, price: priceMinor, subscribable, oneTime: oneTime ?? true, stock, netWeightG, gtin })) {
+    for (const [name, value] of Object.entries({
+      slug, price: priceMinor, subscribable, ...(oneTime === false ? { oneTime: false } : {}), stock, netWeightG, gtin,
+    })) {
       facts[`products.${sku}.${name}`] = value;
     }
   }
