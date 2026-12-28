@@ -19715,12 +19715,12 @@
     },
     {
       "path": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
-      "sha256": "fcc39d76392ed6ee560a2bd2dabc64e68c211c67ac6560bf7add2a9f0c79d50f",
+      "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39",
       "functions": [
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e",
-          "afterSha256": "7b5830d6ded31b0deb7277ce2b33ab614a6232cb8607e225afadb91e8385dc1a"
+          "afterSha256": "167c4dc7ecbac9c55594dccb41f36ddf5d291ead7f0899efa7aff231f3bf8c5d"
         },
         {
           "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",

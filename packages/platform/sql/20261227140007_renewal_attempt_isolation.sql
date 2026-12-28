@@ -99,7 +99,15 @@ BEGIN
       WHERE s.id=o.settlement_intent_id AND a.id::text=failure->>'paymentAttemptId'
         AND s.id::text=failure->>'paymentIntentId' AND a.provider=failure->>'provider'
         AND a.status='failed' AND s.status='failed'
-        AND a.request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge')
+        -- A stopped worker may have no prepared provider row. Only the
+        -- renewal attachment path can reconstruct that missing attempt.
+        AND (a.request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge')
+          OR (NOT (a.request_payload ? 'providerFlow') AND a.request_payload->>'purpose'='renewal-unattended'
+            AND a.response_payload @> '{"providerCall":false,"savedLate":true}'::jsonb
+            AND a.request_payload->>'orderRef'=o.order_id::text
+            AND NOT EXISTS (SELECT FROM public.payment_provider_transitions t
+              WHERE t.payment_attempt_id=a.id AND t.reason IN
+                ('provider_attempt_prepared','provider_attempt_recorded','provider_preflight_blocked'))))
         AND NOT EXISTS (SELECT FROM public.payment_provider_transitions t
           WHERE t.settlement_intent_id=s.id AND t.payment_attempt_id=a.id AND t.reason='provider_attempt_prepared'
             AND (t.payload->>'providerFlow' IN ('off_session_payment','recurring_charge')) IS NOT TRUE)
