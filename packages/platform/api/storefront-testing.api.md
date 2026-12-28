@@ -82,6 +82,51 @@ export declare function applyAppUpgrade(input: AppUpgradeInput): Promise<{
 import { type ReadinessInput, type ReadinessIssue, type ReadinessReport } from "@openlup/core/readiness";
 import type { CheckoutGoal } from "./checkoutGoal.js";
 import { type StorefrontVerificationReport } from "./storefrontVerification.js";
+/** Explicit commercial-profile exclusion reported separately from readiness failures. @experimental */
+export interface ReadinessProfileExclusion {
+    readonly id: string;
+    readonly reason: string;
+}
+/** Digest-bound proof metadata summarized on readiness reports. @experimental */
+export interface ReadinessProofSummary {
+    readonly buildDigest: string | null;
+    readonly configDigest: string | null;
+    readonly origin: string | null;
+    readonly mode: string | null;
+    readonly version: string | null;
+    readonly time: string | null;
+    readonly scope: string | null;
+    readonly matched: boolean;
+}
+/** Category of a required readiness checklist item. @experimental */
+export type ReadinessChecklistKind = "provider" | "schedule" | "worker" | "proof" | "target" | "inventory" | "composition";
+/** One required readiness item distinguishing support, binding and witnessed proof. @experimental */
+export interface ReadinessChecklistItem {
+    readonly id: string;
+    readonly kind: ReadinessChecklistKind;
+    readonly label: string;
+    readonly supported: boolean;
+    readonly bound: boolean;
+    readonly passed: boolean | null;
+    readonly code?: string;
+    readonly observed?: string;
+    readonly cause?: string;
+    readonly fix?: string;
+    readonly recheck?: string;
+    readonly proof?: ReadinessProofSummary;
+}
+/** Single deterministically prioritized next action when readiness is not satisfied. @experimental */
+export interface ReadinessNextAction {
+    readonly type: "configure" | "run" | "owner";
+    readonly code: string;
+    readonly observed: string;
+    readonly cause: string;
+    readonly file?: string;
+    readonly field?: string;
+    readonly command?: string;
+    readonly decision?: string;
+    readonly recheck: string;
+}
 /** Evidence from the existing readiness declarations, bindings and observer only. */
 export interface AppVerificationFinding {
     code: ReadinessIssue["code"];
@@ -92,6 +137,20 @@ export interface AppVerificationFinding {
     cause: string;
     fix: string;
     recheck: string;
+    /** Present when the store asked for another provider than the one it uses. `file` is the file to correct. @experimental */
+    provider?: {
+        kind: string;
+        requested: string;
+        effective: string;
+        file: string;
+    };
+    /** Present for recurring work such as renewals or the background worker. @experimental */
+    schedule?: {
+        kind: string;
+        requested: string;
+        effective: string;
+        file: string;
+    };
     evidence: {
         declared: string;
         bound: string;
@@ -101,7 +160,16 @@ export interface AppVerificationFinding {
 }
 /** This describes the supplied composition; it is not operational qualification. */
 export interface AppVerificationReport {
+    formatVersion: 1;
+    mode: "local" | "external";
+    target: string;
+    status: "satisfied" | "unsatisfied" | "unknown";
     state: ReadinessReport["state"];
+    notForLive: boolean;
+    profileExclusions: readonly ReadinessProfileExclusion[];
+    items: readonly ReadinessChecklistItem[];
+    proof: ReadinessProofSummary;
+    nextAction: ReadinessNextAction | null;
     boundary: string;
     candidate: ReadinessReport["candidate"];
     loadedPackages: ReadinessReport["loadedPackages"];
@@ -419,7 +487,7 @@ export declare function evaluateCheckoutGoal(goal: CheckoutGoal, input?: Observa
 ```ts
 export { planAppUpgrade, applyAppUpgrade, AppUpgradeConflictError, type AppVersionSnapshot, type AppUpgradeInput, type AppUpgradeAction, type AppUpgradeConflict, type AppUpgradePlan, } from "./appUpgrade.js";
 export { inspectLegacyPostgresInstallRoles, type PostgresInstallQuery, type LegacyPostgresInstallRequest, type PostgresInstallRoleObservation, type PostgresInstallMembershipObservation, type LegacyPostgresInstallBlocker, type LegacyPostgresInstallRoleReport, } from "./postgresInstallQualification.js";
-export { verifyApp, APP_VERIFICATION_BOUNDARY, type AppVerificationFinding, type AppVerificationReport, } from "./appVerification.js";
+export { verifyApp, APP_VERIFICATION_BOUNDARY, type AppVerificationFinding, type AppVerificationReport, type ReadinessChecklistItem, type ReadinessChecklistKind, type ReadinessNextAction, type ReadinessProfileExclusion, type ReadinessProofSummary, } from "./appVerification.js";
 /** Validate opt-in observations on a retained checkout proof. @experimental */
 export { hasStorefrontPurchaseEvidence } from "./storefrontVerdictSchema.js";
 export { parseStorefrontVerdict, storefrontVerdictJsonSchema, type StorefrontVerdict, type StorefrontFindingCode, } from "./storefrontVerdict.js";
@@ -775,6 +843,55 @@ export declare function observeStorefront(input: Partial<StorefrontReadinessObse
         };
         checkoutInventoryComplete?: boolean;
         purchaseModes?: Readonly<Record<string, readonly string[]>>;
+        providers?: readonly {
+            readonly kind: string;
+            readonly requested: string;
+            readonly effective: string;
+            readonly file: string;
+            readonly schedule?: boolean;
+            readonly supported?: boolean;
+            readonly bound?: boolean;
+            readonly passed?: boolean | null;
+            readonly code?: string;
+            readonly observed: string;
+            readonly cause: string;
+            readonly fix: string;
+            readonly recheck: string;
+        }[];
+        readinessMeta?: {
+            readonly mode?: "local" | "external";
+            readonly target?: string;
+            readonly notForLive?: boolean;
+            readonly profileExclusions?: readonly {
+                readonly id: string;
+                readonly reason: string;
+            }[];
+            readonly proofExpected?: {
+                readonly buildDigest?: string | null;
+                readonly configDigest?: string | null;
+                readonly origin?: string | null;
+                readonly mode?: string | null;
+                readonly version?: string | null;
+                readonly scope?: string | null;
+            };
+            readonly proofObserved?: {
+                readonly buildDigest?: string | null;
+                readonly configDigest?: string | null;
+                readonly origin?: string | null;
+                readonly mode?: string | null;
+                readonly version?: string | null;
+                readonly time?: string | null;
+                readonly scope?: string | null;
+            } | null;
+            readonly inventory?: {
+                readonly sellableCount: number;
+                readonly totalCount: number;
+                readonly emptySkus?: readonly string[];
+                readonly file?: string;
+                readonly field?: string;
+                readonly recheck?: string;
+            };
+        };
         recipeReceipts?: readonly {
             readonly binding: string;
             readonly mountProof: string;

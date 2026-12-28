@@ -499,7 +499,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
       const manifestBytes = await readFile(join(verdicts, 'run-wrong-build.json'));
       const verify = () => {
         const { status, stdout, stderr } = spawnSync(process.execPath, ['lifecycle.mjs', 'verify', '--json'], { cwd: app, encoding: 'utf8' });
-        expect(status, stderr).toBe(2);
+        expect(status, stderr).toBe(1);
         return JSON.parse(stdout);
       };
       const fixtureTier = (report: ReturnType<typeof verify>) => report.storefront.flows.find(({ id }: { id: string }) =>

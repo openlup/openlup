@@ -15,7 +15,7 @@ import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/pl
 import { installExternalGateImportGuard } from './external-gate-guard.ts';
 import {
   assertRunnerIsolates, checkoutProofFile, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict, proofFileWithState,
-  failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, loadProofConfigurations, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, needsPurchaseProbe, postgresProofOutcomes, storefrontProofWidths,
+  explainNotRun, failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, loadProofConfigurations, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, scenarioCommand, shippedStorefrontProof, needsPurchaseProbe, postgresProofOutcomes, declaredProofConfigs, storefrontConfigDigest, storefrontProofWidths,
   starterStorefrontCommands, starterStorefrontKeyHeader, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
   storeScenario, unsoldModeCart, type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
@@ -708,7 +708,8 @@ for (const catalogued of storefrontScenarios) {
         scenario, profile: proof.configuration, width, page: measuredPage, observer: session.observer, tier,
         commands: { ...starterStorefrontCommands, create, read }, keyHeader: starterStorefrontKeyHeader,
         proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) }
-          : probe ? await checkoutProofFile(buyerFile, configurations[proof.configuration]!) : buyerFile,
+          : { ...(probe ? await checkoutProofFile(buyerFile, configurations[proof.configuration]!) : buyerFile),
+            ...(scenarioCommand(scenario.id).includes('--checkout') ? { recheck: scenarioCommand(scenario.id) } : {}) },
         build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
         outcomes: session.outcomes,
@@ -721,7 +722,7 @@ for (const catalogued of storefrontScenarios) {
       // A guest buys in every purchase mode: no scenario on the database may depend on an account session.
       if (!fixture) expect((await page.context().cookies()).filter(cookie => cookie.name === 'starter_session'), 'the buyer stays a guest').toEqual([]);
       const observed = documentBuilds.values();
-      const verdict = { ...result.verdict, ...(purchaseEvidence ? { purchaseEvidence } : {}), ...(checkout ? { checkoutCreates: checkout.creates } : {}), steps: result.verdict.steps.map(step => {
+      const verdict = { ...explainNotRun(result.verdict), ...(purchaseEvidence ? { purchaseEvidence } : {}), ...(checkout ? { checkoutCreates: checkout.creates } : {}), steps: result.verdict.steps.map(step => {
         if (step.path === null) return { ...step, clientBuild: null };
         const document = observed.next().value;
         return { ...step, clientBuild: document?.path === step.path ? document.build : null };
@@ -734,12 +735,16 @@ for (const catalogued of storefrontScenarios) {
           cause: 'The browser verdict did not satisfy the proof contract.',
           fix: 'Check the browser diagnostics and correct the proof settings or checkout flow.',
           recheck: fixture ? fixtureRecheck(scenario.id, width) : checkoutProof ? 'npm run proof:postgres -- --checkout'
-            : `npm run proof:postgres -- --scenario ${scenario.id}`,
+            : scenarioCommand(scenario.id, width),
         }) })
         : verdict;
       await writeStorefrontVerdict(root, stored);
       const tag = env.OPENLUP_STOREFRONT_PROOF_RUN;
-      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width, configuration: proof.configuration, tier });
+      const activeCfg = configurations[proof.configuration];
+      const proofOrigin = externalTarget ?? activeCfg?.publicOrigin;
+      const digestConfigs = declaredProofConfigs(proof, configurations);
+      const configDigest = digestConfigs.length ? storefrontConfigDigest(digestConfigs, proof.digest) : proof.digest ?? undefined;
+      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width, configuration: proof.configuration, tier, ...(proofOrigin ? { origin: proofOrigin } : {}), ...(configDigest ? { configDigest } : {}) });
       const summary = formatStorefrontProofSummary([{ verdict: stored, judgement }], { configuration: proof.configuration,
         clientDigest: summaryClientDigest(identity), ...(identity.ownedClientRoot ? { ownedRoot: identity.ownedClientRoot } : {}), tier, suppliedClient: !fixture && Boolean(env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT) });
       expect(judgement, summary).toEqual({ ok: true });
