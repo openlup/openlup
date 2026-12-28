@@ -727,8 +727,9 @@ describe("idempotent syncAgentsMd", () => {
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe(broken);
   });
 
-  it("matches docs/platform/adopter-kit/AGENTS.template.md byte-for-byte with zero drift", () => {
+  it("matches docs/platform/adopter-kit/AGENTS.template.md byte-for-byte with zero drift", async () => {
     const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+    const rulesRe = /<!-- BEGIN:openlup-agent-rules -->[\s\S]*?<!-- END:openlup-agent-rules -->/u;
     const templatePath = join(repoRoot, "docs/platform/adopter-kit/AGENTS.template.md");
     const templateBytes = readFileSync(templatePath, "utf8");
     const root = createAppFixture();
@@ -742,6 +743,32 @@ describe("idempotent syncAgentsMd", () => {
       changed: false,
     });
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe(templateBytes);
+
+    const managedBlock = templateBytes.match(rulesRe)?.[0];
+    expect(managedBlock).toBeTruthy();
+
+    const starterBlock = readFileSync(join(repoRoot, "examples/neutral-store/AGENTS.template.md"), "utf8").match(rulesRe)?.[0];
+    expect(starterBlock).toBe(managedBlock);
+
+    const skeletonUrl = new URL("../../../examples/neutral-store/skeleton-extract.mjs", import.meta.url).href;
+    const { projectToSkeletonSnapshot } = await import(skeletonUrl) as {
+      projectToSkeletonSnapshot(input: { version: string; files: Record<string, string>; regions: Record<string, string> }): {
+        regions?: Record<string, string>;
+      };
+    };
+    const skeletonBlock = projectToSkeletonSnapshot({ version: "1.0.0", files: {}, regions: {} }).regions?.["AGENTS.md"];
+    expect(skeletonBlock).toBe(managedBlock);
+
+    const coreLinks = [...managedBlock!.matchAll(/node_modules\/@openlup\/core\/([^`"\s)#]+)/gu)].map((match) => match[1]!);
+    expect(coreLinks).toEqual(expect.arrayContaining([
+      "docs/guide/README.md",
+      "docs/guide/start/goal-to-command-map.md",
+      "skills/openlup-configure-store/SKILL.md",
+      "skills/openlup-upgrade/SKILL.md",
+    ]));
+    for (const relPath of coreLinks) {
+      expect(existsSync(join(repoRoot, "packages/core", relPath)), relPath).toBe(true);
+    }
   });
 
   it("refuses symlinked AGENTS.md targets (existing or dangling) without reading or writing through them", () => {

@@ -466,7 +466,10 @@ async function loadAppJobsInput(appPath) {
   let raw;
   try {
     raw = await mod.createJobsInput();
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === "starter_store_jobs_not_mounted") {
+      return { ok: false, reason: "not_mounted" };
+    }
     return { ok: false, reason: "exec_failed" };
   }
   const normalized = raw && typeof raw === "object" && "projection" in raw && "jobs" in raw
@@ -669,9 +672,26 @@ export async function runJobsCommand(args) {
     }
     const appResult = await loadAppJobsInput(values.app);
     if (!appResult.ok) {
+      if (appResult.reason === "not_mounted" && subcommand === "doctor") {
+        const finding = makeFinding(
+          "OPENLUP_JOBS_NOT_MOUNTED",
+          "The application does not mount storeJobs in owned/host-mount.ts (starter_store_jobs_not_mounted).",
+          "Background jobs are optional and disabled by default on freshly extracted stores.",
+          "Export storeJobs from owned/host-mount.ts to enable /api/cron/* routes and background job checks.",
+          `openlup jobs doctor --app ${values.app}${json ? " --json" : ""}`,
+        );
+        return emitResult(json, {
+          command: "jobs doctor",
+          state: "skipped",
+          reason: "not_configured",
+          exitCode: 0,
+          findings: [finding],
+        }, `jobs doctor: skipped (not_configured)\n${finding.observed}\nFix: ${finding.fix}`);
+      }
       const messages = {
         import_failed: ["The --app module could not be loaded; raw application errors are withheld.", "Verify the --app file exists and evaluates without top-level errors."],
         missing_export: ["The loaded --app module does not export createJobsInput().", "Export createJobsInput() returning a StoreJobsComposition or { composition, ... }."],
+        not_mounted: ["The application does not mount storeJobs (starter_store_jobs_not_mounted).", "Export storeJobs from owned/host-mount.ts before running job inspection or control commands."],
         exec_failed: ["Executing createJobsInput() in --app threw an error; raw details are withheld.", "Ensure createJobsInput() stays read-only and does not require a running server."],
         invalid_shape: ["createJobsInput() returned an invalid shape.", "Return a composeStoreJobs() result directly or { composition } with projection.jobs."],
       };

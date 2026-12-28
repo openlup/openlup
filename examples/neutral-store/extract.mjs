@@ -278,6 +278,8 @@ if (mode) {
   execFileSync('git', ['-c', 'user.name=Starter extraction', '-c', 'user.email=starter@localhost', '-c', 'commit.gpgsign=false',
     'commit', '-m', `Extract ${mode} starter ${identity.setVersion}`], { cwd: target, stdio: 'pipe' });
 }
-process.stdout.write(`Created independent application: ${relative(process.cwd(), target) || '.'}\n`);
+const relativeTarget = relative(process.cwd(), target);
+const displayTarget = relativeTarget === '..' || relativeTarget.startsWith('..' + sep) ? target : (relativeTarget || '.');
+process.stdout.write(`Created independent application: ${displayTarget}\n`);
 process.stdout.write(mode ? 'Read README.md before installing. Artifact qualification requires separate evidence.\n'
   : 'Read README.md before installing. Local candidates are not published releases.\n');

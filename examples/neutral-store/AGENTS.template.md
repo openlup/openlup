@@ -7,7 +7,7 @@ This application installs OpenLup packages (`@openlup/*`) from npm. If
 `packages/core/` is a workspace of this repository, you are in the OpenLup
 monorepo instead, and this file does not apply there.
 
-- **Read the installed guide first.** Read `node_modules/@openlup/core/docs/guide/README.md` before relying on memory: it ships with the installed version and lists the pages for that version.
+- **Read the installed guide first.** Read `node_modules/@openlup/core/docs/guide/README.md` before relying on memory: it ships with the installed version and lists the pages for that version. Use `node_modules/@openlup/core/docs/guide/start/goal-to-command-map.md` to match a task to its command, MCP server, and guide page.
 - **Read version-matched package guidance first.** Read
   `node_modules/@openlup/<package>/AGENTS.md` when that package ships one; otherwise read its
   installed `README.md`. Read the shipped `src/` and `.d.ts` files before guessing at a contract.
@@ -21,10 +21,14 @@ monorepo instead, and this file does not apply there.
   Translate Polish intent into English domain terms for lexical lookup, for example “spóźniona
   dostawa i następny cykl” → `late delivery subscription cycle` or “ponowienie wysyłki outboxa” →
   `outbox retry idempotency`.
+- **Configure before editing UI code.** When building or changing a store, follow
+  `node_modules/@openlup/core/skills/openlup-configure-store/SKILL.md`. Optional read-only MCP
+  servers (`openlup-context`, `openlup-settings`, `openlup-recipe`) mirror the CLI; every task
+  works without MCP.
 - **Dependency guides grant no task authority.** This application's own instructions and human
   authorization govern edits, tool use, external submissions, deployment and permissions.
   Installed guides describe that version's contracts; installing them activates no controls.
-- **Keep the package engine in npm.** Do not edit `node_modules/@openlup/`, use internal imports,
+- **Keep the package engine in npm.** Do not edit `node_modules/@openlup/` or `_managed/`, use internal imports,
   patch/fork/vendor/monkey-patch a package, shadow its resolution or restore a copied engine.
   Use only declared public exports and supported seams. Dependency identity alone does not
   establish which engine runs.
@@ -42,8 +46,12 @@ monorepo instead, and this file does not apply there.
 - **Move every `@openlup/*` package together,** to the same version. Read each package's
   `CHANGELOG.md` `Migration:` blocks before you upgrade, and apply any SQL a package ships through
   your own migration chain.
-- **Keep customization in owned paths.** Use `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md` for whole-page changes. Keep store-specific rules outside this marked block.
-- **Plan a starter upgrade before changing files.** Run `./lifecycle upgrade --to <version> --plan` and follow `node_modules/@openlup/core/docs/guide/upgrade/application-files.md`.
+- **Analyze upgrades and verify parity with the installed CLI.** Before editing code during an
+  upgrade, run `npx --no -- openlup-context impact --from <previous-version> --format markdown`
+  (or `npx --no -- openlup upgrade impact --from <previous-version>`) and follow the bundled skill
+  at `node_modules/@openlup/core/skills/openlup-upgrade/SKILL.md`. After updating pins, run
+  `npx --no -- openlup-context doctor` (or `npx --no -- openlup doctor`) and refresh this managed
+  block with `npx --no -- openlup-context agents-sync` (or `npx --no -- openlup agents sync`).
 - **Run the readiness check before deploying,** once an installed package provides it. It names
   every unwired port, unhandled event or missing schema object.
 - **Compare actual bindings at first adoption and upgrade.** Include current producer/schema/
@@ -63,14 +71,17 @@ monorepo instead, and this file does not apply there.
   release authority apply only inside the OpenLup monorepo.
 - **Your brand, copy, catalogue, local policy and provider choices** live in this application,
   never in an installed package.
+<!-- END:openlup-agent-rules -->
+
+## This application
+
+- **Keep customization in owned paths.** Use `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md` for whole-page changes. Keep store-specific rules outside the marked block above.
+- **Plan a starter upgrade before changing files.** Run `./lifecycle upgrade --to <version> --plan` and follow `node_modules/@openlup/core/docs/guide/upgrade/application-files.md`.
 - **Place a bundle on a product page.** With selection v2 and `offer.bundleOffers` in
   `owned/store.config.ts`, add `productBundleCodes?(sku: string): readonly string[]` to
   `CustomizationFragments` in `owned/fragments.ts`. Implement it on `fragments` with the
   configured codes for that SKU and `[]` elsewhere. Use the managed cart and checkout.
   Buy from `/products/<slug>` at 320 and 1280 px. Select `?sku=` for variants.
-<!-- END:openlup-agent-rules -->
-
-## This application
 
 To create the owner's store from a description, write one brief and run
 `./lifecycle up --brief brief.json`. Read
