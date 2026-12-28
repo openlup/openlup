@@ -80,12 +80,29 @@ export const briefGuidance = {
   starter_brief_dependencies_missing: {
     cause: 'The check of the brief is part of the installed @openlup packages.', fix: 'Run `npm ci` in the starter directory.', recheck: briefUp,
   },
-  starter_brief_stock_unavailable: {
-    cause: 'The storefront proof needs a product with positive stock for each offered purchase mode.',
-    fix: 'Set stock above 0 for at least one product in each offered purchase mode in the brief, or replenish stock before applying the brief.',
-    recheck: briefUp,
-  },
 };
+
+export const unboundProviderGuidance = {
+  starter_payment_provider_unbound: {
+    cause: 'A provider name in the store brief does not bind a payment adapter, and the host never substitutes the local payment simulator.',
+    fix: 'Set providers.payments to "simulator" for a local test store, or mount the matching payment adapter in owned/payment-rail.ts or owned/host-mount.ts in a server/provider-qualified configuration.',
+    recheck: up,
+  },
+  starter_tax_provider_unbound: {
+    cause: 'A provider name in the store brief does not bind a tax adapter, and the host never substitutes the local test tax table.',
+    fix: 'Use tax.mode "us_exclusive_test_table" with providers.tax "local-test-table" for local US test rates, or mount the matching tax adapter in owned/tax-adapter.ts or owned/host-mount.ts in a server/provider-qualified configuration.',
+    recheck: up,
+  },
+} as const;
+
+export type UnboundProviderRefusalCode = keyof typeof unboundProviderGuidance;
+
+export function unboundProviderRefusal(kind: 'payments' | 'tax', requested: string) {
+  const code: UnboundProviderRefusalCode = kind === 'payments' ? 'starter_payment_provider_unbound' : 'starter_tax_provider_unbound';
+  const { cause, fix, recheck } = unboundProviderGuidance[code];
+  const observed = `${kind === 'payments' ? 'Payment' : 'Tax'} provider "${requested}" is configured, but no matching adapter is bound.`;
+  return { code, observed, cause, fix, recheck, error: completeRefusal(code, `providers.${kind}`, observed, cause, fix, recheck) };
+}
 
 /** A restored database does not know what happened after its backup, so its jobs wait for the operator. */
 export const jobsHeldCode = 'starter_jobs_held';
