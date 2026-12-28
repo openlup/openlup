@@ -19,7 +19,9 @@ import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { readStarterDiagnostic, starterDiagnosticCode, unusedSeamGuidance } from '../shared/refusals.ts';
 import { assertConfig, storeMode } from '../shared/config.ts';
 import { catalogueConformance } from '../owned/catalogue.ts';
-import { buildDemoSeed } from '../owned/demo-seed.ts';
+import { buildDemoSeed, demoIdentifier } from '../owned/demo-seed.ts';
+import { storeMarker } from '../host/demonstration-marker.ts';
+import { observeBasePriceEvidence } from '../shared/commerce-expectations.ts';
 import { editorProducts, readStarterCatalogueRules, stagePackBuild, starterCatalogue, starterCataloguePack } from '../host/editor-catalogue.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 import { applyDemoSeed, demonstrationMarker, installDemonstration, provisionDemonstrationPublicationPassword,
@@ -809,6 +811,49 @@ test('a subscription-only seed SKU gets an undiscounted base and keeps its purch
   const price = fixture.calls.find(call => call.text.startsWith('INSERT INTO public.price_entries') && call.values?.[2] === sku.values?.[0]);
   assert.deepEqual(price?.values?.slice(3, 7), ['one_time', 1, product.unitPrice.amountMinor,
     config.purchase.taxBasis === 'tax_exclusive' ? 'net' : 'gross']);
+  assert.equal(price?.values?.[0], demoIdentifier(config, 'price', `${product.sku}:one_time`));
+  const policy = fixture.calls.find(call => call.text.startsWith('INSERT INTO public.subscription_price_policy_revisions'));
+  assert.ok(policy);
+  // Prove the commerce expectations price observer reads the exact base row installed for a subscription-only SKU.
+  let entryAmount = Number(price!.values![5]);
+  let savedAmount = entryAmount;
+  const observed = await observeBasePriceEvidence({
+    async query(sql, values) {
+      const normalized = sql.trim().replace(/\s+/gu, ' ');
+      if (normalized === 'BEGIN') { savedAmount = entryAmount; return { rows: [], rowCount: 0 }; }
+      if (normalized === 'ROLLBACK') { entryAmount = savedAmount; return { rows: [], rowCount: 0 }; }
+      if (normalized.startsWith('UPDATE public.price_entries')) {
+        if (values?.[0] === price!.values![0] && values?.[1] === storeMarker(config)) {
+          entryAmount += 1;
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      if (normalized.startsWith('SELECT e.id, e.price_list_id, e.unit_price_minor')
+        && values?.[0] === price!.values![2] && values?.[1] === price!.values![1]
+        && values?.[3] === policy.values![3] && values?.[4] === policy.values![4] && values?.[5] === policy.values![5]) {
+        return {
+          rows: [{
+            id: price!.values![0], price_list_id: price!.values![1], unit_price_minor: entryAmount,
+            amount_kind: price!.values![6], min_qty: price!.values![4], valid_from: price!.values![8], valid_to: null,
+            policy_digest: policy.values![11], revision_no: policy.values![1],
+          }],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  }, {
+    configuration: config.id, sku: product.sku, mode: 'subscription', quantity: 1,
+    variantId: demoIdentifier(config, 'sku', product.sku),
+    priceListId: demoIdentifier(config, 'price-list', config.market.currency),
+    basePriceEntryId: demoIdentifier(config, 'price', `${product.sku}:one_time`),
+    storeMarker: storeMarker(config),
+    country: config.market.country, currency: config.market.currency, channel: config.quote.policy.channel,
+    reprice: true,
+  });
+  assert.deepEqual([observed.baseUnitMinor, observed.revision], [product.unitPrice.amountMinor + 1, config.quote.policy.revisionNo]);
+  assert.equal(entryAmount, product.unitPrice.amountMinor);
 });
 
 test('a changed installed document refuses instead of reusing an incompatible revision', async () => {

@@ -304,6 +304,7 @@
     "shared/support.ts",
     "shared/storefront-bindings.ts",
     "shared/selling-conditions.ts",
+    "shared/commerce-expectations.ts",
     "test/address-outcomes.test.ts",
     "host/checkout-recovery.ts",
     "host/checkout-reminders.ts",

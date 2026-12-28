@@ -247,10 +247,11 @@ legacy fields. Run `npm run typecheck` and check both cart modes again.
 If needed, copy the template from a fresh extraction of the target version.
 Before running full checkout proof, write the agreed amounts in
 `owned/commerce-expectations.json` independently of the quote output. Keep at
-least one case per purchase mode and configuration. For each configuration,
-include a one-time case with `quantity` equal to `offer.minUnits` so the
-probe checks the visible price on the product page. Use minor units, a unique
-case ID, the policy revision and an ISO UTC reference date within the policy.
+least one case per offered purchase mode and configuration. When a configuration
+sells one-time purchases, include a one-time case with `quantity` equal to
+`offer.minUnits` so the probe checks the visible price on the product page. Use
+minor units, a unique case ID, the policy revision and an ISO UTC reference date
+within the policy.
 For a tax-exclusive case, include a fictional `destination` with `country`,
 `subdivisionCode`, `city`, `postalCode` and `line1`. The reference date checks
 policy applicability. The local database quotes at its current clock.

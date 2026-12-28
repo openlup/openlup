@@ -3054,6 +3054,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/commerce-expectations.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/config.ts",
       "class": "public-output"
     },
