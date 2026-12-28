@@ -4,6 +4,7 @@ import { checkedProbe } from "../compareProbe.js";
 import { object, schema } from "../contracts/decode.js";
 import { instant, ref, scope, unsigned } from "../contracts/schemas.js";
 import type { TaxCalculationEvidenceV1, TaxQuoteRequestV1, TaxQuoteResultV1, TaxScopeV1 } from "../contracts/types.js";
+import { treatmentKind } from "./breakdown.js";
 import { id } from "./client.js";
 import { supportsRestoredQuote } from "./plan.js";
 
@@ -18,21 +19,25 @@ function providerShape(evidence: TaxCalculationEvidenceV1) {
 }
 
 // A zero-valued shipping component can lose its tax positions during
-// normalization. Equal empty arrays cannot establish an unchanged rate.
-function completeRates({ evidence, money }: { evidence: TaxCalculationEvidenceV1;
+// normalization. Both taxable and exempt cells need a retained source.
+function completeAssessments({ evidence, money }: { evidence: TaxCalculationEvidenceV1;
   money: Extract<TaxQuoteResultV1, { kind: "final" }>["money"] }) {
   const positions = new Map(evidence.positions.tax.map(row => [row.positionRef, row]));
   return money.components.every(({ ref, initial, allocations, final }) => {
     const cells = evidence.coverage.vector.filter(({ cell: { target } }) => ref.kind === "merchandise"
       ? target.kind === "line" && target.key === ref.lineKey : target.kind === "delivery" && target.key === ref.bucketKey);
     if (!cells.length) return false;
-    return [initial, ...allocations.map(row => row.after), final].every(state => cells.every(({ cell, decision }) => {
-      if (decision !== "in_scope_taxed") return true;
+    return [initial, ...allocations.map(row => row.after), final].every(state => cells.every(({ cell, treatment }) => {
+      if (!treatment) return false;
       const matching = state.taxPositions.filter(row => {
         const assessment = positions.get(row.positionRef);
         return assessment && sameCell(assessment.cell, cell);
       });
-      return matching.length > 0 && matching.every(row => row.rateDecimal !== undefined);
+      return matching.length > 0 && matching.every(row => {
+        const assessment = positions.get(row.positionRef);
+        return assessment?.taxabilityReason === treatment.reason
+          && treatmentKind(treatment.reason, row.rateDecimal !== undefined) === treatment.kind;
+      });
     }));
   });
 }
@@ -80,7 +85,7 @@ export function verifyRenewalTaxProbe(
     || !isDeepStrictEqual(checked.prior.money, money)) return { kind: "held", reason: "profile" };
 
   const cells = evidence.coverage.vector;
-  if (!cells.length || !completeRates(checked.prior) || !completeRates(checked.result)
+  if (!cells.length || !completeAssessments(checked.prior) || !completeAssessments(checked.result)
     || !isDeepStrictEqual(previous.coverage, evidence.coverage)
     || !isDeepStrictEqual(sources(previous), sources(evidence))
     || cells.some(row => row.cell.target.kind === "fee" || row.cell.sourcing !== "destination"
