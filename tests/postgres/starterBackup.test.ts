@@ -10,7 +10,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { env as processEnv } from "node:process";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 
 const starter = resolve("examples/neutral-store");
 const compose = readFileSync(join(starter, "compose.yaml"), "utf8");
@@ -18,6 +18,57 @@ const databaseImage = /image: (postgres:\S+)/u.exec(compose)![1]!;
 const marker = "openlup-neutral-store-demo-v1", realMarker = "openlup-store-v1:test_store:northleaf:0123456789abcdef";
 const managed = ["compose.yaml", "lifecycle", "lifecycle.mjs", "lifecycle-backup.mjs", "lifecycle-refusals.mjs", "browser-groups.mjs", "host/healthcheck.ts",
   "host/runtime-database.ts", "host/demonstration-marker.ts", "installation/refusals.ts", "shared/refusals.ts", "shared/route-table.ts", "shared/store-mode.ts", "shared/seed-physical.ts", "shared/action-path.ts"];
+const baseImage = `openlup-starter-backup-base-${process.pid}-${randomUUID().slice(0, 8)}`;
+const report = (configuration: string) => JSON.stringify({ formatVersion: 1, state: "satisfied", exitCode: 0, configuration, packs: [], findings: [] });
+const fakeNodeScript = `#!/bin/sh
+set -e
+install_store() {
+  sql() { psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres -c "$1"; }
+  if [ "$(sql "SELECT count(*) FROM pg_database WHERE datname = 'neutral_store'")" = 0 ]; then
+    sql 'CREATE ROLE starter_install LOGIN SUPERUSER'
+    sql 'CREATE ROLE starter_runtime LOGIN'
+    sql 'CREATE DATABASE neutral_store OWNER starter_install'
+    case "$1" in *northleaf*) marker='${realMarker}' ;; *) marker='${marker}' ;; esac
+    sql "COMMENT ON DATABASE neutral_store IS '$marker'"
+  fi
+}
+on() { psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -U starter_install -d "$1" -c "$2"; }
+hold() { on "$1" "CREATE TABLE IF NOT EXISTS commerce_settings (key text PRIMARY KEY, value_text text); INSERT INTO commerce_settings VALUES ('starter_jobs_hold', '$2') ON CONFLICT (key) DO UPDATE SET value_text = excluded.value_text"; }
+case "$*" in
+  *'lifecycle.mjs install'*)
+    install_store "$*"
+    builds=/application/.context/catalogue-builds
+    [ -e $builds/.publication-password ] || echo secret > $builds/.publication-password
+    case "$*" in *coffee*) printf '%s%s\\n' openlup-install-report: '${report("coffee")}' ;; *northleaf*) printf '%s%s\\n' openlup-install-report: '${report("northleaf")}' ;; *) printf '%s%s\\n' openlup-install-report: '${report("supplements")}' ;; esac ;;
+  *'lifecycle.mjs restore-prepare'*) install_store "$*" ;;
+  *'lifecycle.mjs restore-check'*)
+    [ "$(on neutral_store_incoming "SELECT count(*) FROM pg_class WHERE relname = 'broken'")" = 0 ]
+    hold neutral_store_incoming "restored $3" ;;
+  *'lifecycle.mjs restore-hold'*)
+    [ "$(on neutral_store "SELECT count(*) FROM pg_class WHERE relname = 'damaged'")" = 0 ]
+    hold neutral_store "replaced $3"
+    echo '{"record":null}' ;;
+  *'lifecycle.mjs restore-put-back'*) [ "$(cat)" = '{"record":null}' ] && on neutral_store 'DELETE FROM commerce_settings' ;;
+  *'lifecycle.mjs serve-demo'*) exec sleep 600 ;;
+esac
+`;
+
+beforeAll(() => {
+  const buildDir = mkdtempSync(join(realpathSync(tmpdir()), "starter-backup-base-"));
+  try {
+    writeFileSync(join(buildDir, "node"), fakeNodeScript);
+    chmodSync(join(buildDir, "node"), 0o755);
+    writeFileSync(join(buildDir, ".dockerignore"), "*\n!node\n");
+    writeFileSync(join(buildDir, "Dockerfile"), `FROM ${databaseImage} AS source\nCOPY node /usr/local/bin/node\nRUN mkdir -p /application/.context/catalogue-builds /application/node_modules/@openlup/platform\n# The real image declares no volume of its own.\nFROM scratch\nCOPY --from=source / /\n`);
+    execFileSync("docker", ["build", "-q", "-t", baseImage, buildDir], { stdio: "pipe" });
+  } finally {
+    rmSync(buildDir, { recursive: true, force: true });
+  }
+}, 120_000);
+
+afterAll(() => {
+  try { execFileSync("docker", ["image", "rm", "-f", baseImage], { stdio: "pipe" }); } catch { /* ignore if absent */ }
+}, 60_000);
 
 let scratch: string, home: string, projects: string[];
 interface Store { directory: string; project: string; port: string }
@@ -49,7 +100,6 @@ function createStore(name: string): Store {
   const directory = join(scratch, name), project = `backup-${name}-${randomUUID().slice(0, 8)}`;
   const store = { directory, project, port: String(20_000 + Math.floor(Math.random() * 20_000)) };
   projects.push(project);
-  const report = (configuration: string) => JSON.stringify({ formatVersion: 1, state: "satisfied", exitCode: 0, configuration, packs: [], findings: [] });
   const files = {
     ...Object.fromEntries(managed.map(path => [path, readFileSync(join(starter, path), "utf8")])),
     "package.json": '{"type":"module"}',
@@ -57,40 +107,9 @@ function createStore(name: string): Store {
     "owned/store.config.ts": 'export const configurations = { supplements: 1, coffee: 1, northleaf: 1 };\nexport const selectConfiguration = (id = "supplements") => ({ id, mode: id === "northleaf" ? "test_store" : "demo", legal: {}, renewal: { enabled: false }, ...(id === "northleaf" ? { soleStore: "0123456789abcdef" } : {}) });',
     "shared/config.ts": `import { env } from "node:process";
 export const assertConfig = () => {}, assertConfigurationId = () => {}, isConfigurationId = () => true, parseStarterPort = (value = env.OPENLUP_STARTER_PORT || 4319) => Number(value);`,
-    "Dockerfile": `FROM ${databaseImage} AS source\nCOPY node /usr/local/bin/node\nRUN mkdir -p /application/.context/catalogue-builds /application/node_modules/@openlup/platform && echo '{"version":"1.2.3"}' > /application/node_modules/@openlup/platform/package.json\n# The real image declares no volume of its own.\nFROM scratch\nCOPY --from=source / /\n`,
+    "Dockerfile": `FROM ${baseImage}\nRUN echo '{"version":"1.2.3"}' > /application/node_modules/@openlup/platform/package.json\n`,
     ".dockerignore": "*\n!node\n",
-    "node": `#!/bin/sh
-set -e
-install_store() {
-  sql() { psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres -c "$1"; }
-  if [ "$(sql "SELECT count(*) FROM pg_database WHERE datname = 'neutral_store'")" = 0 ]; then
-    sql 'CREATE ROLE starter_install LOGIN SUPERUSER'
-    sql 'CREATE ROLE starter_runtime LOGIN'
-    sql 'CREATE DATABASE neutral_store OWNER starter_install'
-    case "$1" in *northleaf*) marker='${realMarker}' ;; *) marker='${marker}' ;; esac
-    sql "COMMENT ON DATABASE neutral_store IS '$marker'"
-  fi
-}
-on() { psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -U starter_install -d "$1" -c "$2"; }
-hold() { on "$1" "CREATE TABLE IF NOT EXISTS commerce_settings (key text PRIMARY KEY, value_text text); INSERT INTO commerce_settings VALUES ('starter_jobs_hold', '$2') ON CONFLICT (key) DO UPDATE SET value_text = excluded.value_text"; }
-case "$*" in
-  *'lifecycle.mjs install'*)
-    install_store "$*"
-    builds=/application/.context/catalogue-builds
-    [ -e $builds/.publication-password ] || echo secret > $builds/.publication-password
-    case "$*" in *coffee*) printf '%s%s\\n' openlup-install-report: '${report("coffee")}' ;; *northleaf*) printf '%s%s\\n' openlup-install-report: '${report("northleaf")}' ;; *) printf '%s%s\\n' openlup-install-report: '${report("supplements")}' ;; esac ;;
-  *'lifecycle.mjs restore-prepare'*) install_store "$*" ;;
-  *'lifecycle.mjs restore-check'*)
-    [ "$(on neutral_store_incoming "SELECT count(*) FROM pg_class WHERE relname = 'broken'")" = 0 ]
-    hold neutral_store_incoming "restored $3" ;;
-  *'lifecycle.mjs restore-hold'*)
-    [ "$(on neutral_store "SELECT count(*) FROM pg_class WHERE relname = 'damaged'")" = 0 ]
-    hold neutral_store "replaced $3"
-    echo '{"record":null}' ;;
-  *'lifecycle.mjs restore-put-back'*) [ "$(cat)" = '{"record":null}' ] && on neutral_store 'DELETE FROM commerce_settings' ;;
-  *'lifecycle.mjs serve-demo'*) exec sleep 600 ;;
-esac
-`,
+    "node": fakeNodeScript,
   };
   for (const [path, contents] of Object.entries(files)) {
     mkdirSync(dirname(join(directory, path)), { recursive: true });
