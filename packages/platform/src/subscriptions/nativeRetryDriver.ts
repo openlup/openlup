@@ -202,15 +202,15 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         values.push([...fresh]);
       }
       // A blocked earlier row must not hide an admitted sale at batch size one.
-      const net = "op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS NOT DISTINCT FROM 'net_fixed'";
-      const saleSlot = sale ? `OR (${net} AND o.state='waiting' AND o.next_retry_at<=$1::timestamptz
+      const gross = "COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'pricingMode','gross_fixed')<>'net_fixed'";
+      const saleSlot = sale ? `OR (NOT (${gross}) AND o.state='waiting' AND o.next_retry_at<=$1::timestamptz
         AND o.renewal_operation_id=ANY($3::uuid[])
         AND public.subscription_retry_decision(o.id,$1::timestamptz)->'saleRetry'
           @> jsonb_build_object('step','bound','policy',$6::text))` : "";
       if (sale) values.push(sale.digest);
       const extra = await options.executor.query(`SELECT o.*,op.cycle_snapshot,
         latest.receipt_key AS failure_key,latest.input AS failure_input,
-        (NOT (${net}) AND latest.receipt_key IS NOT NULL
+        (${gross} AND latest.receipt_key IS NOT NULL
           AND (c.id IS NULL OR COALESCE(c.retry_attempt<(latest.result->>'retry_attempt')::integer,true))) AS failure_propagation_pending,
         prep.receipt_key AS prepare_key,prep.result AS preparation
       FROM public.subscription_retry_obligations o
@@ -225,7 +225,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         AND prep.kind='prepare' AND prep.attempt_sequence=o.attempt_sequence
       WHERE (o.renewal_quarantined_until IS NULL OR o.renewal_quarantined_until<=$1::timestamptz)
         AND o.id<>ALL($5::uuid[])
-        AND ((NOT (${net})
+        AND ((${gross}
         AND ((NOT $4::boolean AND o.state='prepared')
           OR (o.state='waiting' AND ((o.next_retry_at<=$1::timestamptz
             AND ${eligible})
