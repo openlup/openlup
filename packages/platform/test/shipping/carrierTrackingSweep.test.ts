@@ -460,3 +460,167 @@ describe("carrierTrackingSweep", () => {
     expect(source).not.toContain("confirm_replacement");
   });
 });
+
+describe("optional sweep controls", () => {
+  const candidate = { fulfillmentId: "group", trackingNumber: "A", carrierCode: "parcel_post",
+    dispatchedAtIso: "2024-06-15T00:00:00Z", trackingNumbers: ["A", "B", "C"] };
+  it("requires a distinct later replacement and the last active parcel, independently of order", async () => {
+    const recordDelivery = vi.fn();
+    const run = (numbers: string[], replacements: Record<string, string>, third: CarrierTrackingStatus, arrival: string) =>
+      runCarrierTrackingSweep({ now: NOW_ISO, recordDelivery, multiParcel: true,
+        listCandidates: async () => [{ ...candidate, trackingNumbers: numbers, replacements }],
+        buildIdempotencyKey: (id, number) => id + "/" + number,
+        trackingPort: createStubTrackingPort(number => ({ ok: true, snapshot: makeSnapshot(number,
+          number === "A" ? "return_to_sender" : number === "B" ? "delivered" : third,
+          { deliveredAtIso: number === "B" ? arrival : "2024-06-20T09:00:00Z" }) })),
+      });
+    const later = "2024-06-19T10:00:00Z";
+    await run(["A", "B", "C"], { A: "B" }, "in_transit", later);
+    await run(["A", "B", "C"], {}, "delivered", later);
+    await run(["A", "B", "C"], { A: "B", C: "B" }, "return_to_sender", later);
+    await run(["A", "B", "C"], { A: "B" }, "delivered", "2024-06-18T10:00:00Z");
+    await run(["A", "B", "B"], { A: "B" }, "delivered", later);
+    await run([], {}, "delivered", later);
+    expect(recordDelivery).not.toHaveBeenCalled();
+    for (const numbers of [["A", "B", "C"], ["C", "B", "A"]]) {
+      expect((await run(numbers, { A: "B" }, "delivered", later)).deliveredRecorded).toBe(1);
+      expect(recordDelivery).toHaveBeenLastCalledWith(expect.objectContaining({
+        deliveredAtIso: "2024-06-20T09:00:00Z", trackingNumber: "C", idempotencyKey: "group/C",
+      }));
+    }
+    expect(recordDelivery).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([["A", "B"], ["B", "A"]])("orders sub-millisecond deliveries and replacements starting with %s", async (a, b) => {
+    const recordDelivery = vi.fn();
+    const earlier = "2024-06-19T11:00:00.123100+01:00";
+    const later = "2024-06-19T10:00:00.123999Z";
+    const run = (returned: boolean, arrival: string) => runCarrierTrackingSweep({
+      now: NOW_ISO, multiParcel: true, recordDelivery,
+      listCandidates: async () => [{ ...candidate, trackingNumbers: [a, b], replacements: returned ? { A: "B" } : undefined }],
+      trackingPort: createStubTrackingPort(number => ({ ok: true, snapshot: returned && number === "A"
+        ? makeSnapshot(number, "return_to_sender", { checkpoints: [
+          { occurredAtIso: earlier, status: "return_to_sender", message: "returned" },
+        ] })
+        : makeSnapshot(number, "delivered", { deliveredAtIso: number === "A" ? earlier : arrival }) })),
+    });
+    expect((await run(true, "2024-06-19T10:00:00.1231Z")).deliveredRecorded).toBe(0);
+    for (const returned of [false, true]) {
+      expect((await run(returned, later)).deliveredRecorded).toBe(1);
+      expect(recordDelivery).toHaveBeenLastCalledWith(expect.objectContaining({
+        deliveredAtIso: later, idempotencyKey: "carrier-tracking-sweep:group:B:delivered",
+      }));
+    }
+  });
+
+  it("advances in page order across skipped rows and repeated outages", async () => {
+    const recordDelivery = vi.fn();
+    const rows = ["B", "A", "skip", "C"].map(fulfillmentId =>
+      ({ ...candidate, fulfillmentId, trackingNumber: fulfillmentId, superseded: fulfillmentId === "skip" }));
+    const sweep = (offset: number) => runCarrierTrackingSweep({ now: NOW_ISO, recordDelivery,
+      offset, limit: 2, maxConsecutiveErrors: 1, listCandidates: async () => rows.slice(offset, offset + 2),
+      trackingPort: createStubTrackingPort(number => {
+        if (number !== "B") throw Error("offline");
+        return { ok: true, snapshot: makeSnapshot(number, "delivered", { deliveredAtIso: "2024-06-19T10:00:00Z" }) };
+      }) });
+    const first = await sweep(0);
+    expect(first).toMatchObject({ nextOffset: 2, deliveredRecorded: 1 });
+    const second = await sweep(first.nextOffset!);
+    expect(second).toMatchObject({ nextOffset: 4, examined: 1 });
+    expect((await sweep(second.nextOffset!)).nextOffset).toBe(0);
+    expect(recordDelivery).toHaveBeenCalledTimes(1);
+  });
+
+  it("rotates after consecutive provider errors and reports silence without a delivery", async () => {
+    const recordDelivery = vi.fn(), onSilent = vi.fn();
+    const listCandidates = vi.fn(async () => ["A","B","C","D","E"].map(fulfillmentId =>
+      ({ ...candidate, fulfillmentId, trackingNumber: fulfillmentId })));
+    const result = await runCarrierTrackingSweep({ now: NOW_ISO, recordDelivery, onSilent, listCandidates,
+      offset: 10, limit: 5, maxConsecutiveErrors: 2,
+      trackingPort: createStubTrackingPort(number => {
+        if (number === "A" || number === "D") throw Error("offline");
+        if (number === "C") return { ok: false, reason: "rate_limited", retryable: true, message: "limited" };
+        return { ok: true, snapshot: makeSnapshot(number, "unknown", { checkpoints: [] }) };
+      }) });
+    expect(listCandidates).toHaveBeenCalledWith(expect.objectContaining({ offset: 10 }));
+    expect(result).toMatchObject({ examined: 4, errors: 3, nextOffset: 14, stoppedBy: "circuit" });
+    expect(onSilent).toHaveBeenCalledWith(expect.objectContaining({ kind: "silent", trackingNumber: "B" }));
+    expect(recordDelivery).not.toHaveBeenCalled();
+  });
+
+  it.each([["bad", "good"], ["good", "bad"], ["bad", "bad"]])(
+    "resumes validation in source order after a slow write for %s then %s", async (first, second) => {
+      let elapsed = 0;
+      const writes: string[] = [];
+      const write = (value: string) => { writes.push(value); elapsed += 30; };
+      const rows = [{ ...candidate, superseded: true }, ...[first, second].map((kind, index) => ({
+        ...candidate, fulfillmentId: String(index), dispatchedAtIso: kind === "bad" ? "invalid" : candidate.dispatchedAtIso,
+      }))];
+      const sweep = (offset: number) => runCarrierTrackingSweep({ now: NOW_ISO, offset, limit: 3,
+        budgetMs: 20, clockMs: () => elapsed, listCandidates: async () => rows.slice(offset),
+        recordAnomaly: async row => write("bad" + row.fulfillmentId),
+        recordDelivery: async row => write("good" + row.fulfillmentId),
+        trackingPort: createStubTrackingPort(number => ({ ok: true,
+          snapshot: makeSnapshot(number, "delivered", { deliveredAtIso: "2024-06-19T10:00:00Z" }) })) });
+      const result = await sweep(0);
+      expect(writes).toEqual([first + "0"]);
+      expect(result).toMatchObject({ nextOffset: 2, stoppedBy: "budget", skippedSuperseded: 1 });
+      expect(await sweep(result.nextOffset!)).toMatchObject({ nextOffset: 3, stoppedBy: "budget" });
+      expect(writes).toEqual([first + "0", second + "1"]);
+    });
+
+  it("preserves source progress on external abort and bounds oversized pages", async () => {
+    const controller = new AbortController();
+    const recordAnomaly = vi.fn(async () => controller.abort());
+    const rows = [{ ...candidate, deliveredAt: NOW_ISO }, { ...candidate, dispatchedAtIso: "invalid" }, candidate];
+    const recordDelivery = vi.fn();
+    const common = { now: NOW_ISO, offset: 7, listCandidates: async () => rows, recordAnomaly, recordDelivery,
+      trackingPort: createStubTrackingPort(() => { throw Error("unexpected lookup"); }) };
+    expect(await runCarrierTrackingSweep({ ...common, limit: 1 })).toMatchObject({ nextOffset: 8, errors: 0 });
+    expect(recordAnomaly).not.toHaveBeenCalled();
+    const result = await runCarrierTrackingSweep({ ...common, signal: controller.signal, limit: 3 });
+    expect(result).toMatchObject({ nextOffset: 9, errors: 1, examined: 0 });
+    expect(result).not.toHaveProperty("stoppedBy");
+    expect(recordAnomaly).toHaveBeenCalledTimes(1);
+    expect(recordDelivery).not.toHaveBeenCalled();
+  });
+
+  it("checks the deadline after a custom key and retains the breaker anomaly", async () => {
+    let elapsed = 0;
+    const recordDelivery = vi.fn(), recordAnomaly = vi.fn();
+    const common = { now: NOW_ISO, recordDelivery, recordAnomaly, budgetMs: 20, clockMs: () => elapsed,
+      listCandidates: async () => [candidate] };
+    expect(await runCarrierTrackingSweep({ ...common, buildIdempotencyKey: () => { elapsed += 30; return "key"; },
+      trackingPort: createStubTrackingPort(number => ({ ok: true,
+        snapshot: makeSnapshot(number, "delivered", { deliveredAtIso: "2024-06-19T10:00:00Z" }) })) }))
+      .toMatchObject({ stoppedBy: "budget", deliveredRecorded: 0 });
+    expect(recordDelivery).not.toHaveBeenCalled();
+    expect(await runCarrierTrackingSweep({ ...common, maxConsecutiveErrors: 1,
+      trackingPort: createStubTrackingPort(() => { throw Error("offline"); }) })).toMatchObject({ stoppedBy: "circuit" });
+    expect(recordAnomaly).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops an incomplete group when the run budget expires", async () => {
+    let elapsed = 0;
+    const recordDelivery = vi.fn();
+    const result = await runCarrierTrackingSweep({ now: NOW_ISO, recordDelivery, multiParcel: true,
+      budgetMs: 20, clockMs: () => elapsed, listCandidates: async () => [candidate],
+      trackingPort: createStubTrackingPort(number => {
+        elapsed += 25;
+        return { ok: true, snapshot: makeSnapshot(number, "delivered", { deliveredAtIso: "2024-06-19T10:00:00Z" }) };
+      }) });
+    expect(elapsed).toBe(25);
+    expect(result.stoppedBy).toBe("budget");
+    expect(recordDelivery).not.toHaveBeenCalled();
+  });
+});
+
+it("bounds a stalled provider read without allowing a late delivery effect", async () => {
+  const recordDelivery = vi.fn();
+  const result = await runCarrierTrackingSweep({ now: NOW_ISO, budgetMs: 25, recordDelivery,
+    listCandidates: async () => [{ fulfillmentId: "x", trackingNumber: "A", carrierCode: "parcel_post",
+      dispatchedAtIso: "2024-06-15T00:00:00Z" }],
+    trackingPort: createStubTrackingPort(() => new Promise<CarrierTrackingResult>(() => {})) });
+  expect(result.stoppedBy).toBe("budget");
+  expect(recordDelivery).not.toHaveBeenCalled();
+});
