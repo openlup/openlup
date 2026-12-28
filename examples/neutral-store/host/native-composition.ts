@@ -93,6 +93,7 @@ import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts'
 import { createNativeQuoteService, quoteProduct } from './quote-composition.ts';
 import { refuseUnusedProviderSeams } from './store-operations.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
+import { resolveDatabasePolicyConfig } from './editor-ports.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
 
@@ -1421,6 +1422,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     resolvePublishedOffers: (config, shown) => storefront.resolvePublishedOffers(config, shown, (db, ...offer) =>
       quoteProduct(createNativeQuoteService(db, installedAcquisitionPredecessors(), quoteAcceptanceKeyring, exclusiveTax), ...offer)),
     resolveBundleCards: (config, products) => resolveBundleCards(pool, config, undefined, undefined, undefined, products),
+    resolvePolicyConfig: config => resolveDatabasePolicyConfig(pool, config),
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,
         now: () => new Date().toISOString() }).readInstalled([sku]);

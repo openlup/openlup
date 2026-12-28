@@ -1,12 +1,14 @@
 import type { SubscriptionTermsAdmission } from '@openlup/platform/subscriptions/contracts';
 import { admitsTerms } from '../shared/subscription-offer.ts';
 import { createPostgresCommerceQuoteCatalogReadPort } from '@openlup/platform/catalog';
+import { readCheckoutRecoveryReminderSchedule, readCommerceReturnReasonsPolicy } from '@openlup/platform/commerce/server';
 import { createPostgresCommercePriceAuthorityReadPort } from '@openlup/platform/commerce/server/postgres';
 import { createCommercePriceAuthorityPort, createDbBackedCommerceQuotePort,
   type CreateQuoteRequest, type CommerceQuoteCatalogItem } from '@openlup/platform/pricing';
-import { createPostgresStockAvailability } from '@openlup/platform/inventory';
+import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import type { CompositionRulesPort } from '@openlup/core/bundle';
-import type { SizedCatalogFact, SizedHostPorts, SubscriptionQueryExecutor, PackageEditConstraintMapper } from '@openlup/platform/subscriptions';
+import { readSubscriptionRescheduleTimeZonePolicy, readSubscriptionRetrySchedulePolicy,
+  type SizedCatalogFact, type SizedHostPorts, type SubscriptionQueryExecutor, type PackageEditConstraintMapper } from '@openlup/platform/subscriptions';
 import { resolvePolicyAuthority, type StoreConfig } from '../shared/config.ts';
 import { bindRecurringVariants, isRecord, starterQuoteCatalogMaxItems } from '../shared/offer.ts';
 import type { EditorCandidate } from '../shared/subscription-edit.ts';
@@ -156,10 +158,7 @@ async function readInstalledMinimumBaseUnits(db: SubscriptionQueryExecutor): Pro
   return parsed;
 }
 
-/** Resolves sized edit policy, reading DB intro-phase and minimum-base-unit settings under `policyAuthority: 'database'`. */
-export async function resolveSizedPolicy(db: SubscriptionQueryExecutor, config: StoreConfig) {
-  const base = config.subscriptionEditing.sized;
-  if (resolvePolicyAuthority(config) !== 'database') return base;
+async function readInstalledSizedIntroPhase(db: SubscriptionQueryExecutor): Promise<{ fixedThroughCycle: number; graduationCycle: number }> {
   const raw = (await db.query("SELECT value_text FROM public.commerce_settings WHERE key='subscription_sized_intro_phase'")).rows[0]?.value_text;
   let parsed: unknown;
   try { parsed = typeof raw === 'string' ? JSON.parse(raw) : undefined; } catch { throw new Error('subscription_edit_invalid_sized_configuration'); }
@@ -169,13 +168,66 @@ export async function resolveSizedPolicy(db: SubscriptionQueryExecutor, config: 
     || Number(parsed.graduationCycle) <= Number(parsed.fixedThroughCycle)) {
     throw new Error('subscription_edit_invalid_sized_configuration');
   }
-  const minimum = await readInstalledMinimumBaseUnits(db);
+  return { fixedThroughCycle: Number(parsed.fixedThroughCycle), graduationCycle: Number(parsed.graduationCycle) };
+}
+
+/** Resolves sized edit policy, reading DB intro-phase and minimum-base-unit settings under `policyAuthority: 'database'`. */
+export async function resolveSizedPolicy(db: SubscriptionQueryExecutor, config: StoreConfig) {
+  const base = config.subscriptionEditing.sized;
+  if (resolvePolicyAuthority(config) !== 'database') return base;
+  const [intro, minimum] = await Promise.all([readInstalledSizedIntroPhase(db), readInstalledMinimumBaseUnits(db)]);
   return {
     ...base,
-    fixedThroughCycle: Number(parsed.fixedThroughCycle),
-    graduationCycle: Number(parsed.graduationCycle),
+    ...intro,
     minimumCoreUnits: minimum,
     offer: { ...base.offer, minimumBaseUnits: minimum },
+  };
+}
+
+function fallbackReasonLabel(code: string, locales: readonly string[]) {
+  const text = code.replaceAll('_', ' ').replace(/^[a-z]/u, ch => ch.toUpperCase());
+  const entries = [...new Set(['en', 'pl', ...locales])].map(locale => [locale, text] as const);
+  return Object.fromEntries(entries) as StoreConfig['returns']['reasons'][number]['label'];
+}
+
+/** Overlays all seven installed database settings onto a StoreConfig when `policyAuthority: 'database'` is active. */
+export async function resolveDatabasePolicyConfig(db: SubscriptionQueryExecutor, config: StoreConfig): Promise<StoreConfig> {
+  if (resolvePolicyAuthority(config) !== 'database') return config;
+  const [renewalProtection, checkoutRecoveryReminders, minimumBaseUnits, introPhase, rescheduleTimeZone, retrySchedule, returnReasons] = await Promise.all([
+    readRenewalStockProtectionPolicy(db),
+    readCheckoutRecoveryReminderSchedule(db),
+    readInstalledMinimumBaseUnits(db),
+    readInstalledSizedIntroPhase(db),
+    readSubscriptionRescheduleTimeZonePolicy(db),
+    readSubscriptionRetrySchedulePolicy(db),
+    readCommerceReturnReasonsPolicy(db),
+  ]);
+  const existingLabels = new Map(config.returns.reasons.map(reason => [reason.code, reason.label]));
+  const reasons = returnReasons.reasons.map(code => ({
+    code,
+    label: existingLabels.get(code) ?? fallbackReasonLabel(code, config.market.locales),
+  }));
+  return {
+    ...config,
+    inventory: { ...config.inventory, renewalProtection },
+    checkoutRecoveryReminders,
+    market: { ...config.market, timezone: rescheduleTimeZone.timeZone },
+    renewal: { ...config.renewal, retryBackoffHours: [...retrySchedule.backoffHours] },
+    returns: { ...config.returns, reasons },
+    subscriptionOffers: {
+      classic: { ...config.subscriptionOffers.classic, minimumBaseUnits },
+      sized: { ...config.subscriptionOffers.sized, minimumBaseUnits },
+    },
+    subscriptionEditing: {
+      ...config.subscriptionEditing,
+      minimumBaseUnits,
+      sized: {
+        ...config.subscriptionEditing.sized,
+        ...introPhase,
+        minimumCoreUnits: minimumBaseUnits,
+        offer: { ...config.subscriptionEditing.sized.offer, minimumBaseUnits },
+      },
+    },
   };
 }
 

@@ -102,7 +102,7 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
     if (binding !== 'classic' && binding !== 'sized.v1') throw new Error('subscription_edit_invalid_offer_binding');
     return binding;
   };
-  const compose = async (db: SubscriptionQueryExecutor, context: ActionContext, id: string, applyRequest?: Record<string, unknown>) => {
+  const compose = (db: SubscriptionQueryExecutor, context: ActionContext, id: string, applyRequest?: Record<string, unknown>) => {
     const config = context.config, now = () => new Date().toISOString();
     const transaction = async <T>(work: (connection: SubscriptionQueryExecutor) => Promise<T>) => {
       await db.query('BEGIN');
@@ -122,8 +122,16 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
     const classic = createPostgresPackageEditor({ ...ports,withTransaction: editorTransaction(true),now,
       limits: { maximumPlanDays: Math.max(...choices(config.subscriptionOffers.classic.days)),maximumBaseLines: values.maximumBaseLines,
         maximumAddonLines: values.maximumAddonLines,maximumQuantity: values.maximumQuantity } });
-    const sizedPolicy = await resolveSizedPolicy(db, config);
-    const sized = createPostgresSizedEditor({ ...sizedHostPorts(config,now,db),quotePort: ports.quotePort,policy: sizedPolicy,withTransaction: editorTransaction(false),now });
+    // Load DB sized policy lazily on sized operations only so classic paths and completed-receipt replays stay isolated.
+    let sizedPromise: Promise<ReturnType<typeof createPostgresSizedEditor>> | undefined;
+    const loadSized = () => (sizedPromise ??= resolveSizedPolicy(db, config).then(sizedPolicy =>
+      createPostgresSizedEditor({ ...sizedHostPorts(config, now, db), quotePort: ports.quotePort, policy: sizedPolicy, withTransaction: editorTransaction(false), now }),
+    ));
+    const sized: ReturnType<typeof createPostgresSizedEditor> = {
+      candidates: async (...args) => (await loadSized()).candidates(...args),
+      preview: async (actor, request) => (await loadSized()).preview(actor, request),
+      apply: async (actor, key, request) => (await loadSized()).apply(actor, key, request),
+    };
     // The chosen editor parses after offer binding, ownership and the apply acceptance fence.
     const checkedRequest = <Request>(request: Request): Request => {
       const parsed = accountSchemas.editorRequest.safeParse(request);
@@ -184,9 +192,9 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
         if (phase === 'preview') {
           requireBinding(await owned(db,context,request.subscriptionId));
           admitResize(request);
-          return success(await (await compose(db,context,request.subscriptionId)).preview(actor(context),request));
+          return success(await compose(db,context,request.subscriptionId).preview(actor(context),request));
         }
-        const editor = await compose(db,context,request.subscriptionId,request);
+        const editor = compose(db,context,request.subscriptionId,request);
         return success(await editor.apply(actor(context),context.commandKey,request));
       });
     } catch (error) {
@@ -218,7 +226,7 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
       const { subscriptionRef: id, mode, optIn } = parsed.data;
       try {
         return await withConnection(async db => {
-          const binding = requireBinding(await owned(db,context,id)), editor = await compose(db,context,id);
+          const binding = requireBinding(await owned(db,context,id)), editor = compose(db,context,id);
           if (mode === 'classic') {
             if (binding !== 'classic') return refused('subscription_reprice_configured_offer_action_mismatch',400);
             const items = (await editor.ports.quoteCatalogReadPort.listQuoteCatalogItems()).filter(item => item.sellability.subscription);

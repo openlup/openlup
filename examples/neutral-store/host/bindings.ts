@@ -118,6 +118,7 @@ export interface ApplicationBindings {
   resolvePublishedOffers?: (config: StoreConfig, shown: (products: readonly StarterCatalogueItem[]) => StarterCatalogueItem | undefined) =>
     ReturnType<ReturnType<typeof composeCatalogueStorefront>['resolvePublishedOffers']>;
   resolveBundleCards?(config: StoreConfig, saleProducts?: readonly StarterCatalogueItem[]): Promise<StoreConfig>;
+  resolvePolicyConfig?(config: StoreConfig): Promise<StoreConfig>;
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
   authenticate: ((request: IncomingMessage) => Promise<VerifiedActor>) & {
     /** Specific to the native authenticator and its actor-independent catalogue binding. */

@@ -435,6 +435,7 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   }
   // Restrict the native candidates before the selected card receives its server evidence.
   if (required && bindings.resolveBundleCards) activeConfig = await bindings.resolveBundleCards(activeConfig, catalogueProducts);
+  if (bindings.resolvePolicyConfig) activeConfig = await bindings.resolvePolicyConfig(activeConfig);
   const offersBySku = route.key === 'home' || route.key === 'catalog' || route.key === 'product' || route.key === 'returns' || route.key === 'terms'
     ? buildSsrOffersBySku(activeConfig, origin, path, catalogueProducts, current) : {};
   const rendered = renderer({ url: `${url.pathname}${url.search}`, origin, config: activeConfig, catalogueProducts, catalogueError, offersBySku });
@@ -548,7 +549,15 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       ? mode.fixture.selection(request, origin).bindings.authHandlers
       : bindings.authHandlers;
     const capabilities = activeAuthHandlers?.capabilities;
-    const config = bindings.resolveBundleCards ? await bindings.resolveBundleCards(activeConfig) : activeConfig;
+    let config = bindings.resolveBundleCards ? await bindings.resolveBundleCards(activeConfig) : activeConfig;
+    if (bindings.resolvePolicyConfig) {
+      try {
+        config = await bindings.resolvePolicyConfig(config);
+      } catch {
+        sendJson(response, 503, { ok: false, code: 'starter_configuration_unavailable' });
+        return;
+      }
+    }
     sendJson(response, 200, { config, artifact: { kind: 'local-candidate', setVersion: null, verified: false },
       ...(unit && unit.paths !== 'all' ? { ownedClientPaths: unit.paths } : {}),
       ...(bindings.actions['account.cart'] ? { accountCart: true } : {}),
