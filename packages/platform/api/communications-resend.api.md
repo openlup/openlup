@@ -16,6 +16,8 @@ import { type DeliveryReconciliationPort, type DeliveryReconciliationResult } fr
 /** Opt-in Node sender. Every send obtains a fresh validated host egress decision. */
 export declare function createResendTransport(input: {
     policy: EmailEgressPolicy;
+    /** Include the validated policy code on blocked outcomes. */
+    includeBlockedReason?: boolean;
     environmentTagName: string;
     fetch?: typeof fetch;
 }): EmailTransport;
@@ -41,8 +43,18 @@ export declare function runResendDeliveryReconciliation(input: {
     signal?: AbortSignal;
 }): Promise<DeliveryReconciliationResult>;
 /** Authenticate untouched bytes before decoding. now returns UTC seconds; receiver defaults to non-production. */
-export declare function createResendWebhookHandler(input: {
+export declare function createResendWebhookHandler(input: ({
     port: EmailObservationPort;
+    createPort?: never;
+} | {
+    port?: never;
+    createPort: () => EmailObservationPort | Promise<EmailObservationPort>;
+}) & {
+    /** Best effort after authentication. No message contents or addresses. */
+    recordAttempt?: (attempt: {
+        outcome: "unsupported_event" | "missing_email_id" | "foreign_send_not_found";
+        webhookId: string | null;
+    }) => void | Promise<void>;
     webhookSecret: string;
     environmentTagName: string;
     resolveReceiverEnvironmentTag?: () => "production" | "non_production";

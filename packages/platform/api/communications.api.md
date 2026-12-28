@@ -1372,6 +1372,7 @@ export declare function guardEmailTransport(transport: EmailTransport): EmailTra
 export declare function createGuardedEmailTransport(input: {
     providerKind: string;
     policy: EmailEgressPolicy;
+    includeBlockedReason?: boolean;
     send: (message: EmailMessage, context: Readonly<EmailEgressContext>) => Promise<EmailSendResult>;
 }): EmailTransport;
 /** Preserve the Auth envelope/result mapping while retaining package admission. */
@@ -1519,6 +1520,8 @@ export interface EmailMessage {
     text?: string;
     /** Optional reply mailbox; omitted entirely when the caller does not set it. */
     replyTo?: string;
+    /** Custom message headers for supporting transports. Never HTTP headers. */
+    headers?: Readonly<Record<string, string>>;
     /** Stable outbound request key retained by the concrete transport for a limited window. */
     idempotencyKey?: string;
     /** Base64 content only; remote URLs and filesystem paths are not supported. */
@@ -1541,6 +1544,8 @@ export interface EmailSendOutcome {
     suppressed?: "drop" | null;
     egressMode?: "production" | "sandbox_direct" | "sandbox_sink" | "drop";
     egressReason?: string;
+    /** Validated policy code, only on explicit blocks when requested. */
+    blockedReason?: string;
 }
 export interface EmailSendResult {
     outcome: EmailSendOutcome;
