@@ -1291,10 +1291,10 @@
     },
     {
       "file": "db/platform/migrations/20261227140003_return_amounts.sql",
-      "sha256": "820a773018c2ddc08fbbeba2bf953979268b2b1485bc01336e42178e228c4c08"
+      "sha256": "eb8eea5899f81e701c979501cad9bde489d80817754c109e9e3acb01ac3e0883"
     }
   ],
-  "objectInventorySha256": "405215e5ad9481b7eb1be5a3d6ef85ad3fbb7d21a3145ff46f22e59580f00a1e",
+  "objectInventorySha256": "54ed77faafef703a6dda93d5e5a0b36eb7a614578a6351d371b89f541b9f661d",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2611,15 +2611,15 @@
       },
       {
         "file": "db/platform/migrations/20261227140003_return_amounts.sql",
-        "sha256": "820a773018c2ddc08fbbeba2bf953979268b2b1485bc01336e42178e228c4c08"
+        "sha256": "eb8eea5899f81e701c979501cad9bde489d80817754c109e9e3acb01ac3e0883"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "91af26f2bea75b6bb07c2aa7df03fb6cc3c5dce1e6ac09f8ceb77f4e9fd08c3c"
+        "withRestore": "042b47f3224ecf51a30e26ae0d5030618cc1e6fdd03ca961f2bbe4da9a5de9c7"
       },
       "separateMigrator": {
-        "withRestore": "04c1ca78c7784fd5c4f740a8b7cd642794ab1d9c42a52fb49e5ab736bd1886f0"
+        "withRestore": "a691100b1707d78b7091e026e3e1a5d470817a6305e6d29895eec42c5e955ac6"
       }
     }
   },
@@ -3931,12 +3931,12 @@
       },
       {
         "file": "db/platform/migrations/20261227140003_return_amounts.sql",
-        "sha256": "820a773018c2ddc08fbbeba2bf953979268b2b1485bc01336e42178e228c4c08"
+        "sha256": "eb8eea5899f81e701c979501cad9bde489d80817754c109e9e3acb01ac3e0883"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "7aa093a6f57b52c5d6d9c2a7488dfc26b950725f4fd7d41f45e041efe247460a",
-      "operatorProvisioned": "f7aec30304172119f77dd4c6f6d7e9b2458cc4bcbcf80519048bd7f1cefb1a87"
+      "installerManaged": "d6ef4bb2f68747c44469ec444ef2cd5f05d69022bced8d9c1a4c43160a385892",
+      "operatorProvisioned": "7023978a1f9bcf1546763cc6c03a2e70563bd07dd5ae8b5dd0eb0a7e1c85d325"
     }
   }
 }

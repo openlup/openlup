@@ -22,7 +22,7 @@ DECLARE
   ceiling_minor numeric;
   invalid boolean;
   matched boolean := false;
-  pending_overlap boolean;
+  posted boolean;
   balance jsonb;
 BEGIN
   IF current_setting('transaction_isolation')<>'read committed' THEN
@@ -62,48 +62,72 @@ BEGIN
     RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023';
   END IF;
 
+  posted := coalesce(purchase.metadata#>'{quoteSnapshot,quote,taxIncluded}'='false'::jsonb
+    AND purchase.metadata#>>'{quoteSnapshot,quote,context,purchaseSelection,schemaVersion}'='2',false);
   -- Settled returns still consume units. Only release the monetary reservation.
   WITH claims AS (
     SELECT r.id,r.status,r.refund_mode,r.refund_amount_minor AS amount,l.order_item_id,
-      sum(l.quantity) AS quantity,i.line_ordinal AS ordinal,i.unit_amount_minor AS unit_price,i.quantity AS units,
+      sum(l.quantity) AS quantity,coalesce(i.source_line_ordinal,i.line_ordinal) AS ordinal,i.unit_amount_minor AS unit_price,i.quantity AS units,
       (SELECT min(op.occurred_at) FROM public.commerce_return_operations op
         WHERE op.return_request_id=r.id AND op.operation_type='approved') AS decided,
-      EXISTS (SELECT FROM public.commerce_return_receipts h WHERE h.return_request_id=r.id
-        AND (EXISTS (SELECT FROM public.payment_simulator_refunds s WHERE s.id=h.refund_id)
-          OR EXISTS (SELECT FROM public.payment_order_refund_requests x WHERE x.id=h.refund_id AND x.status='settled'))) AS settled
+      (SELECT h.refund_id FROM public.commerce_return_receipts h WHERE h.return_request_id=r.id) AS linked
     FROM public.commerce_return_requests r JOIN public.commerce_return_lines l ON l.return_request_id=r.id
     LEFT JOIN public.commerce_order_items i ON i.id=l.order_item_id AND i.order_id=r.order_id
     WHERE r.order_id=purchase.id AND (r.id=p_request OR (r.status='approved' AND r.refund_mode<>'none'))
     GROUP BY r.id,l.order_item_id,i.id
+  ), payouts AS (
+    SELECT id,positions FROM public.payment_simulator_refunds WHERE id IN (SELECT linked FROM claims)
+    UNION ALL
+    SELECT id,positions FROM public.payment_order_refund_requests WHERE status='settled' AND id IN (SELECT linked FROM claims)
   ), ordered AS (
-    SELECT *,sum(quantity) OVER (PARTITION BY order_item_id) AS claimed,
-      bool_or(id<>p_request AND NOT settled) OVER (PARTITION BY order_item_id) AS other_pending,
+    SELECT c.*,x.id IS NOT NULL AS settled,count(*) OVER (PARTITION BY c.id) AS lines,
+      sum(quantity) OVER (PARTITION BY order_item_id) AS claimed,
+      bool_or(c.id<>p_request AND x.id IS NULL) OVER (PARTITION BY order_item_id) AS other_pending,
       coalesce(sum(quantity) OVER (PARTITION BY order_item_id
-      ORDER BY status='requested',decided NULLS FIRST,id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior
-    FROM claims
-  ), shares AS (
-    SELECT id,refund_mode,amount,settled,bool_or(other_pending) AS overlapping,
-      sum(CASE WHEN unit_price IS NULL OR units<=0 OR prior+quantity>units THEN NULL
-        WHEN purchase.metadata#>'{quoteSnapshot,quote,taxIncluded}'='false'::jsonb
-          AND purchase.metadata#>>'{quoteSnapshot,quote,context,purchaseSelection,schemaVersion}'='2'
-        THEN (public.payment_order_refund_positions_after(purchase.id,
+      ORDER BY status='requested',decided NULLS FIRST,c.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior
+    FROM claims c LEFT JOIN payouts x ON x.id=c.linked
+  ), priced AS (
+    SELECT *,
+      CASE WHEN unit_price IS NULL OR units<=0 OR prior+quantity>units THEN NULL
+        WHEN posted THEN (public.payment_order_refund_positions_after(purchase.id,
           jsonb_build_object('kind','lines','lines',jsonb_build_array(jsonb_build_object('sourceOrdinal',ordinal,'quantity',quantity))),
           jsonb_build_array(jsonb_build_object('sourceOrdinal',ordinal,'quantity',prior)))->0->>'amountMinor')::numeric
-        ELSE unit_price::numeric*quantity END) AS share,
+        ELSE unit_price::numeric*quantity END AS projected
+    FROM ordered
+  ), exposure AS (
+    -- An approval and its eventual payout may differ by a rounding cent.
+    -- Count each linked position once, even when several receipts share it.
+    SELECT ordinal,sum((pos->>'amountMinor')::numeric) AS paid
+    FROM payouts x CROSS JOIN LATERAL jsonb_array_elements(x.positions) pos
+    JOIN (SELECT DISTINCT linked,ordinal FROM claims) c
+      ON c.linked=x.id AND c.ordinal=(pos->>'sourceOrdinal')::int
+    GROUP BY ordinal
+  ), limits AS (
+    SELECT p.*,CASE WHEN posted AND id=p_request AND claimed<=units THEN
+      (public.payment_order_refund_positions_after(purchase.id,
+        jsonb_build_object('kind','lines','lines',jsonb_build_array(jsonb_build_object('sourceOrdinal',ordinal,'quantity',units))),
+        '[]'::jsonb)->0->>'amountMinor')::numeric END AS gross,
+      coalesce(sum(CASE WHEN refund_mode='partial' AND lines=1 THEN amount ELSE projected END)
+        FILTER (WHERE id<>p_request) OVER (PARTITION BY order_item_id),0) AS approved,
+      coalesce(sum(CASE WHEN refund_mode='partial' AND lines=1 THEN amount ELSE projected END)
+        FILTER (WHERE id<>p_request AND NOT settled) OVER (PARTITION BY order_item_id),0) AS pending
+    FROM priced p
+  ), shares AS (
+    SELECT id,refund_mode,amount,settled,
+      sum(CASE WHEN posted AND id=p_request THEN least(
+        CASE WHEN matched AND NOT other_pending AND lines=1 THEN greatest(projected,p_amount) ELSE projected END,
+        greatest(0,gross-greatest(approved,pending+coalesce(paid,0))))
+        ELSE projected END) AS share,
       -- A receipt without a refund consumes physical units but no tax allocation.
-      bool_or(unit_price IS NULL OR claimed>units OR (id=p_request AND claimed+coalesce((
+      bool_or(projected IS NULL OR claimed>units OR (id=p_request AND claimed+coalesce((
         SELECT sum((h.quantities->>order_item_id::text)::int) FROM public.commerce_return_receipts h
         JOIN public.commerce_return_requests sibling ON sibling.id=h.return_request_id
         WHERE sibling.order_id=purchase.id AND sibling.refund_mode='none'),0)>units)) AS bad
-    FROM ordered GROUP BY id,refund_mode,amount,settled
+    FROM limits LEFT JOIN exposure USING (ordinal) GROUP BY id,refund_mode,amount,settled
   )
   SELECT max(share) FILTER (WHERE id=p_request),
     coalesce(sum(CASE WHEN refund_mode='full' THEN share ELSE amount END) FILTER (WHERE id<>p_request AND NOT settled),0),
-    bool_or(bad),bool_or(overlapping) FILTER (WHERE id=p_request)
-    INTO ceiling_minor,reserved,invalid,pending_overlap FROM shares;
-  -- When linking in reverse order the actual settled tax cent outranks the projected one.
-  IF matched AND NOT pending_overlap AND purchase.metadata#>'{quoteSnapshot,quote,taxIncluded}'='false'::jsonb
-    AND ceiling_minor IS NOT NULL THEN ceiling_minor := greatest(ceiling_minor,p_amount); END IF;
+    bool_or(bad) INTO ceiling_minor,reserved,invalid FROM shares;
   IF invalid OR ceiling_minor IS NULL OR p_amount IS NULL OR p_amount>ceiling_minor
     OR p_amount+reserved>available THEN
     RAISE EXCEPTION 'commerce_return_amount_exceeded' USING ERRCODE='22023';

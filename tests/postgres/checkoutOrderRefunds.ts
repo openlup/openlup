@@ -126,7 +126,7 @@ async function refundBalance(env: LifecycleInstallation, orderId: string) {
 
 const truth = { dunningTemplateSlug: "dunning", recoveryUrlPath: "/recover", recoveryTemplateSlug: "recovered" };
 type Compose = NonNullable<Parameters<typeof createPostgresProviderPaymentRail>[0]["composeWebhook"]>;
-async function scopedRefundFixture(env: UsMixedInstallation, { live = false, ...options }: { plain?: boolean; unregistered?: boolean; /** Capture the payment in live mode. */ live?: boolean } = {}, compose?: Compose) {
+async function scopedRefundFixture(env: UsMixedInstallation, { live = false, ...options }: { quantity?: number; plain?: boolean; unregistered?: boolean; /** Capture the payment in live mode. */ live?: boolean } = {}, compose?: Compose) {
   const { orderId, clientId, total, paymentScope, taxPostingSnapshot: posted } =
     await makeUsMixedOrder(env, { scopedCard: true, paidShipping: true, quantity: 2, ...options });
   const created = Math.floor(Date.now() / 1000), at = new Date(created * 1000).toISOString();
@@ -775,19 +775,20 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     } finally { await db.query("ROLLBACK"); db.release(); }
   });
 
-  it.each(["approve", "correct", "prior", "split", "physical", "forward", "reverse"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
+  it.each(["approve", "correct", "prior", "split", "physical", "forward", "reverse", "high", "low", "crossHigh", "crossLow"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
     const env = getEnv();
-    await taxedPurchase(env, {}, async ({ orderId, record, refunds, deliver, sends }) => {
+    const four = ["high", "low", "crossHigh", "crossLow"].includes(mode);
+    await taxedPurchase(env, four ? { quantity: 4 } : {}, async ({ orderId, record, refunds, deliver, sends }) => {
       await record();
       const actor = randomUUID();
       await env.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
-      const request = async () => {
+      const request = async (quantity = 1) => {
         const id = randomUUID();
         await env.owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status,refund_mode)
           SELECT $1,id,client_id,'other','requested','full' FROM public.commerce_orders WHERE id=$2`, [id, orderId]);
         await env.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
           SELECT $1,id,$3,'quarantine','ignored' FROM public.commerce_order_items WHERE order_id=$2 AND line_ordinal=2`,
-        [id, orderId, ["approve", "correct", "prior"].includes(mode) ? 2 : 1]);
+        [id, orderId, ["approve", "correct", "prior"].includes(mode) ? 2 : quantity]);
         return id;
       };
       const id = await request();
@@ -798,6 +799,29 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       const receive = (ref: string) => env.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
           (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
            FROM jsonb_array_elements(public.commerce_return_contents($1)->'lines') line),$3)`, [ref, actor, randomUUID()]);
+      if (four) {
+        const target = { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] } as const;
+        for (const confirmed of [{ amountMinor: 268, refundedMinor: 0 }, { amountMinor: 269, refundedMinor: 268 }]) {
+          expect(await refunds.refund({ orderId, target, confirmed, commandKey: randomUUID() })).toMatchObject({ ok: true });
+          expect(await deliver()).toMatchObject({ status: 200 });
+        }
+        const first = mode === "high" || mode === "crossHigh" ? 269 : 268;
+        const linked = mode.startsWith("cross") ? 537 - first : first;
+        const rest = await request(3);
+        await approve(id, first);
+        await expect(approve(rest, 1074 - first)).rejects.toThrow("commerce_return_amount_exceeded");
+        await receive(id);
+        const preview = await refunds.preview({ orderId, returnRef: id });
+        if (!preview.ok) throw new Error(preview.code);
+        const match = preview.value.found.find(row => row.amountMinor === linked);
+        expect(await refunds.linkReturn({ returnRef: id, refundRef: match!.refundId })).toMatchObject({ ok: true });
+        const limit = 1073 - Math.max(first, linked);
+        await expect(approve(rest, limit + 1)).rejects.toThrow("commerce_return_amount_exceeded");
+        await approve(rest, limit);
+        await approve(rest, limit);
+        expect(sends).toHaveLength(2);
+        return;
+      }
       if (mode === "forward" || mode === "reverse") {
         const target = { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] } as const;
         for (const confirmed of [{ amountMinor: 537, refundedMinor: 0 }, { amountMinor: 536, refundedMinor: 537 }]) {
@@ -1346,7 +1370,7 @@ try {
 }
 
 /** A paid US order over an in-memory card and tax provider. The tax reference decides whether a repeat has a second effect. */
-async function taxedPurchase(env: UsMixedInstallation, options: { plain?: boolean; live?: boolean }, work: (shop: {
+async function taxedPurchase(env: UsMixedInstallation, options: { quantity?: number; plain?: boolean; live?: boolean }, work: (shop: {
   orderId: string; total: number; sends: string[]; provider: { early: boolean; onSend?: (amount: number) => Promise<void> };
   tax: { /** Whether the provider takes the sale. */ sale: "refused" | "ok"; reply: "ok" | "lost" | "refused" | "down"; /** Each reversal waits for this before it is applied. */ hold?: Promise<void>; calls: TaxReverseRequestV1[]; reversed: Map<string, string> };
   refunds: ReturnType<typeof composeOrderRefunds>; /** The same store without its tax connection. */ untaxed: ReturnType<typeof composeOrderRefunds>; posting: ReturnType<typeof createTaxPosting>;
