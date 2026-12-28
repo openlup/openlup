@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { reconcileTpayMandateDecline as reconcile } from "../../../src/payments/tpay/index.js";
 import { readInvoicePaymentEvidence } from "@openlup/platform/invoicing";
 import { createTpayHttpClient, type TpayTransactionReadback } from "../../../src/payments/tpay/tpayHttpClient.js";
@@ -873,7 +873,9 @@ describe("explicit mandate decline reconciliation", () => {
   });
 
   it("does not search past a newer attempt or close a still-payable transaction", async () => {
-    const stale = fixture({ ...pending, payments: { attempts: [...pending.payments.attempts, { paymentErrorCode: "" }] } });
+    const stale = fixture({ ...pending, payments: { attempts: [
+      { date: "01.03.2028 10:01", paymentErrorCode: "103" }, { date: "01.03.2028 10:02", paymentErrorCode: "" },
+    ] } });
     expect(await reconcile(stale.input)).toEqual({ status: "review" });
     expect(stale.calls).toEqual(["get"]);
     expect(await reconcile(fixture(pending, pending).input)).toEqual({ status: "review" });
@@ -897,6 +899,37 @@ describe("explicit mandate decline reconciliation", () => {
     delete input.client.cancelTransaction;
     expect(await reconcile(input)).toEqual({ status: "review" });
     expect(calls).toEqual([]);
+  });
+
+  it.each([false, true])("checks the decision clock after token refresh even before timers run (late %s)", async late => {
+    const { input, calls } = fixture();
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    try {
+      input.client = createTpayHttpClient({ baseUrl: "https://example.test", clientId: "fixture", clientSecret: "fixture",
+        fetchImpl: async url => {
+          const token = url.endsWith("/oauth/auth");
+          const cancel = url.endsWith("/cancel");
+          calls.push(token ? "auth" : cancel ? "post" : "get");
+          if (late && token && calls.includes("claim")) elapsed = input.budgetMs;
+          const body = token ? { access_token: "fixture", expires_in: 30 }
+            : cancel ? { result: "success" } : calls.includes("confirm") ? terminal : pending;
+          return { ok: true, status: 200, text: async () => "", json: async () => body };
+        },
+      });
+      const result = await reconcile(input);
+      const prefix = ["auth", "get", "claim", "auth"];
+      if (late) {
+        expect(result).toEqual({ status: "review" });
+        expect(calls).toEqual(prefix);
+        elapsed = 0;
+        expect(await reconcile(input)).toEqual({ status: "review" });
+        expect(calls).toEqual(prefix);
+      } else {
+        expect(result).toEqual({ status: "failed", captureZeroConfirmed: true });
+        expect(calls).toEqual([...prefix, "post", "confirm", "auth", "get"]);
+      }
+    } finally { clock.mockRestore(); }
   });
 
   it("never claims a late refusal after the run has returned", async () => {

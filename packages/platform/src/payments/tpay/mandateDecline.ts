@@ -78,7 +78,9 @@ export async function reconcileTpayMandateDecline(input: Binding & {
       const before = await client.getTransaction(transactionId);
       if (expired() || !unpaid(before, binding) || !declined(before) || expired()) return review;
       if (await receipts.claim(binding, signal) !== true || expired()) return review;
-      await client.cancelTransaction(transactionId, signal);
+      await client.cancelTransaction(transactionId, signal, () => {
+        if (expired()) throw new Error("cancellation_deadline_exhausted");
+      });
       if (expired() || await receipts.confirm(binding, signal) !== true || expired()) return review;
     }
     const after = await client.getTransaction(transactionId);

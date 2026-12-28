@@ -635,7 +635,9 @@ export interface TpayPaymentChannel {
 export interface TpayHttpClient {
     createTransaction(input: TpayTransactionCreateInput): Promise<TpayTransactionCreated>;
     getTransaction(transactionId: string): Promise<TpayTransactionReadback>;
-    cancelTransaction?(transactionId: string, signal?: AbortSignal): Promise<void>;
+    /** Invoke beforeDispatch synchronously immediately before sending, after
+     * any authentication or queue wait. Propagate its exception without sending. */
+    cancelTransaction?(transactionId: string, signal?: AbortSignal, beforeDispatch?: () => void): Promise<void>;
     listPaymentChannels(): Promise<TpayPaymentChannel[]>;
 }
 export interface TpayTransactionReadback extends Record<string, unknown> {

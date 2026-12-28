@@ -3527,7 +3527,11 @@ retry authority. On `review`, keep the attempt open and reconcile manually.
 Normal checkout and readback operations never call this helper.
 The budget bounds the decision and new business effects. An in-flight GET
 can finish under its own HTTP timeout, including token refresh. A late
-response cannot start a claim or turn a review into a failure.
+response cannot start a claim or turn a review into a failure. Custom clients
+must invoke the supplied `beforeDispatch` guard synchronously after any queue
+wait or authentication, immediately before sending the cancellation. If it
+throws, propagate the exception without sending or retrying. Keep the claim
+for review.
 
 Verify certificate validity and notification freshness using original raw bytes.
 A signed protected-header `iat` supplies UTC-seconds provider time; absent time
