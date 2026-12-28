@@ -337,7 +337,9 @@ applies. The SQL alone runs no worker and sends no payment.
   instant after a lost response. An expired lease can change the generation
   but cannot change that identity. Close and verify all earlier payments
   outside the transaction. A follow-up refusal must name every payment
-  known at that attempt. A closed status alone cannot prove zero collection.
+  known at that attempt and confirm its original refusal class. Reconcile
+  incomplete provider lists. A closed status requires an earlier verified
+  zero collection for that payment.
   Reconcile pending, incomplete or conflicting answers even if a later
   observation reports a refusal. This includes observations linked only by
   attempt or provider reference. A failed provider read must explicitly

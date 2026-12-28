@@ -202,7 +202,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
           const request = attempts.find(row => row.id === id)!;
           return { id, status: request.off_session && !request.declined ? 'processing' : 'requires_payment_method', amount: request.amount,
             currency: request.currency, client_secret: request.off_session ? null : 'synthetic_handoff', metadata: request.metadata,
-            ...(checkoutDeclined || request.declined ? { amount_received: 0, latest_charge: { id: 'ch_test' }, last_payment_error: cardFailure } : {}) };
+            ...(checkoutDeclined || request.declined ? { amount_received: 0, latest_charge: { id: 'ch_test' }, last_payment_error: scenario === 'retry' ? { ...cardFailure, type: 'card_error' } : cardFailure } : {}) };
         },
         async intents({ customer }: { customer: string }) {
           return { data: attempts.filter(row => row.customer === customer).map(({ id, metadata }) => ({ id, metadata })), has_more: false };
@@ -754,7 +754,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const followup = await installer!.query(`SELECT provider_status,payload FROM public.payment_provider_reconciliation_runs
         WHERE payment_intent_id=$1 AND payload->>'source'='renewal_payment_settle'`, [intent]);
       expect(followup.rows).toEqual([{ provider_status: 'refused', payload: { source: 'renewal_payment_settle',
-        payments: [{ reference: attempts[1]!.id, state: 'refused' }] } }]);
+        complete: true, payments: [{ reference: attempts[1]!.id, state: 'refused', failureClass: 'soft_retryable' }] } }]);
       expect(attempts).toHaveLength(2);
       expect(await saleAction('claim')).toBeNull();
       // Advance the clock of the synthetic receipt and timer together. A future caller
@@ -784,7 +784,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const beforeRetry = await alignment();
       // An accelerated retry still needs a later whole fiscal second.
       await new Promise(resolve => setTimeout(resolve, 1010 - Date.now() % 1000));
-      const answer = { reference: attempts[1]!.id, state: 'refused' };
+      const answer = { reference: attempts[1]!.id, state: 'refused', failureClass: 'soft_retryable' };
       const observer = await installer!.connect();
       try {
         await observer.query('BEGIN');
@@ -797,7 +797,11 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         const reports = [[], [answer, answer], [{ ...answer, reference: 'pi_unknown' }],
           [{ ...answer, state: 'unfinished' }], [answer, { ...answer, state: 'unnamed' }], null];
         for (const payload of [pending, {}, { normalizedStatus: 'failed', stored: 'pending' },
-          ...reports.map(payments => ({ source: 'renewal_payment_settle', payments }))]) {
+          { source: 'renewal_payment_settle', payments: [answer] },
+          { source: 'renewal_payment_settle', complete: false, payments: [answer] },
+          ...['hard_do_not_retry', 'soft_retry_delayed', 'indeterminate'].map(failureClass =>
+            ({ source: 'renewal_payment_settle', complete: true, payments: [{ ...answer, failureClass }] })),
+          ...reports.map(payments => ({ source: 'renewal_payment_settle', complete: true, payments }))]) {
           await observer.query('SAVEPOINT observation');
           const scheduled = 'payments' in payload;
           await observer.query(`SELECT public.commerce_payment_control_record_reconciliation(
@@ -951,11 +955,17 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         }
         // A late signal on the refused payment can invalidate even a
         // prepared retry. Roll back each signal to keep the positive control.
-        for (const signal of ['attempt', 'processing', 'payment.requires_action', 'payment.succeeded']) {
+        for (const signal of ['hard', 'attempt', 'processing', 'payment.requires_action', 'payment.succeeded']) {
           const late = await installer!.connect();
           try {
             await late.query('BEGIN');
-            if (signal === 'attempt') {
+            if (signal === 'hard') {
+              await late.query(`SELECT public.commerce_payment_control_record_reconciliation(
+                $2,provider,NULL,$1,id,'failed','refused','observed',clock_timestamp(),$3)
+                FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`,
+              [intent, randomUUID(), { source: 'renewal_payment_settle', complete: true,
+                payments: [{ ...answer, failureClass: 'hard_do_not_retry' }] }]);
+            } else if (signal === 'attempt') {
               await late.query(`SELECT public.commerce_payment_control_record_reconciliation(
                 $2,provider,$3,NULL,id,'processing','pending','observed',clock_timestamp(),'{}')
                 FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`, [intent, randomUUID(), answer.reference]);

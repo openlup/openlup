@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { createPostgresProviderRenewalBinding, type ProviderRenewalPaymentPorts } from "../../src/subscriptions/postgresProviderRenewalBinding.js";
+import { createPostgresProviderRenewalSettle } from "../../src/subscriptions/postgresRenewalSettle.js";
 import type { NativeRetryPreparation } from "../../src/subscriptions/postgresRetryStore.js";
 import type { NativeRenewalCodec, SubscriptionQueryExecutor } from "../../src/subscriptions/postgresRenewalStore.js";
 
@@ -137,7 +138,7 @@ function createFixture(
     readback: vi.fn(),
   } as unknown as NativeRenewalCodec;
 
-  const binding = createPostgresProviderRenewalBinding({
+  const options: Parameters<typeof createPostgresProviderRenewalBinding>[0] = {
     enabled: true,
     channelKey: enrolled ? "provider_x" : "provider_x_channel",
     executor: { query },
@@ -156,12 +157,39 @@ function createFixture(
     },
     search: vi.fn(async () => []),
     now: () => "2026-09-01T12:05:00.000Z",
-  });
+  };
+  const binding = createPostgresProviderRenewalBinding(options);
 
-  return { binding, executedSql, readAttempt, paymentRail, locked, supersede() { active = false; } };
+  return { binding, options, scope, executedSql, readAttempt, paymentRail, locked, supersede() { active = false; } };
 }
 
 describe("postgresProviderRenewalBinding read deduplication", () => {
+  it.each([
+    ["soft_retryable", true, ["pi"], true], ["hard_do_not_retry", true, ["pi"], true],
+    ["soft_retry_delayed", true, ["pi"], true], ["soft_retryable", false, ["pi"], false],
+    ["soft_retryable", true, [], false], ["soft_retryable", true, ["pi", "pi"], false],
+  ] as const)("keeps the scheduled refusal and original listing (%s, %s, %j)", async (code, complete, refs, exact) => {
+    const { options, scope, paymentRail } = createFixture("failed", undefined, true, true);
+    const attempt = { paymentAttempt: { id: attemptId, providerAttemptId: "pi", provider: scope.providerKey, status: "failed" },
+      requestPayload: { paymentScope: scope, customerRef: "customer" } };
+    const executor: SubscriptionQueryExecutor = { async query(sql) {
+      if (sql.includes("subscription_renewal_payments_due")) return { rows: [{ operation_id: operationId, events: [], returned: [] }] };
+      if (sql.includes("commerce_checkout_payment_guidance_snapshot")) return { rows: [{ id: operationId, intent_id: intentId,
+        currency_code: "USD", amount_minor: 4900, payable: true, retry: "waiting", net_fixed: true, complete: true, attempt, attempts: [attempt] }] };
+      if (sql.includes("subscription_events")) return { rows: [] };
+      return options.executor.query(sql);
+    } };
+    paymentRail.adapter.readbackPort.findPayments = async () => ({ complete, providerPaymentRefs: refs });
+    vi.mocked(paymentRail.adapter.readbackPort.readPayment).mockResolvedValue({ kind: "failed", providerOccurredAt: null,
+      observedMoney: { amountMinor: 4900, currency: "USD" }, refusal: { code } });
+    const worker = createPostgresProviderRenewalSettle({ ...options, executor, reconciliationFor: () => paymentRail.reconciliation });
+    expect((await worker.settlePayments()).failures).toEqual([]);
+    expect(paymentRail.reconciliation.recordEvidence).toHaveBeenCalledWith(expect.objectContaining({
+      providerStatus: exact ? "refused" : "unclear", payload: { source: "renewal_payment_settle", complete: exact,
+        payments: [{ reference: "pi", state: "refused", failureClass: code }] },
+    }));
+  });
+
   it.each([null, "2026-09-01T12:04:00.000Z"])("keeps an unfinished enrolled failure distinct at the same clock (%s)", async providerOccurredAt => {
     const { binding, paymentRail, locked } = createFixture("pending", undefined, true, true);
     const read = vi.mocked(paymentRail.adapter.readbackPort.readPayment);

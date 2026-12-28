@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import type { PaymentFailureClass } from "@openlup/core/payment";
 import { nativeInstant } from "./nativeInstant.js";
@@ -57,7 +58,7 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
   const at = () => nativeInstant(input.now());
 
   /** Every payment that the provider holds for this renewal. `complete`: the provider has no other one. */
-  async function find(row: RenewalPaymentRow, events: SignedPayment[]) {
+  async function find(row: RenewalPaymentRow, events: SignedPayment[], enrolled: boolean) {
     const { attempts } = row, references = new Set(attempts.flatMap(attempt => attempt.reference ?? []));
     if (row.operationRef && !attempts.some(attempt => attempt.id === row.operationRef)) references.add(row.operationRef);
     const reviewed = (await db.query(`SELECT DISTINCT payload->>'providerPaymentRef' AS reference FROM public.subscription_events
@@ -69,6 +70,14 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     const customers = new Set(attempts.flatMap(attempt => attempt.customerRef ?? []));
     if (adapter.readbackPort.findPayments) for (const customerRef of customers) {
       const listed = await adapter.readbackPort.findPayments({ intentRef: row.intentId, customerRef });
+      // Compare the actual listing before union with local names or
+      // deduplication can hide a missing or repeated payment.
+      if (enrolled) {
+        const ids = listed.providerPaymentRefs;
+        complete &&= customers.size === 1 && ids.length === attempts.length
+          && new Set(ids).size === attempts.length
+          && attempts.every(a => !!a.reference && ids.includes(a.reference));
+      }
       for (const reference of listed.providerPaymentRefs) references.add(reference);
       complete &&= listed.complete;
     } else {
@@ -119,10 +128,12 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     return (await readRenewalPayment(tx, { operationId: row.operationId }))!;
   }
   const unsettled = new Error("subscription_renewal_payment_not_applied");
-  const recordQuestion = async (row: RenewalPaymentRow, providerStatus: string, answers: Payment[] = []) => {
+  const recordQuestion = async (row: RenewalPaymentRow, providerStatus: string, answers: Payment[] = [], complete?: boolean) => {
     if (row.attemptId) await input.reconciliationFor(db).recordEvidence({ idempotencyKey: `renewal-settle:${row.operationId}:${randomUUID()}`, provider, providerPaymentId: null,
       paymentIntentId: row.intentId, paymentAttemptId: row.attemptId, localStatus: row.attemptStatus!, providerStatus, correctionStatus: "observed", checkedAt: at(),
-      payload: { source: "renewal_payment_settle", payments: answers.map(({ reference, state }) => ({ reference, state })) } });
+      payload: { source: "renewal_payment_settle", ...(complete === undefined ? {} : { complete }),
+        payments: answers.map(({ reference, state, refusal }) => ({ reference, state,
+          ...(complete !== undefined && state === "refused" ? { failureClass: refusal?.code ?? "indeterminate" } : {}) })) } });
   };
 
   const book = (row: RenewalPaymentRow, { reference, read }: Payment) => unchanged(row, async tx => {
@@ -180,14 +191,14 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
       if (open()) count.open++;
       return recordQuestion(row, "unclear");
     }
-    const found = await find(row, events).catch(() => null);
+    const found = await find(row, events, !!sale).catch(() => null);
     const answers: Payment[] = [];
     for (const reference of found?.references ?? []) if (!answers.some(answer => answer.names.includes(reference))) answers.push(await ask(row, events, reference));
     const paid = answers.filter(answer => answer.state === "paid");
     /** The question is recorded, so that the pause before the next one grows. */
     const asked = async (providerStatus: string) => {
       if (open()) count.open++;
-      await recordQuestion(row!, providerStatus, answers);
+      await recordQuestion(row!, providerStatus, answers, sale ? found?.complete === true : undefined);
     };
     const unreachable = !found || answers.some(answer => answer.state === "unreachable");
     /** Every collected payment beside the booked one is kept as a second one or as not known, and a second one goes back. A kept one
@@ -227,6 +238,17 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
       return settleOthers();
     }
     if (unreachable) return asked("unreachable");
+    if (sale && (!found.complete || answers.length !== attempts.length || answers.some(answer => {
+      const known = attempts.find(a => a.reference === answer.reference);
+      const read = answer.read;
+      if (!known || !read || !("observedMoney" in read) || read.kind !== "failed" || read.unfinished) return true;
+      if ("identity" in read && !isDeepStrictEqual(read.identity, { provider, intentRef: row!.intentId,
+        attemptRef: known.id, providerPaymentRef: answer.reference })) return true;
+      // The SQL reader checks each refusal against its own receipt. A
+      // reopened charge cannot erase uncertainty in an earlier payment.
+      if (open() && !known.own && answer.state !== "closed") return true;
+      return answer.state !== "closed" && (answer.state !== "refused" || !answer.refusal);
+    }))) return asked("unclear");
     const waiting = answers.find(answer => answer.state === "processing" || answer.state === "unclear");
     if (waiting || !open()) return asked(waiting?.state ?? "refused");
 

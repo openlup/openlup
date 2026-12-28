@@ -165,16 +165,18 @@ BEGIN
               AND (r.payload->'refusal')-ARRAY['code','hints','adviceCode']='{}'::jsonb))
         OR (r.provider_status='refused' AND r.local_status='failed'
           AND r.provider_payment_id IS NULL
-          AND r.payload=jsonb_build_object('source','renewal_payment_settle','payments',r.payload->'payments')
+          AND r.payload=jsonb_build_object('source','renewal_payment_settle','complete',true,'payments',r.payload->'payments')
           AND CASE WHEN jsonb_typeof(r.payload->'payments')='array' THEN
             jsonb_array_length(r.payload->'payments')=observed.attempt_sequence+1 AND
             (SELECT count(DISTINCT a.id) FROM jsonb_array_elements(r.payload->'payments') answer
               JOIN public.payment_provider_attempts a ON a.settlement_intent_id=o.settlement_intent_id
-                AND answer=jsonb_build_object('reference',coalesce(a.provider_attempt_id,a.response_payload->>'providerAttemptId'),
-                  'state',answer->>'state')
+                AND answer->>'reference'=coalesce(a.provider_attempt_id,a.response_payload->>'providerAttemptId')
               JOIN public.subscription_retry_receipts prior ON prior.obligation_id=o.id AND prior.kind='failure'
                 AND prior.input->>'paymentAttemptId'=a.id::text AND prior.attempt_sequence<=observed.attempt_sequence
-              WHERE answer->>'state' IN ('refused','closed'))=observed.attempt_sequence+1
+              WHERE answer=jsonb_build_object('reference',answer->>'reference','state','refused',
+                  'failureClass',prior.input->>'failureClass')
+                OR (answer=jsonb_build_object('reference',answer->>'reference','state','closed')
+                  AND rec->'versions'->prior.attempt_sequence->>'closeDigest' ~ '^[0-9a-f]{64}$'))=observed.attempt_sequence+1
           ELSE false END)
       )) IS NOT TRUE)
     OR EXISTS (SELECT FROM public.payment_provider_attempt_evidence e
