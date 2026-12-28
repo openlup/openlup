@@ -24,6 +24,7 @@ import { composeNativeBindings, resolveOwnedPaymentComposition, resolveOwnedStoc
 import { buildProduct, productDraftSummary, readProductForm } from '../host/catalogue-form.ts';
 import { starterCatalogue } from '../host/editor-catalogue.ts';
 import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
+import { createManualReturnStockBinding } from '../host/return-stock.ts';
 import { composeAdminPortalActions } from '../host/admin-composition.ts';
 import { createSessions } from '../host/sessions.ts';
 import { composeOperatorCapabilities } from '../host/operator-composition.ts';
@@ -2421,6 +2422,61 @@ test('operator.stockCount requires explicitly declared manual stock ownership be
     assert.ok(result.fix && result.fix.length > 0);
     assert.match(result.message ?? '', /Observed:[\s\S]*Cause:[\s\S]*Fix:[\s\S]*Recheck:/u);
     assert.equal(prepareWireRefusal('operator.stockCount', result).ok, true);
+  }
+  assert.equal(query.mock.callCount(), 0);
+  assert.equal(connect.mock.callCount(), 0);
+});
+
+test('manual-only decideReturnStock requires explicitly declared manual stock ownership before touching PostgreSQL', async t => {
+  const pool = new pg.Pool();
+  const query = t.mock.method(pool, 'query', async () => { throw new Error('unexpected query'); });
+  const connect = t.mock.method(pool, 'connect', async () => { throw new Error('unexpected connect'); });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const input = { returnRef: reference, orderItemId: reference, disposition: 'restock' as const };
+
+  for (const [authority, expectedReason] of [
+    [undefined, 'stock_owner_unmarked'],
+    [{ kind: 'unavailable' as const }, 'fulfillment_adapter_unavailable'],
+    [{ kind: 'unmarked' as const }, 'stock_owner_unmarked'],
+    [{ kind: 'provider_owned' as const }, 'provider_owned_stock'],
+  ] as const) {
+    const manualBinding = createManualReturnStockBinding({
+      pool,
+      sourceKey: `starter-demo:${config.id}`,
+      providerRef: config.purchase.stock.providerRef,
+      staleAfter: config.purchase.stock.staleAfter,
+      ...(authority ? { stockCountAuthority: authority } : {}),
+      readCondition: async () => 'intact',
+    });
+    const actions = composeAdminPortalActions({
+      pool,
+      sessions: createSessions(false),
+      authorizeOperator: async () => true,
+      ...(authority ? { stockCountAuthority: authority } : {}),
+      decideReturnStock: manualBinding,
+    });
+    const result = await actions['operator.returnDecideStock']!(input, operator);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'return_stock_owner_required');
+    assert.equal(result.reason, expectedReason);
+    assert.equal(result.path, 'owned/fulfillment-adapter.ts');
+    assert.ok(result.fix && result.fix.length > 0);
+    assert.match(result.message ?? '', /Observed:[\s\S]*Cause:[\s\S]*Fix:[\s\S]*Recheck:/u);
+    assert.equal(prepareWireRefusal('operator.returnDecideStock', result).ok, true);
+
+    // Direct call to the manual binding enforces the same authority boundary.
+    const direct = await manualBinding.decide({
+      returnRequestId: reference,
+      orderId: reference,
+      orderItemId: reference,
+      quantity: 1,
+      disposition: 'restock',
+      receivedCondition: 'intact',
+      actorUserId: reference,
+      idempotencyKey: `return-stock:${reference}:${reference}`,
+    });
+    assert.equal(direct.ok, false);
+    assert.equal(direct.code, 'return_stock_owner_required');
   }
   assert.equal(query.mock.callCount(), 0);
   assert.equal(connect.mock.callCount(), 0);

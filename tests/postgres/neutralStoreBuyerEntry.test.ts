@@ -1,15 +1,25 @@
 /** What a buyer learns before an order exists: that a product is short, and that a US postal code is impossible.
  * The store is a real copy with its own built client. Its real host answers over HTTP on real PostgreSQL. */
-import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
+import { dispatchAction, type ApplicationBindings } from '../../examples/neutral-store/host/bindings.ts';
+import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
+import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
+import { createApplication } from '../../examples/neutral-store/host/server.ts';
+import { createPostgresSessionStore } from '../../examples/neutral-store/host/sessions.ts';
+import type { StoreOperation } from '../../examples/neutral-store/host/store-operations.ts';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
+import { operatorRosterSql } from '../../examples/neutral-store/installation/operator-roster.ts';
 import { configurations, selectConfiguration } from '../../examples/neutral-store/owned/store.config.ts';
+import { manualFulfillmentPort } from '../../examples/neutral-store/shared/fulfillment-port.ts';
 import { createStarterStore } from '../helpers/createdStarterStore.js';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
@@ -261,3 +271,295 @@ it('an estimate without an address still answers', () => { expect(seen.postal.es
 it('the price limit of quotes with an address keeps its size and says when to try again, and an estimate still answers', () => {
   expect(seen.limit).toMatchObject({ admitted: 60, estimate: { ok: true }, answer: { ok: false, code: 'starter_attempt_limited', fix: expect.stringMatching(/\d+ min/u) } });
 });
+
+it('enforces manual-only return stock authority, restocks once with storefront visibility across restart, isolates damaged returns, and propagates requesterKey fail-closed', async () => {
+  const storeConfig = structuredClone(selectConfiguration());
+  const product = storeConfig.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'))!;
+  const sku = product.sku;
+  const units = storeConfig.offer.minUnits;
+  const sourceKey = `starter-demo:${storeConfig.id}`;
+  const runtimeConnUrl = new URL(container!.connectionString);
+  runtimeConnUrl.username = 'starter_runtime';
+  runtimeConnUrl.password = 'synthetic-conformance';
+  const runtimeUrl = runtimeConnUrl.toString();
+
+  await owner.query(
+    "INSERT INTO public.fulfillment_ports(port_key,provider_type) VALUES($1,'manual') ON CONFLICT (port_key) DO NOTHING",
+    [manualFulfillmentPort],
+  );
+  await owner.query(operatorRosterSql.replace(":'email'", '$1'), ['operator@example.test']);
+  const opToken = (await createPostgresSessionStore(owner, false).issuer('operator').issue({
+    principalId, email: 'operator@example.test', role: 'admin',
+  })).accessToken;
+  const opCtx = (commandKey = randomUUID()) => ({
+    config: storeConfig,
+    commandKey,
+    actor: { operatorRef: principalId, customerRef: null, sessionToken: opToken },
+  }) as never;
+  const anonCtx = () => ({
+    config: storeConfig,
+    commandKey: randomUUID(),
+    actor: {
+      customerRef: null,
+      operatorRef: null,
+      requesterKey: createHash('sha256').update(randomUUID()).digest('hex'),
+      requestOrigin: 'http://127.0.0.1:4319',
+    },
+  }) as never;
+  const readCondition = async (returnRequestId: string) => (await owner.query<{ received_condition: 'intact' | 'opened' | 'damaged' }>(
+    'SELECT received_condition FROM public.commerce_return_receipts WHERE return_request_id=$1',
+    [returnRequestId],
+  )).rows[0]?.received_condition ?? null;
+  const readStockRow = async () => (await owner.query<{ qty: number; ceiling: number | null; pending: number; count_key: string }>(
+    `SELECT for_sale_quantity::int AS qty, sale_ceiling::int AS ceiling, pending_consumption::int AS pending,
+            idempotency_key AS count_key
+       FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2`,
+    [sourceKey, sku],
+  )).rows[0]!;
+  const composeManual = (extra?: Parameters<typeof composeNativeBindings>[5]) => composeNativeBindings(
+    runtimeUrl,
+    createOriginPolicy(storeConfig, 4319),
+    storeConfig,
+    undefined,
+    undefined,
+    { decideReturnStock: { mode: 'manual', readCondition }, ...extra },
+  );
+
+  // Release any leftover holds from earlier buyer-entry cases so this SKU starts with exact clean stock = units.
+  await owner.query(
+    "UPDATE public.fulfillment_inventory_reservations SET status='released', terminal_reason='test_cleanup', updated_at=now() WHERE source_key=$1 AND status IN ('held','committed')",
+    [sourceKey],
+  );
+
+  const deliverAndReceive = async (active: ApplicationBindings, condition: 'intact' | 'damaged') => {
+    const locale = storeConfig.market.defaultLocale;
+    const checkoutInput = {
+      locale,
+      email: `return-buyer-${randomUUID()}@example.test`,
+      configuration: storeConfig.id,
+      country: storeConfig.market.country,
+      ...(storeConfig.market.country === 'US' ? { subdivisionCode: 'NY' } : {}),
+      termsAccepted: true,
+      termsRevision: storeConfig.legal.revision,
+      firstName: 'Example',
+      lastName: 'Buyer',
+      phone: '555010100',
+      line1: '100 Market Street',
+      city: storeConfig.market.country === 'US' ? 'New York' : 'Warsaw',
+      postalCode: storeConfig.market.country === 'US' ? '10001' : '00-001',
+      acquisitionCapability: 'subscription-acquisition.v1',
+      cart: { schemaVersion: 1, configuration: storeConfig.id, mode: 'one_time' as const, cadenceDays: null, lines: [{ sku, quantity: units }] },
+    };
+    const quote = await dispatchAction(active, 'offer.validate', checkoutInput, anonCtx());
+    expect(quote.ok, JSON.stringify(quote)).toBe(true);
+    const qv = (quote as { ok: true; value: { expectedTotal: unknown; quoteAcceptance?: string } }).value;
+    const created = await dispatchAction(active, 'checkout.create', {
+      ...checkoutInput, expectedTotal: qv.expectedTotal, ...(qv.quoteAcceptance ? { quoteAcceptance: qv.quoteAcceptance } : {}),
+    }, anonCtx());
+    expect(created.ok, JSON.stringify(created)).toBe(true);
+    const cv = (created as { ok: true; value: { orderRef: string; token: string } }).value;
+    expect((await dispatchAction(active, 'payment.simulate', { orderRef: cv.orderRef, token: cv.token, outcome: 'captured' }, anonCtx())).ok).toBe(true);
+
+    const prepared = await dispatchAction(active, 'operator.prepareShipment', { orderRef: cv.orderRef, confirmed: true, locale }, opCtx());
+    expect(prepared.ok, JSON.stringify(prepared)).toBe(true);
+    const shipmentRef = (prepared as { ok: true; value: { fulfillmentOrderId: string } }).value.fulfillmentOrderId;
+    expect((await dispatchAction(active, 'operator.label', {
+      shipmentRef, confirmed: true, locale, providerKind: 'manual_carrier', providerTrackingId: `TRK-${randomUUID().slice(0, 8)}`,
+    }, opCtx())).ok).toBe(true);
+    expect((await dispatchAction(active, 'operator.handoff', { shipmentRef, confirmed: true, locale }, opCtx())).ok).toBe(true);
+    expect((await dispatchAction(active, 'operator.delivery', { shipmentRef, confirmed: true, locale, status: 'delivered' }, opCtx())).ok).toBe(true);
+
+    const { rows: [row] } = await owner.query<{ client_id: string; principal_id: string | null; item_id: string }>(
+      `SELECT o.client_id, c.principal_id, i.id AS item_id
+         FROM public.commerce_orders o
+         JOIN public.clients c ON c.id=o.client_id
+         JOIN public.commerce_order_items i ON i.order_id=o.id
+        WHERE o.id=$1 ORDER BY i.line_ordinal LIMIT 1`,
+      [cv.orderRef],
+    );
+    const buyerPrincipal = row!.principal_id ?? randomUUID();
+    if (!row!.principal_id) await owner.query('UPDATE public.clients SET principal_id=$2 WHERE id=$1', [row!.client_id, buyerPrincipal]);
+    const requested = await dispatchAction(active, 'return.request', {
+      orderRef: cv.orderRef, reasonCode: storeConfig.returns.reasons[0]!.code,
+      lines: [{ orderItemId: row!.item_id, quantity: units }], locale,
+    }, { config: storeConfig, commandKey: randomUUID(), actor: { customerRef: row!.client_id, principalRef: buyerPrincipal, operatorRef: null } } as never);
+    expect(requested.ok, JSON.stringify(requested)).toBe(true);
+    const returnRequestId = (requested as { ok: true; value: { returnRequestId: string } }).value.returnRequestId;
+    expect((await dispatchAction(active, 'operator.returnApprove', { returnRef: returnRequestId, refundMode: 'full', locale }, opCtx())).ok).toBe(true);
+    expect((await dispatchAction(active, 'operator.returnRecordReceipt', {
+      returnRef: returnRequestId, receivedCondition: condition, lines: [{ orderItemId: row!.item_id, quantity: units }], locale,
+    }, opCtx())).ok).toBe(true);
+    return { returnRequestId, orderItemId: row!.item_id };
+  };
+
+  let bindings = await composeManual();
+  try {
+    // Establish exact starting stock = units via operator.stockCount so a single purchase exhausts stock to 0.
+    const initialList = await dispatchAction(bindings, 'operator.catalogStockList', { includeSku: sku }, opCtx());
+    expect(initialList.ok, JSON.stringify(initialList)).toBe(true);
+    const initialBasis = (initialList as { ok: true; value: { items: Array<{ sku: string; basis?: { countKey: string | null; movementId: string | null } }> } })
+      .value.items.find(item => item.sku === sku)?.basis;
+    expect(await dispatchAction(bindings, 'operator.stockCount', {
+      sku, quantity: units, ...(initialBasis ? { basis: initialBasis } : {}),
+    }, opCtx())).toMatchObject({ ok: true });
+
+    // 1. Purchase exhausts stock to 0, deliver, and receive an intact return.
+    const intact = await deliverAndReceive(bindings, 'intact');
+    expect(await bindings.readAvailability!(storeConfig, sku)).toBe(0);
+    const offersExhausted = await bindings.resolvePublishedOffers!(storeConfig, products => products.find(p => p.sku === sku));
+    expect(offersExhausted.ok).toBe(true);
+    if (offersExhausted.ok) expect(offersExhausted.offers.get(sku)?.published?.one_time?.inStock).toBe(false);
+    const stockBeforeDecision = await readStockRow();
+    expect(stockBeforeDecision.ceiling).toBe(0);
+
+    // 2. Reuse the same received intact return to prove absent / unmarked / provider-owned seams refuse with zero mutation.
+    const starterRoot = fileURLToPath(new URL('../../examples/neutral-store/', import.meta.url));
+    const scratchRoot = join(starterRoot, '.context');
+    mkdirSync(scratchRoot, { recursive: true });
+    const tempRoot = mkdtempSync(join(scratchRoot, 'return-stock-authority-'));
+    try {
+      for (const dir of ['host', 'shared', 'owned', 'installation']) {
+        cpSync(join(starterRoot, dir), join(tempRoot, dir), { recursive: true });
+      }
+      const adapterPath = join(tempRoot, 'owned/fulfillment-adapter.ts');
+      const runWithSeam = () => {
+        const program = `
+          import pg from 'pg';
+          import { composeNativeBindings } from './host/native-composition.ts';
+          import { createOriginPolicy } from './host/origin-policy.ts';
+          const config = ${JSON.stringify(storeConfig)};
+          const ownerPool = new pg.Pool({ connectionString: ${JSON.stringify(container!.connectionString)}, max: 1 });
+          const bindings = await composeNativeBindings(${JSON.stringify(runtimeUrl)}, createOriginPolicy(config, 4319), config, undefined, undefined, {
+            decideReturnStock: {
+              mode: 'manual',
+              readCondition: async id => (await ownerPool.query('SELECT received_condition FROM public.commerce_return_receipts WHERE return_request_id=$1', [id])).rows[0]?.received_condition ?? null,
+            },
+          });
+          try {
+            const ctx = { config, commandKey: ${JSON.stringify(randomUUID())}, actor: { operatorRef: ${JSON.stringify(principalId)}, customerRef: null, sessionToken: ${JSON.stringify(opToken)} } };
+            const meta = await bindings.actions['operator.workspaceMetadata']({}, ctx);
+            const result = await bindings.actions['operator.returnDecideStock']({ returnRef: ${JSON.stringify(intact.returnRequestId)}, orderItemId: ${JSON.stringify(intact.orderItemId)}, disposition: 'restock' }, ctx);
+            console.log(JSON.stringify({ meta, result }));
+          } finally { await bindings.close(); await ownerPool.end(); }
+        `;
+        const run = spawnSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '--eval', program], { cwd: tempRoot, encoding: 'utf8' });
+        expect(run.status, run.stderr).toBe(0);
+        return JSON.parse(run.stdout.trim()) as { meta: { ok: true; value: { capabilities: { returnDecideStock: boolean } } }; result: Record<string, unknown> };
+      };
+      for (const [expectedReason, mutate] of [
+        ['fulfillment_adapter_unavailable', () => rmSync(adapterPath)],
+        ['stock_owner_unmarked', () => writeFileSync(adapterPath, `export function createOwnedFulfillmentRegistry() { return { mode: 'sandbox', registry: null }; }\n`)],
+        ['provider_owned_stock', () => writeFileSync(adapterPath, `export function createOwnedFulfillmentRegistry() { return { mode: 'sandbox', registry: null, stockAuthority: 'provider' }; }\n`)],
+      ] as const) {
+        mutate();
+        const outcome = runWithSeam();
+        expect(outcome.meta.value.capabilities.returnDecideStock).toBe(false);
+        expect(outcome.result).toMatchObject({
+          ok: false, code: 'return_stock_owner_required', reason: expectedReason, path: 'owned/fulfillment-adapter.ts',
+          fix: expect.any(String), message: expect.stringMatching(/Observed:[\s\S]*Cause:[\s\S]*Fix:[\s\S]*Recheck:/u),
+        });
+        expect(await readStockRow()).toEqual(stockBeforeDecision);
+      }
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+
+    // 3. Under declared manual stock ownership, restock once, replay idempotently, and refuse conflicting disposition.
+    const decideInput = { returnRef: intact.returnRequestId, orderItemId: intact.orderItemId, disposition: 'restock' as const };
+    const firstKey = randomUUID();
+    expect(await dispatchAction(bindings, 'operator.returnDecideStock', decideInput, opCtx(firstKey))).toEqual({
+      ok: true, replayed: false, value: { returnRequestId: intact.returnRequestId, orderItemId: intact.orderItemId, quantity: units, disposition: 'restock' },
+    });
+    expect(await dispatchAction(bindings, 'operator.returnDecideStock', decideInput, opCtx(firstKey))).toEqual({
+      ok: true, replayed: true, value: { returnRequestId: intact.returnRequestId, orderItemId: intact.orderItemId, quantity: units, disposition: 'restock' },
+    });
+    expect(await dispatchAction(bindings, 'operator.returnDecideStock', {
+      returnRef: intact.returnRequestId.toUpperCase(), orderItemId: intact.orderItemId.toUpperCase(), disposition: 'restock',
+    }, opCtx())).toEqual({
+      ok: true, replayed: true, value: { returnRequestId: intact.returnRequestId, orderItemId: intact.orderItemId, quantity: units, disposition: 'restock' },
+    });
+    expect(await dispatchAction(bindings, 'operator.returnDecideStock', { ...decideInput, disposition: 'write_off' }, opCtx()))
+      .toEqual({ ok: false, code: 'return_stock_conflict' });
+
+    // 4. Restored quantity is immediately visible on operator catalog stock, return inspect, and storefront published offers.
+    expect(await readStockRow()).toMatchObject({ qty: units, ceiling: units, pending: 0 });
+    expect(await bindings.readAvailability!(storeConfig, sku)).toBe(units);
+    const catalogStock = await dispatchAction(bindings, 'operator.catalogStockList', { includeSku: sku }, opCtx());
+    expect(catalogStock.ok).toBe(true);
+    expect((catalogStock as { ok: true; value: { items: Array<{ sku: string; availableQuantity: number | null }> } })
+      .value.items.find(item => item.sku === sku)?.availableQuantity).toBe(units);
+    expect(await dispatchAction(bindings, 'operator.returnInspect', { returnRef: intact.returnRequestId, includeReceiptAndHandoff: true }, opCtx()))
+      .toMatchObject({ ok: true, value: { review: { receivedCondition: 'intact', positions: [{ orderItemId: intact.orderItemId, stock: { disposition: 'restock', movement: 'confirmed' } }] } } });
+    const offersRestored = await bindings.resolvePublishedOffers!(storeConfig, products => products.find(p => p.sku === sku));
+    expect(offersRestored.ok).toBe(true);
+    if (offersRestored.ok) expect(offersRestored.offers.get(sku)?.published?.one_time?.inStock).toBe(true);
+
+    // 5. Simulate restart + DB-backed local host mount requesterKey propagation & fail-closed validation.
+    const keyA = 'a'.repeat(64);
+    const keyB = 'b'.repeat(64);
+    await bindings.close();
+    bindings = await composeManual({
+      requesterKey(request) {
+        const cookie = request.headers.cookie;
+        if (cookie === 'pg-a') return keyA;
+        if (cookie === 'pg-b') return keyB;
+        if (cookie === 'pg-missing') return undefined;
+        if (cookie === 'pg-invalid') return 'bad-digest';
+        return keyA;
+      },
+    });
+    expect(typeof bindings.requesterKey).toBe('function');
+    expect(await dispatchAction(bindings, 'operator.returnDecideStock', decideInput, opCtx())).toEqual({
+      ok: true, replayed: true, value: { returnRequestId: intact.returnRequestId, orderItemId: intact.orderItemId, quantity: units, disposition: 'restock' },
+    });
+    expect(await bindings.readAvailability!(storeConfig, sku)).toBe(units);
+
+    const quoteOp: StoreOperation<{ sku: string }> = {
+      name: 'store.localPgQuote', admission: 'public', quotes: true,
+      parseInput: input => (typeof input.sku === 'string' ? { sku: input.sku } : undefined),
+      handler: ({ sku: target }, _actor, context) => context.quote({
+        cart: { schemaVersion: 1, configuration: storeConfig.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: target, quantity: units }] },
+      }),
+    };
+    const server = createApplication(bindings, storeConfig, 0, { dataMode: 'database' }, { storeOperations: [quoteOp] }).listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+      const origin = `http://127.0.0.1:${address.port}`;
+      const call = async (cookie: string) => {
+        const response = await fetch(`${origin}/api/actions/store.localPgQuote`, {
+          method: 'POST',
+          headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': `pg-mount-${randomUUID().slice(0, 16)}`, cookie },
+          body: JSON.stringify({ sku }),
+        });
+        return { status: response.status, body: await response.json() as Record<string, unknown> };
+      };
+      for (let i = 0; i < 10; i++) expect((await call('pg-a')).status).toBe(200);
+      expect(await call('pg-a')).toMatchObject({ status: 429, body: { code: 'starter_store_quote_throttled' } });
+      expect((await call('pg-b')).status).toBe(200);
+      expect((await call('pg-missing')).body).toEqual({ ok: false, code: 'starter_requester_unavailable' });
+      expect(await call('pg-invalid')).toEqual({ status: 503, body: { ok: false, code: 'starter_dependency_unavailable' } });
+    } finally {
+      await new Promise<void>((resolveClose, rejectClose) => server.close(error => (error ? rejectClose(error) : resolveClose())));
+    }
+
+    // 6. Fresh buyer purchases the restocked units, receives delivery, and returns them DAMAGED -> isolated, never restocked.
+    const damaged = await deliverAndReceive(bindings, 'damaged');
+    expect(await bindings.readAvailability!(storeConfig, sku)).toBe(0);
+    const stockBeforeDamaged = await readStockRow();
+    expect(await dispatchAction(bindings, 'operator.returnDecideStock', {
+      returnRef: damaged.returnRequestId, orderItemId: damaged.orderItemId, disposition: 'restock',
+    }, opCtx())).toEqual({ ok: false, code: 'return_stock_ineligible' });
+    expect(await readStockRow()).toEqual(stockBeforeDamaged);
+    expect(await dispatchAction(bindings, 'operator.returnDecideStock', {
+      returnRef: damaged.returnRequestId, orderItemId: damaged.orderItemId, disposition: 'quarantine',
+    }, opCtx())).toEqual({
+      ok: true, replayed: false, value: { returnRequestId: damaged.returnRequestId, orderItemId: damaged.orderItemId, quantity: units, disposition: 'quarantine' },
+    });
+    expect(await readStockRow()).toEqual(stockBeforeDamaged);
+    expect(await bindings.readAvailability!(storeConfig, sku)).toBe(0);
+  } finally {
+    await bindings.close();
+  }
+}, 90_000);

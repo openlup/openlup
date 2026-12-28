@@ -1,7 +1,7 @@
 import { enqueueReturnReceipt } from './post-purchase-mail.ts';
 import { inspectDispatch } from './dispatch-review.ts';
 import { inspectReceipt, inspectReturn } from './return-inspection.ts';
-import { decideStock, type ReturnStockBinding } from './return-stock.ts';
+import { decideStock, returnStockOwnerRefusal, type ReturnStockBinding, type StockCountAuthority } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
 import { readExceptions } from './support-exceptions.ts';
@@ -56,11 +56,7 @@ const subscriptionInputs = {
 
 export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.workspaceMetadata'>['storeAdminActions'][number]>;
 
-export type StockCountAuthority =
-  | { readonly kind: 'manual' }
-  | { readonly kind: 'unavailable' }
-  | { readonly kind: 'unmarked' }
-  | { readonly kind: 'provider_owned' };
+export type { StockCountAuthority };
 
 function stockCountAuthorityRefusal(authority: StockCountAuthority) {
   if (authority.kind === 'manual') return undefined;
@@ -683,7 +679,7 @@ export function composeAdminPortalActions(input: {
         operator: { principalId: actorId, email: principal.email, role: principal.role },
         capabilities: {
           dunningRetry: Boolean(input.retryDunning),
-          returnDecideStock: Boolean(input.decideReturnStock),
+          returnDecideStock: Boolean(input.decideReturnStock && (!input.decideReturnStock.manualOnly || stockCountAuthority.kind === 'manual')),
           returnIssueRefund: Boolean(input.issueReturnRefund),
           privacyApproveExport: Boolean(input.approvePrivacyExport),
           privacyExecuteErasure: Boolean(input.executePrivacyErasure),
@@ -805,6 +801,10 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.returnDecideStockInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.decideReturnStock) return refused('return_stock_owner_required');
+      if (input.decideReturnStock.manualOnly) {
+        const authorityRefusal = returnStockOwnerRefusal(stockCountAuthority);
+        if (authorityRefusal) return authorityRefusal;
+      }
       return decideStock(pool, input.decideReturnStock, actor, parsed.data);
     },
 
