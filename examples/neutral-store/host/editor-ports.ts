@@ -101,6 +101,7 @@ export function sizedHostPorts(config: StoreConfig, now: () => string, connectio
     if (!Array.isArray(exclusions) || exclusions.some(key => typeof key !== 'string' || !key)) throw new Error('subscription_reprice_sized_subject_facts_unreadable');
     return { value,exclusions: exclusions as string[],dailyNeed: Number(value.dailyNeed) };
   };
+  // Only the starter's own documents hold the portion facts, so a product published elsewhere stays out of the sized editor.
   const configuredIds = editorProducts(config).map(product => demoIdentifier(config,'sku',product.sku));
   const readCatalog = async (db: SubscriptionQueryExecutor,ids: string[] = configuredIds): Promise<SizedCatalogFact[]> => {
     const rows = (await db.query(`SELECT sku.id,sku.sku,sku.product_id,sku.is_addon,sku.status,sku.sellable_in_subscription,sku.net_weight_g,product.status AS product_status,
@@ -147,15 +148,18 @@ export function sizedHostPorts(config: StoreConfig, now: () => string, connectio
   };
 }
 
-/** Only the installed editor catalogue has deterministic seed IDs. Published variants are classic bases. */
+/** A store can list a product that was already published, and that product keeps its own ID. Published variants are classic bases. */
 export async function editorOffer(db: SubscriptionQueryExecutor, config: StoreConfig, mode: 'classic' | 'sized', skus: readonly string[]) {
   const seeds = editorProducts(config), seedSkus = new Set(seeds.map(item => item.sku));
   const published = mode === 'classic' && skus.some(sku => !seedSkus.has(sku))
     ? (await readRecurringVariants(db, config)).filter(item => !seedSkus.has(item.sku)) : [];
+  const installed = new Map((await db.query('SELECT id, sku FROM public.catalog_skus WHERE sku=ANY($1::text[])', [[...seedSkus]]))
+    .rows.map(row => [String(row.sku), String(row.id)]));
   const products = new Map<string, Pick<EditorCandidate,'variantId' | 'isAddon' | 'name' | 'minQuantity' | 'groupId'>>();
   for (const { sku, name, groupKey, isAddon, permittedPurchaseModes } of seeds) {
-    if (permittedPurchaseModes.includes('subscription'))
-      products.set(sku, { variantId: demoIdentifier(config,'sku',sku), name, groupId: groupKey, isAddon });
+    const variantId = installed.get(sku);
+    if (variantId && permittedPurchaseModes.includes('subscription'))
+      products.set(sku, { variantId, name, groupId: groupKey, isAddon });
   }
   for (const { sku, variantId, name, minQuantity, productSlug } of published) {
     products.set(sku, { variantId, name, minQuantity, groupId: productSlug, isAddon: false });
