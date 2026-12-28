@@ -419,7 +419,7 @@ is offered again. Static terms refusals remain terminal.
 ### Check tax evidence before retrying a US renewal
 
 US net renewals stay manual by default. The experimental
-`verifyRenewalTaxProbe` from `@openlup/platform/tax/stripe` checks two final
+`verifyRenewalTaxProbe` in the tax adapter checks two final
 quotes on the server. Use it only after confirming that prior payments cannot
 settle. Keep the original request key and change only the tax instant. Supply
 the latest independently authenticated tax attestation for the fresh calculation,

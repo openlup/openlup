@@ -11346,6 +11346,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/tax/stripe/renewalProbe.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/tax/stripe/transactions.ts",
       "class": "public-output"
     },
