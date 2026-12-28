@@ -1,4 +1,7 @@
-import { reconcileSupportAssignments } from '../../examples/neutral-store/host/support-assignments.ts';
+import { createPostgresInvoiceStore } from '@openlup/platform/invoicing';
+import { paidOrder } from '../helpers/fulfillmentNative.js';
+import { readExceptions } from '../../examples/neutral-store/host/support-exceptions.ts';
+import { assignException, reconcileSupportAssignments } from '../../examples/neutral-store/host/support-assignments.ts';
 import { exceptionsResult } from '../../examples/neutral-store/shared/operator-operation-schemas.ts';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -310,6 +313,133 @@ it('assigns a partial return to finance from receipt time and reads back the sta
       review: { decision: 'review', mode: 'partial', approvedBy: approver, receivedCondition: 'opened', finance: { reference, ownerId: lead, dueAt },
         positions: [{ orderItemId: item, sourceOrdinal: 1, paidQuantity: 2, lineKey: 'box-a', box: 'BOX #1', stock: null }] },
     } });
+  } finally {
+    await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
+  }
+});
+
+it('keeps accounting responsible until every channel has matching delivery evidence', async () => {
+  const { owner, runtime } = db;
+  const order = randomUUID(), lead = randomUUID(), supervisor = randomUUID();
+  await paidOrder(owner, order, customerRef, null);
+  const payment = 'SELECT status,paid_at,total_amount_minor FROM public.commerce_orders WHERE id=$1';
+  await owner.query('UPDATE public.commerce_orders SET paid_at=now() WHERE id=$1', [order]);
+  const paid = (await owner.query(payment, [order])).rows;
+  const doc = await createPostgresInvoiceStore(runtime).requestLocalDocument({
+    requestKey: randomUUID(), orderId: order, providerRef: 'local-provider',
+  });
+  if (doc.kind !== 'requested') throw Error('Expected local document');
+  await owner.query("SELECT public.accounting_document_advance($1,$2,'issued',$3,'{}')", [randomUUID(), doc.documentId, randomUUID()]);
+  const reference = 'document:' + doc.documentId;
+  const page = async () => exceptionsResult.parse(await readExceptions(runtime,
+    { scope: { kind: 'order', id: order } }, config.id, lead)).items;
+  const history = async () => (await owner.query(`SELECT action,occurrence_id,owner_id,claimed,original_due_at
+    FROM public.support_assignment_revisions WHERE store_id=$1 AND reference=$2 ORDER BY revision`, [config.id, reference])).rows;
+  const start = Date.now();
+  const reconcile = (hours = 0) => reconcileSupportAssignments(runtime, config.id, new Date(start + hours * 3600000).toISOString());
+  const enqueue = (channel: string) => owner.query(`INSERT INTO public.accounting_document_deliveries(document_id,channel,recipient_reference)
+    VALUES($1,$2,'recipient:opaque')`, [doc.documentId, channel]);
+  type Claim = { delivery_id: string; claim_token: string; generation: number };
+  const claims = async () => (await runtime.query<{ batch: Claim[] }>(
+    'SELECT public.invoicing_claim_deliveries(10,300,false,$1) AS batch', [order])).rows[0]!.batch;
+  const settle = async (c: Claim, kind: 'sent' | 'uncertain' | 'failed_before_send') => (await runtime.query(
+    'SELECT public.invoicing_settle_delivery($1,$2,$3,$4,$5,$6) AS result',
+    [c.delivery_id, c.claim_token, c.generation, kind, kind === 'sent' ? 'transport:' + c.delivery_id : null, { retryable: true }])).rows[0].result;
+
+  for (const id of [lead, supervisor]) {
+    await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [id, id + '@example.invalid']);
+    await owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES ($1,'admin','active','legacy',now())`, [id]);
+  }
+  await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [config.id,lead,supervisor]);
+  try {
+    const legacy = await owner.query(`INSERT INTO public.accounting_document_deliveries
+      (document_id,channel,recipient_reference,status,attempts,lease_until)
+      VALUES($1,'legacy','recipient:opaque','processing',1,now()+interval '5 minutes') RETURNING id`, [doc.documentId]);
+    expect(await page()).toEqual([]);
+    await owner.query("SELECT public.accounting_document_delivery_settle($1,1,'legacy-receipt')", [legacy.rows[0].id]);
+    await enqueue('attachment');
+    const first = (await claims())[0]!;
+    expect(await page()).toEqual([]);
+    expect(await settle(first, 'failed_before_send')).toMatchObject({ kind: 'failed_before_send' });
+    expect(await page()).toMatchObject([{ team: 'accounting', assignment: { status: 'unknown', reason: 'pending' } }]);
+    await Promise.all([reconcile(), reconcile()]);
+    const [opened] = await history();
+    expect(opened).toMatchObject({ action: 'open', original_due_at: new Date(start + 14400000) });
+    expect(await assignException(runtime, config.id, lead, randomUUID(), {
+      reference, occurrenceId: opened.occurrence_id, expectedRevision: 1, action: 'claim',
+    })).toMatchObject({ revision: 2 });
+    await owner.query('UPDATE public.accounting_document_deliveries SET available_at=now() WHERE id=$1', [first.delivery_id]);
+    const retry = (await claims())[0]!;
+    expect(retry).toMatchObject({ delivery_id: first.delivery_id, generation: 2 });
+    expect(await settle(first, 'sent')).toEqual({ kind: 'stale' });
+    await reconcile(1);
+    expect(await page()).toMatchObject([{ reference, team: 'accounting', assignment: { ownerId: lead, claimed: true,
+      occurrenceId: opened.occurrence_id, ageUnknown: true, originalDueAt: opened.original_due_at.toISOString() } }]);
+
+    // A previous host may close from a projection without native receipts.
+    const writer = await owner.connect();
+    try {
+      await writer.query('BEGIN');
+      const lock = await writer.query("SELECT pg_backend_pid() AS pid,pg_advisory_xact_lock(hashtextextended($1||':'||$2,0))", [config.id,reference]);
+      const close = runtime.query('SELECT public.support_assignment_change($1,$2,NULL,NULL,NULL,NULL,NULL,clock_timestamp())', [config.id,reference]);
+      await expect.poll(async () => (await writer.query('SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS waiting',
+        [lock.rows[0].pid])).rows[0].waiting).toBe(true);
+      await writer.query(`INSERT INTO public.accounting_document_deliveries(document_id,channel,recipient_reference,status,attempts)
+        VALUES($1,'copy','recipient:opaque','failed',1)`, [doc.documentId]);
+      await writer.query('COMMIT');
+      await close;
+    } catch (error) {
+      await writer.query('ROLLBACK');
+      throw error;
+    } finally { writer.release(); }
+    expect(await settle(retry, 'sent')).toEqual({ kind: 'sent', replayed: false });
+    expect(await settle(retry, 'sent')).toEqual({ kind: 'sent', replayed: true });
+    expect(await history()).toEqual([opened, { ...opened, action: 'claim', claimed: true }]);
+    const sibling = (await claims())[0]!;
+    expect(await page()).toMatchObject([{ assignment: { occurrenceId: opened.occurrence_id } }]);
+    expect(await settle(sibling, 'sent')).toMatchObject({ kind: 'sent' });
+    await reconcile();
+    expect((await history()).map(r => r.action)).toEqual(['open', 'claim', 'close']);
+    expect(await page()).toEqual([]);
+
+    // A sent flag cannot override inconsistent evidence. Keep these damaged
+    // projections out of the committed history.
+    const probe = await owner.connect();
+    try {
+      await probe.query('BEGIN');
+      const faults = async () => (await probe.query('SELECT FROM public.support_document_faults($1,statement_timestamp())', [doc.documentId])).rowCount;
+      await probe.query(`UPDATE public.invoicing_delivery_receipts SET result=result-'receipt' WHERE delivery_id=$1`, [retry.delivery_id]);
+      expect(await faults()).toBe(1);
+      await probe.query('UPDATE public.invoicing_delivery_receipts SET generation=generation+1 WHERE delivery_id=$1', [sibling.delivery_id]);
+      expect(await faults()).toBe(2);
+    } finally { await probe.query('ROLLBACK'); probe.release(); }
+
+    await enqueue('other');
+    const lost = (await claims())[0]!;
+    expect(await page()).toEqual([]);
+    expect(await settle(lost, 'uncertain')).toMatchObject({ kind: 'uncertain' });
+    await reconcile();
+    const later = (await history())[3];
+    expect(later).toMatchObject({ action: 'open', owner_id: lead });
+    expect(later.occurrence_id).not.toBe(opened.occurrence_id);
+    expect(await settle(lost, 'sent')).toEqual({ kind: 'stale' });
+    await owner.query("SELECT public.accounting_document_delivery_settle($1,$2,'legacy-hint')", [lost.delivery_id, lost.generation]);
+    await Promise.all([reconcile(5), reconcile(5)]);
+    expect(await claims()).toEqual([]);
+    expect(await page()).toMatchObject([{ assignment: { occurrenceId: later.occurrence_id, ownerId: supervisor, escalated: true } }]);
+    expect((await history()).map(r => r.action)).toEqual(['open', 'claim', 'close', 'open', 'escalate']);
+    await enqueue('expired');
+    const expired = (await claims())[0]!;
+    await owner.query("UPDATE public.invoicing_delivery_receipts SET lease_until=now()-interval '1 second' WHERE delivery_id=$1", [expired.delivery_id]);
+    expect((await owner.query('SELECT count(*)::int AS faults FROM public.support_document_faults($1,statement_timestamp())',
+      [doc.documentId])).rows).toEqual([{ faults: 2 }]);
+    expect(await settle(expired, 'sent')).toEqual({ kind: 'stale' });
+    expect(await claims()).toEqual([]);
+    expect((await owner.query(`SELECT d.status,r.state,r.claim_token FROM public.accounting_document_deliveries d
+      JOIN public.invoicing_delivery_receipts r ON r.delivery_id=d.id WHERE d.id=$1`, [expired.delivery_id])).rows)
+      .toEqual([{ status: 'processing', state: 'uncertain', claim_token: null }]);
+    expect((await owner.query(payment, [order])).rows).toEqual(paid);
   } finally {
     await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
   }

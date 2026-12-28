@@ -78,7 +78,20 @@ source target. The queue groups activation gaps per order and failures per docum
 The source target for each document runs from its earliest current failure. The queue
 uses the submission timestamp for a rejection (falling back to the document
 update), and the request or delivery row's update for a failed request or
-a failed or abandoned delivery.
+a failed, abandoned or unresolved delivery.
+
+Apply `20261227140011_support_document_delivery.sql` before updating the
+starter. Earlier hosts can miss new cases. After upgrading, run the usual
+staffed care batch. It picks up existing uncertain deliveries and assigns
+a four-hour deadline from first observation when the failure time is unknown.
+The same assignment and deadline survive retries. The last outstanding
+fault on the document must clear before the case closes.
+
+For an expired claim, missing proof or uncertain result, keep the case
+assigned. Check the original delivery reference with the transport owner.
+Do not send the document again. Escalate unresolved results to accounting. A matching send
+receipt confirms transport acceptance only. A download notice cannot confirm
+attachment delivery. This queue cannot mark an uncertain send successful.
 
 An active subscription may still lack its renewal terms. The buyer and
 operator see that the original order is already paid. Do not collect again.
@@ -94,8 +107,8 @@ until refresh. The source time and age at read describe the current evidence.
 They never prove resolution. Refresh from the start after an update, a
 changed roster or a handoff.
 
-If ownership cannot be read, for example because the assignment migration is
-missing or the duty lead is no longer an active administrator, the list still
+If ownership cannot be read, for example because the duty lead is
+no longer an active administrator, the list still
 opens and pages. Every case then shows **Ownership unknown**, and the queue
 sorts by the source target. `next` carries `order: "source"`, so later pages
 keep that order even when ownership is readable again. In this state **Overdue

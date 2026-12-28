@@ -12722,6 +12722,30 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "support-document-delivery",
+        "path": "db/platform/migrations/20261227140011_support_document_delivery.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "d090ab0ffa73f91d9cda92532cff2d2a6959b923ec11519ca157bc80bc3c7e51"
+          },
+          {
+            "signature": "public.support_assignment_transition()",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "7c06a823ce13ffd944cc7c072265e11f21f84e0b6e0eb8fe6c5aed5dbf6c3d28"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.support_document_faults(uuid,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19686,6 +19710,27 @@
           "signature": "public.commerce_check_return_amount()",
           "beforeSha256": "82ad71c71ce0dbbc218bb4f4e4758125ce7f2715423fed3625bb6c2f115d5121",
           "afterSha256": "2ab48605208dc21c39e51c038a3af123845e6f1e4237e44702a13fd5e501429d"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140011_support_document_delivery.sql",
+      "sha256": "5420e557bc0a60c8e8fd81fb21c3440cd23cdc46e5bdd6ec46c646f3af8fad1f",
+      "functions": [
+        {
+          "signature": "public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz)",
+          "beforeSha256": "d090ab0ffa73f91d9cda92532cff2d2a6959b923ec11519ca157bc80bc3c7e51",
+          "afterSha256": "093f27909ea97e71ae8d073fc057a5aab19aea013eaf00065bd930aa43f818d6"
+        },
+        {
+          "signature": "public.support_assignment_transition()",
+          "beforeSha256": "7c06a823ce13ffd944cc7c072265e11f21f84e0b6e0eb8fe6c5aed5dbf6c3d28",
+          "afterSha256": "7146001408fa9295c9671453ce7db20e6ea79470dec6989237bc18bd1585b7b8"
+        },
+        {
+          "signature": "public.support_document_faults(uuid,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "3e05192a2b98f7e43439161ec062e1e261a4060ca7451856442f735872469a91"
         }
       ]
     }
