@@ -452,6 +452,7 @@ test('verification binds a complete owned matrix to independent run context', as
   let targetPath = '';
   let targetRow!: StorefrontVerdict;
   let targetManifest = '';
+  const missingScenario = sellsMode(configurations[selected.configuration]!, 'subscription') ? 'paid_pending_activation' : 'lost_response_reload';
   for (const tier of ['fixture_preview', 'postgres_sandbox'] as const) {
     const fixture = tier === 'fixture_preview';
     const outcomes = fixture ? fixtureOutcomes : declared;
@@ -483,7 +484,7 @@ test('verification binds a complete owned matrix to independent run context', as
           targetPath = path;
           targetManifest = join(directory, 'run-target-context.json');
         }
-        if (fixture && id === 'paid_pending_activation' && width === 320 && profile === selected.configuration) activationPath = path;
+        if (fixture && id === missingScenario && width === 320 && profile === selected.configuration) activationPath = path;
       }
     }
   }
@@ -618,8 +619,8 @@ test('verification binds a complete owned matrix to independent run context', as
   assert.equal(missing.flows[0]!.proven.tiers[0]!.state, 'unmet');
   assert.equal(missing.flows[0]!.proven.tiers[1]!.state, 'met');
   assert.equal(missing.sellStatus.capabilities.find(row => row.id === 'purchase_continuation')?.proof, 'unmet');
-  assert.ok(missing.flows[0]!.proven.findings.some(item => item.observed.includes('paid_pending_activation')
-    && item.recheck === 'npm run proof:fixture -- --scenario paid_pending_activation --width 320'));
+  assert.ok(missing.flows[0]!.proven.findings.some(item => item.observed.includes(missingScenario)
+    && item.recheck === `npm run proof:fixture -- --scenario ${missingScenario} --width 320`));
 });
 
 test('verification displays a judge refusal as failed for the affected proof slot only', async t => {
@@ -2620,9 +2621,10 @@ test('createVerificationInput reuses canonical provider binding truth, recurring
   const base = structuredClone(selectDemoConfiguration());
   base.renewal.enabled = false;
   base.briefProviders = { payments: 'card-gateway', tax: 'card-gateway-tax', email: 'mail-relay', shipping: 'parcel-carrier' };
-  const unboundInput = await createVerificationInput(app, undefined, undefined, { configurations: { [base.id]: base }, backgroundStatus: { configuration: base.id, project: 'demo', worker: false } });
+  const unboundInput = await createVerificationInput(app, undefined, undefined, { configurations: { [base.id]: base }, backgroundStatus: { configuration: base.id, project: 'demo', worker: false }, env: { OPENLUP_VERIFY_TARGET: '   ' } });
   assert.notEqual(unboundInput.candidate.artifact, 'client-unbuilt');
-  const unboundReport = await verifyApp({ ...unboundInput, inventoryComplete: true });
+  const unboundReport = await verifyApp(unboundInput);
+  assert.equal(unboundReport.target, 'local');
   assert.equal(unboundReport.status, 'unsatisfied');
   assert.equal(unboundReport.notForLive, true);
   assert.ok(unboundReport.items.some(i => i.id === 'provider:payments' && i.bound === false && i.passed === false));
@@ -2632,6 +2634,27 @@ test('createVerificationInput reuses canonical provider binding truth, recurring
   assert.ok(unboundReport.items.some(i => i.id === 'schedule:renewals' && i.passed === false));
   assert.ok(unboundReport.items.some(i => i.id === 'worker:worker' && i.passed === false));
   assert.equal(unboundReport.nextAction?.field, 'providers.payments');
+
+  // OPENLUP_EMAIL_MODE=test alone without FROM/RECIPIENT/API_KEY/transport stays unbound matching runtime.
+  const incompleteEmailReport = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+    configurations: { [base.id]: base }, env: { OPENLUP_EMAIL_MODE: 'test' },
+  }));
+  assert.ok(incompleteEmailReport.items.some(i => i.id === 'provider:email' && i.bound === false && i.passed === false));
+
+  // Non-legacy test_store with mounted payment adapter reports payment_test_key_required even when payments is non-simulator.
+  const mountedPaymentApp = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': await shippedText(),
+    'owned/payment-rail.ts': `export const ownedPaymentAdapters = [{ capabilities: { providerKind: 'card-gateway' } }];\n`,
+  });
+  const testStore = structuredClone(base);
+  testStore.mode = 'test_store';
+  const mountedPaymentReport = await verifyApp(await createVerificationInput(mountedPaymentApp, undefined, undefined, { configurations: { [testStore.id]: testStore } }));
+  assert.equal(mountedPaymentReport.status, 'unsatisfied');
+  assert.ok(mountedPaymentReport.items.some(i => i.id === 'provider:payments' && i.bound === false && i.passed === false && i.code === 'payment_test_key_required'));
+  assert.equal(mountedPaymentReport.nextAction?.file, 'owned/payment-rail.ts');
+  assert.equal(mountedPaymentReport.nextAction?.field, undefined);
 
   // Unanswered worker reports passed: null and local-test-table binds with US tax-exclusive table.
   const localTax = structuredClone(base);
@@ -2645,7 +2668,7 @@ test('createVerificationInput reuses canonical provider binding truth, recurring
     shippingTaxClassKey: 'shipping', carrierRef: 'carrier-us', serviceRef: 'ground', registeredSubdivisions: ['NY'],
     origin: { line1: '100 Main St', city: 'Albany', postalCode: '12207', countryCode: 'US', subdivisionCode: 'NY' },
   };
-  const localTaxReport = await verifyApp({ ...(await createVerificationInput(app, undefined, undefined, { configurations: { [localTax.id]: localTax } })), inventoryComplete: true });
+  const localTaxReport = await verifyApp(await createVerificationInput(app, undefined, undefined, { configurations: { [localTax.id]: localTax } }));
   assert.ok(localTaxReport.items.some(i => i.id === 'provider:tax' && i.bound === true && i.passed === true));
   assert.ok(localTaxReport.items.some(i => i.id === 'worker:worker' && i.passed === null));
 
@@ -2653,25 +2676,67 @@ test('createVerificationInput reuses canonical provider binding truth, recurring
   const oneTime = structuredClone(base);
   oneTime.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
   for (const product of oneTime.offer.products) Object.assign(product, { permittedPurchaseModes: ['one_time'] });
-  const oneTimeReport = await verifyApp({ ...(await createVerificationInput(app, undefined, undefined, { configurations: { [oneTime.id]: oneTime }, backgroundStatus: { configuration: oneTime.id, project: 'demo', worker: true } })), inventoryComplete: true });
+  const oneTimeReport = await verifyApp(await createVerificationInput(app, undefined, undefined, { configurations: { [oneTime.id]: oneTime }, backgroundStatus: { configuration: oneTime.id, project: 'demo', worker: true } }));
   assert.deepEqual(oneTimeReport.profileExclusions, [{ id: 'subscriptions', reason: 'Commercial profile one_time_only excludes subscriptions and scheduled renewals.' }]);
   assert.equal(oneTimeReport.items.some(i => i.id === 'schedule:renewals'), false);
 
-  // Empty-stock store reports passed: null with a concrete replenish nextAction and never crashes.
+  // Empty-stock store reports passed: null with a concrete replenish nextAction and brief field path.
+  const briefApp = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': await shippedText(),
+    'owned/brief.ts': 'export default { providers: { payments: "simulator", tax: "none", email: "capture", shipping: "manual" } };\n',
+  });
   const empty = structuredClone(oneTime);
   for (const sku of Object.keys(empty.purchase.stock.quantities)) empty.purchase.stock.quantities[sku] = 0;
-  const emptyReport = await verifyApp({ ...(await createVerificationInput(app, undefined, undefined, { configurations: { [empty.id]: empty }, backgroundStatus: { configuration: empty.id, project: 'demo', worker: true } })), inventoryComplete: true });
+  const emptyReport = await verifyApp(await createVerificationInput(briefApp, undefined, undefined, { configurations: { [empty.id]: empty }, backgroundStatus: { configuration: empty.id, project: 'demo', worker: true } }));
   assert.equal(emptyReport.status, 'unknown');
   assert.ok(emptyReport.items.some(i => i.id === 'inventory:sellable-stock' && i.passed === null && i.code === 'OPENLUP_E_INVENTORY_EMPTY'));
   assert.equal(emptyReport.nextAction?.type, 'configure');
-  assert.equal(emptyReport.nextAction?.field, 'purchase.stock.quantities');
+  assert.equal(emptyReport.nextAction?.file, 'owned/brief.ts');
+  assert.equal(emptyReport.nextAction?.field, 'products[].stock');
 
   // External target is unqualified for a local store.
-  const externalReport = await verifyApp({ ...(await createVerificationInput(app, undefined, undefined, { configurations: { [oneTime.id]: oneTime }, target: 'live', backgroundStatus: { configuration: oneTime.id, project: 'demo', worker: true } })), inventoryComplete: true });
+  const externalReport = await verifyApp(await createVerificationInput(app, undefined, undefined, { configurations: { [oneTime.id]: oneTime }, target: 'live', backgroundStatus: { configuration: oneTime.id, project: 'demo', worker: true } }));
   assert.equal(externalReport.mode, 'external');
   assert.equal(externalReport.target, 'live');
   assert.equal(externalReport.status, 'unsatisfied');
   assert.ok(externalReport.items.some(i => i.id === 'target:live' && i.passed === false));
+
+  // Proof digest & origin parity between storefrontProofReport() and createVerificationInput().
+  const originCfg = structuredClone(oneTime);
+  originCfg.publicOrigin = 'https://shop.example';
+  const proofDef = await readStorefrontProof(app, undefined, undefined, '');
+  const proofRep = await storefrontProofReport(app, 'origin-parity-run', {
+    proof: { ...proofDef, configuration: originCfg.id, configurations: { [originCfg.id]: originCfg } },
+    scenarios: [storefrontScenarios[0]!], playwrightExit: 0, tier: 'postgres_sandbox',
+  });
+  const matchedInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [originCfg.id]: originCfg },
+    backgroundStatus: { configuration: originCfg.id, project: 'demo', worker: true },
+    proofObserved: proofRep.proof,
+  });
+  assert.equal(matchedInput.storefront?.readinessMeta?.proofExpected?.configDigest, proofRep.proof.configDigest);
+  assert.equal(matchedInput.storefront?.readinessMeta?.proofExpected?.origin, 'https://shop.example');
+  const editedCfg = structuredClone(originCfg);
+  editedCfg.offer.shippingMinor += 500;
+  const editedReport = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+    configurations: { [editedCfg.id]: editedCfg },
+    backgroundStatus: { configuration: editedCfg.id, project: 'demo', worker: true },
+    proofObserved: proofRep.proof,
+  }));
+  assert.ok(editedReport.items.some(i => i.id === 'proof:storefront' && i.passed === null && i.code === 'OPENLUP_E_PROOF_MISMATCH' && i.observed?.includes('configDigest')));
+  const wrongOriginReport = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+    configurations: { [originCfg.id]: originCfg },
+    backgroundStatus: { configuration: originCfg.id, project: 'demo', worker: true },
+    proofObserved: { ...proofRep.proof, origin: 'https://other.example' },
+  }));
+  assert.ok(wrongOriginReport.items.some(i => i.id === 'proof:storefront' && i.passed === null && i.code === 'OPENLUP_E_PROOF_MISMATCH' && i.observed?.includes('origin')));
+  const noObservedInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [originCfg.id]: originCfg },
+    backgroundStatus: { configuration: originCfg.id, project: 'demo', worker: true },
+  });
+  assert.equal(noObservedInput.storefront?.readinessMeta?.proofExpected?.origin, null);
 });
 
 test('proof kit emits single-document bound proof JSON, explains not_run scenarios and reports empty stock as passed: null', async () => {
@@ -2705,4 +2770,26 @@ test('proof kit emits single-document bound proof JSON, explains not_run scenari
     code: 'tier_unreachable', run: null, step: null, observed: 'raw', cause: 'raw', fix: 'raw', recheck: 'raw',
   }], v => { v.harness.declaredOutcomes = [...postgresProofOutcomes()]; }));
   assert.match(notRun.findings[0]!.recheck, /--checkout --scenario paid_pending_activation/u);
+
+  // Partial proof (one scenario passed + one expected scenario missing) stays passed: null, never false.
+  const stockedCfg = structuredClone(selectDemoConfiguration());
+  const stockedProof: StorefrontProof = { source: 'shipped', proofFile: shippedStorefrontProof, digest: null, configuration: stockedCfg.id, configurations: { [stockedCfg.id]: stockedCfg } };
+  const identity = await storefrontBuildIdentity(app, stockedProof, undefined, 'postgres_sandbox');
+  const s0 = storefrontScenarios[0]!, s1 = storefrontScenarios[1]!;
+  const passingVerdict = verdictFor(s0, 'passed', [], v => {
+    v.runId = 'partial-run-1';
+    v.tier = 'postgres_sandbox';
+    v.profile = stockedCfg.id;
+    v.width = shippedStorefrontProof.widths[0]!;
+    v.build = identity.build;
+    v.harness = { ...v.harness, ...identity.harness, declaredOutcomes: [...postgresProofOutcomes()] };
+    v.control = { ...s0.control, applied: true };
+  });
+  await writeStorefrontVerdict(app, passingVerdict);
+  await recordStorefrontRun(app, 'partial-proof-run', { runId: 'partial-run-1', scenario: s0.id, width: shippedStorefrontProof.widths[0]!, configuration: stockedCfg.id, tier: 'postgres_sandbox' });
+  const partialReport = await storefrontProofReport(app, 'partial-proof-run', {
+    proof: stockedProof, identity, scenarios: [s0, s1], widths: [shippedStorefrontProof.widths[0]!], playwrightExit: 0, tier: 'postgres_sandbox',
+  });
+  assert.equal(partialReport.passed, null);
+  assert.equal(JSON.parse(formatStorefrontProofJson([partialReport], { tier: 'postgres_sandbox', playwrightExit: 0 })).passed, null);
 });

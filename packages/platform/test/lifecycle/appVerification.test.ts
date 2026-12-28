@@ -815,6 +815,20 @@ describe("truthful readiness JSON contract", () => {
     expect(stoppedWorker.exitCode).toBe(1);
     expect(stoppedWorker.body.status).toBe("unsatisfied");
     expect(stoppedWorker.body.items).toContainEqual(expect.objectContaining({ id: "worker:worker", kind: "worker", bound: false, passed: false }));
+    expect(stoppedWorker.body.nextAction).toMatchObject({ type: "run", command: "./lifecycle up", recheck: "./lifecycle verify --json" });
+
+    const heldWorker = runVerifyJson(readyStoreInput({
+      providers: [{ kind: "worker", schedule: true, requested: "running", effective: "held", file: "compose.yaml", bound: false, passed: false, observed: "Worker is held.", cause: "Held until released.", fix: "Run ./lifecycle jobs.", recheck: "./lifecycle verify --json" }],
+    }));
+    expect(heldWorker.exitCode).toBe(1);
+    expect(heldWorker.body.nextAction).toMatchObject({ type: "run", command: "./lifecycle jobs", recheck: "./lifecycle verify --json" });
+
+    const mountedSeam = runVerifyJson(readyStoreInput({
+      providers: [{ kind: "payments", requested: "card-gateway", effective: "none", file: "owned/payment-rail.ts", bound: false, passed: false, code: "payment_test_key_required", observed: "Mounted payment adapter refused.", cause: "Non-legacy mode refuses mounted adapters.", fix: "Remove ownedPaymentAdapters.", recheck: "./lifecycle verify --json" }],
+    }));
+    expect(mountedSeam.exitCode).toBe(1);
+    expect(mountedSeam.body.nextAction).toMatchObject({ type: "configure", code: "payment_test_key_required", file: "owned/payment-rail.ts" });
+    expect(mountedSeam.body.nextAction.field).toBeUndefined();
 
     const unansweredWorker = runVerifyJson(readyStoreInput({
       providers: [{ kind: "worker", schedule: true, requested: "running", effective: "unknown", file: "compose.yaml", bound: false, passed: null, observed: "Worker status unanswered.", cause: "Running store was not reachable.", fix: "Run ./lifecycle up.", recheck: "./lifecycle verify --json" }],
@@ -822,9 +836,10 @@ describe("truthful readiness JSON contract", () => {
     expect(unansweredWorker.exitCode).toBe(2);
     expect(unansweredWorker.body.status).toBe("unknown");
     expect(unansweredWorker.body.items).toContainEqual(expect.objectContaining({ id: "worker:worker", kind: "worker", bound: false, passed: null }));
+    expect(unansweredWorker.body.nextAction).toMatchObject({ type: "run", command: "./lifecycle up", recheck: "./lifecycle verify --json" });
   });
 
-  it("marks missing, stale and mismatched proof passed: null (exit 2) and witnessed failed verdicts passed: false (exit 1)", () => {
+  it("marks missing, stale and mismatched proof passed: null (exit 2) and witnessed failed verdicts passed: false (exit 1)", async () => {
     const missing = runVerifyJson(readyStoreInput({ judgedVerdicts: [] }));
     expect(missing.exitCode).toBe(2);
     expect(missing.body.status).toBe("unknown");
@@ -842,11 +857,16 @@ describe("truthful readiness JSON contract", () => {
     for (const field of ["buildDigest", "configDigest", "origin", "mode", "version"] as const) {
       const expected = { buildDigest: digest, configDigest: "sha256:expected", origin: "http://127.0.0.1:4319", mode: "local", version: "1.23.0" };
       const observed = { ...expected, time: "2030-01-15T12:00:00.000Z", scope: "postgres_sandbox:local", [field]: "mismatched-value" };
-      const mismatch = runVerifyJson(readyStoreInput({ readinessMeta: { proofExpected: expected, proofObserved: observed } }));
+      const mismatchInput = readyStoreInput({ readinessMeta: { proofExpected: expected, proofObserved: observed } });
+      // Even with a verdict failure in the mismatched run, mismatch stays passed: null (never false).
+      (mismatchInput.storefront!.judgedVerdicts as StorefrontVerdict[])[0]!.result = "failed";
+      const mismatch = runVerifyJson(mismatchInput);
       expect(mismatch.exitCode, field).toBe(2);
       expect(mismatch.body.status, field).toBe("unknown");
       expect(mismatch.body.proof.matched, field).toBe(false);
       expect(mismatch.body.items, field).toContainEqual(expect.objectContaining({ id: "proof:storefront", passed: null, code: "OPENLUP_E_PROOF_MISMATCH", observed: expect.stringContaining(field) }));
+      expect(mismatch.body.nextAction.command, field).not.toContain("{scenario}");
+      expect(mismatch.body.nextAction.recheck, field).not.toContain("{scenario}");
     }
 
     const failedInput = readyStoreInput();
@@ -855,6 +875,32 @@ describe("truthful readiness JSON contract", () => {
     expect(witnessed.exitCode).toBe(1);
     expect(witnessed.body.status).toBe("unsatisfied");
     expect(witnessed.body.items).toContainEqual(expect.objectContaining({ id: "proof:storefront", passed: false, code: "OPENLUP_E_PROOF_FAILED" }));
+
+    const checkoutPkgs = [
+      { name: "@openlup/core", version: "1.23.0" },
+      { name: "@openlup/outbox", version: "1.23.0" },
+      { name: "@openlup/platform", version: "1.23.0" },
+    ];
+    const checkoutInput = readyStoreInput({
+      build: { packages: checkoutPkgs, clients: [{ name: "owned", digest }], proofFile: digest },
+      judgedVerdicts: [],
+      checkoutClient: "owned",
+      checkoutSelection: { accepted: true, configuration: "local", lines: [{ sku: "SKU-A", quantity: 1, mode: "one_time" }] },
+    });
+    const checkoutMissingReport = await verifyApp({
+      ...checkoutInput,
+      loadedPackages: [
+        { name: "@openlup/core", version: "1.23.0", kind: "kernel" },
+        { name: "@openlup/outbox", version: "1.23.0", kind: "rail", modules: [] },
+        { name: "@openlup/platform", version: "1.23.0", kind: "rail", modules: [] },
+      ],
+    }, {
+      configuration: "local", client: "owned", lines: [{ sku: "SKU-A", quantity: 1, mode: "one_time" }],
+    });
+    expect(checkoutMissingReport.storefront?.checkoutGoal?.findings.every(f => f.code === "checkout_proof_missing")).toBe(true);
+    expect(checkoutMissingReport.status).toBe("unknown");
+    expect(checkoutMissingReport.state).toBe("unknown");
+    expect(checkoutMissingReport.items).toContainEqual(expect.objectContaining({ id: "proof:storefront", passed: null, code: "OPENLUP_E_PROOF_UNVERIFIED" }));
   });
 
   it("distinguishes a local-ready store (notForLive: true) from an unqualified external/live target", () => {
@@ -867,11 +913,16 @@ describe("truthful readiness JSON contract", () => {
     expect(externalTarget.body).toMatchObject({ mode: "external", target: "live", status: "unsatisfied", notForLive: true });
     expect(externalTarget.body.items).toContainEqual(expect.objectContaining({ id: "target:live", kind: "target", supported: false, bound: false, passed: false }));
     expect(externalTarget.body.nextAction).toMatchObject({ type: "owner", code: "OPENLUP_E_TARGET_UNQUALIFIED" });
+    expect(externalTarget.body.nextAction.recheck).not.toContain("{scenario}");
   });
 
   it("reports commercial profile exclusions separately from failures and empty stock as passed: null with replenish nextAction", () => {
-    const oneTimeOnly = runVerifyJson(readyStoreInput({ purchaseModes: { local: ["one_time"] } }));
+    const subscriptionIds = new Set(storefrontRegistry.scenarios.filter(s => s.purchaseMode === "subscription").map(s => s.id));
+    const oneTimeVerdicts = (readyStoreInput().storefront!.judgedVerdicts as StorefrontVerdict[]).filter(v => !subscriptionIds.has(v.scenario));
+    const oneTimeOnly = runVerifyJson(readyStoreInput({ purchaseModes: { local: ["one_time"] }, judgedVerdicts: oneTimeVerdicts }));
     expect(oneTimeOnly.exitCode).toBe(0);
+    expect(oneTimeOnly.body.status).toBe("satisfied");
+    expect(oneTimeOnly.body.proof.matched).toBe(true);
     expect(oneTimeOnly.body.profileExclusions).toEqual([expect.objectContaining({ id: "subscriptions" })]);
     expect(oneTimeOnly.body.findings).toEqual([]);
 
@@ -904,5 +955,14 @@ describe("truthful readiness JSON contract", () => {
       expect(run.status).toBe(parsed.exitCode);
       expect(run.status).not.toBe(0);
     }
+    const mismatchedSet = runVerifyJson({
+      ...readyStoreInput(),
+      inventoryComplete: false,
+      loadedPackages: [
+        { name: "@openlup/core", version: "1.23.0", kind: "kernel" },
+        { name: "@openlup/platform", version: "1.22.0", kind: "rail", modules: [] },
+      ],
+    });
+    expect(mismatchedSet.body.nextAction.code).toBe("OPENLUP_E_SET_MISMATCH");
   });
 });

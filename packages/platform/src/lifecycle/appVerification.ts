@@ -65,6 +65,7 @@ const LOCAL_PROVIDERS = new Set(["simulator", "capture", "local-test-table", "ma
 const rowBound = (r: ProviderRow) => r.bound ?? (r.requested === r.effective);
 const rowPassed = (r: ProviderRow): boolean | null => r.passed !== undefined ? r.passed : r.effective === "unknown" ? null : r.requested === r.effective && rowBound(r);
 const clientDigestOf = (b?: { readonly clients?: readonly { readonly name: string; readonly digest: string }[] }) => b?.clients?.find(c => c.name === "owned")?.digest ?? b?.clients?.[0]?.digest ?? null;
+const concreteProofCommand = (cmd?: string) => cmd?.replace(/\s+--scenario\s+\{scenario\}/gu, "").replace(/\s+--width\s+\{width\}/gu, "").replace(/\s+--\s*$/u, "").trim();
 
 /** Reuses the one readiness evaluator; the caller owns read-only observation. */
 export async function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGoal): Promise<AppVerificationReport> {
@@ -100,8 +101,9 @@ export async function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGo
   const notForLive = meta?.notForLive ?? (mode === "local" || target === "local" || localEnv || providerRows.some(r => !r.schedule && LOCAL_PROVIDERS.has(r.effective)));
   const { proof, proofItem } = evaluateProofSummary(input, storefront, mode);
   const { items, hints } = buildChecklist(input, report, coreFindings, providerRows, target, notForLive, proofItem);
-  const state: ReadinessReport["state"] = report.state !== "ready" ? report.state
-    : items.some(i => i.passed === false) || storefront?.checkoutGoal?.ok === false ? "unsatisfied" : items.some(i => i.passed === null) ? "unknown" : "ready";
+  const storefrontFailure = items.some(i => (i.kind === "target" || i.kind === "provider" || i.kind === "worker") && i.passed === false);
+  const state: ReadinessReport["state"] = storefrontFailure ? "unsatisfied" : report.state !== "ready" ? report.state
+    : items.some(i => i.passed === false) ? "unsatisfied" : items.some(i => i.passed === null) ? "unknown" : "ready";
   const status: AppVerificationReport["status"] = state === "ready" ? "satisfied" : state;
   return {
     formatVersion: 1, mode, target, status, state, notForLive, profileExclusions: deriveProfileExclusions(input), items, proof,
@@ -135,16 +137,20 @@ function evaluateProofSummary(input: ReadinessInput, storefront: StorefrontVerif
   const allFlowsMet = flows.length > 0 && flows.every(f => f.supported.state === "met" && f.bound.state === "met" && f.proven.state === "met");
   const reqPresent = flows.flatMap(f => f.proven.tiers.flatMap(t => t.present.filter(p => t.required.includes(p.scenario))));
   const hasStale = reqPresent.some(i => i.freshness === "stale" || i.freshness === "unknown");
-  const failure = sf.proofFileRefusal ?? storefront.checkoutGoal?.findings[0] ?? (!allFlowsMet ? reqPresent.find(i => i.freshness === "current" && (Boolean(i.refusal) || i.result === "failed" || i.result === "vacuous"))?.refusal ?? (reqPresent.some(i => i.freshness === "current" && (i.result === "failed" || i.result === "vacuous")) ? flows.flatMap(f => f.proven.findings)[0] : undefined) : undefined);
-  const matched = observed !== null && mismatches.length === 0 && !hasStale && (flows.length === 0 || allFlowsMet);
+  const checkoutFindings = storefront.checkoutGoal?.findings ?? [];
+  const checkoutWitnessed = checkoutFindings.find(f => f.code !== "checkout_proof_missing");
+  const checkoutMissing = storefront.checkoutGoal?.ok === false && !checkoutWitnessed ? checkoutFindings[0] : undefined;
+  const failure = checkoutWitnessed ?? (!allFlowsMet ? reqPresent.find(i => i.freshness === "current" && (Boolean(i.refusal) || i.result === "failed" || i.result === "vacuous"))?.refusal ?? (reqPresent.some(i => i.freshness === "current" && (i.result === "failed" || i.result === "vacuous")) ? flows.flatMap(f => f.proven.findings)[0] : undefined) : undefined);
+  const matched = observed !== null && mismatches.length === 0 && !hasStale && !sf.proofFileRefusal && !checkoutMissing && !checkoutWitnessed && (flows.length === 0 || allFlowsMet);
   const proof: ReadinessProofSummary = { buildDigest: observed?.buildDigest ?? null, configDigest: observed?.configDigest ?? null, origin: observed?.origin ?? null, mode: observed?.mode ?? null, version: observed?.version ?? null, time: observed?.time ?? null, scope: observed?.scope ?? null, matched };
   const first = flows.flatMap(f => f.proven.findings)[0], base = { id: "proof:storefront", kind: "proof" as const, label: "Storefront proof", supported: flows.every(f => f.supported.state === "met"), bound: flows.every(f => f.bound.state === "met"), proof };
-  const proofItem: ReadinessChecklistItem = Boolean(failure) || storefront.checkoutGoal?.ok === false
-    ? { ...base, passed: false, code: "OPENLUP_E_PROOF_FAILED", observed: failure?.observed ?? "Storefront proof recorded a failure.", cause: failure?.cause ?? "A current proof verdict failed its scenario or checkout expectation.", fix: failure?.fix ?? "Repair the failing storefront behavior and rerun proof.", recheck: failure?.recheck ?? sf.recheck }
-    : mismatches.length > 0 ? { ...base, passed: null, code: "OPENLUP_E_PROOF_MISMATCH", observed: `Retained proof does not match the current store (${mismatches.join(", ")}).`, cause: `Proof evidence is bound to ${mismatches.join(", ")}; mismatched proof cannot satisfy readiness.`, fix: "Rerun storefront proof against the current build, configuration, origin, mode and version.", recheck: sf.recheck }
-      : hasStale ? { ...base, passed: null, code: "OPENLUP_E_PROOF_STALE", observed: first?.observed ?? "Retained storefront proof is stale for the current build.", cause: first?.cause ?? "The verdict must identify the current package set, served client and proof file.", fix: first?.fix ?? "Rerun storefront proof on the current build.", recheck: first?.recheck ?? sf.recheck }
-        : !matched ? { ...base, passed: null, code: "OPENLUP_E_PROOF_UNVERIFIED", observed: first?.observed ?? "No matching current storefront proof was observed.", cause: first?.cause ?? "Readiness requires current storefront proof verdicts matching the current build and configuration.", fix: first?.fix ?? "Run storefront proof on the current build and rerun verification.", recheck: first?.recheck ?? sf.recheck }
-          : { ...base, supported: true, bound: true, passed: true };
+  const proofItem: ReadinessChecklistItem = sf.proofFileRefusal
+    ? { ...base, passed: false, code: "OPENLUP_E_PROOF_FAILED", observed: sf.proofFileRefusal.observed, cause: sf.proofFileRefusal.cause, fix: sf.proofFileRefusal.fix, recheck: concreteProofCommand(sf.proofFileRefusal.recheck) }
+    : mismatches.length > 0 ? { ...base, passed: null, code: "OPENLUP_E_PROOF_MISMATCH", observed: `Retained proof does not match the current store (${mismatches.join(", ")}).`, cause: `Proof evidence is bound to ${mismatches.join(", ")}; mismatched proof cannot satisfy readiness.`, fix: "Rerun storefront proof against the current build, configuration, origin, mode and version.", recheck: concreteProofCommand(sf.recheck) }
+      : failure ? { ...base, passed: false, code: "OPENLUP_E_PROOF_FAILED", observed: failure.observed ?? "Storefront proof recorded a failure.", cause: failure.cause ?? "A current proof verdict failed its scenario or checkout expectation.", fix: failure.fix ?? "Repair the failing storefront behavior and rerun proof.", recheck: concreteProofCommand(failure.recheck ?? sf.recheck) }
+        : hasStale ? { ...base, passed: null, code: "OPENLUP_E_PROOF_STALE", observed: first?.observed ?? "Retained storefront proof is stale for the current build.", cause: first?.cause ?? "The verdict must identify the current package set, served client and proof file.", fix: first?.fix ?? "Rerun storefront proof on the current build.", recheck: concreteProofCommand(first?.recheck ?? sf.recheck) }
+          : checkoutMissing || !matched ? { ...base, passed: null, code: "OPENLUP_E_PROOF_UNVERIFIED", observed: checkoutMissing?.observed ?? first?.observed ?? "No matching current storefront proof was observed.", cause: checkoutMissing?.cause ?? first?.cause ?? "Readiness requires current storefront proof verdicts matching the current build and configuration.", fix: checkoutMissing?.fix ?? first?.fix ?? "Run storefront proof on the current build and rerun verification.", recheck: concreteProofCommand(checkoutMissing?.recheck ?? first?.recheck ?? sf.recheck) }
+            : { ...base, supported: true, bound: true, passed: true };
   return { proof, proofItem };
 }
 
@@ -152,12 +158,12 @@ function buildChecklist(input: ReadinessInput, report: ReadinessReport, coreFind
   providerRows: readonly ProviderRow[], target: string, notForLive: boolean, proofItem: ReadinessChecklistItem | undefined) {
   const items: ReadinessChecklistItem[] = [], hints = new Map<string, ActionHint>();
   if (target !== "local" && notForLive) {
-    items.push({ id: `target:${target}`, kind: "target", label: `Target qualification (${target})`, supported: target !== "live", bound: false, passed: false, code: "OPENLUP_E_TARGET_UNQUALIFIED", observed: `Target ${JSON.stringify(target)} was requested, but this store is configured for local/non-live use only.`, cause: "A local, demo, simulator, or local-test-table store is not qualified for external or live targets.", fix: 'Keep target "local" for local verification, or qualify real provider adapters and external deployment before targeting an external environment.', recheck: input?.storefront?.recheck ?? "Rerun verification against the intended target." });
+    items.push({ id: `target:${target}`, kind: "target", label: `Target qualification (${target})`, supported: target !== "live", bound: false, passed: false, code: "OPENLUP_E_TARGET_UNQUALIFIED", observed: `Target ${JSON.stringify(target)} was requested, but this store is configured for local/non-live use only.`, cause: "A local, demo, simulator, or local-test-table store is not qualified for external or live targets.", fix: 'Keep target "local" for local verification, or qualify real provider adapters and external deployment before targeting an external environment.', recheck: concreteProofCommand(input?.storefront?.recheck) ?? "./lifecycle verify --json" });
     hints.set(`target:${target}`, { decision: `Qualify external providers and deployment for target ${target}, or verify against local.` });
   } else if (input?.storefront) items.push({ id: `target:${target}`, kind: "target", label: target === "local" ? "Local target qualification" : `Target qualification (${target})`, supported: true, bound: true, passed: true });
   if (!coreFindings.length) items.push({ id: "composition:readiness", kind: "composition", label: "Application composition and schema", supported: true, bound: true, passed: true });
   for (const f of coreFindings) {
-    const unknown = f.subject === "inventory_incomplete" || (f.code === "OPENLUP_E_SCHEMA_BEHIND" && f.evidence.checked.startsWith("Unknown")) || (report.state === "unknown" && f.code === "OPENLUP_E_SET_MISMATCH" && !f.observed.includes("version"));
+    const unknown = f.subject === "inventory_incomplete" || (f.code === "OPENLUP_E_SCHEMA_BEHIND" && f.evidence.checked.startsWith("Unknown")) || (report.state === "unknown" && f.code === "OPENLUP_E_SET_MISMATCH" && !f.subject.includes("version") && !f.observed.includes("version"));
     const bound = f.subject !== "inventory_incomplete" && !["OPENLUP_E_PORT_MISSING", "OPENLUP_E_SCHEDULE_UNBOUND", "OPENLUP_E_ENV_MISSING"].includes(f.code), id = `composition:${f.code}:${f.subject}`;
     items.push({ id, kind: "composition", label: `${f.package}${f.module ? `/${f.module}` : ""} (${f.subject})`, supported: true, bound, passed: unknown ? null : false, code: f.code, observed: f.observed, cause: f.cause, fix: f.fix, recheck: f.recheck });
     hints.set(id, { command: f.recheck });
@@ -174,7 +180,7 @@ function buildChecklist(input: ReadinessInput, report: ReadinessReport, coreFind
   for (const r of providerRows) {
     const kind: ReadinessChecklistKind = r.schedule ? (r.kind === "worker" ? "worker" : "schedule") : "provider", bound = rowBound(r), passed = rowPassed(r), id = `${kind}:${r.kind}`;
     items.push({ id, kind, label: `${r.kind} (${r.requested})`, supported: r.supported ?? true, bound, passed, ...(passed === true ? {} : { code: r.code ?? (r.schedule ? "OPENLUP_E_SCHEDULE_UNBOUND" : "OPENLUP_E_PORT_MISSING"), observed: r.observed, cause: r.cause, fix: r.fix, recheck: r.recheck }) });
-    if (passed !== true) hints.set(id, kind === "provider" ? { file: r.file, field: `providers.${r.kind}` } : kind === "schedule" ? { file: r.file, field: "renewal.enabled" } : { file: r.file, command: r.recheck });
+    if (passed !== true) hints.set(id, kind === "provider" ? { file: r.file, ...(r.file === "owned/brief.ts" ? { field: `providers.${r.kind}` } : {}) } : kind === "schedule" ? { file: r.file, field: "renewal.enabled" } : { file: r.file, command: r.effective === "held" ? "./lifecycle jobs" : "./lifecycle up" });
   }
   if (proofItem) { items.push(proofItem); if (proofItem.passed !== true) hints.set(proofItem.id, { command: proofItem.recheck }); }
   return { items, hints };

@@ -1237,7 +1237,7 @@ export function storefrontTestTimeoutMs(scenario: Pick<StorefrontScenario, 'step
 }
 
 /** One run of the spec: the verdict file it wrote is `<scenario>.<width>.<runId>.json`. */
-export type StorefrontRunEntry = { runId: string; scenario: string; width: number; configuration?: string; tier?: ProofTier };
+export type StorefrontRunEntry = { runId: string; scenario: string; width: number; configuration?: string; tier?: ProofTier; origin?: string; configDigest?: string };
 const runTagPattern = /^[A-Za-z0-9-]{8,64}$/;
 function manifestPath(root: string, tag: string, tier: ProofTier = defaultTier): string {
   if (!runTagPattern.test(tag)) {
@@ -1335,6 +1335,18 @@ function emptyStockNextAction(config: StoreConfig | undefined, tier: ProofTier):
     cause: 'Storefront proof cannot prove a sale when every offered SKU is out of stock.', recheck: tierRecheck(tier) };
 }
 
+/** Canonical configuration digest shared by storefront proof reports and readiness verification. */
+export function storefrontConfigDigest(configs: readonly StoreConfig[], proofDigest: string | null): string {
+  return `sha256:${createHash('sha256').update(JSON.stringify({
+    configs: configs.map(c => ({
+      id: c.id, mode: c.mode, briefProviders: c.briefProviders, offer: c.offer,
+      purchase: { taxBasis: c.purchase.taxBasis, stock: c.purchase.stock.quantities },
+      renewal: { enabled: c.renewal.enabled }, publicOrigin: c.publicOrigin,
+    })),
+    proofFile: proofDigest,
+  })).digest('hex')}`;
+}
+
 /**
  * The result of one proof run: the verdicts its manifest names (never other files in the directory), each judged
  * against the expected result of its scenario, as the summary and structured JSON report with bound proof metadata.
@@ -1390,9 +1402,10 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   if (playwrightExit !== 0 || (tier === 'fixture_preview' && !green)) problems.unshift(`storefront proof: Playwright exited with status ${playwrightExit}. ${tierRecheck(tier)}`);
   const ownedRoot = build.identity?.ownedClientRoot ?? proof.client?.outputPath, notApplicable = options.scenarios.filter(({ id }) => !scenarios.some(i => i.id === id)).map(({ id }) => id);
   const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration, clientDigest: build.identity ? summaryClientDigest(build.identity) : 'none', ...(ownedRoot ? { ownedRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false, notApplicable }, problems);
-  const proofMeta: ProofMetadata = { buildDigest: build.identity && build.identity.build.clients.length ? summaryClientDigest(build.identity) : null, configDigest: proof.digest ?? (activeConfig ? `sha256:${createHash('sha256').update(JSON.stringify(activeConfig)).digest('hex')}` : null), origin: options.origin ?? env.OPENLUP_STOREFRONT_TARGET_URL ?? activeConfig?.publicOrigin ?? null, mode: env.OPENLUP_STOREFRONT_TARGET_URL ? 'external' : 'local', version: build.identity?.build.packages.find(p => p.name === '@openlup/platform')?.version ?? null, time: entries.map(e => e.verdict.completedAt).sort().at(-1) ?? null, scope: `${tier}:${proof.configuration}` };
+  const proofMeta: ProofMetadata = { buildDigest: build.identity && build.identity.build.clients.length ? summaryClientDigest(build.identity) : null, configDigest: activeConfig ? storefrontConfigDigest([activeConfig], proof.digest) : proof.digest, origin: options.origin ?? env.OPENLUP_STOREFRONT_TARGET_URL ?? activeConfig?.publicOrigin ?? null, mode: env.OPENLUP_STOREFRONT_TARGET_URL ? 'external' : 'local', version: build.identity?.build.packages.find(p => p.name === '@openlup/platform')?.version ?? null, time: entries.map(e => e.verdict.completedAt).sort().at(-1) ?? null, scope: `${tier}:${proof.configuration}` };
+  const incompleteProof = Boolean(emptyStock) || !scenarios.length || entries.length < scenarios.length * widths.length || entries.some(e => !e.judgement.ok && e.verdict.result === 'not_run');
   const witnessedFailure = entries.some(e => !e.judgement.ok && e.verdict.result !== 'not_run') || Boolean(build.finding);
-  const passed: boolean | null = green ? true : (emptyStock || (!witnessedFailure && (!entries.length || entries.every(e => e.verdict.result === 'not_run')))) ? null : false;
+  const passed: boolean | null = green ? true : witnessedFailure ? false : incompleteProof ? null : false;
   const firstFinding = findings[0], nextAction: ProofNextAction | null = green ? null : emptyStock ?? (firstFinding ? { type: 'run', code: firstFinding.code, observed: firstFinding.observed, cause: firstFinding.cause, command: firstFinding.recheck, recheck: firstFinding.recheck } : null);
   return { formatVersion: 1, exitCode: green ? 0 : 1, passed, text: summary, verdictFiles, notApplicable, proof: proofMeta, nextAction, scenarios: rows, findings };
 }

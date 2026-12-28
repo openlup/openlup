@@ -15,7 +15,7 @@ import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/pl
 import { installExternalGateImportGuard } from './external-gate-guard.ts';
 import {
   assertRunnerIsolates, checkoutProofFile, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict, proofFileWithState,
-  explainNotRun, failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, loadProofConfigurations, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, scenarioCommand, shippedStorefrontProof, needsPurchaseProbe, postgresProofOutcomes, storefrontProofWidths,
+  explainNotRun, failedStorefrontVerdict, fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, loadProofConfigurations, openStorefrontObserver, positiveStorefrontVerdict, proofOwnsCheckout, readStorefrontProof, recordStorefrontRun, scenarioCommand, shippedStorefrontProof, needsPurchaseProbe, postgresProofOutcomes, storefrontConfigDigest, storefrontProofWidths,
   starterStorefrontCommands, starterStorefrontKeyHeader, startFixtureHost, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, summaryClientDigest, writeStorefrontVerdict,
   storeScenario, unsoldModeCart, type CheckoutCreate, type StorefrontProof,
 } from './storefront-proof-kit.ts';
@@ -740,7 +740,10 @@ for (const catalogued of storefrontScenarios) {
         : verdict;
       await writeStorefrontVerdict(root, stored);
       const tag = env.OPENLUP_STOREFRONT_PROOF_RUN;
-      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width, configuration: proof.configuration, tier });
+      const activeCfg = configurations[proof.configuration];
+      const proofOrigin = externalTarget ?? activeCfg?.publicOrigin;
+      const configDigest = activeCfg ? storefrontConfigDigest([activeCfg], proof.digest) : proof.digest ?? undefined;
+      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width, configuration: proof.configuration, tier, ...(proofOrigin ? { origin: proofOrigin } : {}), ...(configDigest ? { configDigest } : {}) });
       const summary = formatStorefrontProofSummary([{ verdict: stored, judgement }], { configuration: proof.configuration,
         clientDigest: summaryClientDigest(identity), ...(identity.ownedClientRoot ? { ownedRoot: identity.ownedClientRoot } : {}), tier, suppliedClient: !fixture && Boolean(env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT) });
       expect(judgement, summary).toEqual({ ok: true });

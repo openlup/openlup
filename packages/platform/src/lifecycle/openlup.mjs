@@ -284,8 +284,10 @@ async function main(args) {
           // Only the store's own command asks the running store about its recurring work.
           : finding.schedule ? finding : { ...finding, recheck });
       const exitCode = report.status === "satisfied" ? 0 : report.status === "unknown" ? 2 : 1;
-      const nextAction = report.nextAction && report.nextAction.code === "OPENLUP_E_SET_MISMATCH"
-        && report.findings.some(f => f.subject === "inventory_incomplete")
+      const incompleteFinding = report.findings.find(f => f.subject === "inventory_incomplete");
+      const nextAction = report.nextAction && incompleteFinding
+        && report.nextAction.code === "OPENLUP_E_SET_MISMATCH"
+        && report.nextAction.observed === incompleteFinding.observed
         ? { ...report.nextAction, code: "OPENLUP_E_APP_UNKNOWN", command: recheck, recheck }
         : report.nextAction;
       const goalReport = report.storefront?.checkoutGoal;
