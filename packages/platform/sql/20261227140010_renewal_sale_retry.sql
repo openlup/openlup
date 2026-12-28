@@ -121,9 +121,11 @@ BEGIN
     OR rec#>>'{binding,operation}' IS DISTINCT FROM o.renewal_operation_id::text
     OR rec#>>'{binding,order}' IS DISTINCT FROM o.order_id::text THEN RETURN NULL; END IF;
 
+  -- Lock the parent of the settlement review journal as well.
   -- Either foreign key can be absent. Fence both parents before the
   -- final read and include even orphan observations by every saved name.
   IF p_lock THEN
+    PERFORM 1 FROM public.subscriptions WHERE id=o.subscription_id FOR UPDATE NOWAIT;
     PERFORM 1 FROM public.commerce_settlement_intents WHERE id=o.settlement_intent_id FOR UPDATE NOWAIT;
     PERFORM 1 FROM public.payment_provider_attempts WHERE settlement_intent_id=o.settlement_intent_id
       ORDER BY id FOR UPDATE NOWAIT;
@@ -179,6 +181,11 @@ BEGIN
                   AND rec->'versions'->prior.attempt_sequence->>'closeDigest' ~ '^[0-9a-f]{64}$'))=observed.attempt_sequence+1
           ELSE false END)
       )) IS NOT TRUE)
+    -- Same outstanding second-payment reviews as subscription_renewal_payments_due.
+    OR EXISTS (SELECT FROM public.subscription_events review WHERE review.subscription_id=o.subscription_id
+      AND review.event_type='subscription.renewal_payment_review' AND review.payload->>'renewalOperationId'=o.renewal_operation_id::text
+      AND NOT EXISTS (SELECT FROM public.subscription_events returned WHERE returned.subscription_id=o.subscription_id
+        AND returned.idempotency_key='renewal-payment-returned:'||o.renewal_operation_id||':'||(review.payload->>'providerPaymentRef')))
     OR EXISTS (SELECT FROM public.payment_provider_attempt_evidence e
       WHERE e.signature_verified AND (e.settlement_intent_id=o.settlement_intent_id OR e.payment_attempt_id=ANY(attempts)
           OR (e.provider=rec#>>'{binding,scope,providerKey}' AND e.provider_payment_id=ANY(names)))

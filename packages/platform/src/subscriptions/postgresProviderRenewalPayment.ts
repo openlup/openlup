@@ -60,7 +60,12 @@ export function createPostgresProviderRenewalPaymentRecorder(input: ProviderRene
     const issue = unusable(row, payments.provider, reference);
     const intent = row.intentId, attempt = row.attemptId!, refused = row.state === "refused", at = nativeInstant(input.now());
     const sale = !issue && row.netFixed && await renewalSaleScope(db, intent, payments);
-    const saved = row.attemptRef === reference || !!sale && row.attempts.some(a => a.id === attempt && a.reference === reference);
+    // Historical references and session names can identify an observation.
+    // Only the current payment's canonical name can authorize a replay.
+    const linked = sale ? row.attempts.filter(a => a.names.includes(reference)) : [];
+    const observed = linked.length === 1 ? linked[0]!.id : attempt;
+    const saved = row.attemptRef === reference || linked.some(a => a.id === attempt && a.reference === reference);
+    const known = saved || linked.length > 0;
     /** Runs on one transaction, only when the renewal is still as it was when the command read it. */
     const unchanged = (work: (tx: SubscriptionQueryExecutor) => Promise<ProviderRenewalRecordResult>) => input.withTransaction(async tx => {
       await tx.query("SELECT public.payment_provider_lock_aggregate($1::uuid)", [intent]);
@@ -70,8 +75,8 @@ export function createPostgresProviderRenewalPaymentRecorder(input: ProviderRene
       return refuse("renewal_changed");
     });
     const audit = (tx: SubscriptionQueryExecutor, stored: string, result: string, facts: object = {}) => input.reconciliationFor(tx).recordEvidence({
-      idempotencyKey: `operator-renewal-payment:${attempt}:${randomUUID()}`, provider: payments.provider, providerPaymentId: reference,
-      paymentIntentId: intent, paymentAttemptId: attempt, localStatus: row.attemptStatus!, providerStatus: result, correctionStatus: "observed", checkedAt: at,
+      idempotencyKey: `operator-renewal-payment:${observed}:${randomUUID()}`, provider: payments.provider, providerPaymentId: reference,
+      paymentIntentId: intent, paymentAttemptId: observed, localStatus: observed === attempt ? row.attemptStatus! : "unknown", providerStatus: result, correctionStatus: "observed", checkedAt: at,
       payload: { source: "operator_renewal_payment", operator, reason, renewalOperationId: row.operationId, providerPaymentRef: reference, result, stored, ...facts } });
     const unsettled = new Error("The store did not settle this payment");
     /** Ends the renewal of a settled payment. The store's own rows give the printed word. Neither the person nor the provider's answer does. */
@@ -96,15 +101,20 @@ export function createPostgresProviderRenewalPaymentRecorder(input: ProviderRene
       await tx.query("SELECT public.payment_provider_lock_aggregate($1::uuid)", [intent]);
       await audit(tx, "pending", "unclear");
     });
-    const identity = { provider: payments.provider, intentRef: intent, attemptRef: attempt, providerPaymentRef: reference };
+    if (sale && (!row.complete || linked.length > 1)) {
+      await retain();
+      return refuse("payment_ambiguous");
+    }
+    const identity = { provider: payments.provider, intentRef: intent, attemptRef: observed, providerPaymentRef: reference };
     const read = await payments.adapter.readbackPort.readPayment({ identity,
       expectedMoney: { amountMinor: row.amountMinor, currency: row.currency }, purpose: "recovery", includeDiagnostic: true })
-      .catch(async (error: unknown) => { if (sale && saved) await retain(); throw error; });
-    const attributed = sale && (saved || "intentRef" in read && read.intentRef === intent);
+      .catch(async (error: unknown) => { if (sale && known) await retain(); throw error; });
+    const attributed = sale && (known || "intentRef" in read && read.intentRef === intent);
     const reject = async (why: ProviderRenewalRecordRefusal) => {
       if (attributed) await retain();
       return refuse(why);
     };
+    if (linked.length && (observed !== attempt || !saved)) return reject("payment_ambiguous");
     if (sale && "identity" in read && !isDeepStrictEqual(read.identity, identity)) return reject("provider_payment_mismatch");
     if (read.kind === "unsupported") return reject("readback_unsupported");
     if (read.kind === "absent") return reject("provider_payment_absent");

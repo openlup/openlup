@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { createPostgresProviderRenewalBinding, type ProviderRenewalPaymentPorts } from "../../src/subscriptions/postgresProviderRenewalBinding.js";
+import { createPostgresProviderRenewalPaymentRecorder } from "../../src/subscriptions/postgresProviderRenewalPayment.js";
 import { createPostgresProviderRenewalSettle } from "../../src/subscriptions/postgresRenewalSettle.js";
 import type { NativeRetryPreparation } from "../../src/subscriptions/postgresRetryStore.js";
 import type { NativeRenewalCodec, SubscriptionQueryExecutor } from "../../src/subscriptions/postgresRenewalStore.js";
@@ -164,6 +165,37 @@ function createFixture(
 }
 
 describe("postgresProviderRenewalBinding read deduplication", () => {
+  it.each(["pending", "paid", "unknown", "throw", "duplicate"] as const)("retains a historical operator observation (%s) without settling the current payment", async kind => {
+    const { options, scope, paymentRail } = createFixture("failed", undefined, true, true);
+    const priorId = "99999999-9999-4999-8999-999999999999";
+    const attempt = { paymentAttempt: { id: attemptId, providerAttemptId: "current", provider: scope.providerKey, status: "failed",
+      providerSessionId: kind === "duplicate" ? "session" : null }, requestPayload: { paymentScope: scope } };
+    const prior = { ...attempt, paymentAttempt: { ...attempt.paymentAttempt, id: priorId, providerAttemptId: "prior", providerSessionId: "session" } };
+    const executor: SubscriptionQueryExecutor = { async query(sql) {
+      if (sql.includes("payment_provider_lock_aggregate")) return { rows: [] };
+      if (sql.includes("commerce_checkout_payment_guidance_snapshot")) return { rows: [{ id: operationId, intent_id: intentId,
+        currency_code: "USD", amount_minor: 4900, payable: true, state: "refused", retry: "waiting", net_fixed: true, complete: true, attempt, attempts: [prior, attempt] }] };
+      return options.executor.query(sql);
+    } };
+    const read = vi.mocked(paymentRail.adapter.readbackPort.readPayment);
+    const reference = kind === "pending" || kind === "paid" ? "prior" : "session";
+    if (kind === "throw") read.mockRejectedValue(new Error("offline"));
+    else read.mockResolvedValue(kind === "unknown" ? { kind: "unknown", diagnostic: "capture_review" } : {
+      observedMoney: { amountMinor: 4900, currency: "USD" }, providerOccurredAt: options.now(), providerAccountRef: scope.accountRef,
+      ...(kind === "paid" ? { kind: "succeeded", capturedAmountBasis: "provider_capture_v1" } as const : { kind: "pending" } as const),
+    });
+    const recorder = createPostgresProviderRenewalPaymentRecorder({ ...options, executor, withTransaction: work => work(executor),
+      reconciliationFor: () => paymentRail.reconciliation });
+    const result = recorder.recordProviderPayment({ operationId, providerPaymentRef: reference, operator: "test", reason: "check" });
+    if (kind === "throw") await expect(result).rejects.toThrow("offline");
+    else expect(await result).toEqual({ kind: "refused", reason: "payment_ambiguous" });
+    if (kind === "duplicate") expect(read).not.toHaveBeenCalled();
+    else expect(read.mock.calls[0]?.[0].identity).toMatchObject({ attemptRef: priorId, providerPaymentRef: reference });
+    expect(paymentRail.reconciliation.recordEvidence).toHaveBeenCalledWith(expect.objectContaining({
+      paymentIntentId: intentId, paymentAttemptId: kind === "duplicate" ? attemptId : priorId, providerPaymentId: reference, providerStatus: "unclear" }));
+    expect(paymentRail.reconciliation.applyTerminalResult).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["soft_retryable", true, ["pi"], true], ["hard_do_not_retry", true, ["pi"], true],
     ["soft_retry_delayed", true, ["pi"], true], ["soft_retryable", false, ["pi"], false],

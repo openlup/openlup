@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { postgresBackendPid, waitForPostgresBlocker } from './postgresLockWitness.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type * as Migrations from '@openlup/platform/migrations';
@@ -757,6 +757,10 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         complete: true, payments: [{ reference: attempts[1]!.id, state: 'refused', failureClass: 'soft_retryable' }] } }]);
       expect(attempts).toHaveLength(2);
       expect(await saleAction('claim')).toBeNull();
+      // A late success is a different payment when this attempt already
+      // has a canonical provider reference, not just a declined reply.
+      await installer!.query(`UPDATE public.payment_provider_attempts SET provider_attempt_id=response_payload->>'providerAttemptId'
+        WHERE settlement_intent_id=$1 AND provider_attempt_id IS NULL`, [intent]);
       // Advance the clock of the synthetic receipt and timer together. A future caller
       // timestamp alone could not move either of them in verifyManualReview above.
       await installer!.query(`WITH due AS (UPDATE public.subscription_retry_obligations SET next_retry_at=clock_timestamp()-interval '1 second'
@@ -934,23 +938,64 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       // Exercise the installed operator recorder. Roll back each observation
       // so a definitive replay and the winner below start from the same sale.
       const { composePortablePaymentRail } = await installed('host/portable-rail-composition.ts');
-      for (const kind of ['pending', 'hard', 'soft', 'stale']) {
+      const compose = (tx: PoolClient, adapter = paymentAdapter) => composePortablePaymentRail({
+        enabled: true, adapter, mode: 'test', now: () => new Date().toISOString(),
+        // The rail normally commits its review independently of the generic
+        // ingestion, which refuses a different payment on the same intent.
+        executor: { async query(sql: string, values?: unknown[]) {
+          await tx.query('SAVEPOINT statement');
+          try { return await tx.query(sql, values); }
+          catch (error) { await tx.query('ROLLBACK TO statement'); throw error; }
+          finally { await tx.query('RELEASE statement'); }
+        } },
+        withTransaction: (work: (db: PoolClient) => Promise<unknown>) => work(tx),
+        failureTemplate: 'dunning', recoveredTemplate: 'recovered', recoveryPath: '/recover', retry: {} });
+      const extraId = 'pi_' + randomUUID().replaceAll('-', '');
+      const secondPayment = async (tx: PoolClient) => {
+        const extra = { ...attempts[1]!, id: extraId };
+        const received = await paymentEvent(extra, false, { account: ownAccountRef })({ ...bindings, paymentWebhook: compose(tx).paymentRail.ingress });
+        const reviews = await tx.query(`SELECT payload FROM public.subscription_events
+          WHERE subscription_id=$1 AND event_type='subscription.renewal_payment_review'`, [sub]);
+        expect(received.status).toBe(503);
+        expect(reviews.rows).toMatchObject([{ payload: { renewalOperationId: row.renewal_operation_id, providerPaymentRef: extra.id } }]);
+      };
+      const journal = await installer!.connect();
+      try {
+        await journal.query('BEGIN');
+        await secondPayment(journal);
+        for (const reference of ['pi_unrelated', extraId]) {
+          await journal.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
+            VALUES($1,'subscription.renewal_payment_returned',$2,$3,clock_timestamp())`,
+          [sub, 'renewal-payment-returned:' + row.renewal_operation_id + ':' + reference,
+            { renewalOperationId: row.renewal_operation_id, provider: source.provider, providerPaymentRef: reference,
+              amountMinor: Number(row.amount), currency: 'USD' }]);
+          const decision = (await journal.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data',[row.id])).rows[0].data;
+          if (reference === extraId) expect(decision.saleRetry?.step).toBe('bound');
+          else {
+            expect(decision).toEqual({ route: 'reconcile', reconcileReason: 'payment_outcome_unconfirmed' });
+            await journal.query('SAVEPOINT blocked');
+            await expect(journal.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
+              [row.renewal_operation_id, key, prepareInput])).rejects.toThrow('subscription_retry_recovery_not_authorized');
+            await journal.query('ROLLBACK TO blocked');
+          }
+        }
+      } finally { await journal.query('ROLLBACK'); journal.release(); }
+      for (const kind of ['pending', 'hard', 'soft', 'stale', 'alias']) {
         const tx = await installer!.connect();
         try {
           await tx.query('BEGIN');
+          if (kind === 'alias') await tx.query("UPDATE public.payment_provider_attempts SET provider_session_id='pi_session' WHERE settlement_intent_id=$1", [intent]);
           const adapter = { ...paymentAdapter, readbackPort: { ...paymentAdapter.readbackPort,
             async readPayment(request: { identity: object; expectedMoney: object; purpose: string }) {
               if (kind === 'stale') await tx.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
                 [row.renewal_operation_id, key, prepareInput]);
-              return { ...request, kind: kind === 'pending' ? 'pending' : 'failed', providerOccurredAt: null, intentRef: intent,
+              return { ...request, kind: kind === 'pending' || kind === 'alias' ? 'pending' : 'failed', providerOccurredAt: null, intentRef: kind === 'alias' ? undefined : intent,
                 observedMoney: { amountMinor: Number(row.amount), currency: 'USD' },
                 refusal: kind === 'hard' ? { code: 'hard_do_not_retry', hints: [] } : { code: 'soft_retryable', hints: ['transient'] } };
             } } };
-          const operator = composePortablePaymentRail({ enabled: true, adapter, mode: 'test', executor: tx,
-            withTransaction: (work: (db: typeof tx) => Promise<unknown>) => work(tx), now: () => new Date().toISOString(),
-            failureTemplate: 'dunning', recoveredTemplate: 'recovered', recoveryPath: '/recover', retry: {} });
+          const operator = compose(tx, adapter);
           const outcome = await operator.recordProviderPayment({ operationId: row.renewal_operation_id,
-            providerPaymentRef: answer.reference, operator: 'test', reason: 'verify observation' });
+            providerPaymentRef: kind === 'alias' ? 'pi_session' : answer.reference, operator: 'test', reason: 'verify observation' });
           const audits = await tx.query(`SELECT r.provider_status FROM public.payment_provider_reconciliation_runs r
             JOIN public.payment_provider_attempts a ON a.id=r.payment_attempt_id AND a.settlement_intent_id=r.payment_intent_id
             WHERE r.payment_intent_id=$1 AND r.payload->>'source'='operator_renewal_payment'`, [intent]);
@@ -959,7 +1004,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
             expect(audits.rows).toEqual([]);
           } else {
             expect(outcome).toMatchObject({ kind: 'refused', reason: kind === 'stale' ? 'renewal_changed'
-              : kind === 'hard' ? 'provider_result_unknown' : 'provider_payment_unfinished' });
+              : kind === 'alias' ? 'payment_ambiguous' : kind === 'hard' ? 'provider_result_unknown' : 'provider_payment_unfinished' });
             expect(audits.rows).toEqual([{ provider_status: 'unclear' }]);
             const queued = await tx.query('SELECT state FROM public.subscription_retry_job_candidates(clock_timestamp(),20,$1) WHERE id=$2',
               ['sale-retry:' + policy.digest, row.id]);
@@ -1001,11 +1046,12 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         }
         // A late signal on the refused payment can invalidate even a
         // prepared retry. Roll back each signal to keep the positive control.
-        for (const signal of ['hard', 'attempt', 'processing', 'payment.requires_action', 'payment.succeeded']) {
+        for (const signal of ['review', 'hard', 'attempt', 'processing', 'payment.requires_action', 'payment.succeeded']) {
           const late = await installer!.connect();
           try {
             await late.query('BEGIN');
-            if (signal === 'hard') {
+            if (signal === 'review') await secondPayment(late);
+            else if (signal === 'hard') {
               await late.query(`SELECT public.commerce_payment_control_record_reconciliation(
                 $2,provider,NULL,$1,id,'failed','refused','observed',clock_timestamp(),$3)
                 FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`,
