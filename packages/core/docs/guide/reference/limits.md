@@ -630,7 +630,11 @@ An earlier confirmed payment reversal may match this return. Link the
 existing refund before considering any further payment. When matching
 split tax refunds in a different order, link each exact settlement before
 approving the next return for that item. The confirmed amount can include
-a rounding cent assigned to that payout.
+a rounding cent assigned to that payout. For a refund covering several
+items, each position keeps its own paid amount. A previous approval above
+its share reduces the amount available for the same item. Correct the
+earlier decision before using the released balance. Shipping and other
+items cannot cover the excess.
 A repeated decision retains its original note. Every decision and replay
 rechecks the Commerce operator after fresh membership admission. No decision
 changes a subscription.

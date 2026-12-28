@@ -775,7 +775,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     } finally { await db.query("ROLLBACK"); db.release(); }
   });
 
-  it.each(["approve", "correct", "prior", "split", "physical", "forward", "reverse", "high", "low", "crossHigh", "crossLow"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
+  it.each(["approve", "correct", "prior", "split", "physical", "forward", "reverse", "high", "low", "crossHigh", "crossLow", "multi"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
     const env = getEnv();
     const four = ["high", "low", "crossHigh", "crossLow"].includes(mode);
     await taxedPurchase(env, four ? { quantity: 4 } : {}, async ({ orderId, record, refunds, deliver, sends }) => {
@@ -799,6 +799,30 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       const receive = (ref: string) => env.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
           (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
            FROM jsonb_array_elements(public.commerce_return_contents($1)->'lines') line),$3)`, [ref, actor, randomUUID()]);
+      if (mode === "multi") {
+        const second = { sourceOrdinal: 2, quantity: 1 };
+        for (const [lines, amountMinor, refundedMinor] of [
+          [[{ sourceOrdinal: 1, quantity: 1 }, second], 5900, 0], [[second], 536, 5900],
+        ] as const) {
+          expect(await refunds.refund({ orderId, target: { kind: "lines", lines },
+            confirmed: { amountMinor, refundedMinor }, commandKey: randomUUID() })).toMatchObject({ ok: true });
+          expect(await deliver()).toMatchObject({ status: 200 });
+        }
+        const both = await request();
+        await env.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
+          SELECT $1,id,1,'quarantine','ignored' FROM public.commerce_order_items WHERE order_id=$2 AND line_ordinal=1`, [both, orderId]);
+        for (const [ref, amount] of [[id, 536], [both, 5900]] as const) {
+          if (ref === both) await expect(approve(ref, 5901)).rejects.toThrow("commerce_return_amount_exceeded");
+          await approve(ref, amount);
+          await receive(ref);
+          const preview = await refunds.preview({ orderId, returnRef: ref });
+          if (!preview.ok) throw new Error(preview.code);
+          const match = preview.value.found.find(row => row.amountMinor === amount);
+          expect(await refunds.linkReturn({ returnRef: ref, refundRef: match!.refundId })).toMatchObject({ ok: true });
+        }
+        expect(sends).toHaveLength(2);
+        return;
+      }
       if (four) {
         const target = { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] } as const;
         for (const confirmed of [{ amountMinor: 268, refundedMinor: 0 }, { amountMinor: 269, refundedMinor: 268 }]) {

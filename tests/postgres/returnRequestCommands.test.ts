@@ -68,7 +68,8 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     const old = await subject(), decision = await request(old, randomUUID(), [old.lines[0]]);
     await approve(old, decision.returnRequestId, randomUUID(), 'partial', 101);
     oldApproval = { f: old, id: decision.returnRequestId };
-    historicalRows = await rows();
+    historicalRows = (await rows()).map(entry => entry.kind === 'requests'
+      ? { ...entry, row: { ...entry.row, approved_item_shares: null } } : entry);
     expect((await owner.query("SELECT 1 FROM pg_attribute WHERE attrelid='public.commerce_return_lines'::regclass AND attname='sku'")).rows).toEqual([]);
     await runner().apply();
     expect(await runner().apply()).toEqual({ applied: [] });
@@ -261,10 +262,20 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
   it('repairs an excessive pre-upgrade decision without repeating its approval', async () => {
     const { f, id } = oldApproval, port = createPostgresReturnAmountCorrectionPort(runtime);
     expect(await port.amountState(id)).toEqual({ revision: 0, amountMinor: 101 });
+    const sibling = (await request(f, randomUUID(), [f.lines[0]])).returnRequestId;
+    const key = randomUUID();
+    await expect(approve(f, sibling, key, 'partial', 100)).rejects.toThrow('commerce_return_amount_exceeded');
+    await approve(f, sibling, key, 'partial', 99);
+    const raise = { returnRequestId: sibling, actorUserId: f.actor, expectedMinor: 99,
+      revision: 0, idempotencyKey: randomUUID(), amountMinor: 100, reason: 'Release corrected balance' };
+    await expect(port.correctAmount(raise)).rejects.toThrow('commerce_return_amount_exceeded');
+    expect(await port.amountState(sibling)).toEqual({ revision: 0, amountMinor: 99 });
     await port.correctAmount({ returnRequestId: id, actorUserId: f.actor, expectedMinor: 101,
       revision: 0, idempotencyKey: randomUUID(), amountMinor: 100, reason: 'Correct pre-upgrade amount' });
     expect(await port.amountState(id)).toEqual({ revision: 1, amountMinor: 100 });
     expect(await events(id)).toEqual([]);
+    await port.correctAmount(raise);
+    expect(await port.amountState(sibling)).toEqual({ revision: 1, amountMinor: 100 });
   });
 
   it('caps a partial approval at the returned share before writing a decision', async () => {

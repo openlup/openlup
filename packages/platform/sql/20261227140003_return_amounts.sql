@@ -1,4 +1,5 @@
 -- Approval records intent. No reservation here can authorize a payment.
+ALTER TABLE public.commerce_return_requests ADD COLUMN approved_item_shares jsonb;
 CREATE TABLE public.commerce_return_amount_corrections (
   return_id uuid NOT NULL REFERENCES public.commerce_return_requests(id),
   revision integer NOT NULL,
@@ -14,14 +15,15 @@ ALTER TABLE public.commerce_return_amount_corrections ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.commerce_return_amount_corrections FROM PUBLIC;
 
 CREATE FUNCTION public.commerce_validate_return_amount(p_request uuid,p_amount bigint,p_correcting boolean)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   purchase public.commerce_orders;
   available bigint;
   reserved numeric;
   ceiling_minor numeric;
   invalid boolean;
-  matched boolean := false;
+  matched jsonb;
+  entitlements jsonb;
   posted boolean;
   balance jsonb;
 BEGIN
@@ -42,8 +44,8 @@ BEGIN
     -- A merchant can name an existing payout after it settled. Only credit
     -- an unlinked settlement with the exact paid amount and returned items.
     available := least(available,(balance->>'remainingMinor')::bigint);
-    matched := EXISTS (
-      SELECT FROM (
+    SELECT (SELECT jsonb_object_agg(pos->>'sourceOrdinal',pos->'amountMinor')
+      FROM jsonb_array_elements(x.positions) pos) INTO matched FROM (
         SELECT id,intent_id,amount_minor,positions FROM public.payment_simulator_refunds
         UNION ALL
         SELECT id,intent_id,amount_minor,positions FROM public.payment_order_refund_requests WHERE status='settled'
@@ -56,8 +58,8 @@ BEGIN
               FROM public.commerce_return_lines l JOIN public.commerce_order_items t ON t.id=l.order_item_id
               WHERE l.return_request_id=p_request GROUP BY 1
             ) items)
-    );
-    IF matched THEN available := least(purchase.total_amount_minor,available+p_amount); END IF;
+      ORDER BY x.id LIMIT 1;
+    IF matched IS NOT NULL THEN available := least(purchase.total_amount_minor,available+p_amount); END IF;
   ELSIF purchase.status='refunded' THEN
     RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023';
   END IF;
@@ -66,7 +68,7 @@ BEGIN
     AND purchase.metadata#>>'{quoteSnapshot,quote,context,purchaseSelection,schemaVersion}'='2',false);
   -- Settled returns still consume units. Only release the monetary reservation.
   WITH claims AS (
-    SELECT r.id,r.status,r.refund_mode,r.refund_amount_minor AS amount,l.order_item_id,
+    SELECT r.id,r.status,r.refund_mode,r.refund_amount_minor AS amount,r.approved_item_shares,l.order_item_id,
       sum(l.quantity) AS quantity,coalesce(i.source_line_ordinal,i.line_ordinal) AS ordinal,i.unit_amount_minor AS unit_price,i.quantity AS units,
       (SELECT min(op.occurred_at) FROM public.commerce_return_operations op
         WHERE op.return_request_id=r.id AND op.operation_type='approved') AS decided,
@@ -102,36 +104,48 @@ BEGIN
     JOIN (SELECT DISTINCT linked,ordinal FROM claims) c
       ON c.linked=x.id AND c.ordinal=(pos->>'sourceOrdinal')::int
     GROUP BY ordinal
+  ), obligations AS (
+    -- A historical multi-item excess has no allocation. Reserve it against
+    -- every affected item until the old decision is corrected.
+    SELECT *,CASE WHEN refund_mode='partial' AND lines=1 THEN amount
+      WHEN refund_mode='partial' AND approved_item_shares IS NULL
+        THEN projected+greatest(0,amount-sum(projected) OVER (PARTITION BY id))
+      ELSE coalesce((approved_item_shares->>order_item_id::text)::numeric,projected) END AS exposure
+    FROM priced
   ), limits AS (
-    SELECT p.*,CASE WHEN posted AND id=p_request AND claimed<=units THEN
+    SELECT *,CASE WHEN posted AND id=p_request AND claimed<=units THEN
       (public.payment_order_refund_positions_after(purchase.id,
         jsonb_build_object('kind','lines','lines',jsonb_build_array(jsonb_build_object('sourceOrdinal',ordinal,'quantity',units))),
-        '[]'::jsonb)->0->>'amountMinor')::numeric END AS gross,
-      coalesce(sum(CASE WHEN refund_mode='partial' AND lines=1 THEN amount ELSE projected END)
-        FILTER (WHERE id<>p_request) OVER (PARTITION BY order_item_id),0) AS approved,
-      coalesce(sum(CASE WHEN refund_mode='partial' AND lines=1 THEN amount ELSE projected END)
-        FILTER (WHERE id<>p_request AND NOT settled) OVER (PARTITION BY order_item_id),0) AS pending
-    FROM priced p
+        '[]'::jsonb)->0->>'amountMinor')::numeric ELSE unit_price::numeric*units END AS gross,
+      coalesce(sum(exposure) FILTER (WHERE id<>p_request) OVER item,0) AS approved,
+      coalesce(sum(exposure) FILTER (WHERE id<>p_request AND NOT settled) OVER item,0) AS pending
+    FROM obligations WINDOW item AS (PARTITION BY order_item_id)
+  ), bounded AS (
+    SELECT *,CASE WHEN id=p_request THEN least(
+      CASE WHEN posted AND matched IS NOT NULL AND NOT other_pending
+        THEN (matched->>ordinal::text)::numeric ELSE projected END,
+      greatest(0,gross-greatest(approved,pending+coalesce(paid,0))))
+      ELSE projected END AS allowed
+    FROM limits LEFT JOIN exposure USING (ordinal)
   ), shares AS (
-    SELECT id,refund_mode,amount,settled,
-      sum(CASE WHEN posted AND id=p_request THEN least(
-        CASE WHEN matched AND NOT other_pending AND lines=1 THEN greatest(projected,p_amount) ELSE projected END,
-        greatest(0,gross-greatest(approved,pending+coalesce(paid,0))))
-        ELSE projected END) AS share,
+    SELECT id,refund_mode,amount,settled,sum(allowed) AS share,
+      jsonb_object_agg(order_item_id,allowed) AS allocations,
       -- A receipt without a refund consumes physical units but no tax allocation.
       bool_or(projected IS NULL OR claimed>units OR (id=p_request AND claimed+coalesce((
         SELECT sum((h.quantities->>order_item_id::text)::int) FROM public.commerce_return_receipts h
         JOIN public.commerce_return_requests sibling ON sibling.id=h.return_request_id
         WHERE sibling.order_id=purchase.id AND sibling.refund_mode='none'),0)>units)) AS bad
-    FROM limits LEFT JOIN exposure USING (ordinal) GROUP BY id,refund_mode,amount,settled
+    FROM bounded GROUP BY id,refund_mode,amount,settled
   )
   SELECT max(share) FILTER (WHERE id=p_request),
     coalesce(sum(CASE WHEN refund_mode='full' THEN share ELSE amount END) FILTER (WHERE id<>p_request AND NOT settled),0),
-    bool_or(bad) INTO ceiling_minor,reserved,invalid FROM shares;
+    bool_or(bad),(jsonb_agg(allocations) FILTER (WHERE id=p_request))->0
+    INTO ceiling_minor,reserved,invalid,entitlements FROM shares;
   IF invalid OR ceiling_minor IS NULL OR p_amount IS NULL OR p_amount>ceiling_minor
     OR p_amount+reserved>available THEN
     RAISE EXCEPTION 'commerce_return_amount_exceeded' USING ERRCODE='22023';
   END IF;
+  RETURN entitlements;
 END;
 $$;
 
@@ -139,7 +153,7 @@ CREATE FUNCTION public.commerce_check_return_amount()
 RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF NEW.status='approved' AND NEW.refund_mode='partial' THEN
-    PERFORM public.commerce_validate_return_amount(NEW.id,NEW.refund_amount_minor,OLD.status='approved');
+    NEW.approved_item_shares := public.commerce_validate_return_amount(NEW.id,NEW.refund_amount_minor,OLD.status='approved');
   END IF;
   RETURN NEW;
 END;
