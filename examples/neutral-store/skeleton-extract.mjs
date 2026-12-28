@@ -498,7 +498,27 @@ export async function prepareSkeleton(source) {
   }
 }
 
-function skeletonAgentRulesBlock() {
+function legacySkeletonAgentRulesBlock() {
+  return [
+    '<!-- BEGIN:openlup-agent-rules -->',
+    '## OpenLup rules',
+    '',
+    '- **Read the installed guide first.** Read `node_modules/@openlup/core/docs/guide/README.md` (installed after `npm ci` / `npm install`) and `node_modules/@openlup/platform/AGENTS.md` before guessing any import or contract.',
+    '- **Discover installed seams cleanly.** Run `./node_modules/.bin/openlup-context search "<concise English task or symbol>"` from the application root.',
+    '- **Keep the engine in `@openlup/*`.** Never edit `node_modules/@openlup/` or `_managed/` — engine upgrades overwrite `_managed/` cleanly only when left untouched.',
+    '- **Two-layer security model.** `eslint.config.mjs` (`createStorefrontEslintConfig`) is a fast-feedback DX guardrail for `owned/client/src/`. The hard security boundary for untrusted storefronts is the external `--target-url` publish gate run from a pristine runner.',
+    '<!-- END:openlup-agent-rules -->',
+  ].join('\n');
+}
+
+function isLegacySkeletonSnapshot(snapshot) {
+  const source = snapshot.files?.['skeleton-extract.mjs'];
+  return typeof source === 'string' &&
+    source.includes('function skeletonAgentRulesBlock()') &&
+    !source.includes('function legacySkeletonAgentRulesBlock()');
+}
+
+export function skeletonAgentRulesBlock() {
   return [
     '<!-- BEGIN:openlup-agent-rules -->',
     '## OpenLup rules',
@@ -854,6 +874,7 @@ export function projectToSkeletonSnapshot(snapshot) {
   ].join('\n');
   const rawOwnership = snapshot.files['ownership.json'] ? JSON.parse(snapshot.files['ownership.json']) : {};
   const mediaFiles = (rawOwnership.owned ?? []).filter(item => item.startsWith('public/media/'));
+  const optionalRootOwned = (rawOwnership.owned ?? []).filter(item => item === '.mcp.json');
   const managedPaths = [...Object.keys(projected), 'ownership.json'].sort();
   projected['ownership.json'] = JSON.stringify({
     schemaVersion: 1,
@@ -861,15 +882,20 @@ export function projectToSkeletonSnapshot(snapshot) {
     ownedClient: { directory: 'owned/client/', upgrade: 'preserve' },
     ownedPrefixes: ['owned/', 'public/media/'],
     managedRegions: ['AGENTS.md'],
-    owned: [...skeletonOwnedFiles, 'AGENTS.md', 'package.json', ...mediaFiles],
+    owned: [...skeletonOwnedFiles, 'AGENTS.md', 'package.json', ...optionalRootOwned, ...mediaFiles],
     managed: managedPaths,
     ...(rawOwnership.providerSeams ? { providerSeams: skeletonProviderSeams(rawOwnership.providerSeams) } : {}),
     generated: rawOwnership.generated ?? [],
   }, null, 2) + '\n';
+  const projectedAgentsRegion = snapshot.regions
+    ? (isLegacySkeletonSnapshot(snapshot)
+      ? legacySkeletonAgentRulesBlock()
+      : (snapshot.regions['AGENTS.md'] ?? skeletonAgentRulesBlock()))
+    : undefined;
   return {
     ...snapshot,
     files: projected,
-    ...(snapshot.regions ? { regions: { ...snapshot.regions, 'AGENTS.md': skeletonAgentRulesBlock() } } : {}),
+    ...(snapshot.regions ? { regions: { ...snapshot.regions, 'AGENTS.md': projectedAgentsRegion } } : {}),
   };
 }
 
@@ -904,8 +930,11 @@ async function writeSkeleton(source, ownership, bundles, { target, provenance, a
     await write(`owned/client/${rel}`, bytes);
   }
 
-  // 3. Write skeleton-specific AGENTS.md and copy public/media/*
+  // 3. Write skeleton-specific AGENTS.md, optional .mcp.json, and copy public/media/*
   await write('AGENTS.md', skeletonAgentsMd());
+  if (ownership.owned.includes('.mcp.json') && existsSync(resolve(source, '.mcp.json'))) {
+    await copyFile(resolve(source, '.mcp.json'), resolve(target, '.mcp.json'));
+  }
   for (const media of ownership.owned.filter(item => item.startsWith('public/media/'))) {
     const dest = resolve(target, media);
     await mkdir(dirname(dest), { recursive: true });

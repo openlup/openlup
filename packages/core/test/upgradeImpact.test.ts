@@ -751,13 +751,10 @@ describe("idempotent syncAgentsMd", () => {
     expect(starterBlock).toBe(managedBlock);
 
     const skeletonUrl = new URL("../../../examples/neutral-store/skeleton-extract.mjs", import.meta.url).href;
-    const { projectToSkeletonSnapshot } = await import(skeletonUrl) as {
-      projectToSkeletonSnapshot(input: { version: string; files: Record<string, string>; regions: Record<string, string> }): {
-        regions?: Record<string, string>;
-      };
+    const { skeletonAgentRulesBlock } = await import(skeletonUrl) as {
+      skeletonAgentRulesBlock(): string;
     };
-    const skeletonBlock = projectToSkeletonSnapshot({ version: "1.0.0", files: {}, regions: {} }).regions?.["AGENTS.md"];
-    expect(skeletonBlock).toBe(managedBlock);
+    expect(skeletonAgentRulesBlock()).toBe(managedBlock);
 
     const coreLinks = [...managedBlock!.matchAll(/node_modules\/@openlup\/core\/([^`"\s)#]+)/gu)].map((match) => match[1]!);
     expect(coreLinks).toEqual(expect.arrayContaining([

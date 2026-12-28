@@ -377,6 +377,13 @@ describe("openlup jobs CLI (read-only list|show|explain|doctor)", () => {
 
     const unmountedList = await runCli(["jobs", "list", "--app", unmountedApp, "--json"]);
     expect(unmountedList.exitCode).toBe(74);
+
+    const unmountedBadMode = await runCli(["jobs", "doctor", "--app", unmountedApp, "--runner-mode", "bogus", "--json"]);
+    expect(unmountedBadMode.exitCode).toBe(64);
+
+    const explainUnmounted = await runCli(["jobs", "explain", "OPENLUP_JOBS_NOT_MOUNTED", "--json"]);
+    expect(explainUnmounted.exitCode).toBe(0);
+    expect(JSON.parse(explainUnmounted.stdout).explanation.code).toBe("OPENLUP_JOBS_NOT_MOUNTED");
   });
 
   it("validates diff/apply/receipt CLI guards, approval digests, critical locks, and SQL export", async () => {

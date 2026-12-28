@@ -33,10 +33,10 @@ Configure an OpenLup store through its structured inputs before editing storefro
    (Or use the `openlup-settings` MCP server.)
 3. **Provider recipes:** Before implementing a provider integration by hand, inspect available recipes:
    ```sh
-   npx --no -- openlup recipe list --json
+   npx --no -- openlup recipe list --include-platform --json
    ```
-   (Or use the `openlup-recipe` MCP server.)
-4. **Edit UI last:** Only after configuration checks pass, customize storefront presentation in `owned/fragments.ts` (or scaffold `owned/client/` with `./lifecycle scaffold client` for whole-page changes). Keep managed files untouched.
+   Add `--registry official` to query the official catalog index. (Or use the `openlup-recipe` MCP server.)
+4. **Edit UI last:** Only after configuration checks pass, customize storefront presentation in `owned/fragments.ts` (or scaffold `owned/client/` with `./lifecycle scaffold client` for whole-page changes). Thin skeletons pre-scaffold `owned/client/` and do not have `owned/fragments.ts`. Keep managed files untouched.
 
 ## 3. Start and verify the store
 
@@ -45,10 +45,11 @@ Run checks from the application root:
 ```sh
 npm run typecheck
 ./lifecycle up
-./lifecycle operator
 ./lifecycle verify --json
 npx --no -- openlup doctor --json
 ```
+
+For one-time first-administrator setup after starting the store, run `./lifecycle operator <email>`, then retrieve the login code with `./lifecycle sign-in-code <email>`.
 
 When background jobs are mounted in `owned/host-mount.ts`, also run:
 
