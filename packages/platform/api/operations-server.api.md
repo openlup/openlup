@@ -440,6 +440,7 @@ export type SettingsAppBindings = {
     writers?: Readonly<Record<string, SettingWriter>>;
     previewers?: Readonly<Record<string, SettingPreviewer<PreviewDocument>>>;
     stockSourceKey?: string;
+    policyAuthority?: "repo" | "database";
     file?: {
         configuration: string;
         entries: Readonly<Record<string, SettingsFileEntry>>;

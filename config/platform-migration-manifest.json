@@ -1302,7 +1302,7 @@
       "sha256": "2e10f03bef32597cd7741656b06d08931e874f5cf1d50182d6355e4d009e18a6"
     },
     {
-      "file": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+      "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
       "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
     }
   ],
@@ -2634,7 +2634,7 @@
         "sha256": "2e10f03bef32597cd7741656b06d08931e874f5cf1d50182d6355e4d009e18a6"
       },
       {
-        "file": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+        "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
         "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
       }
     ],
@@ -3966,7 +3966,7 @@
         "sha256": "2e10f03bef32597cd7741656b06d08931e874f5cf1d50182d6355e4d009e18a6"
       },
       {
-        "file": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+        "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
         "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
       }
     ],

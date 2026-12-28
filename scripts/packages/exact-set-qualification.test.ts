@@ -7,7 +7,7 @@ import { env } from "node:process";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { publishedTargetTests, assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION, supportsPairedTests, testStarterPair } from "./exact-set-qualification.mjs";
-import { readCatalogues } from "./fresh-store-proof.ts";
+import { readCatalogues, verifyEnumeratedCatalogue } from "./fresh-store-proof.ts";
 import { encodeStarterSnapshot } from "./starter-snapshot.ts";
 
 const CARRIERS = "examples/neutral-store/release-inputs";
@@ -174,6 +174,70 @@ describe("the recipe catalogues of the fresh store proof", () => {
     write(application, "index.json", "{}\n");
     expect(() => readCatalogues({ OPENLUP_RECIPES_TS: application })).toThrow("OPENLUP_RECIPES_JS is not set");
     expect(readCatalogues({ OPENLUP_RECIPES_TS: application, OPENLUP_RECIPES_JS: application })).toEqual({ ts: application, js: application });
+  });
+
+  function writeMiniCatalogue(recipes: readonly { id: string; range: string; entryCode: string }[]) {
+    const dir = mkdtempSync(join(tmpdir(), "openlup-mini-catalogue-"));
+    directories.push(dir);
+    const appDir = mkdtempSync(join(tmpdir(), "openlup-mini-app-"));
+    directories.push(appDir);
+    mkdirSync(join(appDir, "node_modules"), { recursive: true });
+    const indexRecipes = recipes.map(({ id, range, entryCode }) => {
+      const manifest = {
+        id,
+        openlupPlatformRange: range,
+        testedAgainstPlatformVersion: "1.17.0",
+        files: { serverEntry: "server/index.ts", allFiles: ["recipe.json", "server/index.ts"] },
+      };
+      write(dir, `${id}/recipe.json`, `${JSON.stringify(manifest, null, 2)}\n`);
+      write(dir, `${id}/server/index.ts`, entryCode);
+      return {
+        id,
+        manifestPath: `${id}/recipe.json`,
+        openlupPlatformRange: range,
+        testedAgainstPlatformVersion: "1.17.0",
+        contractImports: ["@openlup/platform/shipping"],
+      };
+    });
+    write(dir, "index.json", `${JSON.stringify({ schemaVersion: 1, recipes: indexRecipes }, null, 2)}\n`);
+    const run = (command: string, args: string[], cwd = appDir) =>
+      execFileSync(command, args, { cwd, encoding: "utf8" });
+    return { dir, appDir, run };
+  }
+
+  it("verifies every enumerated recipe in a catalogue and loads all server entries in plain Node", () => {
+    const { dir, appDir, run } = writeMiniCatalogue([
+      { id: "shipping/alpha", range: "^1.17.0", entryCode: "export const alpha = 1;\n" },
+      { id: "payments/beta", range: "^1.17.0", entryCode: "export const beta = 2;\n" },
+    ]);
+    expect(verifyEnumeratedCatalogue(dir, appDir, run)).toEqual({
+      count: 2,
+      ids: ["payments/beta", "shipping/alpha"],
+      ranges: { "^1.17.0": 2 },
+    });
+  });
+
+  it("refuses unindexed recipes, range drift, missing files, and broken native Node imports", () => {
+    const { dir, appDir, run } = writeMiniCatalogue([
+      { id: "shipping/alpha", range: "^1.17.0", entryCode: "export const alpha = 1;\n" },
+    ]);
+    write(dir, "tax/unlisted/recipe.json", "{}\n");
+    expect(() => verifyEnumeratedCatalogue(dir, appDir, run)).toThrow("Catalogue index.json does not match on-disk recipes");
+    rmSync(join(dir, "tax"), { recursive: true, force: true });
+
+    const indexPath = join(dir, "index.json");
+    const origIndex = readFileSync(indexPath, "utf8");
+    write(dir, "index.json", origIndex.replace('"^1.17.0"', '"^1.18.0"'));
+    expect(() => verifyEnumeratedCatalogue(dir, appDir, run)).toThrow("openlupPlatformRange drift");
+    write(dir, "index.json", origIndex);
+
+    rmSync(join(dir, "shipping/alpha/server/index.ts"));
+    expect(() => verifyEnumeratedCatalogue(dir, appDir, run)).toThrow("Missing declared file shipping/alpha/server/index.ts");
+
+    const broken = writeMiniCatalogue([
+      { id: "shipping/broken", range: "^1.17.0", entryCode: "import './missing.js';\n" },
+    ]);
+    expect(() => verifyEnumeratedCatalogue(broken.dir, broken.appDir, broken.run)).toThrow("ERR_MODULE_NOT_FOUND");
   });
 });
 

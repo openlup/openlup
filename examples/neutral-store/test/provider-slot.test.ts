@@ -413,3 +413,27 @@ test('an unused provider is found from the mount alone and from the owned file a
     await writeFile(join(directory, file), original);
   }
 });
+
+test('createApplication refuses unused external provider seams on local host mounts', () => {
+  const invoice = async () => { throw new Error('must not run'); };
+  for (const [code, providerBindings] of [
+    ['starter_fulfillment_provider_unused', { fulfillmentAdapters: [{ capabilities: { providerRef: 'fixture-carrier', role: 'warehouse', operations: {} } }] }],
+    ['starter_email_provider_unused', { emailTransport: createInMemoryEmailTransport() }],
+    ['starter_invoice_provider_unused', { invoiceProvider: { issue: invoice, correct: invoice, void: invoice, read: invoice } }],
+  ] as const) {
+    assert.throws(
+      () => createApplication(pendingBindings(), config, 0, { dataMode: 'preview' }, { storeOperations: [], providerBindings }),
+      error => {
+        const diagnostic = readStarterDiagnostic(error);
+        assert.equal(diagnostic?.code, code);
+        assert.equal(diagnostic?.guidance?.path, 'owned/host-mount.ts');
+        assert.equal(diagnostic?.guidance?.fix, unusedSeamGuidance[code].fix);
+        return true;
+      },
+    );
+  }
+  assert.throws(
+    () => resolveStoreMountInput({ storeOperations: [], providerBindings: { fulfillmentAdapters: 'invalid' as never } }),
+    error => starterDiagnosticCode(error) === 'starter_store_mount_invalid' && /providerBindings\.fulfillmentAdapters/u.test(String(error)),
+  );
+});

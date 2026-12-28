@@ -606,3 +606,5 @@ export { aliasValue } from "./tpayCreateTransactionInput.js";
  * Reference consumer: `server/shared/preparedProviderAttempt.ts`.
  */
 export { ProviderAttemptPreDispatchError } from "./preparedProviderAttempt.js";
+
+export { reconcileTpayMandateDecline, type TpayCancelReceipts } from "./mandateDecline.js";

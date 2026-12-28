@@ -1,29 +1,41 @@
 /** `./lifecycle up` runs the demonstration seed again. It must keep what an operator changed and refuse what somebody altered by hand. */
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createDirectOperatorInvitationStore, createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
+import { readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { checkStoreBrief, type StoreBrief } from '@openlup/platform/lifecycle';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from '@openlup/platform/pricing';
+import { readSubscriptionRescheduleTimeZonePolicy } from '@openlup/platform/subscriptions';
 import { dispatchAction, type ApplicationBindings } from '../../examples/neutral-store/host/bindings.ts';
+import { reminderCapabilities } from '../../examples/neutral-store/host/checkout-reminders.ts';
 import { storeMarker } from '../../examples/neutral-store/host/demonstration-marker.ts';
+import { demoIdentifier } from '../../examples/neutral-store/host/editor-catalogue.ts';
+import { resolveSizedPolicy, starterTermsAdmission } from '../../examples/neutral-store/host/editor-ports.ts';
 import { composeNativeBindings, resolveProviderBindingStatus } from '../../examples/neutral-store/host/native-composition.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import type { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
+import { retryHours } from '../../examples/neutral-store/host/renewal-review.ts';
 import { runScheduledCare, runScheduledRenewal, runScheduledTaxPosting } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createPostgresSessionStore } from '../../examples/neutral-store/host/sessions.ts';
+import type { createApplication } from '../../examples/neutral-store/host/server.ts';
 import { referenceCardProvider, usesExplicitLocalTestTaxTable } from '../../examples/neutral-store/host/us-exclusive-tax.ts';
 import { storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { operatorRosterSql } from '../../examples/neutral-store/installation/operator-roster.ts';
+import { checkoutWavePolicy } from '../../examples/neutral-store/owned/acquisition-policy.ts';
 import { buildDemoSeed } from '../../examples/neutral-store/owned/demo-seed.ts';
 import { configurationFromBrief, selectConfiguration } from '../../examples/neutral-store/owned/store.config.ts';
-import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
+import { assertConfig, type StoreConfig } from '../../examples/neutral-store/shared/config.ts';
+import { createStarterStore } from '../helpers/createdStarterStore.js';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
@@ -906,4 +918,323 @@ it('never grants operator access from brief.operator alone and never restores a 
     await db.close();
   }
 }, 60_000);
+
+it('enforces repo vs database policyAuthority across CLI settings apply, restart preservation, and runtime readback for all 7 installed settings', async () => {
+  const execFileAsync = promisify(execFile);
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+  const openlupBin = resolve(repoRoot, 'packages/platform/src/lifecycle/openlup.mjs');
+  const starterSettingsApp = resolve(repoRoot, 'examples/neutral-store/owned/settings-host.ts');
+  const runOpenlup = async (args: readonly string[]) => {
+    try {
+      const { stdout, stderr } = await execFileAsync(process.execPath, [openlupBin, ...args], {
+        cwd: repoRoot, maxBuffer: 8 * 1024 * 1024,
+      });
+      return { exitCode: 0, stdout, stderr };
+    } catch (error) {
+      const err = error as { code?: number; stdout?: string; stderr?: string };
+      return { exitCode: typeof err.code === 'number' ? err.code : 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
+    }
+  };
+
+  // 1. Default policyAuthority ('repo') achieves clean diff parity across all 7 installed settings,
+  // refuses direct database settings apply via --app, and restores manual DB edits on restart.
+  const repoConfig = structuredClone(selectConfiguration('supplements'));
+  const repoDb = await createStoreDatabase(repoConfig);
+  const repoOwnerUrl = dbUrl(repoDb.database, 'postgres');
+  const scratchDir = mkdtempSync(join(tmpdir(), 'openlup-policy-authority-'));
+  try {
+    const diffRes = await runOpenlup([
+      'settings', 'diff', '--app', starterSettingsApp, '--configuration', 'supplements', '--database-url', repoOwnerUrl, '--json',
+    ]);
+    const diffBody = JSON.parse(diffRes.stdout) as { rows: Array<{ key: string; status: string }> };
+    for (const key of [
+      'inventory_renewal_protection', 'checkout_recovery_reminders', 'subscription_minimum_base_units',
+      'subscription_sized_intro_phase', 'subscriptions.rescheduleTimeZone', 'subscriptions.retrySchedule', 'commerce.returnReasons',
+    ]) {
+      expect(diffBody.rows.find(row => row.key === key)?.status, key).toBe('in-sync');
+    }
+
+    const repoRefused = await runOpenlup([
+      'settings', 'apply', 'subscription_minimum_base_units', '--value', '4',
+      '--app', starterSettingsApp, '--configuration', 'supplements', '--database-url', repoOwnerUrl, '--json',
+    ]);
+    expect(repoRefused.exitCode).toBe(1);
+    expect(JSON.parse(repoRefused.stdout).refusal).toMatchObject({
+      code: 'commerce_setting_apply_unsupported',
+      path: ['policyAuthority'],
+    });
+    expect((await repoDb.owner.query("SELECT value_text FROM public.commerce_settings WHERE key='subscription_minimum_base_units'")).rows[0]?.value_text)
+      .toBe('6');
+
+    await repoDb.owner.query("UPDATE public.commerce_settings SET value_text='4' WHERE key='subscription_minimum_base_units'");
+    await repoDb.seed(repoConfig);
+    expect((await repoDb.owner.query("SELECT value_text FROM public.commerce_settings WHERE key='subscription_minimum_base_units'")).rows[0]?.value_text)
+      .toBe('6');
+
+    // 2. Under policyAuthority: 'database', settings apply succeeds for all 7 installed settings,
+    // re-running install/restart preserves ALL 7 with zero overwrites, and runtime honors all 7 DB values.
+    const dbConfig: StoreConfig = { ...structuredClone(repoConfig), policyAuthority: 'database' };
+    const dbAppPath = join(scratchDir, 'db-settings-host.mjs');
+    writeFileSync(dbAppPath, [
+      `import { createSettingsBindings as base } from ${JSON.stringify(pathToFileURL(starterSettingsApp).href)};`,
+      'export function createSettingsBindings(input) {',
+      '  const bindings = base(input);',
+      '  return "configurationIds" in bindings ? bindings : { ...bindings, policyAuthority: "database" };',
+      '}',
+    ].join('\n'));
+
+    const updates: Array<[string, unknown]> = [
+      ['inventory_renewal_protection', { revision: 'db-prot-2', renewalProtectionDays: 21 }],
+      ['checkout_recovery_reminders', {
+        revision: 'db-rem-2',
+        abandonedCart: [{ stage: 'first', afterHours: 2 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
+        checkoutRecovery: [{ stage: 'first', afterHours: 2 }, { stage: 'last', afterHours: 18 }],
+      }],
+      ['subscription_minimum_base_units', 4],
+      ['subscription_sized_intro_phase', { fixedThroughCycle: 1, graduationCycle: 2 }],
+      ['subscriptions.rescheduleTimeZone', { revision: 'db-tz-2', timeZone: 'America/New_York' }],
+      ['subscriptions.retrySchedule', { revision: 'db-retry-2', backoffHours: [12, 36, 72] }],
+      ['commerce.returnReasons', { revision: 'db-ret-2', reasons: ['damaged', 'wrong_item'] }],
+    ];
+    for (const [key, value] of updates) {
+      const applied = await runOpenlup([
+        'settings', 'apply', key, '--value', JSON.stringify(value),
+        '--app', dbAppPath, '--configuration', 'supplements', '--database-url', repoOwnerUrl, '--json',
+      ]);
+      expect(applied.exitCode, `${key}: ${applied.stdout} ${applied.stderr}`).toBe(0);
+    }
+
+    // Re-running install under policyAuthority: 'database' MUST preserve ALL 7 settings untouched.
+    await repoDb.seed(dbConfig);
+    const stored = new Map((await repoDb.owner.query<{ key: string; value_text: string }>(
+      `SELECT key, value_text FROM public.commerce_settings
+        WHERE key = ANY($1::text[])`,
+      [[
+        'inventory_renewal_protection', 'checkout_recovery_reminders', 'subscription_minimum_base_units',
+        'subscription_sized_intro_phase', 'subscription_reschedule_timezone', 'subscription_retry_schedule', 'commerce_return_reasons',
+      ]],
+    )).rows.map(row => [row.key, row.value_text]));
+
+    expect(JSON.parse(stored.get('inventory_renewal_protection')!)).toEqual({ revision: 'db-prot-2', renewalProtectionDays: 21 });
+    expect(JSON.parse(stored.get('checkout_recovery_reminders')!)).toEqual({
+      revision: 'db-rem-2',
+      abandonedCart: [{ stage: 'first', afterHours: 2 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
+      checkoutRecovery: [{ stage: 'first', afterHours: 2 }, { stage: 'last', afterHours: 18 }],
+    });
+    expect(stored.get('subscription_minimum_base_units')).toBe('4');
+    expect(JSON.parse(stored.get('subscription_sized_intro_phase')!)).toEqual({ fixedThroughCycle: 1, graduationCycle: 2 });
+    expect(JSON.parse(stored.get('subscription_reschedule_timezone')!)).toEqual({ revision: 'db-tz-2', timeZone: 'America/New_York' });
+    expect(JSON.parse(stored.get('subscription_retry_schedule')!)).toEqual({ revision: 'db-retry-2', backoffHours: [12, 36, 72] });
+    expect(JSON.parse(stored.get('commerce_return_reasons')!)).toEqual({ revision: 'db-ret-2', reasons: ['damaged', 'wrong_item'] });
+
+    // Runtime readback proof for all 7 settings under policyAuthority: 'database':
+    // 1. inventory_renewal_protection
+    expect(await readRenewalStockProtectionPolicy(repoDb.runtime)).toEqual({ revision: 'db-prot-2', renewalProtectionDays: 21 });
+    // 2. checkout_recovery_reminders
+    const reminders = await reminderCapabilities(repoDb.runtime, dbConfig, checkoutWavePolicy);
+    expect(reminders.revision).toBe('db-rem-2');
+    expect(reminders.pendingPayment.waves.map(w => w.afterHours)).toEqual([2, 18]);
+    // 3. subscription_minimum_base_units (classic & sized terms admission honor DB value 4 instead of config 6)
+    const sku = dbConfig.offer.products[0]!.sku;
+    const variantId = demoIdentifier(dbConfig, 'sku', sku);
+    const termsFor = (qty: number) => ({
+      subscriptionId: randomUUID(),
+      nominalPlanDays: 28,
+      cadenceDays: 28,
+      base: [{ variantId, sku, qty }],
+      addons: [],
+    });
+    await expect(starterTermsAdmission(repoDb.runtime, dbConfig, 'classic')(termsFor(4))).resolves.toBeUndefined();
+    await expect(starterTermsAdmission(repoDb.runtime, dbConfig, 'sized')(termsFor(4))).resolves.toBeUndefined();
+    await expect(starterTermsAdmission(repoDb.runtime, dbConfig, 'classic')(termsFor(3))).rejects.toThrow('subscription_reprice_terms_not_admitted');
+    await expect(starterTermsAdmission(repoDb.runtime, repoConfig, 'classic')(termsFor(6))).rejects.toThrow('subscription_reprice_terms_not_admitted');
+    // 4. subscription_sized_intro_phase
+    const sizedPolicy = await resolveSizedPolicy(repoDb.runtime, dbConfig);
+    expect(sizedPolicy).toMatchObject({ fixedThroughCycle: 1, graduationCycle: 2, minimumCoreUnits: 4 });
+    // 5. subscription_reschedule_timezone
+    expect(await readSubscriptionRescheduleTimeZonePolicy(repoDb.runtime)).toEqual({ revision: 'db-tz-2', timeZone: 'America/New_York' });
+    expect((await repoDb.owner.query('SELECT public.subscription_reschedule_timezone_read() AS tz')).rows[0]?.tz).toBe('America/New_York');
+    // 6. subscription_retry_schedule
+    expect(await retryHours(repoDb.runtime, dbConfig)).toEqual([12, 36, 72]);
+    expect(await retryHours(repoDb.runtime, repoConfig)).toEqual(repoConfig.renewal.retryBackoffHours);
+    // 7. commerce_return_reasons (return.request enforces DB reasons: rejects repo-only 'changed_mind' and admits DB-only 'wrong_item')
+    const dbBindings = await composeNativeBindings(repoDb.runtimeUrl, createOriginPolicy(dbConfig, 4319), dbConfig, acceptanceKey);
+    try {
+      const bought = await buyCart(dbBindings, dbConfig, { sku, mode: 'one_time' });
+      const clientRow = (await repoDb.owner.query<{ client_id: string }>('SELECT client_id FROM public.commerce_orders WHERE id = $1', [bought.orderRef])).rows[0]!;
+      const itemRow = (await repoDb.owner.query<{ id: string }>('SELECT id FROM public.commerce_order_items WHERE order_id = $1 LIMIT 1', [bought.orderRef])).rows[0]!;
+      const customerPrincipalId = randomUUID();
+      await repoDb.owner.query('INSERT INTO public.platform_human_principals(principal_id, email) VALUES ($1, $2)', [customerPrincipalId, bought.email]);
+      await repoDb.owner.query('UPDATE public.clients SET principal_id = $1 WHERE id = $2', [customerPrincipalId, clientRow.client_id]);
+      const customerCtx = () => ({
+        config: dbConfig,
+        commandKey: randomUUID(),
+        actor: { customerRef: clientRow.client_id, principalRef: customerPrincipalId, operatorRef: null },
+      }) as never;
+      const rejectedRepoOnly = await dispatchAction(dbBindings, 'return.request', {
+        orderRef: bought.orderRef, reasonCode: 'changed_mind', lines: [{ orderItemId: itemRow.id, quantity: 1 }], customerNote: 'Repo only reason',
+      }, customerCtx());
+      expect(rejectedRepoOnly).toMatchObject({ ok: false, code: 'starter_input_invalid' });
+      const admittedDbOnly = await dispatchAction(dbBindings, 'return.request', {
+        orderRef: bought.orderRef, reasonCode: 'wrong_item', lines: [{ orderItemId: itemRow.id, quantity: 1 }], customerNote: 'Database-managed reason',
+      }, customerCtx());
+      expect(admittedDbOnly).toMatchObject({ ok: true });
+
+      // 8. operator.settingsRead honors DB commerce_return_reasons and fails closed on malformed DB row,
+      // and GET /api/config overlays all DB-installed policy values under policyAuthority: 'database'.
+      const opPrincipalId = randomUUID();
+      await repoDb.owner.query('INSERT INTO public.platform_human_principals(principal_id, email) VALUES ($1, $2)', [opPrincipalId, 'settings-op@example.test']);
+      await repoDb.owner.query(
+        `INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+         VALUES ($1, 'admin', 'active', 'legacy', now())`,
+        [opPrincipalId],
+      );
+      const { accessToken: opToken } = await createPostgresSessionStore(repoDb.owner, false).issuer('operator').issue({
+        principalId: opPrincipalId, email: 'settings-op@example.test', role: 'admin',
+      });
+      const opCtx = () => ({
+        config: dbConfig,
+        commandKey: randomUUID(),
+        actor: { operatorRef: opPrincipalId, customerRef: null, sessionToken: opToken },
+      }) as never;
+      expect(await dispatchAction(dbBindings, 'operator.settingsRead', {}, opCtx())).toMatchObject({
+        ok: true,
+        value: { returnReasons: [{ code: 'damaged' }, { code: 'wrong_item' }] },
+      });
+
+      const ssrWorkBase = resolve('examples/neutral-store/.context');
+      mkdirSync(ssrWorkBase, { recursive: true });
+      const ssrStoreDir = realpathSync(mkdtempSync(join(ssrWorkBase, 'policy-ssr-')));
+      let appServer: ReturnType<typeof createApplication> | undefined;
+      let viteDevServer: ReturnType<typeof createApplication> | undefined;
+      try {
+        await createStarterStore(ssrStoreDir);
+        const ssrServerMod = await import(pathToFileURL(join(ssrStoreDir, 'host/server.ts')).href) as {
+          createApplication: typeof createApplication;
+        };
+        appServer = ssrServerMod.createApplication(dbBindings, dbConfig, 0, { dataMode: 'database' });
+        viteDevServer = ssrServerMod.createApplication(dbBindings, dbConfig, 0, { dataMode: 'database' }, undefined, {
+          current: {
+            root: join(ssrStoreDir, 'owned/client'),
+            middlewares: (_req, _res, next) => next(),
+            transformIndexHtml: async (_url, html) => html,
+            ssrLoadModule: async () => ({
+              renderStorefrontPage: () => ({
+                status: 200, lang: 'en', title: 'Test', canonicalUrl: null, appHtml: '<p>ok</p>', jsonLd: null, stateJson: '{}',
+              }),
+            }),
+            close: async () => {},
+          },
+        });
+        await new Promise<void>(resolveListen => appServer!.listen(0, '127.0.0.1', () => resolveListen()));
+        await new Promise<void>(resolveListen => viteDevServer!.listen(0, '127.0.0.1', () => resolveListen()));
+        const address = appServer.address();
+        const port = typeof address === 'object' && address ? address.port : 0;
+        const viteAddress = viteDevServer.address();
+        const vitePort = typeof viteAddress === 'object' && viteAddress ? viteAddress.port : 0;
+        const configRes = await fetch(`http://127.0.0.1:${port}/api/config`);
+        expect(configRes.status).toBe(200);
+        const configBody = await configRes.json() as { config: StoreConfig };
+        expect(() => assertConfig(configBody.config)).not.toThrow();
+        expect(configBody.config.inventory.renewalProtection).toEqual({ revision: 'db-prot-2', renewalProtectionDays: 21 });
+        expect(configBody.config.checkoutRecoveryReminders.revision).toBe('db-rem-2');
+        expect(configBody.config.subscriptionOffers.classic.minimumBaseUnits).toBe(4);
+        expect(configBody.config.subscriptionOffers.sized.minimumBaseUnits).toBe(4);
+        expect(configBody.config.subscriptionEditing.sized).toMatchObject({ fixedThroughCycle: 1, graduationCycle: 2, minimumCoreUnits: 4 });
+        expect(configBody.config.market.timezone).toBe('America/New_York');
+        expect(configBody.config.renewal.retryBackoffHours).toEqual([12, 36, 72]);
+        expect(configBody.config.returns.reasons.map(r => r.code)).toEqual(['damaged', 'wrong_item']);
+
+        const healthySsrRes = await fetch(`http://127.0.0.1:${port}/`);
+        expect(healthySsrRes.status).toBe(200);
+        expect(await healthySsrRes.text()).toContain('data-openlup-ssr');
+
+        // Cross-field StoreConfig invariant violation (minimumBaseUnits 2000 > maximumUnits 1782) must fail closed with 503
+        // on GET /api/config, built owned-client SSR GET /, and Vite dev SSR GET /.
+        const savedMinUnits = stored.get('subscription_minimum_base_units')!;
+        await repoDb.owner.query("UPDATE public.commerce_settings SET value_text='2000' WHERE key='subscription_minimum_base_units'");
+        try {
+          const invalidMinConfigRes = await fetch(`http://127.0.0.1:${port}/api/config`);
+          expect(invalidMinConfigRes.status).toBe(503);
+          expect(await invalidMinConfigRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
+
+          const invalidMinSsrRes = await fetch(`http://127.0.0.1:${port}/`);
+          expect(invalidMinSsrRes.status).toBe(503);
+          expect(await invalidMinSsrRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
+
+          const invalidMinViteRes = await fetch(`http://127.0.0.1:${vitePort}/`);
+          expect(invalidMinViteRes.status).toBe(503);
+          expect(await invalidMinViteRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
+        } finally {
+          await repoDb.owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='subscription_minimum_base_units'", [savedMinUnits]);
+        }
+
+        const savedReturnReasons = stored.get('commerce_return_reasons')!;
+        await repoDb.owner.query("UPDATE public.commerce_settings SET value_text='{not-json' WHERE key='commerce_return_reasons'");
+        try {
+          expect(await dispatchAction(dbBindings, 'operator.settingsRead', {}, opCtx()))
+            .toMatchObject({ ok: false, code: 'starter_return_unavailable' });
+          const brokenConfigRes = await fetch(`http://127.0.0.1:${port}/api/config`);
+          expect(brokenConfigRes.status).toBe(503);
+          expect(await brokenConfigRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
+
+          const brokenSsrRes = await fetch(`http://127.0.0.1:${port}/`);
+          expect(brokenSsrRes.status).toBe(503);
+          expect(await brokenSsrRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
+        } finally {
+          await repoDb.owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='commerce_return_reasons'", [savedReturnReasons]);
+        }
+      } finally {
+        if (appServer) await new Promise<void>(resolveClose => appServer!.close(() => resolveClose()));
+        if (viteDevServer) await new Promise<void>(resolveClose => viteDevServer!.close(() => resolveClose()));
+        rmSync(ssrStoreDir, { recursive: true, force: true });
+      }
+
+      // 9. Classic editor stays isolated from missing subscription_sized_intro_phase, and completed-receipt
+      // replay stays immune even after subscription_sized_intro_phase and subscription_minimum_base_units are removed.
+      const subBuy = await buyCart(dbBindings, dbConfig, { sku, mode: 'subscription' });
+      const subRow = (await repoDb.owner.query<{ subscription_id: string; client_id: string }>(
+        `SELECT a.subscription_id, s.client_id
+         FROM public.subscription_activations a
+         JOIN public.subscriptions s ON s.id = a.subscription_id
+         WHERE a.order_id = $1`,
+        [subBuy.orderRef],
+      )).rows[0]!;
+      const subPrincipalId = randomUUID();
+      await repoDb.owner.query('INSERT INTO public.platform_human_principals(principal_id, email) VALUES ($1, $2)', [subPrincipalId, subBuy.email]);
+      await repoDb.owner.query('UPDATE public.clients SET principal_id = $1 WHERE id = $2', [subPrincipalId, subRow.client_id]);
+      const subCtx = (commandKey = randomUUID()) => ({
+        config: dbConfig,
+        commandKey,
+        actor: { customerRef: subRow.client_id, principalRef: subPrincipalId, operatorRef: null },
+      }) as never;
+
+      const classicRequest = { subscriptionId: subRow.subscription_id, planDays: 28, base: [{ variantId, qty: 4 }], addons: [] };
+      const previewBefore = await dispatchAction(dbBindings, 'subscription.preview', { request: classicRequest }, subCtx());
+      expect(previewBefore).toMatchObject({ ok: true });
+      const quoteHash = (previewBefore as { value: { quoteHash: string } }).value.quoteHash;
+      const editKey = randomUUID();
+      const applyReq = { request: { ...classicRequest, acceptedQuoteHash: quoteHash } };
+      const appliedEdit = await dispatchAction(dbBindings, 'subscription.command', applyReq, subCtx(editKey));
+      expect(appliedEdit).toMatchObject({ ok: true, value: { status: 'applied' } });
+
+      // Deleting subscription_sized_intro_phase must NOT break classic subscription.catalog or subscription.preview.
+      await repoDb.owner.query("DELETE FROM public.commerce_settings WHERE key = 'subscription_sized_intro_phase'");
+      expect(await dispatchAction(dbBindings, 'subscription.catalog', { subscriptionRef: subRow.subscription_id, mode: 'classic' }, subCtx()))
+        .toMatchObject({ ok: true });
+      expect(await dispatchAction(dbBindings, 'subscription.preview', { request: classicRequest }, subCtx()))
+        .toMatchObject({ ok: true });
+
+      // Even after deleting subscription_minimum_base_units too, replaying the completed Idempotency-Key receipt succeeds.
+      await repoDb.owner.query("DELETE FROM public.commerce_settings WHERE key = 'subscription_minimum_base_units'");
+      expect(await dispatchAction(dbBindings, 'subscription.command', applyReq, subCtx(editKey)))
+        .toMatchObject({ ok: true, value: { status: 'replayed' } });
+    } finally {
+      await dbBindings.close();
+    }
+  } finally {
+    rmSync(scratchDir, { recursive: true, force: true });
+    await repoDb.close();
+  }
+}, 90_000);
 });

@@ -7,7 +7,7 @@
         "objectInventorySha256": "46032c4e65b48afb8dac934ed5d1cfa698108dc3569238fd8a4ede35ba46e681",
         "tail": [
           {
-            "file": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+            "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
             "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
           },
           {
@@ -1318,7 +1318,7 @@
         "objectInventorySha256": "b489c2d475289b0ba0e52ef131257813890e6598eb0e4888e8ae4b979f8734df",
         "tail": [
           {
-            "file": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+            "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
             "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
           },
           {
@@ -2653,7 +2653,7 @@
         "objectInventorySha256": "28f7e390dcce87edb73a0e3f7c2e9e8c9a4694c86fe9d31ec009818ce9568bbe",
         "tail": [
           {
-            "file": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+            "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
             "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
           },
           {
@@ -3988,7 +3988,7 @@
         "objectInventorySha256": "175ec28314e66c4f1defeeb23c93a63a647eee41df3cec93462e4d9a304521a5",
         "tail": [
           {
-            "file": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+            "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
             "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
           },
           {
@@ -5315,7 +5315,7 @@
         "objectInventorySha256": "d26fea0444ed22901dfebc82f0c08eac1b1699a1cc9c60381f26d77e48813084",
         "tail": [
           {
-            "file": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+            "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
             "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
           },
           {

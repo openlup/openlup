@@ -1,6 +1,6 @@
 -- pgTAP: managed renewal, pause, and dunning hardening checks.
 BEGIN;
-SELECT plan(28);
+SELECT plan(33);
 UPDATE public.subscription_delivery_alignment_control SET mode = 'off' WHERE singleton;
 
 INSERT INTO public.catalog_products (id, slug, name, status)
@@ -209,8 +209,11 @@ BEGIN
       '{"source":"pgTAP","retryAttempt":0,"providerAttemptSequence":0}'::jsonb
     ) #>> '{paymentAttempt,id}')::uuid;
 
-    PERFORM public.commerce_payment_control_record_attempt(
-      'hard-retry-rec1-' || v_seq::text, v_intent, ('str' || 'ipe'),
+    -- Finalize the actual dispatch. A separate record would leave the
+    -- original prepared attempt unresolved and correctly block a new charge.
+    PERFORM public.commerce_payment_control_finalize_provider_attempt(
+      'hard-retry-rec1-' || v_seq::text, v_intent, v_attempt,
+      'hard:card:prep1:' || v_seq::text, 'fp:prep1:' || v_seq::text,
       'pi_hard_prior_' || v_seq::text, NULL, 'processing', NULL, '{}'::jsonb, '{}'::jsonb
     );
 
@@ -355,6 +358,55 @@ SELECT
   'pgTAP'
 FROM public.commerce_payment_intents i
 WHERE i.subscription_cycle_id = 'c9500000-0000-4000-8000-000000000005';
+
+-- A repair session is not the next automatic rung. Test the same method,
+-- fingerprint shape and due date used below, changing only the flow.
+CREATE TEMP TABLE _promised AS
+SELECT i.id, i.active_attempt_id, a.provider, c.retry_attempt, c.next_retry_at
+FROM public.commerce_payment_intents i JOIN public.subscription_cycles c ON c.id=i.subscription_cycle_id
+JOIN public.commerce_payment_attempts a ON a.id=i.active_attempt_id
+WHERE c.id='c9500000-0000-4000-8000-000000000005';
+SELECT throws_ok($$
+  SELECT public.commerce_payment_control_prepare_provider_attempt(
+    'payer-takes-rung', (SELECT id FROM _promised), (SELECT provider FROM _promised), 'payer-key', 'payer-fp',
+    'one_time_payment', 'pm_due_retry_1', '{"retryAttempt":1,"providerAttemptSequence":0}')
+$$, '55000','payment_control_recovery_authority_invalid','payer cannot consume scheduled charge authority');
+
+INSERT INTO public.commerce_payment_attempts(payment_intent_id,payment_id,provider,idempotency_key,
+  provider_session_id,status,amount_cents,currency,request_payload)
+SELECT i.id,i.payment_id,p.provider,'retained-payer','payer-session','requires_action',
+  i.amount_cents,i.currency,'{"providerFlow":"one_time_payment"}'
+FROM public.commerce_payment_intents i JOIN _promised p ON p.id=i.id;
+SELECT throws_ok($$
+  SELECT public.commerce_payment_control_prepare_provider_attempt(
+    'hard-retry-prep2-valid',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
+    'off_session_payment','pm_due_retry_1','{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}')
+$$, '55000','payment_control_renewal_attempt_unresolved','non-current payer session blocks scheduled charge');
+UPDATE public.commerce_payment_intents SET active_attempt_id = (
+  SELECT id FROM public.commerce_payment_attempts WHERE idempotency_key='retained-payer'
+) WHERE id=(SELECT id FROM _promised);
+SELECT is(
+  public.commerce_payment_control_prepare_provider_attempt(
+    'hard-retry-prep2-valid',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
+    'off_session_payment','pm_due_retry_1','{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}')
+    #> '{paymentAttempt,replayed}', 'true'::jsonb, 'current payer session returns only a replay, never a dispatch');
+UPDATE public.commerce_payment_intents SET active_attempt_id = (SELECT active_attempt_id FROM _promised)
+WHERE id=(SELECT id FROM _promised);
+UPDATE public.commerce_payment_attempts SET status='created',provider_session_id=NULL
+WHERE idempotency_key='retained-payer';
+SELECT throws_ok($$
+  SELECT public.commerce_payment_control_prepare_provider_attempt(
+    'hard-retry-prep2-valid',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
+    'off_session_payment','pm_due_retry_1','{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}')
+$$, '55000','payment_control_renewal_attempt_unresolved','unresolved preparation without a session also blocks scheduled charge');
+SELECT ok(EXISTS (
+  SELECT FROM _promised p JOIN public.commerce_payment_intents i ON i.id=p.id
+  JOIN public.subscription_cycles c ON c.id=i.subscription_cycle_id
+  JOIN public.subscriptions s ON s.id=c.subscription_id
+  WHERE i.active_attempt_id=p.active_attempt_id AND c.retry_attempt=p.retry_attempt
+    AND c.next_retry_at=p.next_retry_at AND s.status='active'
+), 'preserves automatic predecessor, rung, promise and subscription');
+UPDATE public.commerce_payment_attempts SET status='expired' WHERE idempotency_key='retained-payer';
 
 CREATE TEMP TABLE _retry_prepared AS
 SELECT public.commerce_payment_control_prepare_provider_attempt(

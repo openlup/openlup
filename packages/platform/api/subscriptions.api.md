@@ -1137,6 +1137,12 @@ export interface NativeRetryDriverOptions {
     /** Canonical renewal operation UUIDs admitted by the host for fresh attempts.
      * Snapshot on each run. Restriction leaves readback and failure propagation active. */
     freshOperationIds?: ReadonlySet<string>;
+    /** Trusted US test sale policy. Requires an explicit freshOperationIds set.
+     * Keep the exact database lease only for this invocation of the ordinary provider rail. */
+    saleRetry?: {
+        digest: string;
+        execute(input: RenewalExecutionRequest, deadline: string): ReturnType<RenewalPaymentRail["execute"]>;
+    };
     /** Return true to leave a subscription for another worker. Its attempts are neither started nor read back. */
     skipSubscription?: SkipSubscription;
     /** Elapsed ms after prepare before an unresolved prepared attempt escalates out of polling (default: 15m). */
@@ -1234,7 +1240,7 @@ export declare function createNativeSubscriptionBinding(input: {
     skipSubscription?: SkipSubscription;
     /** Optional dynamic tax resolver for net_fixed renewals. */
     dynamicTax?: RenewalDynamicTaxPort;
-    retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence" | "freshOperationIds">;
+    retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence" | "freshOperationIds" | "saleRetry">;
     failureTemplate: string;
     recoveryPath: string | null;
     workerId: string;

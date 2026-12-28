@@ -9950,6 +9950,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/tpay/mandateDecline.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/payments/tpay/paymentFailureEvidence.ts",
       "class": "public-output"
     },
@@ -31583,6 +31587,10 @@
     },
     {
       "path": "supabase/migrations/20261227140006_managed_return_approval.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261227140008_managed_renewal_attempt_isolation.sql",
       "class": "public-output"
     },
     {

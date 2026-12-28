@@ -1707,6 +1707,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     import assert from "node:assert/strict";
     import { catalogDraftRegistry } from "./owned/catalogue.ts";
     import { configurations } from "./owned/store.config.ts";
+    import { starterPolicyRevision } from "./shared/config.ts";
     import { composeOperatorCapabilities } from "./host/operator-composition.ts";
     import { createApplication } from "./host/server.ts";
 
@@ -1729,15 +1730,18 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
         issues: [{ path: "product.sharedContent.title", code: ${JSON.stringify(customized ? "local_title_required" : "title_required")} }] });
     } finally { await operator.close(); }
 
+    const expectedRemindersPayload = {
+      abandonedCart: [
+        { stage: "first", afterHours: 1 },
+        { stage: "gentle", afterHours: 24 },
+        { stage: "last", afterHours: 72 },
+      ],
+      checkoutRecovery: [{ stage: "first", afterHours: 1 }, { stage: "last", afterHours: 20 }],
+    };
     for (const config of Object.values(configurations)) {
       assert.deepEqual(config.checkoutRecoveryReminders, {
-        revision: "starter-1",
-        abandonedCart: [
-          { stage: "first", afterHours: 1 },
-          { stage: "gentle", afterHours: 24 },
-          { stage: "last", afterHours: 72 },
-        ],
-        checkoutRecovery: [{ stage: "first", afterHours: 1 }, { stage: "last", afterHours: 20 }],
+        revision: starterPolicyRevision(expectedRemindersPayload),
+        ...expectedRemindersPayload,
       }, config.id);
     }
     const server = createApplication();

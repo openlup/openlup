@@ -12725,7 +12725,7 @@
       },
       {
         "row": "renewal-attempt-isolation",
-        "path": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+        "path": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
         "replacedFunctions": [
           {
             "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
@@ -19714,7 +19714,7 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261227140007_renewal_attempt_isolation.sql",
+      "path": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
       "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39",
       "functions": [
         {
@@ -19885,6 +19885,11 @@
       "path": "supabase/migrations/20261227140006_managed_return_approval.sql",
       "sha256": "e0aef0786d1ff4f7dcfdd27beb4a53bdb50fdfede22bf277d3a2f90c0b935030",
       "prefixSha256": "8422e8f25ac9e995d43c2a3e0f8c1bc2be3b5ab0c2852557dda39512866e7243"
+    },
+    {
+      "path": "supabase/migrations/20261227140008_managed_renewal_attempt_isolation.sql",
+      "sha256": "924cb3362283347777ca1e97ee1b3c6690a23e73fac0b5cfcf0292936432a80f",
+      "prefixSha256": "ac7f2bd40d685b98b2786e2560008424e709132712adb2b6979fdafecfe034b4"
     }
   ]
 }
