@@ -478,6 +478,27 @@ BEGIN
   PERFORM set_config('test.odd_item',item::text,true);
 END;
 $$;
+SAVEPOINT historical_amount;
+-- Model a pre-migration approval without an assigned share in this disposable fixture.
+ALTER TABLE public.commerce_return_requests DISABLE TRIGGER commerce_check_return_amount;
+SELECT public.commerce_return_approve('legacy-odd',current_setting('test.first_return')::uuid,
+  'f2b90000-0000-4000-8000-000000000001','partial',102,NULL);
+ALTER TABLE public.commerce_return_requests ENABLE TRIGGER commerce_check_return_amount;
+SELECT throws_ok($$SELECT public.commerce_return_approve('legacy-other',current_setting('test.second_return')::uuid,
+  'f2b90000-0000-4000-8000-000000000001','partial',100,NULL)$$,
+  '22023','commerce_return_amount_exceeded','shipping cannot cover historical over-allocation');
+SELECT lives_ok($$SELECT public.commerce_return_approve('legacy-other',current_setting('test.second_return')::uuid,
+  'f2b90000-0000-4000-8000-000000000001','partial',99,NULL)$$,'approve the residual');
+SELECT throws_ok($$SELECT public.commerce_return_correct_amount('legacy-rise',current_setting('test.second_return')::uuid,
+  'f2b90000-0000-4000-8000-000000000001',99,0,100,'Increase')$$,
+  '22023','commerce_return_amount_exceeded','correction cannot consume the historical excess');
+SELECT is((SELECT count(*) FROM public.commerce_return_amount_corrections
+  WHERE return_id=current_setting('test.second_return')::uuid),0::bigint,'no rejected correction row');
+SELECT lives_ok($$SELECT public.commerce_return_correct_amount('legacy-decrease',current_setting('test.first_return')::uuid,
+  'f2b90000-0000-4000-8000-000000000001',102,0,100,'Repair')$$,'correct the old amount');
+SELECT lives_ok($$SELECT public.commerce_return_correct_amount('legacy-rise',current_setting('test.second_return')::uuid,
+  'f2b90000-0000-4000-8000-000000000001',99,0,101,'Increase')$$,'restore original entitlement after repair');
+ROLLBACK TO SAVEPOINT historical_amount;
 SAVEPOINT duplicate_line;
 INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,sku,quantity,restock_disposition)
   VALUES(current_setting('test.first_return')::uuid,current_setting('test.odd_item')::uuid,'ODD',2,'restock');

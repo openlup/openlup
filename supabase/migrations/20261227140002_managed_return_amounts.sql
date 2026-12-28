@@ -1,6 +1,6 @@
 -- Approval records intent. No reservation here can authorize a payment.
 -- Assign rounding remainders only once. Older rows have no recorded allocation.
-ALTER TABLE public.commerce_return_requests ADD COLUMN approved_share_cents bigint;
+ALTER TABLE public.commerce_return_requests ADD COLUMN approved_share_cents bigint, ADD COLUMN approved_item_shares jsonb;
 CREATE TABLE public.commerce_return_amount_corrections (
   return_id uuid NOT NULL REFERENCES public.commerce_return_requests(id),
   revision integer NOT NULL CHECK (revision>0),
@@ -24,6 +24,8 @@ DECLARE
   ceiling_minor numeric;
   invalid boolean;
   conservative_minor numeric;
+  residual_minor numeric;
+  entitlements jsonb;
 BEGIN
   IF NEW.status<>'approved' OR NEW.refund_mode IS DISTINCT FROM 'partial' THEN RETURN NEW; END IF;
   IF current_setting('transaction_isolation')<>'read committed' THEN
@@ -77,34 +79,54 @@ BEGIN
   WITH grouped AS (
     -- Historic pending requests can repeat an item. Never price each
     -- duplicate independently against the same preceding quantity.
-    SELECT r.id,r.refund_mode,r.refund_amount_cents AS amount,l.order_item_id,
+    SELECT r.id,r.refund_mode,r.refund_amount_cents AS amount,r.approved_item_shares,l.order_item_id,
       sum(l.quantity::bigint) AS quantity,i.effective_total_cents AS gross,i.quantity AS units,
       sum(floor(i.effective_total_cents::numeric*l.quantity/i.quantity)) AS conservative
     FROM public.commerce_return_requests r JOIN public.commerce_return_lines l ON l.return_request_id=r.id
     LEFT JOIN public.commerce_order_items i ON i.id=l.order_item_id AND i.order_id=r.order_id
     WHERE r.order_id=NEW.order_id AND (r.id=NEW.id OR (r.status NOT IN ('requested','rejected','cancelled') AND r.refund_mode<>'none'))
     GROUP BY r.id,l.order_item_id,i.id
-  ), claims AS (
-    SELECT grouped.*,coalesce(sum(quantity) FILTER (WHERE id<>NEW.id) OVER (PARTITION BY order_item_id),0) AS prior
+  ), allocations AS (
+    SELECT grouped.*,count(*) OVER (PARTITION BY id) AS lines,
+      sum(conservative) OVER (PARTITION BY id) AS minimum_share
     FROM grouped
+  ), claims AS (
+    -- An old approval can exceed its item share. Do not assign ambiguous
+    -- historical excess to another item or let shipping fund it.
+    SELECT allocations.*,coalesce(sum(quantity) FILTER (WHERE id<>NEW.id) OVER item,0) AS prior,
+      coalesce(sum(CASE WHEN refund_mode='partial' AND lines=1 THEN amount
+        WHEN refund_mode='partial' AND approved_item_shares IS NULL
+          THEN conservative+greatest(0,amount-minimum_share)
+        ELSE coalesce((approved_item_shares->>order_item_id::text)::numeric,floor(gross::numeric*quantity/units)) END)
+        FILTER (WHERE id<>NEW.id) OVER item,0) AS used
+    FROM allocations WINDOW item AS (PARTITION BY order_item_id)
+  ), priced AS (
+    SELECT claims.*,CASE WHEN OLD.status='approved' THEN
+      coalesce((OLD.approved_item_shares->>order_item_id::text)::numeric,conservative)
+      ELSE floor(gross::numeric*(prior+quantity)/units)-floor(gross::numeric*prior/units) END AS entitlement
+    FROM claims
   ), shares AS (
     SELECT id,refund_mode,amount,
       bool_or(gross IS NULL OR units<=0 OR prior+CASE WHEN id=NEW.id THEN quantity ELSE 0 END>units) AS bad,
       sum(CASE WHEN id=NEW.id THEN floor(gross::numeric*(prior+quantity)/units)-floor(gross::numeric*prior/units)
-        ELSE floor(gross::numeric*quantity/units) END) AS share,
-      sum(conservative) AS conservative
-    FROM claims GROUP BY id,refund_mode,amount
+        ELSE coalesce((approved_item_shares->>order_item_id::text)::numeric,floor(gross::numeric*quantity/units)) END) AS share,
+      sum(conservative) AS conservative,
+      sum(least(greatest(0,gross-used),entitlement)) AS residual,
+      jsonb_object_agg(order_item_id,entitlement) AS allocations
+    FROM priced GROUP BY id,refund_mode,amount
   )
   SELECT max(share) FILTER (WHERE id=NEW.id),
     coalesce(sum(CASE WHEN refund_mode='full' THEN share ELSE amount END) FILTER (WHERE id<>NEW.id),0),
-    bool_or(bad),max(conservative) FILTER (WHERE id=NEW.id)
-    INTO ceiling_minor,reserved,invalid,conservative_minor FROM shares;
+    bool_or(bad),max(conservative) FILTER (WHERE id=NEW.id),max(residual) FILTER (WHERE id=NEW.id),
+    (jsonb_agg(allocations) FILTER (WHERE id=NEW.id))->0
+    INTO ceiling_minor,reserved,invalid,conservative_minor,residual_minor,entitlements FROM shares;
+  NEW.approved_item_shares := entitlements;
   IF OLD.status='approved' THEN
     NEW.approved_share_cents := coalesce(OLD.approved_share_cents,conservative_minor);
   ELSE
     NEW.approved_share_cents := ceiling_minor;
   END IF;
-  IF invalid OR ceiling_minor IS NULL OR NEW.refund_amount_cents IS NULL OR NEW.refund_amount_cents>NEW.approved_share_cents
+  IF invalid OR ceiling_minor IS NULL OR NEW.refund_amount_cents IS NULL OR NEW.refund_amount_cents>least(NEW.approved_share_cents,residual_minor)
     OR NEW.refund_amount_cents+reserved>available THEN
     RAISE EXCEPTION 'commerce_return_amount_exceeded' USING ERRCODE='22023';
   END IF;
