@@ -217,7 +217,7 @@ export interface TpayTransientProviderInput {
 ## dist/payments/tpay/index.d.ts
 
 ```ts
-import type { PaymentAdapter, PaymentVerifyNormalizePort } from "../contracts/index.js";
+import type { PaymentAdapter, PaymentVerifyNormalizePort, PaymentRefundObservation } from "../contracts/index.js";
 export { tpayPaymentCapabilities } from "./capabilities.js";
 import { type TpayJwsCertificateResolver } from "./webhookJwsVerifier.js";
 /** Standalone webhook verification config; requires no Tpay API execution credentials. */
@@ -232,6 +232,16 @@ export interface TpayWebhookVerifyPortConfig {
     resolveCertificate?: TpayJwsCertificateResolver;
     /** Optional mode enforcement ("live" | "test"); when omitted, `test_mode` is not filtered. */
     mode?: "live" | "test";
+    /** For staging with a production certificate chain. Requires mode test and an explicit signed test marker. */
+    requireVerifiedTestMode?: boolean;
+    /** Resolve the exact operation from signed data. Missing or conflicting truth refuses the notification. */
+    resolveRefundTruth?: (input: {
+        providerPaymentRef: string;
+        originalPaymentMoney: PaymentRefundObservation["originalPaymentMoney"];
+        notificationFingerprint: string;
+    }) => Promise<(PaymentRefundObservation & {
+        providerPaymentRef: string;
+    }) | null>;
     /** Optional merchant account ID (`id` payload field); when set, notifications for other merchants are refused. */
     expectedMerchantId?: string;
     /** Optional Tpay merchant notification security code; when set, transaction `md5sum` is verified via timing-safe comparison. */
@@ -267,6 +277,8 @@ export interface TpayPaymentAdapterConfig {
         timeoutMs?: number;
     };
     notification: {
+        requireVerifiedTestMode?: boolean;
+        resolveRefundTruth?: TpayWebhookVerifyPortConfig["resolveRefundTruth"];
         rootCertificatePem: string;
         /** HTTPS certificate directory ending in a slash; resolver must enforce redirect/egress policy. */
         allowedCertificateUrlPrefix: string;

@@ -97,3 +97,40 @@ it("preserves per-SKU stage and HTTP status diagnostics across runPush and runPu
   });
   expect(JSON.stringify(pullResult)).not.toMatch(/secret|SKU\/UNSAFE/);
 });
+
+it("redacts SKU references and reflected diagnostic fields in both directions only when enabled", async () => {
+  const calls: string[] = [];
+  function fail(sku: string): never {
+    calls.push(sku);
+    throw Object.assign(new Error(sku), { status: 503, code: sku, reason: sku, retryable: true });
+  }
+  const input: Parameters<typeof run>[0] = {
+    compatibility: {
+      identity: () => ({ providerRef: "warehouse-a", syncRunId: "run-id", collectedAt: at, sourceRevision: null, revisionSource: "collection" }),
+      evidenceKey: (sku) => sku,
+    },
+    provider: {
+      async ensureProduct(sku) { return fail(sku); },
+      async getProductPacks(sku) { return fail(sku); },
+      async addProductPack() {},
+      async listStockedSkus() { return ["private_pull"]; },
+    },
+    port: {
+      async listLocalProductPacks() { return [{ sku: "private_push", packs: [] }]; },
+      async markPackSynced() {},
+      async upsertPulledPack() { return { conflict: "none", replayed: false }; },
+      async recordReconciliationEvidence() { return { replayed: false }; },
+      async resolveReconciliationEvidence() { return { resolved: 0 }; },
+    },
+  };
+  const original = await run(input);
+  expect(original.errors).toMatchObject(["private_push", "private_pull"].map(sku => ({ skuRef: sku, code: sku, reason: sku })));
+  expect(JSON.stringify(await run({ ...input, redactSkuRefs: false }))).toBe(JSON.stringify(original));
+  const result = await run({ ...input, redactSkuRefs: true });
+  expect(JSON.stringify(result)).not.toMatch(/private_push|private_pull/);
+  expect(result).toEqual({
+    ...original,
+    errors: original.errors?.map(error => ({ ...error, skuRef: null, code: null, reason: "product_sync_operation_failed" })),
+  });
+  expect(calls).toEqual(Array(3).fill(["private_push", "private_pull"]).flat());
+});

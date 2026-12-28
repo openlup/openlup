@@ -12705,8 +12705,27 @@
         "dataStatements": []
       },
       {
+        "row": "return-approval",
+        "path": "db/platform/migrations/20261227140005_return_approval.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_validate_return_amount(uuid,bigint,boolean)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "aecc3b8c59b0ae7995f44912c4e260d9b8eda4f78e41d6a6906a71b673cca17b"
+          },
+          {
+            "signature": "public.commerce_check_return_amount()",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "82ad71c71ce0dbbc218bb4f4e4758125ce7f2715423fed3625bb6c2f115d5121"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "tax-calculation-probe",
-        "path": "db/platform/migrations/20261227140005_tax_calculation_probe.sql",
+        "path": "db/platform/migrations/20261227140007_tax_calculation_probe.sql",
         "replacedFunctions": [],
         "createdFunctions": [
           {
@@ -12719,7 +12738,7 @@
       },
       {
         "row": "renewal-sale-retry",
-        "path": "db/platform/migrations/20261227140006_renewal_sale_retry.sql",
+        "path": "db/platform/migrations/20261227140008_renewal_sale_retry.sql",
         "replacedFunctions": [
           {
             "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
@@ -19710,7 +19729,23 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261227140005_tax_calculation_probe.sql",
+      "path": "db/platform/migrations/20261227140005_return_approval.sql",
+      "sha256": "2e10f03bef32597cd7741656b06d08931e874f5cf1d50182d6355e4d009e18a6",
+      "functions": [
+        {
+          "signature": "public.commerce_validate_return_amount(uuid,bigint,boolean)",
+          "beforeSha256": "aecc3b8c59b0ae7995f44912c4e260d9b8eda4f78e41d6a6906a71b673cca17b",
+          "afterSha256": "0dc3a22e78af3aba032e3213de5c79f4ff7bd3967f9f052b396388a1460ce02a"
+        },
+        {
+          "signature": "public.commerce_check_return_amount()",
+          "beforeSha256": "82ad71c71ce0dbbc218bb4f4e4758125ce7f2715423fed3625bb6c2f115d5121",
+          "afterSha256": "2ab48605208dc21c39e51c038a3af123845e6f1e4237e44702a13fd5e501429d"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140007_tax_calculation_probe.sql",
       "sha256": "679f19488abf9e916404229087458eb19a33ef16e59f91385b89e8edf807e422",
       "functions": [
         {
@@ -19721,7 +19756,7 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261227140006_renewal_sale_retry.sql",
+      "path": "db/platform/migrations/20261227140008_renewal_sale_retry.sql",
       "sha256": "78a72fec3a0782cc1e48df156ba5032f2b6ad9bee6a2f339f5a9af6f2cd557b0",
       "functions": [
         {
@@ -19907,6 +19942,11 @@
       "path": "supabase/migrations/20261227140002_managed_return_amounts.sql",
       "sha256": "e5e8b9d1b7da99cbfa98e4222ab84da4c8bf66b0f0dd33819456db42fbc60bcc",
       "prefixSha256": "400fecd8e96308c60628e026e247b13ed750fb93c23cb454ae66cc5e46e839da"
+    },
+    {
+      "path": "supabase/migrations/20261227140006_managed_return_approval.sql",
+      "sha256": "e0aef0786d1ff4f7dcfdd27beb4a53bdb50fdfede22bf277d3a2f90c0b935030",
+      "prefixSha256": "8422e8f25ac9e995d43c2a3e0f8c1bc2be3b5ab0c2852557dda39512866e7243"
     }
   ]
 }

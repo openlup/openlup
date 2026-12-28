@@ -11354,6 +11354,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/tax/stripe/renewalProbe.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/tax/stripe/transactions.ts",
       "class": "public-output"
     },
@@ -31575,6 +31579,10 @@
     },
     {
       "path": "supabase/migrations/20261227140002_managed_return_amounts.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261227140006_managed_return_approval.sql",
       "class": "public-output"
     },
     {

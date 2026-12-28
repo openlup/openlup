@@ -1,4 +1,4 @@
-import { stripeFailureEvidence } from "./stripeFailureEvidence.js";
+import { stripeFailureEvidence, uncollectedInvalidRequest } from "./stripeFailureEvidence.js";
 import { stripePaymentProviderProfile } from "./providerProfile.js";
 import { createHash } from "node:crypto";
 import { classifyPaymentFailure, isPaymentRetryAdviceCode, type PaymentMethodLifecycleEvent } from "@openlup/core/payment";
@@ -23,6 +23,8 @@ export interface StripeWebhookVerifyPortConfig {
   mode?: "live" | "test";
   toleranceSeconds?: number;
   clock?: () => number;
+  /** Report a verified uncollected invalid request as failed without retry advice. */
+  acceptUncollectedInvalidRequest?: boolean;
   ownAccountRef?: string;
 }
 
@@ -47,7 +49,16 @@ export interface StripeRefundClient {
 export interface StripeRecoveryClient {
   /** A recovery read calls this in place of `retrievePaymentIntent`. Both facts must come from the provider's record:
    * `localIntentId` is `metadata.paymentIntentId` of the payment, `chargedAt` is `created` of its latest charge, in seconds. */
-  retrievePaymentIntentForRecovery(paymentIntentId: string): Promise<{ intent: StripeIntentLike; localIntentId: string | null; chargedAt: number | null }>;
+  retrievePaymentIntentForRecovery(paymentIntentId: string): Promise<{ intent: StripeIntentLike; localIntentId: string | null; chargedAt: number | null;
+    /** Project only these facts from this PaymentIntent and its expanded failed card charge.
+     * Omit on incomplete or contradictory evidence. Never fill gaps from the original request. */
+    renewal?: {
+      livemode: boolean; source: string; providerFlow: string; mode: string; orderRef: string; providerRequestFingerprint: string;
+      amountCapturable: number; errorCharge: string | null; errorMethod: string | null;
+      charge: { id: string; intent: string; customer: string; method: string; methodType: string; status: string; amount: number; currency: string;
+        livemode: boolean; paid: boolean; captured: boolean; refunded: boolean; amountCaptured: number; amountRefunded: number };
+    };
+  }>;
 }
 
 /** Optional list of a customer's payments. With it, a renewal whose payment reference was lost ends without a person. */
@@ -66,6 +77,8 @@ export interface StripePaymentAdapterConfig {
   supportedCurrencies: readonly string[];
   toleranceSeconds?: number;
   clock?: () => number;
+  /** Report a verified uncollected invalid request as failed without retry advice. */
+  acceptUncollectedInvalidRequest?: boolean;
 }
 
 /** Observed protocol capabilities; account activation remains host-owned. */
@@ -129,7 +142,7 @@ export function createStripeWebhookVerifyPort(config: StripeWebhookVerifyPortCon
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) return refusal("malformed");
         const event = raw as Record<string, unknown>;
         if (config.mode !== undefined && typeof event.livemode === "boolean" && event.livemode !== (config.mode === "live")) return refusal("unsupported-event");
-        return mapVerifiedStripeEvent(event, config.ownAccountRef);
+        return mapVerifiedStripeEvent(event, config.ownAccountRef, config.acceptUncollectedInvalidRequest);
       } catch { return refusal("malformed"); }
     },
   };
@@ -150,6 +163,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     mode: config.mode,
     toleranceSeconds: config.toleranceSeconds,
     clock: config.clock,
+    acceptUncollectedInvalidRequest: config.acceptUncollectedInvalidRequest,
     ownAccountRef,
   });
   const client = {
@@ -204,9 +218,10 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       if (intent.amount !== input.expectedMoney.amountMinor || intent.currency?.toUpperCase() !== input.expectedMoney.currency.toUpperCase()) {
         return { answer: unknownReadback(base, input.includeDiagnostic && "money_mismatch") };
       }
-      const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose);
+      const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose, config.acceptUncollectedInvalidRequest);
       if (rawStatus.status === "unknown") return { answer: unknownReadback(base) };
       const activeClientAction = input.purpose === "active_checkout"
+        && !(config.acceptUncollectedInvalidRequest === true && intent.last_payment_error?.type === "invalid_request_error")
         && (noIssuerWasAsked(intent) || declinedAwaitingAnotherMethod(intent)
           || intent.status === "requires_action" || intent.status === "requires_confirmation");
       const status = activeClientAction && (intent.status === "requires_action" || intent.status === "requires_confirmation")
@@ -241,6 +256,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
   };
   const read: ReadPayment = async input => (await observe(input)).answer;
   const refunds = createStripeRefunds(config.client);
+  const closeDeclinedRenewal = renewalClosure(config, ownAccountRef);
   const listPayments = config.client.listCustomerPaymentIntents?.bind(config.client);
   return {
     ...(ownAccountRef ? { accountScope: Object.freeze({ accountRef: ownAccountRef, mode: config.mode }) } : {}),
@@ -288,6 +304,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     verifyPort,
     readbackPort: {
       readPayment: read,
+      ...(closeDeclinedRenewal ? { closeDeclinedRenewal } : {}),
       ...(reader.closePayment ? { close: async (input: Parameters<ReadPayment>[0]): Promise<PaymentReadbackEnvelope> => {
         // A declined payment also reads as failed, but it still takes another card. Only a cancelled one is closed.
         const settled = ({ answer, closed }: Awaited<ReturnType<typeof observe>>) => answer.kind !== "failed" || closed ? answer
@@ -353,6 +370,73 @@ function neutralDecline(decline: NonNullable<PaymentExecutionResult["providerDec
     ...(decline.adviceCode && isPaymentRetryAdviceCode(decline.adviceCode) ? { adviceCode: decline.adviceCode } : {}) };
 }
 
+type CloseRenewal = NonNullable<PaymentReadbackPort["closeDeclinedRenewal"]>;
+
+/** Only an issuer refusal is eligible. A pending authorization must survive. */
+function renewalClosure(config: StripePaymentAdapterConfig, account: string | undefined): CloseRenewal | undefined {
+  const recover = config.client.retrievePaymentIntentForRecovery?.bind(config.client);
+  const cancel = config.client.cancelPaymentIntent?.bind(config.client);
+  if (!recover || !cancel || config.mode !== "test" || !config.supportedCurrencies.includes("USD")
+    || typeof account !== "string" || !account.trim()) return undefined;
+  return async ({ identity: { provider, intentRef, providerPaymentRef: remote, attemptRef },
+    expectedMoney: { amountMinor, currency }, accountRef, orderRef, fingerprint, customerRef, methodRef, failureClass, stillAuthorized }) => {
+    if (provider !== stripePaymentProviderProfile.provider || account !== accountRef || typeof remote !== "string" || !remote.trim()
+      || ![intentRef, attemptRef, orderRef, fingerprint, customerRef, methodRef].every(value => typeof value === "string" && value.trim())
+      || currency !== "USD" || !Number.isSafeInteger(amountMinor) || amountMinor <= 0
+      || (failureClass !== "soft_retryable" && failureClass !== "soft_retry_delayed")) return "unknown";
+
+    // A canceled response may have lost the decline fields during mapping.
+    // Accept a cleared error only. A retained error needs reconciliation.
+    const clear = (intent: StripeIntentLike) => intent.last_payment_error == null && intent.diagnosticFailureEvidence === undefined;
+    const inspect = async (id: string) => {
+      const { intent, localIntentId, renewal } = await recover(id);
+      const charge = renewal?.charge;
+      if (!renewal || !charge || intent.id !== id || localIntentId !== intentRef
+        || renewal.livemode !== false || renewal.source !== "openlup.payment-control"
+        || renewal.mode !== "subscription_cycle" || renewal.providerFlow !== "off_session_payment"
+        || renewal.orderRef !== orderRef || renewal.providerRequestFingerprint !== fingerprint
+        || intent.amount !== amountMinor || intent.currency !== "usd" || intent.customer !== customerRef
+        || intent.amount_received !== 0 || renewal.amountCapturable !== 0 || intent.next_action !== null
+        || (intent.payment_method !== null && intent.payment_method !== methodRef)
+        || !charge.id?.trim() || intent.latest_charge !== charge.id || charge.intent !== id
+        || charge.methodType !== "card" || charge.customer !== customerRef || charge.method !== methodRef || charge.currency !== "usd" || charge.amount !== amountMinor
+        || charge.status !== "failed" || charge.paid !== false || charge.captured !== false || charge.refunded !== false
+        || charge.amountCaptured !== 0 || charge.amountRefunded !== 0 || charge.livemode !== false) return;
+      const canceled = intent.status === "canceled";
+      if (!canceled && intent.status !== "requires_payment_method") return;
+      if (canceled && (!clear(intent) || renewal.errorCharge !== null || renewal.errorMethod !== null)) return;
+      if (!canceled) {
+        const error = intent.last_payment_error;
+        if (error?.type !== "card_error" || renewal.errorCharge !== charge.id || renewal.errorMethod !== methodRef) return;
+        const evidence = stripeFailureEvidence(intent, { source: "readback", knownCardOnlyRequest: true });
+        const retained = intent.diagnosticFailureEvidence;
+        if (!evidence || evidence.disposition !== "present" || !evidence.refusalVerified
+          || (retained !== undefined && (retained.disposition !== "present" || !retained.refusalVerified
+            || retained.code !== evidence.code || retained.declineCode !== evidence.declineCode
+            || retained.adviceCode !== evidence.adviceCode || retained.providerChargeId !== charge.id
+            || retained.providerPaymentId !== id || (retained.method != null && retained.method.kind !== "card")
+            || (retained.operation != null && retained.operation !== "stored_method_payment")))
+          || neutralDecline({ code: evidence.code ?? "provider_declined", mandateUnsupported: false,
+            ...stripeRefusalSignals(error.code, error.decline_code, intent.status, error.advice_code) }).code !== failureClass) return;
+      }
+      return { canceled, charge: charge.id };
+    };
+    try {
+      const before = await inspect(remote);
+      if (!before) return "unknown";
+      if (before.canceled) return "closed_zero";
+      if (await stillAuthorized() !== true) return "unknown";
+      // The reply can be lost. Only a fresh read can prove closure.
+      const reply = await cancel(remote).catch(() => undefined);
+      const after = await inspect(remote);
+      if (reply !== undefined && (!clear(reply) || reply.id !== remote || reply.status !== "canceled" || reply.amount_received !== 0
+        || reply.amount !== amountMinor || reply.currency !== "usd" || reply.customer !== customerRef
+        || reply.next_action !== null || reply.latest_charge !== before.charge || (reply.payment_method !== null && reply.payment_method !== methodRef))) return "unknown";
+      return after?.canceled && after.charge === before.charge ? "closed_zero" : "unknown";
+    } catch { return "unknown"; }
+  };
+}
+
 function unknownReadback(base: Pick<PaymentReadbackEnvelope, "identity" | "expectedMoney" | "purpose">,
   diagnostic?: PaymentReadbackDiagnostic): PaymentReadbackEnvelope {
   return { ...base, kind: "unknown", reason: "indeterminate", ...(diagnostic ? { diagnostic } : {}) };
@@ -397,7 +481,7 @@ function mapStripeOutcome(eventType: string): VerifiedPaymentEvidence["outcome"]
   }
 }
 
-function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: string): VerificationResult {
+function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: string, acceptUncollectedInvalidRequest?: boolean): VerificationResult {
   let normalized: ReturnType<typeof normalizeStripeWebhookEvent>;
   try { normalized = normalizeStripeWebhookEvent(raw, ownAccountRef); }
   catch (error) {
@@ -435,7 +519,12 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
     const snapshot = normalized.rawPayload.stripeRefundSnapshot as { chargeId: string; amountRefundedMinor: number } | undefined;
     if (outcome === "refunded" && (!snapshot || !money)) return refusal("malformed");
     // Cancellation retains an earlier decline but supplies no new refusal.
-    const failure = outcome === "failed" && raw.type !== "payment_intent.canceled" && object.last_payment_error
+    const invalidRequest = acceptUncollectedInvalidRequest === true && raw.type === "payment_intent.payment_failed"
+      && uncollectedInvalidRequest(object);
+    if (invalidRequest) {
+      normalized.rawPayload.failureEvidence = stripeFailureEvidence(object, { source: "webhook" });
+    }
+    const failure = !invalidRequest && outcome === "failed" && raw.type !== "payment_intent.canceled" && object.last_payment_error
       ? stripeFailureEvidence(object, { source: "webhook", confirmedFailureEvent: true }) : null;
     if (failure?.disposition === "unreadable") return refusal("malformed");
     result = { ...identity, ...(normalized.reusableMethod ? { reusableMethod: registrationFacts(normalized.reusableMethod) } : {}), kind: "money", providerPaymentRef: normalized.providerPaymentId, intentRef, attemptRef: null, outcome, money,

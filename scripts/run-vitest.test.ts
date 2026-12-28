@@ -301,6 +301,82 @@ it("keeps unit-pure strictly disjoint from other projects and free of isolation-
   ).toEqual([]);
 }, 60_000);
 
+it("partitions packages/platform/vitest.config.ts strictly across unit-pure, node-isolated, and node-forks", () => {
+  const compareCodeUnits = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
+  const packageRoot = resolve("packages/platform");
+  const configMetaOut = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      "import { loadConfigFromFile } from 'vite'; const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts'); console.log(JSON.stringify(config.test.projects.map(p => ({ name: p.test.name, pool: p.test.pool, isolate: p.test.isolate ?? true, include: p.test.include ?? [] }))));",
+    ],
+    { cwd: packageRoot, env: { ...processEnvironment }, encoding: "utf8", timeout: 30_000 },
+  );
+  expect(configMetaOut.status, configMetaOut.stderr).toBe(0);
+  const projects = JSON.parse(configMetaOut.stdout.trim().split("\n").at(-1)!) as Array<{
+    name: string;
+    pool: string;
+    isolate: boolean;
+    include: string[];
+  }>;
+  expect(projects.map(({ name, pool, isolate }) => ({ name, pool, isolate }))).toEqual([
+    { name: "unit-pure", pool: "threads", isolate: false },
+    { name: "node-isolated", pool: "threads", isolate: true },
+    { name: "node-forks", pool: "forks", isolate: true },
+  ]);
+
+  const env: NodeJS.ProcessEnv = { ...processEnvironment, VITEST_SKIP_INSTALL_CHECKS: "1" };
+  delete env.OPENLUP_VITEST_EXCLUDE_FILE;
+  delete env.OPENLUP_VITEST_FAST_UNIT;
+  const npx = process.platform === "win32" ? "npx.cmd" : "npx";
+  const listPlatformProject = (project?: string) => {
+    const args = ["--no", "--", "vitest", "list", "--config", "vitest.config.ts", ...(project ? ["--project", project] : []), "--filesOnly", "--json"];
+    const out = execFileSync(npx, args, {
+      cwd: packageRoot, env, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+    });
+    return (JSON.parse(out) as Array<{ file: string }>)
+      .map(({ file }) => relative(packageRoot, file).split("\\").join("/"));
+  };
+
+  const allPlatformFiles = listPlatformProject();
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  for (const file of allPlatformFiles) {
+    if (seen.has(file)) duplicates.push(file);
+    else seen.add(file);
+  }
+  expect(duplicates, "packages/platform test files matched by more than one project").toEqual([]);
+
+  const projectNames = ["unit-pure", "node-isolated", "node-forks"] as const;
+  const projectLists = Object.fromEntries(projectNames.map((name) => [name, listPlatformProject(name)])) as Record<
+    (typeof projectNames)[number],
+    string[]
+  >;
+  const projectUnion = projectNames.flatMap((name) => projectLists[name]);
+  expect(projectUnion.length, "sum of platform project file counts must equal total listed files").toBe(allPlatformFiles.length);
+  expect([...projectUnion].sort(compareCodeUnits)).toEqual([...allPlatformFiles].sort(compareCodeUnits));
+  expect(projectLists["unit-pure"].length).toBeGreaterThan(500);
+  expect(projectLists["node-isolated"].length).toBeGreaterThan(0);
+  expect(projectLists["node-forks"].length).toBeGreaterThan(0);
+
+  const listRootPlatformProject = (project: (typeof projectNames)[number]) => {
+    const args = ["--no", "--", "vitest", "list", "--project", project, "--filesOnly", "--json"];
+    const out = execFileSync(npx, args, {
+      cwd: resolve("."), env, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+    });
+    return (JSON.parse(out) as Array<{ file: string }>)
+      .map(({ file }) => relative(resolve("."), file).split("\\").join("/"))
+      .filter((file) => file.startsWith("packages/platform/"))
+      .map((file) => file.slice("packages/platform/".length));
+  };
+  for (const name of projectNames) {
+    expect([...projectLists[name]].sort(compareCodeUnits), `packages/platform ${name} must match root vitest.config.ts`).toEqual(
+      [...listRootPlatformProject(name)].sort(compareCodeUnits),
+    );
+  }
+}, 60_000);
+
 it("supports --unit fast-unit mode, clears inherited fast-unit env on normal runs, and refuses combining --unit with --config", () => {
   const unitRun = run({ VITEST_MAX_WORKERS: "2" }, ["--unit", "run"]);
   expect(unitRun).toEqual({ workers: "2", fastUnit: "1", args: ["run"] });

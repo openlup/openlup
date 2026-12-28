@@ -56,9 +56,13 @@ function matchDetail(row: Detail, path: string, cells: readonly Cell[], pack: St
     "The detail has no unique required jurisdiction and tax-kind binding. Qualify its jurisdiction and tax type in the market pack and supply its required cell.", "tax_rule_missing");
 }
 
-function treatmentFor(reason: string, hasRate: boolean, amount: number, cell: Cell, code: string): Observation["treatment"] {
-  const kind = rated.has(reason) && hasRate ? "taxable"
+export function treatmentKind(reason: string, hasRate: boolean) {
+  return rated.has(reason) && hasRate ? "taxable"
     : exempt.has(reason) ? "exempt" : reason === "not_collecting" ? "not_applicable" : undefined;
+}
+
+function treatmentFor(reason: string, hasRate: boolean, amount: number, cell: Cell, code: string): Observation["treatment"] {
+  const kind = treatmentKind(reason, hasRate);
   if (!kind || (!hasRate && amount !== 0)) return;
   const ruleRef = taxDigest("resolution", [code, cell, kind, reason]);
   return { kind, reason, ruleRef };

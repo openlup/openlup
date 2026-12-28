@@ -307,7 +307,8 @@ const forbidden = () => { throw Error("ambient I/O forbidden"); };
 globalThis.fetch = forbidden; http.request = forbidden; https.request = forbidden; net.connect = forbidden;
 syncBuiltinESMExports();
 const adapter = await import("@openlup/platform/${taxAdapterEntry}");
-assert.deepEqual(Object.keys(adapter), ["createStripeTaxAdapter", "makeStripeTaxRequestDigest"]);
+assert.deepEqual(Object.keys(adapter), ["createStripeTaxAdapter", "makeStripeTaxRequestDigest", "verifyRenewalTaxProbe"]);
+assert.equal(typeof adapter.verifyRenewalTaxProbe, "function");
 const scope = { adapter: "stripeTax", adapterVersion: "1", accountRef: "account", mode: "test" };
 const port = adapter.createStripeTaxAdapter({ installationRef: "installation",
   marketPack: { scope, market: "market-a", currency: "XXX", policyRevision: "policy", classMapRevision: "classes",

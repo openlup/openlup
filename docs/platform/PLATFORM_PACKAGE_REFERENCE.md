@@ -3931,7 +3931,10 @@ the exact provider reference, which includes the operation so sales and refunds
 can use the same local reference. Use `tax.classMap` to discover tax-code
 composition. Keep the logical quote key when recalculating frozen input at a
 later tax instant and compare the verified results with
-`compareTaxRecalculationProbe`.
+`compareTaxRecalculationProbe`. For US test renewals,
+`verifyRenewalTaxProbe` on the server adapter also checks the
+USD shipment, disjoint provider line IDs and independent fiscal interval.
+A verified result does not authorize collection.
 
 Call `verifyTaxQuoteRequest` for quotes and fiscal-validity requests and
 `verifyTaxQuoteResult` before using successful results. The verifiers check the

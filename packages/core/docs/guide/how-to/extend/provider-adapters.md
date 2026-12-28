@@ -154,6 +154,18 @@ adapter, return `intentRef` from the readback for the same proof, and only as th
 provider reports it: a copy of the ID that the store asked for proves nothing. A paid
 answer also needs `providerOccurredAt`.
 
+For US test renewals, `readbackPort.closeDeclinedRenewal` can verify one known
+refusal. Supply the optional `renewal` facts in the recovery read only when the
+test account returns the exact payment metadata and expanded failed card charge.
+Preserve missing evidence. Match every saved payment ID against the complete
+customer list first. Pass the original request fingerprint, method, customer,
+order and refusal class. Use `stillAuthorized` to recheck the claim and mandate
+immediately before cancellation. A lost reply requires a fresh read of the same
+failed charge. Only `closed_zero` confirms cancellation with nothing collected.
+If the method is absent or returns `unknown`, reconcile the payment. Ordinary
+`close` can cancel pending payments. Never substitute it for this check.
+Closing a payment gives no permission to collect.
+
 Implement the optional `listCustomerPaymentIntents` too. It returns every payment of one
 customer with the store's payment ID, and `complete: false` when the provider has more than it
 returned. Use a list that shows a new payment at once, not a search. In your own adapter this is

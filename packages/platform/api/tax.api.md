@@ -41,7 +41,10 @@ export {};
 ## dist/tax/compareProbe.d.ts
 
 ```ts
-import type { TaxQuoteRequestV1, TaxQuoteResultV1, TaxRefusal } from "./contracts/index.js";
+import type { TaxCalculationEvidenceV1, TaxQuoteRequestV1, TaxQuoteResultV1, TaxRefusal } from "./contracts/index.js";
+type Final = Extract<TaxQuoteResultV1, {
+    kind: "final";
+}>;
 type Field = "positions" | "fees" | "payableMinor" | "currency";
 /**
  * Compare a bound final quote with a fresh quote for the same logical key and frozen input
@@ -57,6 +60,18 @@ export declare function compareTaxRecalculationProbe(boundRequest: TaxQuoteReque
     kind: "different";
     field: Field;
 } | TaxRefusal;
+type Verified = Pick<Final, "money" | "evidenceDigest"> & {
+    evidence: TaxCalculationEvidenceV1;
+};
+export declare function checkedProbe(boundRequest: TaxQuoteRequestV1, bound: TaxQuoteResultV1, probeRequest: TaxQuoteRequestV1, probe: TaxQuoteResultV1): TaxRefusal | {
+    kind: "different";
+    field: Field;
+} | {
+    kind: "equal";
+    prior: Verified;
+    fresh: TaxQuoteRequestV1;
+    result: Verified;
+};
 export {};
 ```
 ## dist/tax/contracts/port.d.ts

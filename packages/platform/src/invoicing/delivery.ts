@@ -3,6 +3,11 @@ import type { InvoiceStorePort } from "./contracts/store.js";
 import type { InvoiceDeliveryPort } from "./contracts/delivery.js";
 import { assertInvoicePdf } from "./artifacts.js";
 
+const pdfErrorCodes = [
+  "invoice_pdf_content_type_invalid", "invoice_pdf_empty", "invoice_pdf_too_large", "invoice_pdf_signature_invalid",
+] as const;
+type PdfObserver<T> = (claim: T, code: typeof pdfErrorCodes[number]) => void | Promise<void>;
+
 type DeliveryOutcome = Omit<Extract<Awaited<ReturnType<InvoiceDeliveryPort["send"]>>, { kind: "provider_accepted" }>, "proof">
   | Exclude<Awaited<ReturnType<InvoiceDeliveryPort["send"]>>, { kind: "provider_accepted" }>;
 
@@ -22,6 +27,7 @@ type DeliveryJobInput<Claim, Result extends DeliveryOutcome> = {
   claim(): Promise<readonly Claim[] | InvoiceUnsupported>;
   attemptCount(claim: Claim): number;
   validate(claim: Claim): void;
+  onPdfError?: PdfObserver<Claim>;
   download(claim: Claim): Promise<{ content: Uint8Array; contentType: string }>;
   filename(claim: Claim): string;
   /** A rejected promise proves failure BEFORE transport entry. Once entered,
@@ -42,6 +48,7 @@ type NativeDeliveryJobInput = {
   deliveryEnabled: boolean;
   store: Pick<InvoiceStorePort, "claimDeliveries" | "settleDelivery">;
   claimOptions: Parameters<InvoiceStorePort["claimDeliveries"]>[0];
+  onPdfError?: PdfObserver<NativeClaim>;
   download(claim: NativeClaim): Promise<{ content: Uint8Array; contentType: string }>;
   filename(claim: NativeClaim): string;
   send: InvoiceDeliveryPort["send"];
@@ -62,6 +69,7 @@ export function runInvoiceDeliveryJob<Claim, Result extends DeliveryOutcome>(inp
   return runDeliveryJob<NativeClaim, Awaited<ReturnType<InvoiceDeliveryPort["send"]>>>({
     enabled: input.enabled, providerEnabled: input.providerEnabled, deliveryEnabled: input.deliveryEnabled,
     claim: () => input.store.claimDeliveries(input.claimOptions), attemptCount: claim => claim.generation,
+    onPdfError: input.onPdfError,
     validate: () => {}, download: input.download, filename: input.filename,
     send: (claim, document) => input.send({ ...claim.delivery, ...document }),
     failedBeforeSend: (claim, _error, retrySeconds) => settle(claim, { kind: "failed_before_send", retryable: true, code: "retryable" }, retrySeconds),
@@ -87,7 +95,16 @@ async function runDeliveryJob<Claim, Result extends DeliveryOutcome>(input: Deli
     try {
       input.validate(claim);
       const pdf = await input.download(claim);
-      assertInvoicePdf(pdf);
+      try {
+        assertInvoicePdf(pdf);
+      } catch (error) {
+        const code = error instanceof Error ? pdfErrorCodes.find(value => value === error.message) : undefined;
+        if (code && input.onPdfError) {
+          try { void Promise.resolve(input.onPdfError(claim, code)).catch(() => undefined); }
+          catch { /* Diagnostics cannot replace the original fenced failure. */ }
+        }
+        throw error;
+      }
       result = await input.send(claim, { ...pdf, filename: input.filename(claim) });
     } catch (error) {
       failures += 1;

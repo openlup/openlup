@@ -575,6 +575,20 @@ export interface PaymentReadbackPort {
         expectedMoney: PaymentMoney;
         purpose: ProviderReadPurpose;
     }): Promise<PaymentReadbackEnvelope>;
+    /** An independently verified closed, unpaid test renewal. Never substitute ordinary close.
+     * Check the complete set of remote payment references before calling this once per refusal. */
+    closeDeclinedRenewal?(input: {
+        identity: PaymentAttemptIdentity;
+        expectedMoney: PaymentMoney;
+        accountRef: string;
+        orderRef: string;
+        fingerprint: string;
+        customerRef: string;
+        methodRef: string;
+        failureClass: "soft_retryable" | "soft_retry_delayed";
+        /** Recheck this claim and mandate after the read and immediately before cancellation. */
+        stillAuthorized(): Promise<boolean>;
+    }): Promise<"closed_zero" | "unknown">;
     /**
      * The payments that the provider holds for one local payment intent and one provider customer. Read them from a list that
      * shows a new payment at once, not from a search index that can lag. `complete` is true only when the answer covers every

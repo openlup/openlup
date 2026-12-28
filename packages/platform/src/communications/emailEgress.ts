@@ -38,6 +38,7 @@ export function guardEmailTransport(transport: EmailTransport): EmailTransport {
 export function createGuardedEmailTransport(input: {
   providerKind: string;
   policy: EmailEgressPolicy;
+  includeBlockedReason?: boolean;
   send: (message: EmailMessage, context: Readonly<EmailEgressContext>) => Promise<EmailSendResult>;
 }): EmailTransport {
   return admitPolicyEnforcedEmailTransport({
@@ -47,7 +48,11 @@ export function createGuardedEmailTransport(input: {
       try { decision = await input.policy(message.to); }
       catch { return refused("email_egress_policy_unavailable"); }
       if (!validDecision(decision, message.to)) return refused("email_egress_policy_invalid");
-      if (decision.mode === "blocked") return refused("email_egress_blocked", decision.reason);
+      if (decision.mode === "blocked") {
+        const result = refused("email_egress_blocked", decision.reason);
+        if (input.includeBlockedReason) result.outcome.blockedReason = decision.reason;
+        return result;
+      }
       if (decision.mode === "drop") return {
         outcome: { ok: true, resendId: null, httpStatus: 0, providerError: null, aborted: false,
           suppressed: "drop", egressMode: "drop", egressReason: decision.reason },

@@ -55,7 +55,9 @@ export function savedAddressValidation(country: string) {
       },
     },
     normalizeTaxId: (value: string | null) => (value ?? '').replace(/\D/g, '') || null,
-    isValidTaxId: (value: string) => /^\d{10}$/.test(value)
+    isValidTaxId: (value: string) => country.trim().toUpperCase() === 'US'
+      ? /^\d{2}-?\d{7}$/.test(value) && !['00','07','08','09','17','18','19','28','29','49','69','70','78','79','89','96','97'].includes(value.replace(/-/g,'').slice(0,2)) && value.replace(/-/g,'').slice(2) !== '0000000'
+      : /^\d{10}$/.test(value) && value !== '0000000000'
       && [6,5,7,2,3,4,5,6,7].reduce((sum, weight, index) => sum + weight * Number(value[index]), 0) % 11 === Number(value[9]),
     messages: { name: 'Invalid recipient', country: 'Invalid country', phone: 'Invalid phone', postalCode: 'Invalid postal code', taxId: 'Invalid demonstration tax identifier' } };
 }

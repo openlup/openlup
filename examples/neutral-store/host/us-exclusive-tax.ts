@@ -176,7 +176,19 @@ export async function readInstalledTaxCoverage(
 const US_STATE_LABELS: Readonly<Record<string, string>> = {
   NY: 'New York',
   CA: 'California',
+  OR: 'Oregon',
+  DE: 'Delaware',
+  NH: 'New Hampshire',
+  MT: 'Montana',
+  AK: 'Alaska',
 };
+
+/** True only when the store explicitly configures the built-in US local test tax table. */
+export function usesExplicitLocalTestTaxTable(config: StoreConfig): boolean {
+  return config.purchase.taxBasis === 'tax_exclusive'
+    && Boolean(config.purchase.taxExclusive)
+    && config.briefProviders?.tax === 'local-test-table';
+}
 
 /** Build a qualified market pack for US tax-exclusive quoting (NY + CA sales tax, no retail delivery fees). */
 export function buildUsTaxMarketPack(config: StoreConfig) {

@@ -8,6 +8,7 @@ import type { SqlExecutor } from '@openlup/core/readiness';
 import {
   buildUsTaxMarketPack,
   createDeterministicUsTaxClient,
+  createUsTaxLifecycleBridge,
   ensureGuestQuoteOwner,
   executeUsExclusiveQuote,
   namesTaxAddress,
@@ -15,13 +16,15 @@ import {
   normalizeUsSubdivision,
   projectCommerceQuoteV2ToV0,
   readTaxPostingSnapshot,
+  usesExplicitLocalTestTaxTable,
   validateSubdivisionCode,
 } from '../host/us-exclusive-tax.ts';
 import { configurations } from '../owned/store.config.ts';
 import { resolveProp65Warning, type StoreConfig } from '../shared/config.ts';
 import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { COMMERCE_ORDER_PAID_EMAIL_EVENT_TYPE } from '@openlup/platform/commerce';
-import type { CommerceQuoteV2 } from '@openlup/platform/pricing';
+import { planCommerceQuoteMoneyV2, type CommerceQuoteV2 } from '@openlup/platform/pricing';
+import { makeTaxQuoteRequest } from '@openlup/platform/tax';
 
 function makeUsConfig(): StoreConfig {
   const base = structuredClone(Object.values(configurations)[0]!);
@@ -170,7 +173,7 @@ test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculation
     taxEvidence: {
       kind: 'tax_calculation',
       calculationId: calcId,
-      taxDate: '2026-12-01T12:00:00.000Z',
+      taxDate: '2020-06-15T12:00:00.000Z',
       expiresAt: '2026-12-01T12:20:00.000Z',
       evidenceDigest: digest,
     },
@@ -514,4 +517,77 @@ test('US estimates use one store threshold across SKUs after the order discount,
       assert.equal(quote.netTotal.amountMinor, 7000 + shipping);
     }
   }
+});
+
+test('local US test tax table computes exact tax for NY/CA and 0 for tax-free OR, and never auto-opts external providers', async () => {
+  const config = makeUsConfig();
+  config.purchase.taxExclusive = { ...config.purchase.taxExclusive!, registeredSubdivisions: ['NY', 'CA', 'OR'] };
+  assert.equal(usesExplicitLocalTestTaxTable(config), false);
+  const localConfig: StoreConfig = { ...config, briefProviders: { payments: 'simulator', email: 'capture', tax: 'local-test-table', shipping: 'manual' } };
+  assert.equal(usesExplicitLocalTestTaxTable(localConfig), true);
+  const externalConfig: StoreConfig = { ...config, briefProviders: { payments: 'simulator', email: 'capture', tax: 'external-tax', shipping: 'manual' } };
+  assert.equal(usesExplicitLocalTestTaxTable(externalConfig), false);
+  const bridge = createUsTaxLifecycleBridge({ config: localConfig, now: () => new Date('2020-06-15T12:00:00.000Z') });
+  const cfg = localConfig.purchase.taxExclusive!;
+  const planned = planCommerceQuoteMoneyV2({
+    currency: 'USD',
+    listBasis: 'exclusive',
+    engine: 'promotion-engine.v2',
+    price: { priceListRef: 'pl-1', priceEvidenceRef: 'ev-1', priceContextDigest: 'b'.repeat(64), classMapRevision: cfg.classMapRevision },
+    lines: [{ lineKey: 'line-1', sourceOrdinal: 1, sku: 'SKU-1', mode: 'one_time', quantity: 1, unitBasisMinor: 2900, amountKind: 'net', taxClassKey: cfg.defaultTaxClassKey, assignmentRef: 'assign:sku:SKU-1' }],
+    baseline: {
+      amountBasis: 'exclusive',
+      deliverySelectionRef: 'starter-delivery:carrier-us:ground',
+      feeLines: [],
+      delivery: [{ bucketKey: 'shipping-1', kind: 'shipping', taxClassKey: cfg.shippingTaxClassKey, assignmentRef: 'assign:shipping:ground',
+        carrierRef: cfg.carrierRef, serviceRef: cfg.serviceRef, cost: { ref: 'cost:ground', currency: 'USD', amountMinor: 500 },
+        separatelyStated: true, amountMinor: 500 }],
+    },
+  });
+  assert.equal(planned.kind, 'planned');
+  const quoteFor = async (state: 'NY' | 'CA' | 'OR') => bridge.taxAdapter.quote(makeTaxQuoteRequest(`local-table-${state}`, {
+    scope: bridge.marketPack.scope,
+    market: 'US',
+    currency: 'USD',
+    purpose: 'final',
+    taxDate: '2020-06-15T12:00:00.000Z',
+    shipFromRef: cfg.shipFromRef,
+    policyRevision: cfg.policyRevision,
+    classMapRevision: cfg.classMapRevision,
+    money: { ...planned.moneyInput, amountBasis: 'exclusive' },
+    destination: {
+      snapshotRef: `dst-${state}`,
+      digest: 'a'.repeat(64),
+      policyRevision: cfg.policyRevision,
+      address: { countryCode: 'US', subdivisionCode: state, postalCode: state === 'OR' ? '97201' : state === 'CA' ? '94105' : '10004', city: 'Test', line1: '1 Main St' },
+    },
+    lines: [{ lineKey: 'line-1', sku: 'SKU-1', mode: 'one_time', taxClass: cfg.defaultTaxClassKey, assignmentRef: 'assign:sku:SKU-1' }],
+    delivery: [{
+      bucketKey: 'shipping-1', carrierRef: cfg.carrierRef, serviceRef: cfg.serviceRef,
+      separatelyStated: true, taxClass: cfg.shippingTaxClassKey, assignmentRef: 'assign:shipping:ground',
+      cost: { ref: 'cost:ground', currency: 'USD', amountMinor: 500 },
+    }],
+    required: [
+      { target: { kind: 'line', key: 'line-1' }, jurisdiction: `US-${state}`, taxKind: 'sales_tax', level: 'state', sourcing: 'destination' },
+      { target: { kind: 'delivery', key: 'shipping-1' }, jurisdiction: `US-${state}`, taxKind: 'sales_tax', level: 'state', sourcing: 'destination' },
+    ],
+    coverage: {
+      schemaVersion: 1,
+      accountRef: cfg.accountRef,
+      revision: 'us-local-v1',
+      declarations: ['NY', 'CA', 'OR'].map(code => ({
+        jurisdiction: `US-${code}`, taxKind: 'sales_tax', status: 'registered' as const,
+        effective: { from: '2020-01-01T00:00:00.000Z' }, actorRef: 'test', recordedAt: '2020-01-01T00:00:00.000Z',
+      })),
+    },
+  }));
+  const ny = await quoteFor('NY');
+  const ca = await quoteFor('CA');
+  const or = await quoteFor('OR');
+  assert.equal(ny.kind, 'final');
+  assert.equal(ca.kind, 'final');
+  assert.equal(or.kind, 'final');
+  assert.equal(ny.money.taxTotal, 302);
+  assert.equal(ca.money.taxTotal, 246);
+  assert.equal(or.money.taxTotal, 0);
 });

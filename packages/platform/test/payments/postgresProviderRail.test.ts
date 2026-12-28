@@ -7,11 +7,12 @@ const INTENT_ID = "11111111-1111-4111-8111-111111111111";
 const ATTEMPT_ID = "22222222-2222-4222-8222-222222222222";
 const TRANSIENT_HANDOFF = "fixture-transient-handoff-value" as TransientSecret;
 
-function createRecordingExecutor() {
+function createRecordingExecutor(allowed?: boolean, replayed = false) {
   const calls: Array<{ text: string; values: unknown[] }> = [];
   const executor = {
     async query(text: string, values: unknown[] = []) {
       calls.push({ text, values });
+      if (text.includes("renewal_sale_dispatch")) return { rows: [{ allowed }] };
       if (text.includes("payment_provider_attempt_prepare")) {
         return {
           rows: [{
@@ -19,7 +20,7 @@ function createRecordingExecutor() {
               paymentAttempt: {
                 id: ATTEMPT_ID,
                 status: "created",
-                replayed: false,
+                replayed,
                 providerAttemptId: null,
                 providerSessionId: null,
                 nextActionKind: null,
@@ -86,6 +87,40 @@ function buildCustomAdapter(handoff: { kind: "redirect"; url: string } | { kind:
 }
 
 describe("createPostgresProviderPaymentRail persistence fallback", () => {
+  it.each(["ready", "missing", "withdrawn", "expired", "replay", "uncertain"])(
+    "requires a committed dispatch for a scoped test renewal (%s)", async state => {
+      const digest = "d".repeat(64), deadline = "2040-03-01T10:00:00.123456Z", saleGeneration = "b5554ad9-7674-492c-a097-d01663bf541d";
+      const { executor, calls } = createRecordingExecutor(state === "uncertain" ? undefined : state !== "expired", state === "replay");
+      const base = buildCustomAdapter({ kind: "client-confirmed", payload: TRANSIENT_HANDOFF });
+      const order: string[] = [];
+      const rail = createPostgresProviderPaymentRail({ executor, mode: "test",
+        adapter: { ...base, accountScope: { mode: "test", accountRef: "merchant" },
+          attemptPort: { ...base.attemptPort, async execute(input) {
+            order.push("sent");
+            expect(calls.at(-1)?.text).toContain("renewal_sale_dispatch");
+            return base.attemptPort.execute(input);
+          } } },
+        ...(state === "missing" ? {} : { async saleRetryLease(intent: string, generation: string) {
+          expect(calls.at(-1)?.text).toContain("payment_provider_attempt_prepare");
+          expect([intent, generation]).toEqual([INTENT_ID, saleGeneration]);
+          order.push("lease");
+          return state === "withdrawn" ? null : { digest, deadline };
+        } }),
+        truth: { contractVersion: "payment.truth.v1", provider: "custom_psp", providerReference: "test-ref", environment: "test" },
+        resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null });
+      const key = "sale-retry:" + saleGeneration;
+      const result = rail.execute({ attemptRef: key, intentRef: INTENT_ID, fingerprint: "order",
+        providerIdempotencyKey: key, money: { amountMinor: 6436, currency: "USD" }, mode: "test",
+        purpose: "renewal-unattended", methodSelection: { family: "card" },
+        paymentScope: { installationRef: "shop", channelKey: "custom_psp", providerKey: "custom_psp",
+          mode: "test", methodKey: "card", currency: "USD", accountRef: "merchant" } });
+      if (state === "ready") expect((await result).attempt.providerAttemptId).toBe("remote-77");
+      else await expect(result).rejects.toThrow(state === "replay" ? "provider_attempt_in_flight" : "subscription_retry_recovery_not_authorized");
+      expect(order).toEqual(state === "ready" ? ["lease", "sent"] : ["missing", "replay"].includes(state) ? [] : ["lease"]);
+      expect(calls.filter(call => call.text.includes("renewal_sale_dispatch")).map(call => call.values))
+        .toEqual(["ready", "expired", "uncertain"].includes(state) ? [[INTENT_ID, ATTEMPT_ID, saleGeneration, digest, deadline]] : []);
+    });
+
   it("dispatches the scoped money that was prepared even when the caller reuses its request", async () => {
     const { executor } = createRecordingExecutor();
     const base = buildCustomAdapter({ kind: "client-confirmed", payload: TRANSIENT_HANDOFF });

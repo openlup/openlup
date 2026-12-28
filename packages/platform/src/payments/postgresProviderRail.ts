@@ -44,6 +44,9 @@ export function createPostgresProviderPaymentRail(input: {
   executor: PaymentProviderExecutor;
   adapter: PaymentAdapter;
   mode: "live" | "test";
+  /** Return the live US test renewal policy and the exact database lease for this invocation.
+   * Recheck withdrawal here. Never recover a deadline from a prior process. */
+  saleRetryLease?(intent: string, generation: string): Promise<{ digest: string; deadline: string } | null>;
   /** Optional host-selected protocol labels; omission preserves the original composition. */
   executionFlows?: Readonly<{ oneTime: string; unattended: string }>;
   truth: PostgresPaymentTruthOptions;
@@ -102,12 +105,24 @@ export function createPostgresProviderPaymentRail(input: {
         purpose: request.purpose, mode: request.mode, amountMinor: request.money.amountMinor, currency: request.money.currency,
         orderMode: request.purpose === "renewal-unattended" ? "subscription_cycle" : request.orderMode ?? "one_time",
         methodSelection: request.methodSelection ?? null, storedMethod: request.storedMethod ?? null };
+      const sale = scope && request.purpose === "renewal-unattended" && request.attemptRef.startsWith("sale-retry:");
+      const leaseFor = input.saleRetryLease;
+      if (sale && (!leaseFor || scope.mode !== "test" || scope.currency !== "USD" || scope.methodKey !== "card"
+        || request.attemptRef !== request.providerIdempotencyKey)) throw new Error("subscription_retry_recovery_not_authorized");
       const prepared = await control.prepareProviderAttempt({ idempotencyKey: request.attemptRef, paymentIntentId: request.intentRef,
         provider, providerIdempotencyKey: request.providerIdempotencyKey, providerRequestFingerprint: request.fingerprint,
         providerFlow: flow, paymentMethodRef: request.storedMethod?.reference ?? null, requestPayload });
       if (prepared.replayed) throw new Error("provider_attempt_in_flight");
       // Each persistence call commits before dispatch; transport/finalize failures
       // retain the prepared row. A restart can only read/reconcile that attempt.
+      if (sale) {
+        const generation = request.attemptRef.slice("sale-retry:".length);
+        const lease = await leaseFor!(request.intentRef, generation);
+        if (!lease || (await input.executor.query(
+          "SELECT public.renewal_sale_dispatch($1::uuid,$2::uuid,$3::uuid,$4::text,$5::timestamptz) AS allowed",
+          [request.intentRef, prepared.paymentAttemptId, generation, lease.digest, lease.deadline],
+        )).rows[0]?.allowed !== true) throw new Error("subscription_retry_recovery_not_authorized");
+      }
       const execution = await input.adapter.attemptPort.execute({ ...request, attemptId: prepared.paymentAttemptId });
       const facts = execution.persistence;
       const providerAttemptId = execution.dispatch.kind === "dispatched" ? execution.dispatch.providerPaymentRef : null;

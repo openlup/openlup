@@ -9,12 +9,15 @@ import { runDeliveryReconciliation, type DeliveryReconciliationPort, type Delive
 /** Opt-in Node sender. Every send obtains a fresh validated host egress decision. */
 export function createResendTransport(input: {
   policy: EmailEgressPolicy;
+  /** Include the validated policy code on blocked outcomes. */
+  includeBlockedReason?: boolean;
   environmentTagName: string;
   fetch?: typeof fetch;
 }): EmailTransport {
   return createGuardedEmailTransport({
     providerKind: "resend",
     policy: input.policy,
+    includeBlockedReason: input.includeBlockedReason,
     send: (message, context) => postResendEmail(message, context, input.environmentTagName, input.fetch ?? fetch),
   });
 }
@@ -264,9 +267,32 @@ function providerErrorResponse(body: Record<string, unknown>, httpStatus: number
   };
 }
 
+const reservedMessageHeaders = new Set([
+  "to", "cc", "bcc", "from", "sender", "reply-to", "return-path", "subject", "content-type", "content-transfer-encoding",
+  "mime-version", "authorization", "idempotency-key", "x-original-recipient", "dkim-signature", "received", "tojson",
+]);
+
+function messageHeaders(value: Readonly<Record<string, string>>): Record<string, string> | null {
+  if (!isRecord(value)) return null;
+  const seen = new Set<string>();
+  const entries = Object.entries(value);
+  for (const [name, text] of entries) {
+    const key = name.toLowerCase();
+    if (!/^[A-Za-z0-9-]+$/u.test(name) || seen.has(key) || reservedMessageHeaders.has(key) || key.startsWith("resent-")
+      || typeof text !== "string" || /[^\t\P{Cc}]/u.test(text)) return null;
+    seen.add(key);
+  }
+  return Object.fromEntries(entries);
+}
+
 async function postResendEmail(
   input: EmailMessage, context: Readonly<EmailEgressContext>, environmentTagName: string, fetcher: typeof fetch, secret?: string,
 ): Promise<EmailSendResult> {
+  const custom = input.headers === undefined ? undefined : messageHeaders(input.headers);
+  if (custom === null) return {
+    outcome: { ok: false, resendId: null, httpStatus: 0, providerError: "invalid_email_headers", aborted: false },
+    providerResponse: {},
+  };
   const headers: Record<string, string> = {
     Authorization: `Bearer ${context.credential}`,
     "Content-Type": "application/json",
@@ -286,6 +312,7 @@ async function postResendEmail(
           html: input.html,
           ...(input.text === undefined ? {} : { text: input.text }),
           ...(input.replyTo === undefined ? {} : { reply_to: input.replyTo }),
+          ...(custom === undefined ? {} : { headers: custom }),
           ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
           tags: [{
             name: environmentTagName,
@@ -471,8 +498,18 @@ const eventKinds = new Map([
 ]);
 
 /** Authenticate untouched bytes before decoding. now returns UTC seconds; receiver defaults to non-production. */
-export function createResendWebhookHandler(input: {
+export function createResendWebhookHandler(input: ({
   port: EmailObservationPort;
+  createPort?: never;
+} | {
+  port?: never;
+  createPort: () => EmailObservationPort | Promise<EmailObservationPort>;
+}) & {
+  /** Best effort after authentication. No message contents or addresses. */
+  recordAttempt?: (attempt: {
+    outcome: "unsupported_event" | "missing_email_id" | "foreign_send_not_found";
+    webhookId: string | null;
+  }) => void | Promise<void>;
   webhookSecret: string;
   environmentTagName: string;
   resolveReceiverEnvironmentTag?: () => "production" | "non_production";
@@ -492,15 +529,23 @@ export function createResendWebhookHandler(input: {
       const payload: unknown = JSON.parse(typeof request.rawBody === "string" ? request.rawBody : Buffer.from(request.rawBody).toString("utf8"));
       const type = isRecord(payload) ? payload.type : null;
       const data = isRecord(payload) ? payload.data : null;
-      if (typeof type !== "string" || !eventKinds.has(type)) return { status: 200, body: { ignored: true } };
+      const ignore = async (outcome: "unsupported_event" | "missing_email_id" | "foreign_send_not_found") => {
+        try {
+          await input.recordAttempt?.({ outcome, webhookId: request.headers.webhookId ?? null });
+        } catch {
+          // Telemetry cannot turn an ignored delivery into a retry.
+        }
+        return { status: 200, body: outcome === "unsupported_event" ? { ignored: true } : { ignored: true, reason: outcome } };
+      };
+      if (typeof type !== "string" || !eventKinds.has(type)) return ignore("unsupported_event");
       const messageId = isRecord(data) && typeof data.email_id === "string" ? data.email_id : null;
-      if (!messageId) return { status: 200, body: { ignored: true, reason: "missing_email_id" } };
+      if (!messageId) return ignore("missing_email_id");
       const tag = readEnvironmentTag(data, input.environmentTagName);
       if (tag && tag !== (input.resolveReceiverEnvironmentTag?.() ?? "non_production")) {
-        return { status: 200, body: { ignored: true, reason: "foreign_send_not_found" } };
+        return ignore("foreign_send_not_found");
       }
       const disposition = await processEmailObservation({
-        port: input.port, messageId,
+        port: input.port ?? await input.createPort(), messageId,
         observation: () => {
           const time = resolveEventTime(isRecord(payload) ? payload.created_at : null, request.headers.timestamp, input.receivedAt?.() ?? new Date());
           return { eventType: type, eventAt: time.eventAt, metadata: {

@@ -775,10 +775,10 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     } finally { await db.query("ROLLBACK"); db.release(); }
   });
 
-  it.each(["approve", "correct", "prior", "split", "physical", "forward", "reverse", "high", "low", "crossHigh", "crossLow", "multi"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
+  it.each(["approve", "correct", "prior", "split", "physical", "exactFullLow", "exactFullHigh", "forward", "reverse", "high", "low", "crossHigh", "crossLow", "multi"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
     const env = getEnv();
     const four = ["high", "low", "crossHigh", "crossLow"].includes(mode);
-    await taxedPurchase(env, four ? { quantity: 4 } : {}, async ({ orderId, record, refunds, deliver, sends }) => {
+    await taxedPurchase(env, four ? { quantity: 4 } : {}, async ({ orderId, record, refunds, deliver, sends, total }) => {
       await record();
       const actor = randomUUID();
       await env.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
@@ -846,13 +846,31 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
         expect(sends).toHaveLength(2);
         return;
       }
-      if (mode === "forward" || mode === "reverse") {
+      if (mode === "forward" || mode === "reverse" || mode.startsWith("exactFull")) {
         const target = { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] } as const;
         for (const confirmed of [{ amountMinor: 537, refundedMinor: 0 }, { amountMinor: 536, refundedMinor: 537 }]) {
-          expect(await refunds.refund({ orderId, target, confirmed, commandKey: randomUUID() })).toMatchObject({ ok: true });
+          // Choose the first settlement ID before posting, keeping every tax reference intact.
+          const pin = mode.startsWith("exactFull") && confirmed.refundedMinor === 0;
+          if (pin) await env.owner.query(mode === "exactFullLow"
+            ? "ALTER TABLE public.payment_order_refund_requests ALTER COLUMN id SET DEFAULT '00000000-0000-4000-8000-000000000001'"
+            : "ALTER TABLE public.payment_order_refund_requests ALTER COLUMN id SET DEFAULT 'ffffffff-ffff-4fff-8fff-ffffffffffff'");
+          try {
+            expect(await refunds.refund({ orderId, target, confirmed, commandKey: randomUUID() })).toMatchObject({ ok: true });
+          } finally {
+            if (pin) await env.owner.query("ALTER TABLE public.payment_order_refund_requests ALTER COLUMN id SET DEFAULT gen_random_uuid()");
+          }
           expect(await deliver()).toMatchObject({ status: 200 });
         }
         expect(await refundBalance(env, orderId)).toMatchObject({ status: "confirmed", taxCorrectionMinor: 73 });
+        if (mode.startsWith("exactFull")) {
+          expect(await refunds.refund({ orderId, target: { kind: "remaining" }, commandKey: randomUUID(),
+            confirmed: { amountMinor: total - 1073, refundedMinor: 1073 } })).toMatchObject({ ok: true });
+          expect(await deliver()).toMatchObject({ status: 200 });
+          expect(await refundBalance(env, orderId)).toMatchObject({ status: "confirmed", remainingMinor: 0 });
+          await env.runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'full',NULL,NULL)", [id, id, actor]);
+          expect(sends).toHaveLength(3);
+          return;
+        }
         const other = await request();
         const amounts = mode === "forward" ? [537, 536] : [536, 537];
         for (const [index, ref] of [id, other].entries()) {

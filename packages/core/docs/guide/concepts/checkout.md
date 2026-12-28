@@ -304,7 +304,18 @@ off new purchases. Older sandbox and offline receipts keep their own channels.
 Resume an interrupted card confirmation with the original checkout key.
 If the provider result is unknown, reconcile the prepared attempt. An empty
 lookup cannot authorize another charge. A declined renewal needs merchant
-review. The automatic retry driver skips these net-price agreements.
+review. The automatic retry driver skips these net-price agreements by default.
+
+The experimental server hooks for a US test renewal are not a store switch.
+Keep them unset unless the host verifies the merchant policy, closed previous
+attempts, current mandate and unchanged tax evidence for the same sale.
+Use one native job with an explicit `freshOperationIds` set and a `saleRetry`
+policy digest. Its execution callback passes the database deadline unchanged
+to the existing payment rail through `saleRetryLease`. Check withdrawal in
+that callback, bind the deadline to the intent and generation for this call
+only and discard it on return or error. Never reuse it after restart. A
+prepared attempt permits readback only. A missing database gate, stale lease
+or uncertain result requires reconciliation. Never send directly from a hook.
 
 Escalate refunds of renewals for manual reconciliation. For the initial
 order refunded by the provider, reconcile the verified event with the exact paid

@@ -38,6 +38,18 @@ export function compareTaxRecalculationProbe(
   boundRequest: TaxQuoteRequestV1, bound: TaxQuoteResultV1,
   probeRequest: TaxQuoteRequestV1, probe: TaxQuoteResultV1,
 ): { kind: "equal" } | { kind: "different"; field: Field } | TaxRefusal {
+  const comparison = checkedProbe(boundRequest, bound, probeRequest, probe);
+  return comparison.kind === "equal" ? { kind: "equal" } : comparison;
+}
+
+type Verified = Pick<Final, "money" | "evidenceDigest"> & { evidence: TaxCalculationEvidenceV1 };
+
+// Keep the decoded values together. Stricter consumers must never reread the caller's objects.
+export function checkedProbe(
+  boundRequest: TaxQuoteRequestV1, bound: TaxQuoteResultV1,
+  probeRequest: TaxQuoteRequestV1, probe: TaxQuoteResultV1,
+): TaxRefusal | { kind: "different"; field: Field }
+  | { kind: "equal"; prior: Verified; fresh: TaxQuoteRequestV1; result: Verified } {
   const previous = checkedQuoteResult(boundRequest, bound);
   if ("kind" in previous) return previous;
   const next = checkedQuoteResult(probeRequest, probe);
@@ -61,5 +73,5 @@ export function compareTaxRecalculationProbe(
   for (const field of ["positions", "fees", "payableMinor", "currency"] as const) {
     if (!isDeepStrictEqual(original[field], current[field])) return { kind: "different", field };
   }
-  return { kind: "equal" };
+  return { kind: "equal", prior: previous.result, fresh, result: next.result };
 }

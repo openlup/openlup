@@ -1396,6 +1396,12 @@ export declare function createPostgresProviderPaymentRail(input: {
     executor: PaymentProviderExecutor;
     adapter: PaymentAdapter;
     mode: "live" | "test";
+    /** Return the live US test renewal policy and the exact database lease for this invocation.
+     * Recheck withdrawal here. Never recover a deadline from a prior process. */
+    saleRetryLease?(intent: string, generation: string): Promise<{
+        digest: string;
+        deadline: string;
+    } | null>;
     /** Optional host-selected protocol labels; omission preserves the original composition. */
     executionFlows?: Readonly<{
         oneTime: string;

@@ -903,11 +903,16 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       const requesterKey = hostRequesterKey(options.trustedProxy, slot?.requesterKey);
       const configuredTaxAdapter = (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
         ?? (typeof loadOwnedTaxQuoteAdapter === 'function' ? await loadOwnedTaxQuoteAdapter() : undefined);
-      const taxBindingOption = configuredTaxAdapter
-        ? config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
+      const needsExclusiveTaxBridge = config.purchase.taxBasis === 'tax_exclusive' && Boolean(config.purchase.taxExclusive);
+      let resolvedTaxBindingOption: Record<string, unknown> = {};
+      if (configuredTaxAdapter) {
+        resolvedTaxBindingOption = needsExclusiveTaxBridge
           ? { taxLifecycle: (await import('./us-exclusive-tax.ts')).createUsTaxLifecycleBridge({ config, adapter: configuredTaxAdapter }) }
-          : { taxAdapter: configuredTaxAdapter }
-        : {};
+          : { taxAdapter: configuredTaxAdapter };
+      } else if (needsExclusiveTaxBridge) {
+        const { createUsTaxLifecycleBridge, usesExplicitLocalTestTaxTable } = await import('./us-exclusive-tax.ts');
+        if (usesExplicitLocalTestTaxTable(config)) resolvedTaxBindingOption = { taxLifecycle: createUsTaxLifecycleBridge({ config }) };
+      }
       const slotOptions: Record<string, unknown> = {};
       if (slot?.savedCartPool !== undefined) slotOptions.savedCartPool = slot.savedCartPool;
       if (slot?.paymentAdapter !== undefined) slotOptions.paymentAdapter = slot.paymentAdapter;
@@ -918,7 +923,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
       bindings = await composeNativeBindings(connectionString, originPolicy, config,
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
-        publicationPassword, { readinessJobs: true, ...(requesterKey ? { requesterKey } : {}), ...slotOptions, ...taxBindingOption });
+        publicationPassword, { readinessJobs: true, ...(requesterKey ? { requesterKey } : {}), ...slotOptions, ...resolvedTaxBindingOption });
       bindings.requesterKey = requesterKey;
     }
     if (connectionString && options.worker) {

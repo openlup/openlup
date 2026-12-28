@@ -258,4 +258,37 @@ export interface StripeTaxAdapterOptions {
  * @experimental
  */
 export declare function createStripeTaxAdapter(options: StripeTaxAdapterOptions): TaxCalculationPortV1;
+export { verifyRenewalTaxProbe } from "./renewalProbe.js";
+```
+## dist/tax/stripe/renewalProbe.d.ts
+
+```ts
+import type { TaxQuoteRequestV1, TaxQuoteResultV1, TaxScopeV1 } from "../contracts/types.js";
+/**
+ * Check the evidence for one US test renewal. Supply an independently authenticated
+ * tax-owner attestation for the current inputs. A match never authorizes payment.
+ * @beta
+ * @experimental
+ */
+export declare function verifyRenewalTaxProbe(original: TaxQuoteRequestV1, bound: TaxQuoteResultV1, probe: TaxQuoteRequestV1, fresh: TaxQuoteResultV1, proof: Readonly<{
+    scope: TaxScopeV1;
+    inputDigest: string;
+    calculationRef: string;
+    evidenceDigest: string;
+    fiscalDigest: string;
+    observedAt: string;
+    from: string;
+    until: string;
+}> | null, limits: Readonly<{
+    now: string;
+    captureMs: number;
+    postingMs: number;
+}>): {
+    kind: "verified";
+    captureBefore: string;
+    postBefore: string;
+} | {
+    kind: "held";
+    reason: "quote" | "profile" | "coverage" | "validity" | "window";
+};
 ```

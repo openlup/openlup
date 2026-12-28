@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compareTaxRecalculationProbe, makeTaxQuoteRequest, verifyTaxQuoteRequest, verifyTaxQuoteResult } from "../../../src/tax/index.js";
-import { taxDigest } from "../../../src/tax/digest.js";
-import { makeStripeTaxRequestDigest } from "../../../src/tax/stripe/index.js";
+import { taxDigest, taxFiscalDigest } from "../../../src/tax/digest.js";
+import { makeStripeTaxRequestDigest, verifyRenewalTaxProbe } from "../../../src/tax/stripe/index.js";
 import type { TaxRefusal, TaxReverseRequestV1 } from "../../../src/tax/contracts/index.js";
 import { date, later } from "../fixtures.js";
 import { detail, snapshot, withFee, page, registration, registrationUrl } from "./fixtures.js";
@@ -421,4 +421,219 @@ describe("retry validity probe", () => {
     expectIntegrityRefusal(compareTaxRecalculationProbe(boundRequest, bound, { ...request, key: "different-key" }, result));
     expect(compareTaxRecalculationProbe(boundRequest, bound, boundRequest, bound)).toMatchObject({ kind: "refused" });
   });
+});
+
+describe("US renewal tax evidence", () => {
+  const taxDate = "2030-01-02T00:00:00.000Z";
+  const until = "2030-01-02T00:01:00.000Z";
+
+  async function quotes(change: "same" | "registration" | "rate" | "sameCalculation" | "registrationExpires"
+    | "futureBinding" | "futureDeclaration" | "reusedLine" | "foreignMarket" | "freeShipping" | "freeExempt" | "exempt") {
+    const f = lifecycleFixture();
+    const { input, marketPack, client } = f;
+    const free = change === "freeShipping" || change === "freeExempt";
+    if (free) Object.assign(input.money.delivery[0], { amountMinor: 0 });
+    const market = change === "foreignMarket" ? "other" : "US";
+    if (change === "futureDeclaration") Object.assign(input.coverage.declarations[0], { recordedAt: later });
+    Object.assign(input, { market, currency: "USD", lines: input.lines.map(line => ({ ...line, mode: "subscription" })),
+      delivery: input.delivery.map(row => ({ ...row, cost: { ...row.cost, currency: "USD" } })) });
+    Object.assign(input.destination.address, { countryCode: "US", subdivisionCode: "US-CA" });
+    Object.assign(marketPack, { market, currency: "USD", subdivisions: { US: { "US-CA": "CA" } },
+      origins: { [input.shipFromRef]: input.destination.address },
+      registrations: marketPack.registrations.map(row => ({ ...row, country: "US", state: "CA" })),
+      jurisdictions: marketPack.jurisdictions.map(row => ({ ...row, provider: { ...row.provider, country: "US", state: "CA" } })) });
+    let fresh = false;
+    client.registrations.list.mockImplementation(async () => page(registrationUrl, [{
+      ...registration(fresh && change === "registration" ? "reg_new" : "reg_sale", "state_sales_tax", date,
+        change === "registrationExpires" ? "2030-01-02T00:00:10.000Z" : undefined),
+      country: "US", country_options: { us: { state: "CA", type: "state_sales_tax" } },
+    }]));
+    f.setResult(params => {
+      const row = (amount: number, district?: string) => {
+        const d = detail(amount / 10, amount, district);
+        return { ...d, jurisdiction: { ...d.jurisdiction, country: "US", state: "CA" },
+          tax_rate_details: { ...d.tax_rate_details, percentage_decimal: fresh && (change === "rate" || (free && amount === 0)) ? "10.01" : "10.0000" } };
+      };
+      const calculation = snapshot(params, fresh && change !== "sameCalculation" ? 1 : 0, {
+        lineDetails: line => [row(line.amount, line.reference === "ol-m-1" ? "district-a" : "district-b")],
+        shippingDetails: change === "freeExempt" || change === "exempt"
+          ? [{ ...row(0), taxability_reason: "product_exempt" }] : [row(params.shipping_cost!.amount)],
+      });
+      if (fresh && change === "reusedLine") Object.assign(calculation.line_items.data[0], { id: "item_0_0" });
+      return { ...calculation, expires_at: Date.parse(fresh || change === "futureBinding" ? later : "2030-01-01T01:00:00.000Z") / 1000 };
+    });
+    const port = f.open(), original = f.request(), probe = f.probeRequest(taxDate);
+    if (change === "futureBinding") f.setTime("2030-01-03T00:00:00.000Z");
+    const bound = await port.quote(original);
+    fresh = true;
+    f.setTime(taxDate);
+    const result = await port.quote(probe);
+    expect([bound, result].map(q => q.kind === "final" ? q.money.payableMinor : q)).toEqual(free ? [220, 220] : change === "exempt" ? [240, 240] : [242, 242]);
+    if (result.kind !== "final" || bound.kind !== "final") throw new Error("Missing fresh quote");
+    const proof = { scope: result.evidence.scope, inputDigest: probe.inputDigest,
+      calculationRef: result.evidence.calculationRef, evidenceDigest: result.evidenceDigest,
+      fiscalDigest: result.evidence.fiscalDigest, observedAt: taxDate, from: taxDate, until };
+    const limits = { now: taxDate, captureMs: 10000, postingMs: 5000 };
+    expect(client.transactions.createFromCalculation).not.toHaveBeenCalled();
+    return { original, bound, probe, result, limits, proof };
+  }
+
+  it("requires a separately proven fiscal interval after the original calculation expires", async () => {
+    const { original, bound, probe, result, limits, proof } = await quotes("same");
+    const check = (evidence: typeof proof | null, time = limits) =>
+      verifyRenewalTaxProbe(original, bound, probe, result, evidence, time);
+    expect(check(proof)).toEqual({ kind: "verified", captureBefore: until, postBefore: later });
+    const remaining = Date.parse(later) - Date.parse(taxDate);
+    expect(check(proof, { ...limits, postingMs: remaining - 20000 })).toEqual({
+      kind: "verified", captureBefore: "2030-01-02T00:00:20.000Z", postBefore: later,
+    });
+    for (const invalid of [null, { ...proof, evidenceDigest: bound.evidenceDigest }, { ...proof, inputDigest: original.inputDigest }, { ...proof, observedAt: date },
+      { ...proof, observedAt: until }, { ...proof, until: "invalid" }, { ...proof, fiscalDigest: "a".repeat(64) },
+      { ...proof, scope: { ...proof.scope, accountRef: "other" } }, { ...proof, calculationRef: "other" }]) {
+      expect(check(invalid).kind).toBe("held");
+    }
+    for (const invalid of [{ captureMs: 60000 }, { postingMs: 0 }, { captureMs: NaN }, { now: date },
+      { postingMs: Date.parse(later) - Date.parse(taxDate) - limits.captureMs }]) {
+      expect(check(proof, { ...limits, ...invalid }).kind).toBe("held");
+    }
+    const evidence = { ...result.evidence };
+    delete evidence.providerLines;
+    const evidenceDigest = taxDigest("evidence", evidence);
+    const missing = { ...result, evidence, evidenceDigest };
+    expect(verifyRenewalTaxProbe(original, bound, probe, missing, { ...proof, evidenceDigest }, limits).kind).toBe("held");
+  });
+
+  it.each(["freeShipping", "freeExempt"] as const)("holds missing assessment sources for %s", async change => {
+    const { original, bound, probe, result, limits, proof } = await quotes(change);
+    expect(compareTaxRecalculationProbe(original, bound, probe, result)).toEqual({ kind: "equal" });
+    expect(verifyRenewalTaxProbe(original, bound, probe, result, proof, limits)).toEqual({ kind: "held", reason: "coverage" });
+  });
+
+  it.each(["assessment", "both", "unknown", "exempt"] as const)("checks the retained treatment for %s", async change => {
+    const { original, bound, probe, result, limits, proof } = await quotes(change === "exempt" ? "exempt" : "same");
+    function reseal(reply: typeof result) {
+      const { money, evidence } = structuredClone(reply);
+      const target = change === "exempt" ? "delivery" : "line";
+      const assessment = evidence.positions.tax.find(row => row.cell.target.kind === target)!;
+      const cell = evidence.coverage.vector.find(row => row.treatment?.ruleRef === assessment.ruleRef)!;
+      if (change === "exempt") {
+        Reflect.deleteProperty(assessment, "ratePercent");
+        for (const component of money.components) {
+          for (const state of [component.initial, ...component.allocations.map(a => a.after), component.final]) {
+            for (const pos of state.taxPositions) if (pos.positionRef === assessment.positionRef) Reflect.deleteProperty(pos, "rateDecimal");
+          }
+        }
+      } else {
+        const reason = change === "unknown" ? "not-a-treatment" : "product_exempt";
+        Object.assign(assessment, { taxabilityReason: reason });
+        if (change !== "assessment") Object.assign(cell.treatment!, { reason });
+      }
+      Object.assign(evidence.coverage, { digest: taxDigest("coverage", evidence.coverage.vector) });
+      Object.assign(evidence, { fiscalDigest: taxFiscalDigest(evidence) });
+      return { ...reply, money, evidence, evidenceDigest: taxDigest("evidence", evidence) };
+    }
+    const a = reseal(bound), b = reseal(result);
+    expect(compareTaxRecalculationProbe(original, a, probe, b)).toEqual({ kind: "equal" });
+    expect(verifyRenewalTaxProbe(original, a, probe, b, {
+      ...proof, evidenceDigest: b.evidenceDigest, fiscalDigest: b.evidence.fiscalDigest,
+    }, limits).kind).toBe(change === "exempt" ? "verified" : "held");
+  });
+
+  it("holds missing taxable rates with both sets of money and evidence re-sealed", async () => {
+    const { original, bound, probe, result, limits, proof } = await quotes("same");
+    function omitRates(reply: typeof result) {
+      const { money, evidence } = structuredClone(reply);
+      for (const row of evidence.positions.tax) Reflect.deleteProperty(row, "ratePercent");
+      for (const row of money.components) {
+        for (const state of [row.initial, row.final]) {
+          for (const pos of state.taxPositions) Reflect.deleteProperty(pos, "rateDecimal");
+        }
+      }
+      Object.assign(evidence, { fiscalDigest: taxFiscalDigest(evidence) });
+      return { ...reply, money, evidence, evidenceDigest: taxDigest("evidence", evidence) };
+    }
+    const a = omitRates(bound), b = omitRates(result);
+    expect(compareTaxRecalculationProbe(original, a, probe, b)).toEqual({ kind: "equal" });
+    expect(verifyRenewalTaxProbe(original, a, probe, b, {
+      ...proof, evidenceDigest: b.evidenceDigest, fiscalDigest: b.evidence.fiscalDigest,
+    }, limits)).toEqual({ kind: "held", reason: "coverage" });
+  });
+
+  it("leaves a whole posting second even with sub-second margins", async () => {
+    const { original, bound, probe, result, proof } = await quotes("same");
+    const evidence = { ...result.evidence, expiresAt: until };
+    const evidenceDigest = taxDigest("evidence", evidence);
+    const check = (now: string) => verifyRenewalTaxProbe(original, bound, probe, { ...result, evidence, evidenceDigest },
+      { ...proof, evidenceDigest }, { now, captureMs: 100, postingMs: 100 });
+    expect(check("2030-01-02T00:00:58.899Z")).toEqual({
+      kind: "verified", captureBefore: "2030-01-02T00:00:59.000Z", postBefore: until,
+    });
+    expect(check("2030-01-02T00:00:58.900Z")).toEqual({ kind: "held", reason: "window" });
+    expect(check("2030-01-02T00:00:59.500Z")).toEqual({ kind: "held", reason: "window" });
+  });
+
+  it.each(["currency", "handling"])("holds unsupported shipment %s even when both digests match", async change => {
+    const { original, bound, probe, result, proof, limits } = await quotes("same");
+    function changeShipment(request: typeof original, reply: typeof bound) {
+      const { money, delivery } = request.input;
+      const shipment = change === "currency"
+        ? { delivery: delivery.map(row => ({ ...row, cost: { ...row.cost, currency: "EUR" } })) }
+        : { money: { ...money, delivery: money.delivery.map(row => ({ ...row, deliveryKind: "handling" as const })) } };
+      const updated = makeTaxQuoteRequest(request.key, { ...request.input, ...shipment });
+      const evidence = { ...reply.evidence, inputDigest: updated.inputDigest };
+      return { request: updated, result: { ...reply, evidence, evidenceDigest: taxDigest("evidence", evidence) } };
+    }
+    const a = changeShipment(original, bound), b = changeShipment(probe, result);
+    expect(compareTaxRecalculationProbe(a.request, a.result, b.request, b.result)).toEqual({ kind: "equal" });
+    expect(verifyRenewalTaxProbe(a.request, a.result, b.request, b.result,
+      { ...proof, inputDigest: b.request.inputDigest, evidenceDigest: b.result.evidenceDigest }, limits))
+      .toEqual({ kind: "held", reason: "profile" });
+  });
+
+  it("preserves the planner's first refusal before checking shipment kind", async () => {
+    const f = lifecycleFixture();
+    Object.assign(f.input.money.delivery[0], { deliveryKind: "handling" });
+    const answer = await f.open().quote(f.probeRequest("2030-01-02T00:00:00.001Z"));
+    expect(answer).toMatchObject({ kind: "refused", field: "/input/taxDate", code: "tax_operation_unsupported" });
+    expect(f.client.calculations.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["source", "calculation", "line", "missingPosition", "deliveryPosition"] as const)(
+    "holds a re-sealed change to %s despite equal money", async change => {
+      const { original, bound, probe, result, proof, limits } = await quotes("same");
+      const evidence = structuredClone(result.evidence);
+      const positions = evidence.positions.tax;
+      const merchandise = positions.find(row => row.cell.target.kind === "line")!;
+      const delivery = positions.find(row => row.cell.target.kind === "delivery")!;
+      if (change === "source") {
+        const resolution = { ...merchandise.resolution, sourceRef: "other" };
+        Object.assign(merchandise, { resolution, resolutionDigest: taxDigest("resolution", resolution) });
+      } else if (change === "calculation") Object.assign(evidence, { calculationRef: " " });
+      else if (change === "line") {
+        const entry = evidence.providerLines!.find(row => row.providerLineRef === merchandise.providerLineRef)!;
+        const prior = entry.providerLineRef;
+        Object.assign(entry, { providerLineRef: " " });
+        for (const row of positions) if (row.providerLineRef === prior) Object.assign(row, { providerLineRef: " " });
+      } else if (change === "missingPosition") Reflect.deleteProperty(merchandise, "providerLineRef");
+      else Object.assign(delivery, { providerLineRef: "item_0_0" });
+      const fiscalDigest = taxFiscalDigest(evidence);
+      Object.assign(evidence, { fiscalDigest });
+      const updated = { ...result, evidence, evidenceDigest: taxDigest("evidence", evidence) };
+      expect(compareTaxRecalculationProbe(original, bound, probe, updated)).toEqual({ kind: "equal" });
+      const attested = { ...proof, calculationRef: evidence.calculationRef, fiscalDigest, evidenceDigest: updated.evidenceDigest };
+      expect(verifyRenewalTaxProbe(original, bound, probe, updated, attested, limits)).toEqual({
+        kind: "held", reason: change === "source" ? "coverage" : "profile",
+      });
+    });
+
+  it.each(["registration", "rate", "sameCalculation", "registrationExpires",
+    "futureBinding", "futureDeclaration", "reusedLine", "foreignMarket"] as const)(
+    "holds an equal payable with %s", async change => {
+      const { original, bound, probe, result, proof, limits } = await quotes(change);
+      if (change === "registration") expect(compareTaxRecalculationProbe(original, bound, probe, result)).toEqual({ kind: "equal" });
+      expect(verifyRenewalTaxProbe(original, bound, probe, result, proof, limits)).toEqual({
+        kind: "held", reason: { registration: "coverage", rate: "quote", sameCalculation: "profile", registrationExpires: "window",
+          futureBinding: "validity", futureDeclaration: "validity", reusedLine: "profile", foreignMarket: "profile" }[change],
+      });
+    });
 });
