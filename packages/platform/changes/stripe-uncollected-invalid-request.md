@@ -4,7 +4,7 @@ audience: npm
 ---
 
 - Set `acceptUncollectedInvalidRequest: true` on `createStripePaymentAdapter`
-  or the standalone Stripe verifier and reconciliation provider to record a
+  or the standalone verifier and reconciliation provider to record a
   signed `payment_intent.payment_failed` or matching readback with
   `invalid_request_error` as failed without issuer retry advice. The intent
   must require a payment method, report zero received and explicitly have no
