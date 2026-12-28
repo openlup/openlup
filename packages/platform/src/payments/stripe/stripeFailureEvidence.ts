@@ -150,7 +150,9 @@ export function uncollectedInvalidRequest(input: unknown): boolean {
     && (intent.amount_capturable == null || intent.amount_capturable === 0)
     && intent.latest_charge == null && intent.charges == null && intent.next_action == null && intent.processing == null
     && error.payment_intent == null && error.charge == null && error.decline_code == null && error.advice_code == null
-    && (error.code == null || evidenceToken(error.code) !== null)
+    && error.network_decline_code == null && error.network_advice_code == null
+    && (error.code == null || error.code === "payment_intent_authentication_failure"
+      || error.code === "payment_method_provider_timeout" || error.code === "processing_error")
     && (intent.diagnosticFailureEvidence === undefined || (intent.uncollectedInvalidRequestVerified === true
       && diagnostic.source === "readback" && diagnostic.disposition === "present" && diagnostic.refusalVerified === false
       && diagnostic.providerPaymentId === intent.id && diagnostic.providerChargeId === null

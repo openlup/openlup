@@ -1058,12 +1058,27 @@ describe("uncollected invalid requests", () => {
     expect(client.createPaymentIntent).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, "payment_method_provider_timeout", "processing_error"])(
+    "accepts uncollected non-issuer evidence with code %s", async code => {
+      const intent = { ...failed, last_payment_error: { ...failed.last_payment_error, code } };
+      const { config } = subject(intent);
+      const adapter = createStripePaymentAdapter({ ...config, ...options });
+      expect(await adapter.verifyPort.verifyAndNormalize(signed(event("payment_intent.payment_failed", intent))))
+        .toMatchObject({ kind: "money", outcome: "failed" });
+      expect(await adapter.readbackPort.readPayment(read)).toMatchObject({ kind: "failed" });
+    });
+
   it.each([
     { amount_received: 1 }, { amount_received: undefined }, { amount_capturable: 1 }, { status: "processing" },
     { status: "requires_action" }, { payment_method: "pm_attached" }, { payment_method: undefined },
     { processing: { type: "card" } }, { charges: { data: [{ captured: true, amount: 2599 }] } },
     { latest_charge: "ch_unresolved" }, { next_action: { type: "redirect" } },
     { last_payment_error: { ...failed.last_payment_error, payment_intent: "pi_conflict" } },
+    { last_payment_error: { ...failed.last_payment_error, network_decline_code: "05" } },
+    { last_payment_error: { ...failed.last_payment_error, network_advice_code: "03" } },
+    { last_payment_error: { ...failed.last_payment_error, code: "card_declined" } },
+    { last_payment_error: { ...failed.last_payment_error, code: "payment_method_provider_decline" } },
+    { last_payment_error: { ...failed.last_payment_error, code: "other_unrecognized" } },
     { last_payment_error: { ...failed.last_payment_error, charge: "ch_conflict" } },
     { last_payment_error: { ...failed.last_payment_error, decline_code: "insufficient_funds" } },
     { last_payment_error: { ...failed.last_payment_error, advice_code: "try_again_later" } },
