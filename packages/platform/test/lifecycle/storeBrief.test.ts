@@ -1,7 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -107,12 +109,76 @@ describe("checkStoreBrief accepts", () => {
     expect(json).toEqual(inline);
     expect(await withCsv(csv)).toEqual(inline);
     expect(inline.brief).toMatchObject({
-      products: [{ sku: "P-1", priceMinor: 2900, warning: 'Contains "soy"' }, { sku: "P-2", subscribable: false }],
+      products: [
+        { sku: "P-1", priceMinor: 2900, subscribable: true, oneTime: true, permittedPurchaseModes: ["one_time", "subscription"], warning: 'Contains "soy"' },
+        { sku: "P-2", subscribable: false, oneTime: true, permittedPurchaseModes: ["one_time"] },
+      ],
       plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountBps: 1000 },
+      offer: { profile: "one_time_with_subscriptions", leadingMode: "one_time", permittedPurchaseModes: ["one_time", "subscription"] },
       shipping: { flatMinor: 500, freeFromMinor: 5000 },
     });
     expect(inline.brief?.products[0]).not.toHaveProperty("price");
     expect(inline.brief?.products[1]).not.toHaveProperty("gtin");
+  });
+
+  it("supports all three commercial profiles, per-SKU oneTime eligibility (JSON and CSV), returns, US exclusive test tax table, and optional operator", async () => {
+    const oneTimeOnly = brief();
+    delete oneTimeOnly.plans;
+    oneTimeOnly.products = [{ ...product(1), subscribable: false }];
+    const oneTimeReport = await check(oneTimeOnly);
+    expect(oneTimeReport.status).toBe("valid");
+    expect(oneTimeReport.brief?.offer).toEqual({ profile: "one_time_only", leadingMode: "one_time", permittedPurchaseModes: ["one_time"] });
+    expect(oneTimeReport.brief?.products[0]).toMatchObject({ subscribable: false, oneTime: true, permittedPurchaseModes: ["one_time"] });
+
+    const subFirstMixed = {
+      ...brief(),
+      offer: { leadingMode: "subscription" },
+      products: [
+        { ...product(1), subscribable: true, oneTime: false },
+        { ...product(2), subscribable: true, oneTime: true },
+        { ...product(3), subscribable: false, oneTime: true },
+      ],
+      returns: { days: 30, reasons: [{ code: "changed_mind", label: "Changed my mind" }, { code: "damaged", label: "Damaged item" }] },
+      tax: { mode: "us_exclusive_test_table" },
+      providers: { payments: "simulator", email: "capture", tax: "local-test-table", shipping: "manual" },
+      operator: { email: "owner@northleaf.example" },
+    };
+    const subFirstReport = await check(subFirstMixed);
+    expect(subFirstReport.findings).toEqual([]);
+    expect(subFirstReport.brief?.offer).toEqual({ profile: "subscription_first", leadingMode: "subscription", permittedPurchaseModes: ["one_time", "subscription"] });
+    expect(subFirstReport.brief?.products.map(({ sku, oneTime, permittedPurchaseModes }) => ({ sku, oneTime, permittedPurchaseModes }))).toEqual([
+      { sku: "P-1", oneTime: false, permittedPurchaseModes: ["subscription"] },
+      { sku: "P-2", oneTime: true, permittedPurchaseModes: ["one_time", "subscription"] },
+      { sku: "P-3", oneTime: true, permittedPurchaseModes: ["one_time"] },
+    ]);
+    expect(subFirstReport.brief?.returns).toEqual({ days: 30, reasons: [{ code: "changed_mind", label: "Changed my mind" }, { code: "damaged", label: "Damaged item" }] });
+    expect(subFirstReport.brief?.tax).toEqual({ mode: "us_exclusive_test_table" });
+    expect(subFirstReport.brief?.operator).toEqual({ email: "owner@northleaf.example" });
+
+    // Subscription-only store (all SKUs oneTime: false) works both with explicit subscription leadingMode and when offer is omitted.
+    const subOnlyInput = { ...brief(), products: [{ ...product(1), subscribable: true, oneTime: false }] };
+    const subOnlyReport = await check(subOnlyInput);
+    expect(subOnlyReport.findings).toEqual([]);
+    expect(subOnlyReport.brief?.offer).toEqual({ profile: "subscription_first", leadingMode: "subscription", permittedPurchaseModes: ["subscription"] });
+    expect(subOnlyReport.brief?.products[0]?.permittedPurchaseModes).toEqual(["subscription"]);
+
+    // CSV one_time column produces the exact same normalized form as inline JSON.
+    const csvHeader = `${header},one_time`;
+    const csvRows = [
+      csvHeader,
+      `${line({ slug: "product-1", sku: "P-1", description: "Magnesium glycinate", details: "Take two with food", contents: "60 capsules", subscribable: "true" })},FALSE`,
+      `${line({ slug: "product-2", sku: "P-2", description: "Magnesium glycinate", details: "Take two with food", contents: "60 capsules", subscribable: "true" })},`,
+    ].join("\n");
+    const csvReport = await withCsv(csvRows);
+    expect(csvReport.findings).toEqual([]);
+    expect(csvReport.brief?.products.map(({ sku, oneTime, permittedPurchaseModes }) => ({ sku, oneTime, permittedPurchaseModes }))).toEqual([
+      { sku: "P-1", oneTime: false, permittedPurchaseModes: ["subscription"] },
+      { sku: "P-2", oneTime: true, permittedPurchaseModes: ["one_time", "subscription"] },
+    ]);
+
+    // External tax provider names remain valid when tax.mode is not_calculated_test_only so startup/readiness reports them as unbound.
+    const externalTax = { ...brief(), providers: { ...brief().providers, tax: "acme-tax" } };
+    expect((await check(externalTax)).findings).toEqual([]);
   });
 
   it("fills in the store mode and allows a brief without plans, images or free shipping", async () => {
@@ -233,6 +299,20 @@ const inlineCases: Case[] = [
   ["plans without a subscription", input => { for (const row of input.products) row.subscribable = false; }, ["brief_plan_invalid", "/plans"]],
   ["a subscription without plans", input => { delete input.plans; input.products.pop(); }, ["brief_plan_invalid", "/products/0/subscribable"]],
   ["calculated tax", input => { input.tax.mode = "calculated"; }, ["brief_unsupported", "/tax/mode"]],
+  ["product with no purchase mode", input => { input.products[0].subscribable = false; input.products[0].oneTime = false; }, ["brief_offer_invalid", "/products/0/oneTime"]],
+  ["subscription-leading without plans", input => { delete input.plans; input.offer = { leadingMode: "subscription" }; for (const row of input.products) row.subscribable = false; }, ["brief_offer_invalid", "/offer/leadingMode"]],
+  ["subscription-leading without subscribable products", input => { input.offer = { leadingMode: "subscription" }; for (const row of input.products) row.subscribable = false; }, ["brief_plan_invalid", "/plans"], ["brief_offer_invalid", "/offer/leadingMode"]],
+  ["one-time-leading without one-time products", input => { input.offer = { leadingMode: "one_time" }; for (const row of input.products) row.oneTime = false; }, ["brief_offer_invalid", "/offer/leadingMode"]],
+  ["return days above limit", input => { input.returns = { days: 366 }; }, ["brief_returns_invalid", "/returns/days"]],
+  ["negative return days", input => { input.returns = { days: -1 }; }, ["brief_returns_invalid", "/returns/days"]],
+  ["empty return reasons", input => { input.returns = { reasons: [] }; }, ["brief_returns_invalid", "/returns/reasons"]],
+  ["bad return reason code", input => { input.returns = { reasons: [{ code: "Bad-Code", label: "Broken" }] }; }, ["brief_returns_invalid", "/returns/reasons/0/code"]],
+  ["duplicate return reason codes", input => { input.returns = { reasons: [{ code: "damaged", label: "Damaged" }, { code: "damaged", label: "Broken" }] }; }, ["brief_duplicate", "/returns/reasons/1/code"]],
+  ["us tax table with none provider", input => { input.tax.mode = "us_exclusive_test_table"; input.providers.tax = "none"; }, ["brief_tax_invalid", "/providers/tax"]],
+  ["us tax table with external tax provider", input => { input.tax.mode = "us_exclusive_test_table"; input.providers.tax = "acme"; }, ["brief_tax_invalid", "/providers/tax"]],
+  ["us tax table with hyphenated external tax provider", input => { input.tax.mode = "us_exclusive_test_table"; input.providers.tax = "acme-tax"; }, ["brief_tax_invalid", "/providers/tax"]],
+  ["local-test-table provider with disabled tax", input => { input.tax.mode = "not_calculated_test_only"; input.providers.tax = "local-test-table"; }, ["brief_tax_invalid", "/providers/tax"]],
+  ["invalid operator email", input => { input.operator = { email: "not-an-email" }; }, ["brief_email_invalid", "/operator/email"]],
   ["a server without an origin", input => { input.target.kind = "server"; }, ["brief_field_required", "/target/publicOrigin"]],
   ["an HTTP origin", input => { input.target = { kind: "server", publicOrigin: "http://shop.example" }; }, ["brief_origin_invalid", "/target/publicOrigin"]],
   ["a local store with an origin", input => { input.target.publicOrigin = "https://shop.example"; }, ["brief_origin_invalid", "/target/publicOrigin"]],
@@ -260,6 +340,8 @@ describe("checkStoreBrief refuses", () => {
     ["an empty cell, counting blank rows", `${header}\n\n${line({ name: "" })}`, ["brief_field_required", 3, "name", "/products/0/name"]],
     ["a cell after a line break in quotes", `${header}\n${line({ slug: "a", sku: "A", details: '"one\ntwo"' })}\n${line({ net_weight_g: "1.5" })}`, ["brief_number_invalid", 3, "net_weight_g", "/products/1/netWeightG"]],
     ["yes for true", `${header}\n${line({ subscribable: "yes" })}`, ["brief_value_invalid", 2, "subscribable", "/products/0/subscribable"]],
+    ["yes for one_time", `${header},one_time\n${line()},yes`, ["brief_value_invalid", 2, "one_time", "/products/0/oneTime"]],
+    ["neither subscribable nor one_time in CSV", `${header},one_time\n${line({ subscribable: "false" })},false\n${line({ slug: "b", sku: "B" })},true`, ["brief_offer_invalid", 2, "one_time", "/products/0/oneTime"]],
     ["a repeated SKU", `${header}\n${line()}\n${line({ slug: "b" })}`, ["brief_duplicate", 3, "sku", "/products/1/sku"]],
     ["a wrong and a missing column", `${header.replace("price", "prices")}\n${line()}`, ["brief_csv_invalid", 1, null, "/products"], ["brief_csv_invalid", 1, "price", "/products"]],
     ["a repeated column", `${header},sku\n${line()},X`, ["brief_csv_invalid", 1, "sku", "/products"]],
@@ -514,7 +596,10 @@ describe("checkStoreBrief refuses", () => {
     };
     const complete = () => {
       const input = brief();
-      Object.assign(input.products[0], { gtin: "4006381333931", image: "images/hero.png", imageAlt: "A bottle", warning: "Keep out of reach" });
+      Object.assign(input.products[0], { oneTime: true, gtin: "4006381333931", image: "images/hero.png", imageAlt: "A bottle", warning: "Keep out of reach" });
+      input.offer = { leadingMode: "one_time" };
+      input.returns = { days: 30, reasons: [{ code: "changed_mind", label: "Changed my mind" }] };
+      input.operator = { email: "owner@northleaf.example" };
       input.target = { kind: "server", publicOrigin: "https://shop.example" };
       return input;
     };
@@ -636,6 +721,86 @@ describe("storeBriefJsonSchema", () => {
   it("is frozen and describes the fields", () => {
     expect(Object.isFrozen(storeBriefJsonSchema)).toBe(true);
     expect(JSON.stringify(storeBriefJsonSchema)).toContain("A SKU is 1 to 80 capital letters");
+    expect(JSON.stringify(storeBriefJsonSchema)).toContain("identifies the intended initial operator only and never grants access on its own");
+  });
+});
+
+describe("openlup brief CLI", () => {
+  const cli = fileURLToPath(new URL("../../src/lifecycle/openlup.mjs", import.meta.url));
+  const runCli = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+
+  it("emits the valid JSON Schema from openlup brief schema", () => {
+    for (const args of [["brief", "schema"], ["brief", "schema", "--json"]]) {
+      const result = runCli(...args);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(JSON.parse(result.stdout)).toEqual(storeBriefJsonSchema);
+    }
+    const extra = runCli("brief", "schema", "extra", "--json");
+    expect(extra.status).toBe(64);
+    expect(JSON.parse(extra.stdout)).toMatchObject({ formatVersion: 1, state: "refused", exitCode: 64 });
+  });
+
+  it("checks valid and invalid briefs via openlup brief check in text and --json modes", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "brief-cli-"));
+    folders.push(folder);
+    await mkdir(join(folder, "images"), { recursive: true });
+    await writeFile(join(folder, "images/hero.png"), png(1200, 600));
+    const validPath = join(folder, "valid.json");
+    await writeFile(validPath, JSON.stringify({
+      ...brief(),
+      offer: { leadingMode: "subscription" },
+      products: [{ ...product(1), oneTime: false }, product(2)],
+      tax: { mode: "us_exclusive_test_table" },
+      providers: { payments: "simulator", email: "capture", tax: "local-test-table", shipping: "manual" },
+      operator: { email: "owner@northleaf.example" },
+    }));
+    const validJson = runCli("brief", "check", validPath, "--json");
+    expect(validJson.status, validJson.stderr).toBe(0);
+    expect(validJson.stderr).toBe("");
+    expect(validJson.stdout).toMatch(/^\{[^\n]*\}\n$/u);
+    expect(JSON.parse(validJson.stdout)).toMatchObject({
+      formatVersion: 1, command: "brief check", state: "valid", exitCode: 0, status: "valid", findings: [],
+      brief: {
+        offer: { profile: "subscription_first", leadingMode: "subscription", permittedPurchaseModes: ["one_time", "subscription"] },
+        tax: { mode: "us_exclusive_test_table" },
+        operator: { email: "owner@northleaf.example" },
+      },
+    });
+    const validText = runCli("brief", "check", validPath);
+    expect(validText.status).toBe(0);
+    expect(validText.stdout).toContain("brief check: valid");
+    expect(validText.stdout).toContain("subscription_first");
+
+    const invalidPath = join(folder, "invalid.json");
+    await writeFile(invalidPath, JSON.stringify({
+      ...brief(),
+      products: [{ ...product(1), subscribable: false, oneTime: false }],
+      tax: { mode: "us_exclusive_test_table" },
+      providers: { payments: "simulator", email: "capture", tax: "acme-tax", shipping: "manual" },
+    }));
+    const invalidJson = runCli("brief", "check", invalidPath, "--json");
+    expect(invalidJson.status).toBe(1);
+    expect(invalidJson.stderr).toBe("");
+    expect(invalidJson.stdout).toMatch(/^\{[^\n]*\}\n$/u);
+    expect(JSON.parse(invalidJson.stdout)).toMatchObject({
+      formatVersion: 1, command: "brief check", state: "refused", exitCode: 1, status: "refused", brief: null,
+      findings: expect.arrayContaining([
+        expect.objectContaining({ code: "brief_offer_invalid", location: expect.objectContaining({ pointer: "/products/0/oneTime" }) }),
+        expect.objectContaining({ code: "brief_tax_invalid", location: expect.objectContaining({ pointer: "/providers/tax" }) }),
+      ]),
+    });
+    const invalidText = runCli("brief", "check", invalidPath);
+    expect(invalidText.status).toBe(1);
+    expect(invalidText.stdout).toContain("brief check: refused");
+    expect(invalidText.stdout).toContain("Observed:");
+    expect(invalidText.stdout).toContain("Cause:");
+    expect(invalidText.stdout).toContain("Fix:");
+    expect(invalidText.stdout).toContain("Recheck:");
+
+    const missingArg = runCli("brief", "check", "--json");
+    expect(missingArg.status).toBe(64);
+    expect(JSON.parse(missingArg.stdout)).toMatchObject({ formatVersion: 1, state: "refused", exitCode: 64 });
   });
 });
 
@@ -653,7 +818,13 @@ const mistake = (gives: string[], ...values: [pointer: string, value: unknown][]
 
 /** A brief that uses every field. */
 const fullBrief = () => ({ ...brief(),
-  products: [{ ...product(1), gtin: "4006381333931", image: "images/hero.png", imageAlt: "Bottle", warning: "Contains soy" }, { ...product(2), gtin: "96385074" }],
+  products: [
+    { ...product(1), oneTime: true, gtin: "4006381333931", image: "images/hero.png", imageAlt: "Bottle", warning: "Contains soy" },
+    { ...product(2), oneTime: true, gtin: "96385074" },
+  ],
+  offer: { leadingMode: "one_time" },
+  returns: { days: 30, reasons: [{ code: "changed_mind", label: "Changed my mind" }, { code: "damaged", label: "Damaged item" }] },
+  operator: { email: "owner@northleaf.example" },
   target: { kind: "server", publicOrigin: "https://shop.example" } });
 
 /** Each field with a value of the wrong type, and each object with an unknown field. New fields arrive here by themselves. */
@@ -696,6 +867,13 @@ const mistakes = new Map<string, Mistake>([
   ["repeated SKU", mistake(["brief_duplicate /products/1/sku"], ["/products/1/sku", "P-1"])],
   ["repeated GTIN", mistake(["brief_duplicate /products/1/gtin"], ["/products/1/gtin", "4006381333931"])],
   ["internal GTIN", mistake(["brief_gtin_internal /products/1/gtin"], ["/products/1/gtin", "2000000000008"])],
+  ["no purchase mode", mistake(["brief_offer_invalid /products/0/oneTime"], ["/products/0/subscribable", false], ["/products/0/oneTime", false])],
+  ["subscription first without plans", mistake(["brief_offer_invalid /offer/leadingMode", "brief_plan_invalid /products/0/subscribable", "brief_plan_invalid /products/1/subscribable"], ["/offer/leadingMode", "subscription"], ["/plans", undefined])],
+  ["subscription first without subscriptions", mistake(["brief_offer_invalid /offer/leadingMode", "brief_plan_invalid /plans"], ["/offer/leadingMode", "subscription"], ["/products/0/subscribable", false], ["/products/1/subscribable", false])],
+  ["one-time leading without one-time products", mistake(["brief_offer_invalid /offer/leadingMode"], ["/offer/leadingMode", "one_time"], ["/products/0/oneTime", false], ["/products/1/oneTime", false])],
+  ["repeated return reason code", mistake(["brief_duplicate /returns/reasons/1/code"], ["/returns/reasons/1/code", "changed_mind"])],
+  ["us tax table without local provider", mistake(["brief_tax_invalid /providers/tax"], ["/tax/mode", "us_exclusive_test_table"])],
+  ["local tax provider without us tax table", mistake(["brief_tax_invalid /providers/tax"], ["/providers/tax", "local-test-table"])],
   ["server without origin", mistake(["brief_field_required /target/publicOrigin"], ["/target/publicOrigin", undefined])],
   ["local with origin", mistake(["brief_origin_invalid /target/publicOrigin"], ["/target/kind", "local"])],
 ]);
@@ -707,23 +885,33 @@ const dependent: [reason: string, one: string, others: string[]][] = [
   ["A contrast needs two colors.", "/brand/colors/accent wrong", ["pale text on accent"]],
   ["A contrast needs two colors.", "/brand/colors/accentInk wrong", ["pale accent and pale text on it"]],
   ["This text is readable on the other accent.", "pale text on accent", ["pale accent and pale text on it"]],
-  ["Plans that are not an object cannot be compared with products.", "/plans wrong", ["no subscriptions", "price below a cent"]],
+  ["Plans that are not an object cannot be compared with products.", "/plans wrong", ["no subscriptions", "price below a cent", "subscription first without subscriptions"]],
   ["A refused list cannot be compared with the default.", "/plans/cadencesDays wrong", ["other default interval"]],
   ["A refused interval cannot be compared, and nothing repeats it.", "/plans/cadencesDays/0 wrong", ["other default interval", "repeated interval"]],
   ["A refused interval cannot be compared with the default.", "refused intervals that are equal", ["other default interval"]],
   ["A refused interval cannot be compared with the default.", "fractional interval", ["other default interval"]],
   ["A discounted price needs the discount.", "/plans/discountPercent wrong", ["price below a cent"]],
-  ["There are no products to compare.", "/products wrong", ["no plans"]],
-  ["A product that is not an object has no values to compare.", "/products/0 wrong", ["no plans", "repeated slug", "repeated SKU", "repeated GTIN"]],
+  ["There are no products to compare.", "/products wrong", ["no plans", "subscription first without plans"]],
+  ["A product that is not an object has no values to compare.", "/products/0 wrong", ["no plans", "subscription first without plans", "repeated slug", "repeated SKU", "repeated GTIN"]],
   ["Nothing repeats a refused value.", "/products/0/slug wrong", ["repeated slug"]],
   ["Nothing repeats a refused value.", "/products/0/sku wrong", ["repeated SKU"]],
   ["Nothing repeats a refused value.", "/products/0/gtin wrong", ["repeated GTIN"]],
   ["A value that is not text names no image.", "/products/0/image wrong", ["image without text"]],
-  ["It is not known whether this product has subscriptions.", "/products/0/subscribable wrong", ["no plans", "price below a cent"]],
+  ["It is not known whether this product has subscriptions.", "/products/0/subscribable wrong", ["no plans", "subscription first without plans", "price below a cent"]],
+  ["A non-subscribable product needs neither plans nor a subscription discount.", "no purchase mode", ["no plans", "subscription first without plans", "price below a cent"]],
+  ["Without subscriptions, turning off one-time also leaves no purchase mode.", "one-time leading without one-time products", ["no subscriptions"]],
+  ["Without plans or subscriptions there is no discount.", "price below a cent", ["no plans", "no subscriptions", "subscription first without plans", "subscription first without subscriptions"]],
+  ["A brief without plans and subscriptions is good, or reports missing plans for subscription-first.", "no plans", ["no subscriptions", "subscription first without subscriptions"]],
+  ["Without subscriptions, missing plans is reported on offer.leadingMode alone.", "subscription first without plans", ["no subscriptions"]],
+  ["Nothing repeats a refused return reason.", "/returns/reasons/0 wrong", ["repeated return reason code"]],
+  ["Nothing repeats a refused return reason code.", "/returns/reasons/0/code wrong", ["repeated return reason code"]],
+  ["Tax compatibility requires both tax.mode and providers.tax.", "/tax wrong", ["local tax provider without us tax table"]],
+  ["Tax compatibility requires both tax.mode and providers.tax.", "/tax/mode wrong", ["local tax provider without us tax table"]],
+  ["Tax compatibility requires both tax.mode and providers.tax.", "/providers wrong", ["us tax table without local provider"]],
+  ["Tax compatibility requires both tax.mode and providers.tax.", "/providers/tax wrong", ["us tax table without local provider"]],
+  ["Pairing us_exclusive_test_table with local-test-table is valid.", "us tax table without local provider", ["local tax provider without us tax table"]],
   ["A value that is not text is no origin.", "/target/publicOrigin wrong", ["local with origin"]],
   ["Only a server needs an origin.", "server without origin", ["/target/kind wrong", "local with origin"]],
-  ["Without plans or subscriptions there is no discount.", "price below a cent", ["no plans", "no subscriptions"]],
-  ["A brief without plans and subscriptions is good.", "no plans", ["no subscriptions"]],
 ];
 
 describe("one mistake in a brief does not hide another", () => {

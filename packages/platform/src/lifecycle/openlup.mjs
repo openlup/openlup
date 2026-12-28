@@ -43,6 +43,70 @@ function emit(value, text) {
   process.exitCode = value.exitCode;
 }
 
+function formatBriefFinding(finding) {
+  const { file, row, column, pointer } = finding.location;
+  const where = [file, row === null ? "" : `row ${row}`, column === null ? "" : `column ${column}`, pointer].filter(Boolean).join(", ");
+  return `${finding.code}${where ? ` (${where})` : ""}\nObserved: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`;
+}
+
+async function runBriefCommand(briefArgs) {
+  const briefUsage = "openlup brief schema [--json]\nopenlup brief check <file> [--json]";
+  let parsed;
+  try {
+    parsed = parseArgs({ args: briefArgs, allowPositionals: true, options: { json: { type: "boolean" }, help: { type: "boolean" } } });
+  } catch {
+    refuse(64, "OPENLUP_E_CLI_INPUT", "brief received an unknown option or an option with a wrong value.", `Run ${briefUsage.replace("\n", " or ")}.`);
+    return;
+  }
+  const { values, positionals } = parsed;
+  json = values.json === true;
+  if (values.help) {
+    emit({ command: "brief", state: "complete", exitCode: 0, help: briefUsage }, briefUsage);
+    return;
+  }
+  if (positionals[0] === "schema") {
+    if (positionals.length !== 1) {
+      refuse(64, "OPENLUP_E_CLI_INPUT", "brief schema takes no extra positional arguments.", "Run openlup brief schema [--json].");
+      return;
+    }
+    validatingInput = false;
+    // eslint-disable-next-line openlup/import-boundaries -- tool entry, not a platform module: it loads the installed package's published entry by name, exactly as an adopter's process would; the module graph forbids this for modules, and the file lives in lifecycle only because src holds module directories only
+    const { storeBriefJsonSchema } = await import("@openlup/platform/lifecycle");
+    process.stdout.write(`${JSON.stringify(storeBriefJsonSchema, null, json ? undefined : 2)}\n`);
+    process.exitCode = 0;
+    return;
+  }
+  if (positionals[0] === "check") {
+    if (positionals.length !== 2 || !positionals[1]) {
+      refuse(64, "OPENLUP_E_CLI_INPUT", "brief check takes one brief file path.", "Run openlup brief check <file> [--json].");
+      return;
+    }
+    validatingInput = false;
+    const file = positionals[1];
+    const quoted = /^[\w./@%+,:-]+$/u.test(file) ? file : `'${file.replaceAll("'", "'\\''")}'`;
+    const recheck = `openlup brief check ${quoted}${json ? " --json" : ""}`;
+    // eslint-disable-next-line openlup/import-boundaries -- tool entry, not a platform module: it loads the installed package's published entry by name, exactly as an adopter's process would; the module graph forbids this for modules, and the file lives in lifecycle only because src holds module directories only
+    const { checkStoreBrief } = await import("@openlup/platform/lifecycle");
+    const report = await checkStoreBrief({ briefPath: resolve(file), recheck });
+    if (report.status === "valid") {
+      const { store, offer, products, tax } = report.brief;
+      emit(
+        { command: "brief check", state: "valid", exitCode: 0, ...report },
+        `brief check: valid\nStore: ${store.id} (${store.mode})\nProfile: ${offer.profile} (leading: ${offer.leadingMode}, modes: ${offer.permittedPurchaseModes.join(", ")})\nProducts: ${products.length}\nTax: ${tax.mode}`,
+      );
+      return;
+    }
+    const lines = [
+      "brief check: refused",
+      ...report.findings.map(formatBriefFinding),
+      ...(report.omittedFindings ? [`${report.omittedFindings} more findings are not shown.`] : []),
+    ];
+    emit({ command: "brief check", state: "refused", exitCode: 1, ...report }, lines.join("\n\n"));
+    return;
+  }
+  refuse(64, "OPENLUP_E_CLI_INPUT", "Unknown brief subcommand.", `Run ${briefUsage.replace("\n", " or ")}.`);
+}
+
 function renderFinding(finding) {
   return `${finding.code}${finding.package ? ` ${finding.package}${finding.module ? `/${finding.module}` : ""} ${finding.subject}` : ""}\nObserved: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}\nDeclared: ${finding.evidence.declared}\nBound: ${finding.evidence.bound}\nChecked: ${finding.evidence.checked}\nUnknown: ${finding.evidence.unknown.join(" ")}`;
 }
@@ -133,6 +197,10 @@ async function main(args) {
   if (args[0] === "create") {
     const { runCreate } = await import("./openlup-cli/create.mjs");
     await runCreate(args.slice(1), { emit, refuse, renderFinding, cliFinding, setJson: value => { json = value; } });
+    return;
+  }
+  if (args[0] === "brief") {
+    await runBriefCommand(args.slice(1));
     return;
   }
   if (args[0] === "recipe") {
