@@ -46,6 +46,14 @@ Native retry defaults remain 24, 72 and 168 hours from each failure: three retry
 slots and no next retry after failure four. The array length is the retry budget.
 A timing override cannot change the `hard_do_not_retry` stop.
 
+On the managed rail, `commerce_payment_control_prepare_provider_attempt`
+checks all attempts on the cycle under the subscription lock. An unresolved
+payer session can return `payment_control_renewal_attempt_unresolved`.
+Reconcile the existing attempt before scheduling another charge. Use the
+separate recovery setup handler for a customer changing a payment method.
+Only `off_session_payment` and `recurring_charge` can spend an automatic
+retry authorization. The forward leaves existing retry dates in place.
+
 ## Renew one cycle
 
 The hosted charge and failure files are application policy facades over the
