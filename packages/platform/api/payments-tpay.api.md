@@ -756,15 +756,8 @@ export interface TpayPaymentReconciliationProviderOptions {
 }
 export declare function createTpayPaymentReconciliationProvider(client: Pick<TpayHttpClient, "getTransaction">, options?: TpayPaymentReconciliationProviderOptions): PaymentProviderRecoveryProvider;
 export declare function normalizeTpayTransaction(transaction: Record<string, unknown>, options?: TpayPaymentReconciliationProviderOptions): ProviderReconciliationStatus;
-/**
- * This rail labels no timestamp with a zone, on either carrier, and both are its
- * own local wall clock. Reading them as UTC moved every instant this adapter
- * produced one or two hours into the future: on 2026-08-15 a decline that landed
- * 14:46Z was recorded as 16:46Z, later than the cron run that wrote it. The zone
- * belongs to the rail, not to the merchant, so it is named here — beside the
- * carriers it explains — and passed to the generic conversion.
- */
-export declare const REPORTING_TIME_ZONE = "Europe/Warsaw";
+/** A cancellation needs a single, unambiguous provider minute. */
+export declare function uniqueAttemptDate(value: unknown): number | null;
 ```
 ## dist/payments/tpay/tpayTransactionPayload.d.ts
 
