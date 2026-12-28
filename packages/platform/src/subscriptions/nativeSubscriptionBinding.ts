@@ -43,7 +43,7 @@ export function createNativeSubscriptionBinding(input: {
   skipSubscription?: SkipSubscription;
   /** Optional dynamic tax resolver for net_fixed renewals. */
   dynamicTax?: RenewalDynamicTaxPort;
-  retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence" | "freshOperationIds">;
+  retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence" | "freshOperationIds" | "saleRetry">;
   failureTemplate: string; recoveryPath: string | null;
   workerId: string;
   now(): string;
