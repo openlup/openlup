@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resolveNpmCli } from "../local-toolchain.mjs";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { PUBLIC_REPOSITORY_URL } from "./package-manifest-policy.ts";
-import { runRequiredPackageGates } from "./required-package-gates.ts";
+import { resolvePackageGateVitestWorkers, runRequiredPackageGates } from "./required-package-gates.ts";
 
 const source = dirname(fileURLToPath(import.meta.url));
 const roots: string[] = [];
@@ -359,4 +359,21 @@ syncBuiltinESMExports();
     expect(phases).toContain("consumer:alpha");
     expect(phases).toContain("required:beta");
   }, 60_000);
+
+  it("resolves package gate Vitest workers from explicit overrides, percentages, or host parallelism", () => {
+    const previous = processEnvironment.VITEST_MAX_WORKERS;
+    delete processEnvironment.VITEST_MAX_WORKERS;
+    try {
+      expect(resolvePackageGateVitestWorkers("4", 8)).toBe("4");
+      expect(resolvePackageGateVitestWorkers("75%", 4)).toBe("3");
+      expect(resolvePackageGateVitestWorkers("25%", 2)).toBe("1");
+      expect(resolvePackageGateVitestWorkers(undefined, 4)).toBe("3");
+      expect(resolvePackageGateVitestWorkers("", 8)).toBe("3");
+      expect(resolvePackageGateVitestWorkers(undefined, 2)).toBe("2");
+      expect(resolvePackageGateVitestWorkers("0", 4)).toBe("3");
+    } finally {
+      if (previous === undefined) delete processEnvironment.VITEST_MAX_WORKERS;
+      else processEnvironment.VITEST_MAX_WORKERS = previous;
+    }
+  });
 });
