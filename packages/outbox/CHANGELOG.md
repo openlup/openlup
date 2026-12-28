@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.23.0]
+
+- Publishable on the npm `latest` dist-tag as `1.23.0`, from tag
+  `openlup-outbox-v1.23.0`.
+- Outbox keeps the runtime, exports, and SQL from `1.22.0`, with `@openlup/core` pinned to `1.23.0`.
+
 ## [1.22.0]
 
 - Publishable on the npm `latest` dist-tag as `1.22.0`, from tag
@@ -16,8 +22,3 @@ Migration: `withPayloadSchema` now returns `{ kind: "discard", reason: "outbox_p
 - Publishable on the npm `latest` dist-tag as `1.21.0`, from tag
   `openlup-outbox-v1.21.0`.
 - Outbox keeps the runtime, exports, and SQL from `1.14.0`, with `@openlup/core` pinned to `1.21.0`.
-
-## [1.20.0]
-
-- Publishable on the npm `latest` dist-tag as `1.20.0`, from tag
-  `openlup-outbox-v1.20.0`.
