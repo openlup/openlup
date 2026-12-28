@@ -346,6 +346,48 @@ export { aliasValue } from "./tpayCreateTransactionInput.js";
  * Reference consumer: `server/shared/preparedProviderAttempt.ts`.
  */
 export { ProviderAttemptPreDispatchError } from "./preparedProviderAttempt.js";
+export { reconcileTpayMandateDecline, type TpayCancelReceipts } from "./mandateDecline.js";
+```
+## dist/payments/tpay/mandateDecline.d.ts
+
+```ts
+import type { TpayHttpClient } from "./tpayHttpClient.js";
+interface Binding {
+    readonly paymentAttemptId: string;
+    readonly transactionId: string;
+    readonly amountMinor: number;
+    readonly currency: string;
+}
+/** Durable merchant-scoped authority. Bind one transaction to one immutable attempt.
+ * Never grant on missing dispatch evidence, conflicting settlement or payer activity. */
+export interface TpayCancelReceipts {
+    read(binding: Binding, signal: AbortSignal): Promise<{
+        flow: string;
+        payerPresent: boolean;
+        subscriptionCycleId: string;
+        state: "unclaimed" | "claimed" | "confirmed";
+    } | null>;
+    /** Atomically recheck unattended renewal authority and insert a unique claim.
+     * Never expire a claim after a timeout or unknown dispatch outcome. */
+    claim(binding: Binding, signal: AbortSignal): Promise<boolean>;
+    /** Return true only after committing the provider acknowledgement. */
+    confirm(binding: Binding, signal: AbortSignal): Promise<boolean>;
+}
+declare const review: {
+    readonly status: "review";
+};
+type Outcome = typeof review | {
+    status: "failed";
+    captureZeroConfirmed: true;
+};
+/** Explicit unattended reconciliation only. Never called by checkout or normal readbacks.
+ * A confirmed receipt permits another GET, never another cancellation or charge. */
+export declare function reconcileTpayMandateDecline(input: Binding & {
+    readonly budgetMs: number;
+    readonly receipts: TpayCancelReceipts;
+    readonly client: Pick<TpayHttpClient, "getTransaction" | "cancelTransaction">;
+}): Promise<Outcome>;
+export {};
 ```
 ## dist/payments/tpay/paymentFailureEvidence.d.ts
 
@@ -605,6 +647,9 @@ export interface TpayPaymentChannel {
 export interface TpayHttpClient {
     createTransaction(input: TpayTransactionCreateInput): Promise<TpayTransactionCreated>;
     getTransaction(transactionId: string): Promise<TpayTransactionReadback>;
+    /** Invoke beforeDispatch synchronously immediately before sending, after
+     * any authentication or queue wait. Propagate its exception without sending. */
+    cancelTransaction?(transactionId: string, signal?: AbortSignal, beforeDispatch?: () => void): Promise<void>;
     listPaymentChannels(): Promise<TpayPaymentChannel[]>;
 }
 export interface TpayTransactionReadback extends Record<string, unknown> {
@@ -725,6 +770,8 @@ export interface TpayPaymentReconciliationProviderOptions {
 }
 export declare function createTpayPaymentReconciliationProvider(client: Pick<TpayHttpClient, "getTransaction">, options?: TpayPaymentReconciliationProviderOptions): PaymentProviderRecoveryProvider;
 export declare function normalizeTpayTransaction(transaction: Record<string, unknown>, options?: TpayPaymentReconciliationProviderOptions): ProviderReconciliationStatus;
+/** A cancellation needs a single, unambiguous provider minute. */
+export declare function uniqueAttemptDate(value: unknown): number | null;
 ```
 ## dist/payments/tpay/tpayTransactionPayload.d.ts
 

@@ -9950,6 +9950,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/tpay/mandateDecline.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/payments/tpay/paymentFailureEvidence.ts",
       "class": "public-output"
     },
