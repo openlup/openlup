@@ -936,7 +936,7 @@ describe("complete public CI", () => {
       ["install-pack", 5],
       ["install-packages", 25],
       ["install-starter", 20],
-      ["install-browser", "${{ matrix.groups == '6' && 22 || 12 }}"],
+      ["install-browser", "${{ matrix.groups == '6' && 22 || matrix.groups == '7,8' && 15 || 12 }}"],
       ["install-fixture", 20],
       ["install-fresh-store", 12],
       ["test-prep", 10],

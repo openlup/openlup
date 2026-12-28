@@ -615,18 +615,42 @@ describe("exact-tree merge_group reuse", () => {
       });
       expect(bad).toBe(false);
 
-      // Refuses when parent1_sha drifted from event.pull_request.base.sha.
-      const driftedBase = writePrTestedTree({
-        outputPath: join(dir, "drifted-base.json"),
+      // Refuses when pr_base_sha is not an ancestor of parent1_sha.
+      const nonAncestorBase = writePrTestedTree({
+        outputPath: join(dir, "non-ancestor-base.json"),
         eventName: "pull_request",
         event: {
           number: 42,
           repository: { id: 1376035358, full_name: "openlup/openlup", private: false },
           pull_request: { number: 42, base: { sha: "0".repeat(40) }, head: { sha: head } },
         },
+        runGit: (args: string[]) => {
+          if (args[0] === "merge-base") throw new Error("not ancestor");
+          return args[0] === "rev-list" ? `${merge} ${base} ${head}\n` : `${tree}\n`;
+        },
+      });
+      expect(nonAncestorBase).toBe(false);
+
+      // Accepts when main advanced cleanly after PR base (pr_base_sha is ancestor of parent1_sha).
+      const olderBase = "0".repeat(40);
+      const advancedOut = join(dir, "advanced-base.json");
+      const advancedOk = writePrTestedTree({
+        outputPath: advancedOut,
+        eventName: "pull_request",
+        event: {
+          number: 42,
+          repository: { id: 1376035358, full_name: "openlup/openlup", private: false },
+          pull_request: { number: 42, base: { sha: olderBase }, head: { sha: head } },
+        },
         runGit: (args: string[]) => (args[0] === "rev-list" ? `${merge} ${base} ${head}\n` : `${tree}\n`),
       });
-      expect(driftedBase).toBe(false);
+      expect(advancedOk).toBe(true);
+      expect(JSON.parse(readFileSync(advancedOut, "utf8"))).toMatchObject({
+        pr_base_sha: olderBase,
+        parent1_sha: base,
+        parent2_sha: head,
+        tested_tree_sha: tree,
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -831,10 +855,36 @@ describe("exact-tree merge_group reuse", () => {
     const exact = mergeGroupFixture();
     expect(await resolveReuseLanes(exact.input)).toEqual(ALL_REUSE_LANES);
 
-    // Fails closed if pr_base_sha !== parent1_sha (PR scope-gate diffed an older base than parent1_sha).
-    const baseDrift = makeMovedFixture(["M", "docs/platform/README.md"]);
-    baseDrift.state.prTreePayload.pr_base_sha = "6".repeat(40);
-    expect(await completedPullRequestLanesForMergeGroup(baseDrift.input)).toEqual(NO_REUSE_LANES);
+    // Fails closed if pr_base_sha !== parent1_sha and paths overlap, pr_base_sha is non-ancestor, or drift touches CI files.
+    const olderPrBase = "6".repeat(40);
+    const makeDriftedBaseFixture = (driftStatus: string[], prTreeStatus: string[], { driftAncestorOk = true } = {}) => {
+      const f = makeMovedFixture(["M", "docs/platform/README.md"]);
+      f.state.prTreePayload.pr_base_sha = olderPrBase;
+      const prevRunGit = f.input.runGit;
+      f.input.runGit = (args: string[]) => {
+        if (args[0] === "merge-base" && args[1] === "--is-ancestor" && args[2] === olderPrBase) {
+          if (!driftAncestorOk) throw new Error("not ancestor");
+          return "";
+        }
+        if (args[0] === "diff" && args.includes("--name-status") && args.includes(olderPrBase)) {
+          return driftStatus.length ? `${driftStatus.join("\0")}\0` : "";
+        }
+        if (args[0] === "diff" && args.includes("--name-status") && args.includes(oldMain) && args.includes(oldTestedTree)) {
+          return prTreeStatus.length ? `${prTreeStatus.join("\0")}\0` : "";
+        }
+        return prevRunGit(args);
+      };
+      return f;
+    };
+    expect(await completedPullRequestLanesForMergeGroup(
+      makeDriftedBaseFixture(["M", "docs/platform/OTHER.md"], ["M", "src/domains/orders/feature.ts"], { driftAncestorOk: false }).input,
+    )).toEqual(NO_REUSE_LANES);
+    expect(await completedPullRequestLanesForMergeGroup(
+      makeDriftedBaseFixture(["M", "src/domains/orders/feature.ts"], ["M", "src/domains/orders/feature.ts"]).input,
+    )).toEqual(NO_REUSE_LANES);
+    expect(await completedPullRequestLanesForMergeGroup(
+      makeDriftedBaseFixture(["M", ".github/workflows/published-tree-ci.yml"], ["M", "src/domains/orders/feature.ts"]).input,
+    )).toEqual(NO_REUSE_LANES);
 
     // Fails closed if a tree-bound check or optional lane ran on a higher run_attempt than scope-gate
     // (partial "Re-run failed jobs" could have checked out a moved refs/pull/N/merge tree).
@@ -998,6 +1048,126 @@ describe("exact-tree merge_group reuse", () => {
       });
     } finally {
       rmSync(r2.dir, { recursive: true, force: true });
+    }
+
+    // Scenario 3: Main advanced on a disjoint file between PR base (m0) and PR checkout (m1).
+    const r3 = setupRepo();
+    try {
+      r3.put("docs/platform/README.md", "# Init\nline2\nline3\nline4\nline5\n");
+      r3.put("docs/platform/OTHER.md", "# Other\n");
+      const m0 = r3.commit("m0");
+      r3.git("checkout", "-q", "-b", "pr", m0);
+      r3.put("docs/platform/README.md", "# PR edit\nline2\nline3\nline4\nline5\n");
+      const prHead = r3.commit("pr edit readme");
+      r3.git("checkout", "-q", "main");
+      r3.put("docs/platform/OTHER.md", "# Main disjoint edit\n");
+      const m1 = r3.commit("m1 disjoint doc");
+      const prTestedTree = r3.git("merge-tree", "--write-tree", "--no-messages", m1, prHead);
+
+      const runWithPrBase = async (prBaseSha: string, parent1Sha: string, baseSha: string, mgHeadSha: string) => {
+        const f = mergeGroupFixture();
+        f.state.pr.base.sha = prBaseSha;
+        f.state.pr.head.sha = prHead;
+        f.state.run.head_sha = prHead;
+        f.state.listing.workflow_runs[0]!.head_sha = prHead;
+        for (const job of f.state.jobs) job.head_sha = prHead;
+        f.state.jobs.push(
+          { id: 60, run_id: f.state.run.id, run_attempt: 1, name: "managed-services", head_sha: prHead, status: "completed", conclusion: "success" },
+          { id: 61, run_id: f.state.run.id, run_attempt: 1, name: "blob-s3", head_sha: prHead, status: "completed", conclusion: "success" },
+        );
+        f.state.prTreePayload.pr_base_sha = prBaseSha;
+        f.state.prTreePayload.pr_head_sha = prHead;
+        f.state.prTreePayload.parent1_sha = parent1Sha;
+        f.state.prTreePayload.parent2_sha = prHead;
+        f.state.prTreePayload.tested_tree_sha = prTestedTree;
+        f.input.sha = mgHeadSha;
+        f.input.checkout = mgHeadSha;
+        f.input.event.merge_group.base_sha = baseSha;
+        f.input.event.merge_group.head_sha = mgHeadSha;
+        f.input.runGit = (args: string[]) => execFileSync("git", ["-C", r3.dir, ...args], { encoding: "utf8" });
+        return completedPullRequestLanesForMergeGroup(f.input);
+      };
+
+      // 3a: merge_group base matches parent1 (m1) -> full ALL_REUSE_LANES recovered.
+      r3.git("checkout", "-q", "--detach", m1);
+      r3.git("merge", "--no-ff", "-q", "-m", "merge_group exact", prHead);
+      const mgExact = r3.git("rev-parse", "HEAD");
+      expect(await runWithPrBase(m0, m1, m1, mgExact)).toEqual(ALL_REUSE_LANES);
+
+      // 3b: main moved further to m2 on another doc -> partial disjoint-lane reuse recovered,
+      // even in a clean merge_group clone that does NOT already contain unreferenced prTestedTree.
+      r3.git("checkout", "-q", "main");
+      r3.put("docs/platform/THIRD.md", "# Third\n");
+      const m2 = r3.commit("m2 third doc");
+      r3.git("checkout", "-q", "--detach", m2);
+      r3.git("merge", "--no-ff", "-q", "-m", "merge_group moved", prHead);
+      const mgMoved = r3.git("rev-parse", "HEAD");
+      r3.git("branch", "mg-moved", mgMoved);
+      const mgDir = mkdtempSync(join(tmpdir(), "openlup-reuse-mg-clone-"));
+      try {
+        execFileSync("git", ["clone", "--no-local", "-q", r3.dir, mgDir], { encoding: "utf8" });
+        execFileSync("git", ["-C", mgDir, "checkout", "-q", "mg-moved"], { encoding: "utf8" });
+        // Confirm the unreferenced PR tested_tree_sha is absent before reuse verification runs.
+        expect(() => execFileSync("git", ["-C", mgDir, "cat-file", "-e", prTestedTree], { stdio: "ignore" })).toThrow();
+        const fMoved = mergeGroupFixture();
+        fMoved.state.pr.base.sha = m0;
+        fMoved.state.pr.head.sha = prHead;
+        fMoved.state.run.head_sha = prHead;
+        fMoved.state.listing.workflow_runs[0]!.head_sha = prHead;
+        for (const job of fMoved.state.jobs) job.head_sha = prHead;
+        fMoved.state.jobs.push(
+          { id: 60, run_id: fMoved.state.run.id, run_attempt: 1, name: "managed-services", head_sha: prHead, status: "completed", conclusion: "success" },
+          { id: 61, run_id: fMoved.state.run.id, run_attempt: 1, name: "blob-s3", head_sha: prHead, status: "completed", conclusion: "success" },
+        );
+        fMoved.state.prTreePayload.pr_base_sha = m0;
+        fMoved.state.prTreePayload.pr_head_sha = prHead;
+        fMoved.state.prTreePayload.parent1_sha = m1;
+        fMoved.state.prTreePayload.parent2_sha = prHead;
+        fMoved.state.prTreePayload.tested_tree_sha = prTestedTree;
+        fMoved.input.sha = mgMoved;
+        fMoved.input.checkout = mgMoved;
+        fMoved.input.event.merge_group.base_sha = m2;
+        fMoved.input.event.merge_group.head_sha = mgMoved;
+        fMoved.input.runGit = (args: string[]) => execFileSync("git", ["-C", mgDir, ...args], { encoding: "utf8" });
+        expect(await completedPullRequestLanesForMergeGroup(fMoved.input)).toEqual({
+          reuse: false,
+          reuse_install_proof: true,
+          reuse_managed_services: true,
+          reuse_pgtap: true,
+          reuse_blob_s3: true,
+        });
+      } finally {
+        rmSync(mgDir, { recursive: true, force: true });
+      }
+
+      // 3c: overlapping change between m0 and mOverlap on the same file refuses reuse.
+      r3.git("checkout", "-q", "-b", "overlap", m0);
+      r3.put("docs/platform/README.md", "# Init\nline2\nline3\nline4\n# Overlap edit\n");
+      const mOverlap = r3.commit("overlap main edit");
+      const prOverlapTree = r3.git("merge-tree", "--write-tree", "--no-messages", mOverlap, prHead);
+      expect(prOverlapTree).toMatch(/^[a-f0-9]{40}$/u);
+      r3.git("checkout", "-q", "--detach", mOverlap);
+      r3.git("merge", "--no-ff", "-q", "-m", "merge_group overlap", prHead);
+      const mgOverlap = r3.git("rev-parse", "HEAD");
+      const fOverlap = mergeGroupFixture();
+      fOverlap.state.pr.base.sha = m0;
+      fOverlap.state.pr.head.sha = prHead;
+      fOverlap.state.run.head_sha = prHead;
+      fOverlap.state.listing.workflow_runs[0]!.head_sha = prHead;
+      for (const job of fOverlap.state.jobs) job.head_sha = prHead;
+      fOverlap.state.prTreePayload.pr_base_sha = m0;
+      fOverlap.state.prTreePayload.pr_head_sha = prHead;
+      fOverlap.state.prTreePayload.parent1_sha = mOverlap;
+      fOverlap.state.prTreePayload.parent2_sha = prHead;
+      fOverlap.state.prTreePayload.tested_tree_sha = prOverlapTree;
+      fOverlap.input.sha = mgOverlap;
+      fOverlap.input.checkout = mgOverlap;
+      fOverlap.input.event.merge_group.base_sha = mOverlap;
+      fOverlap.input.event.merge_group.head_sha = mgOverlap;
+      fOverlap.input.runGit = (args: string[]) => execFileSync("git", ["-C", r3.dir, ...args], { encoding: "utf8" });
+      expect(await completedPullRequestLanesForMergeGroup(fOverlap.input)).toEqual(NO_REUSE_LANES);
+    } finally {
+      rmSync(r3.dir, { recursive: true, force: true });
     }
   });
 });

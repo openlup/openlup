@@ -112,14 +112,18 @@ export const GIT_FIXTURE_SUITES = Object.freeze([
 const GIT_FIXTURE_SUITE_SET = new Set(GIT_FIXTURE_SUITES);
 
 /**
- * Heavy PostgreSQL suites that each install packed workspace tarballs and boot
- * many Docker containers in parallel. Co-locating two of them on the same shard
- * launches both at t=0 under LPT sequencing and drives Docker/CPU contention,
- * so `partitionShards` spreads them across distinct shards after placing
- * `GIT_FIXTURE_SUITES`.
+ * Heavy starter and PostgreSQL suites that each install packed workspace
+ * tarballs or boot many Docker containers/volumes in parallel. Co-locating two
+ * of them on the same shard launches both at t=0 under LPT sequencing and
+ * drives Docker/CPU contention, so `partitionShards` spreads them across
+ * distinct shards after placing `GIT_FIXTURE_SUITES`.
  */
 export const PACKED_DOCKER_SUITES = Object.freeze([
   "tests/postgres/neutralStarterE4.test.ts",
+  "tests/postgres/neutralStoreOwnedAdapters.test.ts",
+  "tests/postgres/neutralStoreProviderRetry.test.ts",
+  "tests/postgres/starterBackup.test.ts",
+  "tests/postgres/starterUpgradeVolumes.test.ts",
   "tests/postgres/subscriptionPublicRenewal.test.ts",
   "tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts",
   "tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts",
