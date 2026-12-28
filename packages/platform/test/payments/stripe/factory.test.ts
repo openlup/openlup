@@ -1024,6 +1024,124 @@ describe("readbackPort.readPayment active_checkout handoff recovery", () => {
   });
 });
 
+describe("closure of a refused USD test renewal", () => {
+  const identity = { provider: "stripe", intentRef: "intent-a", attemptRef: "attempt-a", providerPaymentRef: "pi_prior" };
+  const expected = { identity, accountRef: "acct_test", orderRef: "order-a", customerRef: "cus_a", methodRef: "pm_a",
+    fingerprint: "request-a", failureClass: "soft_retryable" as const, expectedMoney: { amountMinor: 2599, currency: "USD" },
+    stillAuthorized: async () => true };
+  const declined = { id: "pi_prior", status: "requires_payment_method", amount: 2599, currency: "usd", customer: "cus_a",
+    amount_received: 0, latest_charge: "ch_a", payment_method: null, next_action: null,
+    last_payment_error: { type: "card_error", code: "card_declined", decline_code: "insufficient_funds" } };
+  const canceled = { ...declined, status: "canceled", last_payment_error: null };
+  const charge = { id: "ch_a", intent: "pi_prior", method: "pm_a", methodType: "card", customer: "cus_a", amount: 2599, currency: "usd",
+    status: "failed", livemode: false, paid: false, captured: false, refunded: false, amountCaptured: 0, amountRefunded: 0 };
+  const renewal = { livemode: false, amountCapturable: 0, source: "openlup.payment-control", providerFlow: "off_session_payment",
+    mode: "subscription_cycle", orderRef: "order-a", providerRequestFingerprint: "request-a", charge, errorCharge: "ch_a", errorMethod: "pm_a" };
+  const before = { intent: declined, localIntentId: "intent-a", chargedAt: null, renewal };
+  const after = { ...before, intent: canceled, renewal: { ...renewal, errorMethod: null, errorCharge: null } };
+  function setup() {
+    const { config } = subject();
+    const retrieve = vi.fn<NonNullable<StripePaymentAdapterConfig["client"]["retrievePaymentIntentForRecovery"]>>().mockResolvedValue(after);
+    const cancel = vi.fn<NonNullable<StripePaymentAdapterConfig["client"]["cancelPaymentIntent"]>>().mockResolvedValue(canceled);
+    const client = { ...config.client, ownAccountRef: "acct_test", retrievePaymentIntentForRecovery: retrieve, cancelPaymentIntent: cancel };
+    const options = { ...config, supportedCurrencies: ["USD"], client };
+    const close = createStripePaymentAdapter(options).readbackPort.closeDeclinedRenewal!;
+    return { close, options, retrieve, cancel };
+  }
+  it("offers no operation without an exact test rail", () => {
+    const { options } = setup();
+    for (const change of [{ mode: "live" as const }, { supportedCurrencies: ["EUR"] },
+      { client: subject().client }, { client: { ...options.client, ownAccountRef: "" } }])
+      expect(createStripePaymentAdapter({ ...options, ...change }).readbackPort.closeDeclinedRenewal).toBeUndefined();
+  });
+  it("checks the live claim last, cancels once and reads again even on a lost reply", async () => {
+    for (const lost of [false, true]) {
+      const { retrieve, cancel, close } = setup();
+      retrieve.mockResolvedValueOnce(before);
+      if (lost) cancel.mockRejectedValueOnce(new Error("lost"));
+      const stillAuthorized = vi.fn(async () => true);
+      expect(await close({ ...expected, stillAuthorized })).toBe("closed_zero");
+      expect(retrieve.mock.invocationCallOrder[0]).toBeLessThan(stillAuthorized.mock.invocationCallOrder[0]!);
+      expect(stillAuthorized.mock.invocationCallOrder[0]).toBeLessThan(cancel.mock.invocationCallOrder[0]!);
+      expect(await close(expected)).toBe("closed_zero");
+      expect(cancel).toHaveBeenCalledExactlyOnceWith("pi_prior");
+      expect(retrieve).toHaveBeenCalledTimes(3);
+    }
+  });
+  it("rejects withdrawal, hard stops, missing and contradictory facts before cancellation", async () => {
+    const { retrieve, cancel, close } = setup();
+    expect(await close({ ...expected, accountRef: "acct_other" })).toBe("unknown");
+    expect(await close({ ...expected, identity: { ...identity, providerPaymentRef: "" } })).toBe("unknown");
+    expect(retrieve).not.toHaveBeenCalled();
+    retrieve.mockResolvedValueOnce(before);
+    expect(await close({ ...expected, stillAuthorized: async () => false })).toBe("unknown");
+    for (const facts of [
+      { intent: declined, localIntentId: "intent-a", chargedAt: null }, { ...before, localIntentId: null },
+      ...[{ status: "processing" }, { status: "requires_capture" }, { status: "succeeded" }, { status: "requires_action" },
+        { amount: 2500 }, { currency: "eur" }, { amount_received: 1 }, { id: "pi_other" }, { customer: "cus_other" },
+        { payment_method: "pm_other" }, { next_action: { type: "authenticate" } }, { last_payment_error: null },
+        { last_payment_error: { ...declined.last_payment_error, decline_code: "stolen_card" } },
+        { last_payment_error: { ...declined.last_payment_error, decline_code: "unknown_reason" } },
+      ].map(change => ({ ...before, intent: { ...declined, ...change } })),
+      ...[{ amountCapturable: 1 }, { livemode: true }, { errorMethod: null }, { errorCharge: "ch_other" },
+        { providerRequestFingerprint: "different" }, { orderRef: "other" }, { mode: "one_time" }, { providerFlow: "setup" },
+        ...[{ paid: true }, { captured: true }, { amountRefunded: 1 }, { method: "pm_other" }, { status: "pending" },
+          { intent: "pi_other" }].map(change => ({ charge: { ...charge, ...change } })),
+      ].map(change => ({ ...before, renewal: { ...renewal, ...change } })),
+    ]) {
+      retrieve.mockResolvedValueOnce(facts);
+      expect(await close(expected)).toBe("unknown");
+    }
+    expect(cancel).not.toHaveBeenCalled();
+  });
+  it("preserves mapper conflicts on refusals, cancellations and recovered replies", async () => {
+    const { retrieve, cancel, close } = setup();
+    const mapped = (status: string, advice_code: string) => {
+      const raw = { ...declined, status, last_payment_error: {
+        type: "card_error", code: "processing_error", advice_code, charge: charge.id, payment_method: charge.method,
+      } };
+      return mapStripeIntent(raw, true);
+    };
+    for (const intent of [mapped("requires_payment_method", "bad advice"), mapped("canceled", "do_not_try_again")]) {
+      retrieve.mockResolvedValueOnce({ ...before, intent });
+      expect(await close(expected)).toBe("unknown");
+    }
+    expect(cancel).not.toHaveBeenCalled();
+    retrieve.mockResolvedValueOnce(before);
+    cancel.mockResolvedValueOnce({ ...canceled, last_payment_error: {
+      type: "card_error", code: "card_declined", decline_code: "lost_card",
+    } });
+    expect(await close(expected)).toBe("unknown");
+    expect(cancel).toHaveBeenCalledTimes(1);
+    retrieve.mockResolvedValueOnce({ ...before, intent: mapStripeIntent(declined, true) });
+    expect(await close(expected)).toBe("closed_zero");
+  });
+  it("keeps the delayed issuer class distinct and rejects a conflicting cancellation reply", async () => {
+    const { retrieve, cancel, close } = setup();
+    const delayed = { ...before, intent: { ...declined, last_payment_error: { ...declined.last_payment_error, decline_code: "card_velocity_exceeded" } } };
+    retrieve.mockResolvedValueOnce(delayed).mockResolvedValueOnce(delayed);
+    expect(await close(expected)).toBe("unknown");
+    expect(cancel).not.toHaveBeenCalled();
+    expect(await close({ ...expected, failureClass: "soft_retry_delayed" })).toBe("closed_zero");
+    retrieve.mockResolvedValueOnce(before);
+    cancel.mockResolvedValueOnce({ ...canceled, id: "pi_other" });
+    expect(await close(expected)).toBe("unknown");
+    retrieve.mockRejectedValueOnce(new Error("lost"));
+    expect(await close(expected)).toBe("unknown");
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+  it("requires the same failed charge and a conclusive final result", async () => {
+    for (const final of [before, { ...after, intent: { ...canceled, amount_received: null } },
+      { ...after, intent: { ...canceled, latest_charge: "ch_other" }, renewal: { ...after.renewal, charge: { ...charge, id: "ch_other" } } },
+      { ...after, localIntentId: "other" }, { ...after, renewal, intent: { ...canceled, last_payment_error: { ...declined.last_payment_error, decline_code: "lost_card" } } }]) {
+      const { retrieve, cancel, close } = setup();
+      retrieve.mockResolvedValueOnce(before).mockResolvedValueOnce(final);
+      expect(await close(expected)).toBe("unknown");
+      expect(cancel).toHaveBeenCalledTimes(1);
+    }
+  });
+});
+
 describe("uncollected invalid requests", () => {
   const options = { acceptUncollectedInvalidRequest: true };
   const failed = { id: "pi_fixture", status: "requires_payment_method", amount: 2599, amount_received: 0,
