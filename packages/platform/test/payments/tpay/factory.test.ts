@@ -1090,9 +1090,11 @@ it("supports opt-in requireExplicitZeroPaidOnFailure on Tpay adapter readbackPor
   });
 });
 
-it.each(["tr_status", "tr_amount", "tr_paid", "tr_currency", "tr_id", "test_mode", "tr_crc", "id", "md5sum"])(
+it.each(["tr_status", "tr_amount", "tr_paid", "tr_currency", "tr_id", "test_mode", "tr_crc", "id", "md5sum",
+  "paidAmount", "amountPaid", "paidAmountMinor", "tr_paid_minor", "payments[amountPaid]", "payments[paidAmount]"])(
   "refuses repeated signed form field %s after decoding names", async key => {
-    const raw = body() + "&" + key + "=1&%" + key.charCodeAt(0).toString(16) + key.slice(1) + "=1";
+    const raw = body("FALSE").replace("tr_paid=25.99", "tr_paid=0.00")
+      + "&" + key + "=1&%" + key.charCodeAt(0).toString(16) + key.slice(1) + "=0";
     expect(await verify(createTpayPaymentAdapter(config()), raw)).toMatchObject({
       kind: "refusal", reason: "malformed", code: "tpay_webhook_ambiguous_transaction",
     });
