@@ -1018,13 +1018,13 @@ describe('held-jobs retry eligibility, frozen amounts, and prepared escalations'
       const { rows: [att] } = await db.query('SELECT idempotency_key, request_payload->>\'paymentMethodRef\' AS method_ref FROM public.payment_provider_attempts WHERE id=$1', [shortOb.attempt_id]);
       const { rows: [fail0] } = await db.query("SELECT input, result FROM public.subscription_retry_receipts WHERE obligation_id=$1 AND kind='failure' AND attempt_sequence=0", [shortOb.id]);
       await db.query(
-        `INSERT INTO public.subscription_retry_receipts (obligation_id, receipt_key, kind, attempt_sequence, input, result)
-         VALUES ($1, $2, 'prepare', 1, $3::jsonb, '{}'::jsonb)`,
+        `INSERT INTO public.subscription_retry_receipts (obligation_id, receipt_key, kind, attempt_sequence, input, result, created_at)
+         VALUES ($1, $2, 'prepare', 1, $3::jsonb, '{}'::jsonb, now()-interval '10 minutes')`,
         [shortOb.id, `fixture-prep:${shortOb.id}`, JSON.stringify({ idempotencyKey: att.idempotency_key, paymentMethodRef: att.method_ref })],
       );
       await db.query(
-        `INSERT INTO public.subscription_retry_receipts (obligation_id, receipt_key, kind, attempt_sequence, input, result)
-         VALUES ($1, $2, 'failure', 1, $3::jsonb, $4::jsonb)`,
+        `INSERT INTO public.subscription_retry_receipts (obligation_id, receipt_key, kind, attempt_sequence, input, result, created_at)
+         VALUES ($1, $2, 'failure', 1, $3::jsonb, $4::jsonb, now()-interval '10 minutes')`,
         [shortOb.id, `fixture-fail1:${shortOb.id}`, JSON.stringify(fail0.input), JSON.stringify(fail0.result)],
       );
       await db.query('UPDATE public.subscription_retry_obligations SET attempt_sequence=1, retry_attempt=2 WHERE id=$1', [shortOb.id]);
@@ -1089,7 +1089,15 @@ describe('held-jobs retry eligibility, frozen amounts, and prepared escalations'
     await owner.query("UPDATE public.subscription_renewal_terms SET authorization_ref='sandbox:changed' WHERE subscription_id=$1", [sandboxUnhealthy]);
 
     // Hold store with backupAt 5 minutes ago: pre-backup receipts are < backupAt, post-backup receipts are > backupAt.
-    await hold('restored', new Date(Date.now() - 5 * 60_000).toISOString());
+    const backupAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    await hold('restored', backupAt);
+    const preBackupSubs = [missingAccountMode, attemptCountShort, historyIncomplete, observedSuccess, missingAttemptRefs, unconfirmedConfirmed, mismatchedTerms, sandboxEligible, sandboxUnhealthy];
+    expect((await owner.query(
+      `SELECT o.subscription_id FROM public.subscription_retry_receipts f
+         JOIN public.subscription_retry_obligations o ON o.id=f.obligation_id
+        WHERE o.subscription_id=ANY($1::uuid[]) AND f.kind='failure' AND f.created_at>$2::timestamptz`,
+      [preBackupSubs, backupAt],
+    )).rows).toEqual([]);
 
     const shown = await readHeldJobs(client, config, connect);
     if (!('release' in shown)) throw new Error('not held');
@@ -1102,13 +1110,17 @@ describe('held-jobs retry eligibility, frozen amounts, and prepared escalations'
       totalMinor: { [postBackupConfirmedOb.currency]: postBackupConfirmedOb.amount_minor + unconfirmedOb.amount_minor + sandboxOb.amount_minor },
     });
 
-    // Release inserts renewal-payment-held for both post-backup declines.
+    // Release inserts renewal-payment-held ONLY for post-backup declines; pre-backup route='retry' exclusions stay 'retry'.
     expect(await release()).toMatchObject({ released: true });
     const postBackupUnconfirmedOb = await obligationOf(postBackupUnconfirmed);
     expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [postBackupUnconfirmedOb.id])).rows[0].d)
       .toMatchObject({ route: 'customer' });
     expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [postBackupConfirmedOb.id])).rows[0].d)
       .toMatchObject({ route: 'authorized' });
+    for (const ob of [missingModeOb, shortOb, incompleteOb, missingRefsOb, mismatchedOb]) {
+      expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [ob.id])).rows[0].d)
+        .toMatchObject({ route: 'retry' });
+    }
 
     // Run actual renewal runner: charges ONLY postBackupConfirmed + unconfirmedConfirmed on provider rail,
     // and recovers ONLY sandboxEligible on sandbox rail (exact 1-for-1 match with readHeldJobs).
