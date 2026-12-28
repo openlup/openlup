@@ -1962,3 +1962,201 @@ test('origin refusals are listed by ./lifecycle refusals with cause, fix and rec
     assert.equal(recheck, 'Run `./lifecycle origin`.', code);
   }
 });
+
+test('lifecycle CLI UX: grouped help, jobs --json on error, 4-part operator refusals, host settings, readiness JSON and proof JSON', () => {
+  const { app, invoke, io } = proofApplication('cli-ux-');
+  try {
+    // Grouped --help / -h / help exits 0 on stdout; unknown command exits 2 on stderr.
+    for (const flag of ['--help', '-h', 'help']) {
+      const h = invoke(flag);
+      assert.equal(h.status, 0, h.stderr);
+      assert.equal(h.stderr, '');
+      for (const heading of ['Setup & Lifecycle:', 'Configuration & Settings:', 'Readiness & Proof:', 'Operations & Jobs:', 'Backup & Upgrade:']) {
+        assert.ok(h.stdout.includes(heading), `${flag} missing ${heading}`);
+      }
+    }
+    const unknownCmd = invoke('no-such-command');
+    assert.equal(unknownCmd.status, 2);
+    assert.equal(unknownCmd.stdout, '');
+    assert.ok(unknownCmd.stderr.includes('Setup & Lifecycle:'));
+
+    // jobs --json when stopped or given bad options emits ONE pure parseable JSON document on stdout.
+    writeFileSync(join(app, 'docker'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    for (const [args, code] of [[['jobs', '--json'], 'starter_store_not_running'], [['jobs', '--bogus', '--json'], 'starter_argument_unknown']] as const) {
+      const res = invoke(...args);
+      assert.equal(res.status, 2, res.stderr);
+      assert.equal(res.stderr, '');
+      const doc = oneLine(res.stdout);
+      assert.equal(doc.formatVersion, 1);
+      assert.equal(doc.command, 'jobs');
+      assert.equal(doc.state, 'violated');
+      assert.equal(doc.exitCode, 2);
+      assert.equal(doc.findings[0].code, code);
+    }
+
+    // operator and sign-in-code refusals emit complete 4-part Observed / Cause / Fix / Recheck.
+    for (const args of [['operator'], ['operator', 'not-an-email'], ['sign-in-code'], ['sign-in-code', 'bad']]) {
+      const res = invoke(...args);
+      assert.equal(res.status, 2);
+      assert.equal(res.stdout, '');
+      assert.match(res.stderr, /\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u, args.join(' '));
+    }
+
+    // proof --json (bare and fixture) emits ONE pure parseable JSON refusal document on stdout.
+    for (const [args, tier] of [
+      [['proof', '--scenario', 'no_such_scenario', '--json'], 'postgres_sandbox'],
+      [['proof', 'postgres', '--scenario', 'no_such_scenario', '--json'], 'postgres_sandbox'],
+      [['proof', 'fixture', '--scenario', 'no_such_scenario', '--json'], 'fixture_preview'],
+    ] as const) {
+      const res = invoke(...args);
+      assert.equal(res.status, 2, res.stderr);
+      assert.equal(res.stderr, '');
+      const doc = oneLine(res.stdout);
+      assert.equal(doc.formatVersion, 1);
+      assert.equal(doc.tier, tier);
+      assert.equal(doc.exitCode, 2);
+      assert.equal(doc.passed, null);
+      assert.equal(doc.findings[0].code, 'starter_storefront_scenario_unknown');
+      assert.ok(doc.nextAction?.recheck);
+    }
+
+    // readiness --json without node_modules/.bin/openlup emits ONE pure parseable JSON document on stdout (no crash).
+    const noBin = invoke('readiness', '--json');
+    assert.equal(noBin.status, 2, noBin.stderr);
+    assert.equal(noBin.stderr, '');
+    const noBinDoc = oneLine(noBin.stdout);
+    assert.equal(noBinDoc.formatVersion, 1);
+    assert.equal(noBinDoc.status, 'unknown');
+    assert.equal(noBinDoc.findings[0].code, 'starter_installed_verify_unavailable');
+
+    // Host ./lifecycle settings and ./lifecycle readiness/verify --json against real openlup binary.
+    const installedModules = join(dirname(findPackageJSON('pg', import.meta.url)!), '..');
+    symlinkSync(installedModules, join(app, 'node_modules'), 'dir');
+    cpSync(join(root, 'verification-input.ts'), join(app, 'verification-input.ts'));
+    const sList = invoke('settings', 'list', '--json');
+    assert.equal(sList.status, 0, sList.stderr);
+    assert.ok(Array.isArray(oneLine(sList.stdout).entries));
+    const sShow = invoke('settings', 'show', 'renewal.enabled', '--json');
+    assert.equal(sShow.status, 0, sShow.stderr);
+    assert.equal(oneLine(sShow.stdout).setting.key, 'renewal.enabled');
+    const sCheck = invoke('settings', 'check', '--json');
+    assert.equal(sCheck.status, 0, sCheck.stderr);
+    assert.equal(oneLine(sCheck.stdout).state, 'checked');
+    const sSpoof = invoke('settings', 'list', '--app', './evil.ts', '--json');
+    assert.equal(sSpoof.status, 2);
+    assert.equal(oneLine(sSpoof.stdout).findings[0].code, 'starter_argument_unknown');
+
+    // Readiness and verify --json on an unbound-provider store emit one pure JSON document with truthful items and nonzero exit.
+    mkdirSync(join(app, 'dist'), { recursive: true });
+    writeFileSync(join(app, 'dist/index.html'), '<!doctype html><script type="module" src="/assets/app.js"></script>');
+    appendFileSync(join(app, 'owned/store.config.ts'), '\nfor (const cfg of Object.values(configurations)) cfg.briefProviders = { payments: "card-gateway", tax: "none", email: "capture", shipping: "manual" };\n');
+    for (const cmd of ['readiness', 'verify'] as const) {
+      const r = invoke(cmd, '--json');
+      assert.equal(r.status, 1, r.stdout || r.stderr);
+      assert.equal(r.stderr, '');
+      const doc = oneLine(r.stdout);
+      assert.equal(doc.formatVersion, 1);
+      assert.equal(doc.mode, 'local');
+      assert.equal(doc.target, 'local');
+      assert.equal(doc.status, 'unsatisfied');
+      assert.equal(doc.notForLive, true);
+      assert.ok(doc.items.some((i: { id: string; bound: boolean; passed: boolean }) => i.id === 'provider:payments' && !i.bound && i.passed === false));
+      if (doc.profileExclusions.every((e: { id: string }) => e.id !== 'subscriptions')) {
+        assert.ok(doc.items.some((i: { id: string }) => i.id === 'schedule:renewals'));
+      }
+      assert.ok(doc.items.some((i: { id: string }) => i.id === 'worker:worker'));
+      assert.ok(doc.items.some((i: { id: string }) => i.id === 'proof:storefront'));
+      assert.ok(doc.nextAction?.code);
+    }
+
+    // With a recorded compose project and running background-status stub, readiness probes live worker and stock.
+    mkdirSync(join(app, '.context'), { recursive: true });
+    writeFileSync(join(app, '.context/compose-project'), 'cli-ux-live\n');
+    const cfgId = selectConfiguration().id;
+    writeFileSync(join(app, 'docker'), `#!${process.execPath}
+      const line = process.argv.slice(2).join(' ');
+      if (line.includes('background-status')) {
+        process.stdout.write(JSON.stringify({ configuration: ${JSON.stringify(cfgId)}, worker: true, unconfirmed: 0, stockAvailability: {} }) + '\\n');
+        process.exit(0);
+      }
+      process.exit(1);
+    `, { mode: 0o755 });
+    const probed = invoke('readiness', '--configuration', cfgId, '--json');
+    assert.equal(probed.status, 1, probed.stderr);
+    const probedDoc = oneLine(probed.stdout);
+    assert.ok(probedDoc.items.some((i: { id: string; passed: boolean | null }) => i.id === 'worker:worker' && i.passed === true));
+    assert.equal(io(), '');
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('up --operator validates before Docker, bootstraps idempotently, refuses revoked/other operator, and recovers from interrupted install lock', () => {
+  const { app, io } = proofApplication('up-operator-');
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'up-operator-home-')));
+  try {
+    writeFileSync(join(app, 'docker'), `#!${process.execPath}
+      import { appendFileSync, readFileSync } from 'node:fs';
+      import { env } from 'node:process';
+      const args = process.argv.slice(2), line = args.join(' ');
+      if (args[0] === 'version' || args[1] === 'version') process.exit(0);
+      appendFileSync('io', line + '\\n');
+      if (line.includes('config --no-env-resolution')) {
+        process.stdout.write(JSON.stringify({ name: 'up-operator-proj', services: { database: { volumes: [{ type: 'volume', source: 'database', target: '/var/lib/postgresql/data' }] } }, volumes: { database: { name: 'up-operator-proj_database' } } }));
+      } else if (args[0] === 'ps') {
+        process.stdout.write('');
+      } else if (line.includes('volume inspect')) {
+        process.exit(0);
+      } else if (line.includes('lifecycle.mjs install')) {
+        process.stdout.write('openlup-install-report:' + JSON.stringify({ formatVersion: 1, state: 'satisfied', exitCode: 0, configuration: ${JSON.stringify(selectConfiguration().id)}, packs: [], findings: [] }) + '\\n');
+      } else if (line.includes('psql')) {
+        appendFileSync('sql-calls', readFileSync(0, 'utf8'));
+        process.stdout.write(env.OP_ROSTER_RESULT ?? '1\\n');
+      } else if (line.includes('background-status')) {
+        process.stdout.write(JSON.stringify({ configuration: ${JSON.stringify(selectConfiguration().id)}, worker: true, unconfirmed: 0 }) + '\\n');
+      }
+    `, { mode: 0o755 });
+    const run = (extraEnv: Record<string, string>, ...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', ...args], {
+      cwd: app, encoding: 'utf8',
+      env: { ...processEnv, HOME: home, COMPOSE_PROJECT_NAME: 'up-operator-proj', PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), ...extraEnv },
+    });
+
+    // Validation refuses before touching Docker.
+    for (const [args, code] of [
+      [['up', '--operator'], 'starter_argument_value_required'],
+      [['up', '--operator', '--json'], 'starter_argument_value_required'],
+      [['up', '--operator', 'bad-email'], 'starter_operator_email_invalid'],
+      [['up', '--operator', 'a@example.test', '--operator', 'b@example.test'], 'starter_argument_duplicate'],
+    ] as [string[], string][]) {
+      const res = run({}, ...args);
+      assert.equal(res.status, 2, res.stderr);
+      assert.equal((args.includes('--json') ? oneLine(res.stdout).findings[0].code : res.stderr.split('\n')[0]), code);
+    }
+    assert.equal(io(), '');
+
+    // First run + idempotent second run both succeed and invoke operator bootstrap + roster check.
+    const first = run({}, 'up', '--operator', 'owner@example.test', '--json');
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(oneLine(first.stdout).state, 'satisfied');
+    assert.match(io(), /lifecycle\.mjs operator owner@example\.test/u);
+    assert.match(io(), /psql .*email=owner@example\.test/u);
+
+    const second = run({}, 'up', '--operator', 'owner@example.test', '--json');
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(oneLine(second.stdout).state, 'satisfied');
+
+    // Revoked or different operator (roster SQL returns 0) refuses with starter_operator_exists.
+    const revoked = run({ OP_ROSTER_RESULT: '0\n' }, 'up', '--operator', 'revoked@example.test');
+    assert.equal(revoked.status, 2);
+    assert.match(revoked.stderr, /starter_operator_exists\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u);
+
+    // Interrupted install retry in place: dead-PID lock + existing .context/compose-project recovers cleanly.
+    const lockDir = join(app, '.context/.compose-operation');
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, '999999-stale'), '');
+    const recovered = run({}, 'up', '--operator', 'owner@example.test', '--json');
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.equal(oneLine(recovered.stdout).state, 'satisfied');
+  } finally {
+    rmSync(app, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});

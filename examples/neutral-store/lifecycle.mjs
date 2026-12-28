@@ -27,6 +27,14 @@ const installationHintLimit = 240;
 const json = args.includes('--json');
 const proofUsage = './lifecycle proof postgres [--checkout] [--scenario <id>] [--database-url <url>] [--static-root <directory>] [--target-url <url>]';
 const markDisposableUsage = './lifecycle mark-disposable --database-url <url>';
+const lifecycleHelp = [
+  'Usage: ./lifecycle <command> [options]',
+  'Setup & Lifecycle:\n  candidate <core.tgz> <outbox.tgz> <platform.tgz>  |  down\n  up [--brief <file> | --configuration <id>] [--operator <e-mail>] [--json]\n  operator <e-mail>  |  sign-in-code <e-mail>\n  scaffold client [--list --json]  |  scaffold skeleton <empty-directory>',
+  'Configuration & Settings:\n  settings <list|show|explain|check|diff|preview> [args...]\n  catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json]\n  delivery [preview <mode> | apply <mode> <revision>] --configuration <id>\n  ownership  |  origin  |  refusals [--json]',
+  `Readiness & Proof:\n  readiness [--configuration <id>] [--target <name>] [--checkout <selection.json>] [--json]\n  verify [--checkout <selection.json>] [--json]\n  proof [--checkout] [--scenario <id>] [--json]  |  proof fixture [--scenario <id> [--width <pixels>]] [--target-url <url>] [--json]\n  ${proofUsage} [--json]  |  ${markDisposableUsage}\n  preview --states --json  |  browser [Playwright selection flags]`,
+  'Operations & Jobs:\n  jobs [release <held-since>] [--configuration <id>] [--json]\n  order-evidence <order-uuid> --configuration <id>  |  activation-gaps --configuration <id> [--cursor <position>]  |  repair-activation <order-uuid> --configuration <id>\n  checkout-recovery --configuration <id> --database-url <runtime-url>  |  checkout-recovery --configuration <id> --preview\n  care|renewal|mail-status|mail-reconcile --configuration <id> --database-url <runtime-url>\n  renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text>',
+  'Backup & Upgrade:\n  backup [--stop]  |  restore <file> [--from <store>]  |  upgrade --to <version> [--plan | --rehearse]  |  upgrade --survival',
+].join('\n\n') + '\n';
 
 function run(executable, argv, input, toStderr = false) {
   execFileSync(executable, argv, { cwd: root,
@@ -34,10 +42,30 @@ function run(executable, argv, input, toStderr = false) {
     ...(input === undefined ? {} : { input }) });
 }
 
-function delegate(executable, argv) {
-  const result = spawnSync(executable, argv, { cwd: root, stdio: 'inherit' });
+function delegate(executable, argv, childEnv = env) {
+  const result = spawnSync(executable, argv, { cwd: root, env: childEnv, stdio: 'inherit' });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
+}
+
+async function resolveOpenlupBinary() {
+  for (const candidate of [resolve(root, 'node_modules/.bin/openlup'), ...(existsSync(resolve(root, 'extract.mjs')) ? [resolve(root, '../../node_modules/.bin/openlup')] : [])]) {
+    try { await access(candidate); return candidate; } catch { /* Try next candidate. */ }
+  }
+  throw starterDiagnostic('starter_installed_verify_unavailable');
+}
+
+function assertOperatorEmail(email) {
+  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu.test(email) || email.length > 254)
+    throw starterDiagnostic('starter_operator_email_invalid');
+}
+
+async function bootstrapStoreOperator(compose, email, notRunning) {
+  composeRun(compose, ['exec', '-T', '--user', 'node', 'application', 'node', 'lifecycle.mjs', 'operator', email], undefined, notRunning);
+  const { operatorRosterSql } = await import('./installation/operator-roster.ts');
+  const { stdout } = composeRun(compose, ['exec', '-T', 'database', 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-v', `email=${email}`,
+    '-U', 'starter_install', '-d', 'neutral_store'], operatorRosterSql, notRunning);
+  if (stdout.trim() !== '1') throw starterDiagnostic('starter_operator_exists');
 }
 
 function lifecycleOptions(argv, allowConfiguration = true) {
@@ -58,14 +86,14 @@ function lifecycleOptions(argv, allowConfiguration = true) {
   return configuration;
 }
 
-/** Take `--brief <file>` out of the arguments of `up`. */
-function briefOption(argv) {
-  const index = argv.indexOf('--brief');
+/** Take a single-valued option out of `argv`. */
+function takeOption(argv, flag) {
+  const index = argv.indexOf(flag);
   if (index < 0) return { rest: argv };
-  if (argv.indexOf('--brief', index + 1) >= 0) throw starterDiagnostic('starter_argument_duplicate');
-  const path = argv[index + 1];
-  if (!path || path.startsWith('--')) throw starterDiagnostic('starter_argument_value_required');
-  return { path, rest: argv.toSpliced(index, 2) };
+  if (argv.indexOf(flag, index + 1) >= 0) throw starterDiagnostic('starter_argument_duplicate');
+  const value = argv[index + 1];
+  if (!value || value.startsWith('--')) throw starterDiagnostic('starter_argument_value_required');
+  return { value, rest: argv.toSpliced(index, 2) };
 }
 
 function ownedConfiguration(owner, selected) {
@@ -103,7 +131,7 @@ function commandRefusal(error, stage, allowLegacy = false) {
   const guidance = code && starterGuidance(code);
   if (!guidance) return installationFinding(installationFailure(error, stage, 'launch'));
   const prerequisite = stage === '/installation' ? 'demonstration installation'
-    : stage === '/activation' ? 'sandbox activation' : 'selected configuration';
+    : stage === '/activation' ? 'sandbox activation' : stage === '/operator' ? 'operator command' : 'selected configuration';
   const { cause = `The ${prerequisite} failed a starter prerequisite.`, fix, recheck } = guidance;
   const observed = Object.hasOwn(argumentObserved, code) ? argumentObserved[code] : `The starter refused the ${prerequisite}.`;
   if (command === 'up' && stage === '/arguments' && code === 'starter_port_invalid')
@@ -112,6 +140,10 @@ function commandRefusal(error, stage, allowLegacy = false) {
   const [commandFix, commandRecheck] = command === 'refusals'
     ? ['Use `./lifecycle refusals` with at most one `--json` option.', 'Repeat the refusals command with the corrected options.']
     : command === 'jobs' && code.startsWith('starter_argument_') ? ['Use `./lifecycle jobs` to read, or `./lifecycle jobs release <held-since>` with the time that it shows.', 'Run `./lifecycle jobs`.']
+    : command === 'operator' && code.startsWith('starter_argument_') ? ['Pass one e-mail address: `./lifecycle operator <e-mail>`.', 'Repeat `./lifecycle operator <e-mail>`.']
+    : command === 'sign-in-code' && code.startsWith('starter_argument_') ? ['Pass one e-mail address: `./lifecycle sign-in-code <e-mail>`.', 'Repeat `./lifecycle sign-in-code <e-mail>`.']
+    : command === 'readiness' && code.startsWith('starter_argument_') ? ['Use `./lifecycle readiness [--configuration <id>] [--target <name>] [--checkout <selection.json>] [--json]`.', 'Repeat `./lifecycle readiness --json`.']
+    : command === 'settings' && code.startsWith('starter_argument_') ? ['Use `./lifecycle settings <list|show|explain|check|diff|preview> [args...]`.', 'Repeat `./lifecycle settings list --json`.']
     : command === 'origin' ? ['Run `./lifecycle origin` without arguments.', 'Run `./lifecycle origin`.'] : [];
   return installationFinding(refusal(code, diagnostic?.guidance?.path ?? stage, observed, cause,
     commandFix ?? diagnostic?.guidance?.fix ?? fix, commandRecheck ?? recheck));
@@ -417,7 +449,9 @@ if (command === 'refusals') {
   let configuration = '', packs = [], stage = '/arguments';
   let final, handoff, unlock, dataVolume, briefStep;
   try {
-    const { path: briefPath, rest } = briefOption(args);
+    const { value: briefPath, rest: afterBrief } = takeOption(args, '--brief');
+    const { value: operatorEmail, rest } = takeOption(afterBrief, '--operator');
+    if (operatorEmail) assertOperatorEmail(operatorEmail);
     const selected = lifecycleOptions(rest);
     let prepared;
     if (briefPath) {
@@ -500,8 +534,21 @@ if (command === 'refusals') {
       progress('runtime probe');
       composeRun(compose, ['exec', '-T', 'application', 'node', 'lifecycle.mjs', 'runtime-probe'], undefined,
         ({ stdout }) => [runtimeReadFailed, runtimeAuthFailed].includes(stdout?.trim()) ? stdout.trim() : undefined);
-      progress(`ready: ${config.publicOrigin ?? `http://127.0.0.1:${port}`}`);
-      if (!json) process.stderr.write('Operator panel: run `./lifecycle operator <your e-mail>` once to create the operator.\n');
+      if (operatorEmail) {
+        stage = '/operator';
+        progress('operator');
+        await bootstrapStoreOperator(compose, operatorEmail);
+      }
+      const originUrl = config.publicOrigin ?? `http://127.0.0.1:${port}`;
+      progress(`ready: ${originUrl}`);
+      if (!json) {
+        if (operatorEmail) {
+          const { routes } = await import('./shared/routes.ts');
+          process.stderr.write(`Operator ${operatorEmail} is ready: open ${originUrl}${routes.admin[config.market.defaultLocale]} and read the code with \`./lifecycle sign-in-code ${operatorEmail}\`.\n`);
+        } else {
+          process.stderr.write('Operator panel: run `./lifecycle operator <your e-mail>` once to create the operator.\n');
+        }
+      }
       final = installReport(configuration, packs);
       if (!json) {
         const say = text => process.stdout.write(text + '\n');
@@ -537,7 +584,7 @@ if (command === 'refusals') {
       if (json) final = installReport(configuration, packs, finding);
       else {
         if (Object.hasOwn(finding, 'subject')) process.stderr.write(physicalReport(finding));
-        else if (finding.code.startsWith('starter_brief_') || stage === '/installation' && /^starter_(runtime|compose)_/u.test(finding.code))
+        else if (finding.code.startsWith('starter_brief_') || stage === '/operator' || stage === '/installation' && /^starter_(runtime|compose)_/u.test(finding.code))
           process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
         else process.stderr.write(`${finding.code}\nFix: ${finding.fix}\n`);
         process.exitCode = 2;
@@ -554,15 +601,27 @@ if (command === 'refusals') {
   try { await freshRuntimeRead(runtimeConnectionString()); }
   catch (error) { process.stdout.write((runtimeFinding(error) ?? 'starter_installation_failed') + '\n'); process.exitCode = 2; }
 } else if (command === 'background-status') {
-  // Internal container entry for `up`. A failed read says nothing here, because its error can hold private text.
+  // Internal container entry for `up` and `readiness`. A failed read says nothing here, because its error can hold private text.
   try {
     const { workerConnected } = await import('./host/background-work.ts');
     const configuration = lifecycleOptions(args);
     const { countUnconfirmedRenewals } = await import('./host/support-exceptions.ts');
     const { readJobsHold } = await import('./host/job-admission.ts');
+    const owner = await import('./owned/store.config.ts').catch(() => undefined);
+    const config = owner ? (configuration === undefined ? owner.selectConfiguration() : owner.configurations?.[configuration]) : undefined;
     const status = await freshRuntimeRead(runtimeConnectionString(), async db => {
       const hold = await readJobsHold(db), unconfirmed = await countUnconfirmedRenewals(db);
-      return hold ? { worker: false, unconfirmed, hold: jobsHeldGuidance(hold) } : { worker: await workerConnected(db, configuration), unconfirmed };
+      let stockAvailability;
+      const skus = config?.offer.products.map(p => p.sku) ?? [];
+      if (config && skus.length) {
+        try {
+          const { createPostgresStockAvailability } = await import('@openlup/platform/inventory');
+          const stock = await createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`, now: () => new Date().toISOString() }).readInstalled(skus);
+          stockAvailability = Object.fromEntries(skus.map(sku => [sku, stock.get(sku)?.stale ? 0 : stock.get(sku)?.availableForNewPurchases ?? 0]));
+        } catch { /* Preserve worker/hold status if stock availability cannot be read. */ }
+      }
+      const base = hold ? { worker: false, unconfirmed, hold: jobsHeldGuidance(hold) } : { worker: await workerConnected(db, config?.id ?? configuration), unconfirmed };
+      return stockAvailability ? { ...base, configuration: config.id, stockAvailability } : base;
     });
     process.stdout.write(JSON.stringify(status) + '\n');
   } catch { process.exitCode = 2; }
@@ -714,14 +773,19 @@ if (command === 'refusals') {
       'The preview command lists the fixture state catalogue as JSON.', 'Run `./lifecycle preview --states --json`.'));
     process.exitCode = 2;
   }
-} else if (command === 'proof' && args[0] === 'fixture') {
-  await storefrontProofFixture(args.slice(1));
-} else if (command === 'proof' && args[0] === 'postgres') {
-  await storefrontProofPostgres(args.slice(1));
+} else if (command === 'proof') {
+  if (args[0] === 'fixture') await storefrontProofFixture(args.slice(1));
+  else if (args[0] === 'postgres') await storefrontProofPostgres(args.slice(1));
+  else if (!args.length || args[0].startsWith('--')) await storefrontProofPostgres(args);
+  else {
+    await writeProofError(refusal('starter_argument_unknown', 'argv', 'The proof command received an unsupported subcommand.',
+      'Use fixture or postgres, or pass postgres proof options directly.', `Use ./lifecycle proof fixture [...] or ${proofUsage}.`, 'Run the corrected command again.'),
+      'postgres_sandbox', json, 2);
+  }
 } else if (command === 'mark-disposable') {
   await markDisposable(args);
 } else if (command === 'settings' && args.slice(0, [...args, '--'].indexOf('--')).includes('--help')) {
-  delegate(resolve(root, 'node_modules/.bin/openlup'), ['settings', ...args]);
+  delegate(await resolveOpenlupBinary(), ['settings', ...args]);
 } else if (['mail-status', 'mail-reconcile', 'checkout-recovery', 'order-evidence', 'activation-gaps', 'repair-activation', 'care', 'renewal', 'renewal-result', 'settings'].includes(command)) {
   const evidence = command === 'order-evidence';
   const repair = command === 'repair-activation';
@@ -729,17 +793,24 @@ if (command === 'refusals') {
   const record = command === 'renewal-result';
   try {
     if (command === 'settings') {
-      if (!runtimeMounted() || !['show', 'preview'].includes(args[0])) throw starterDiagnostic('starter_argument_unknown');
-      const line = mountedRuntimeLine();
-      if (args.slice(1).some(arg => /^--(?:app|database-url|database-password-fd)(?:=|$)/u.test(arg)))
-        throw starterDiagnostic('starter_argument_unknown');
-      const target = await settingsDatabaseUrl(args);
-      const child = spawn(resolve(root, 'node_modules/.bin/openlup'),
-        ['settings', ...args, '--app', `./${managedPrefix}owned/settings-host.ts`, '--database-url', target, '--database-password-fd', '3'],
-        { cwd: root, stdio: ['inherit', 'inherit', 'inherit', 'pipe'] });
-      child.stdio[3].on('error', () => {});
-      child.stdio[3].end(line);
-      process.exitCode = await new Promise((done, fail) => { child.once('error', fail); child.once('close', code => done(code ?? 1)); });
+      if (runtimeMounted()) {
+        if (!['show', 'preview'].includes(args[0])) throw starterDiagnostic('starter_argument_unknown');
+        const line = mountedRuntimeLine();
+        if (args.slice(1).some(arg => /^--(?:app|database-url|database-password-fd)(?:=|$)/u.test(arg)))
+          throw starterDiagnostic('starter_argument_unknown');
+        const target = await settingsDatabaseUrl(args);
+        const child = spawn(await resolveOpenlupBinary(),
+          ['settings', ...args, '--app', `./${managedPrefix}owned/settings-host.ts`, '--database-url', target, '--database-password-fd', '3'],
+          { cwd: root, stdio: ['inherit', 'inherit', 'inherit', 'pipe'] });
+        child.stdio[3].on('error', () => {});
+        child.stdio[3].end(line);
+        process.exitCode = await new Promise((done, fail) => { child.once('error', fail); child.once('close', code => done(code ?? 1)); });
+      } else {
+        if (!['list', 'show', 'explain', 'check', 'diff', 'preview'].includes(args[0])) throw starterDiagnostic('starter_argument_unknown');
+        if (args.slice(1).some(arg => /^--(?:app|database-password-fd)(?:=|$)/u.test(arg)))
+          throw starterDiagnostic('starter_argument_unknown');
+        delegate(await resolveOpenlupBinary(), ['settings', ...args, '--app', `./${managedPrefix}owned/settings-host.ts`]);
+      }
     } else {
       const { selectConfiguration } = await import('./owned/store.config.ts');
       const { parseHostArguments, assertConfig } = await import('./shared/config.ts');
@@ -849,7 +920,7 @@ if (command === 'refusals') {
     }
   } catch (error) {
     const refused = installationFinding(error);
-    if (!refused && !runtimeMounted() && !repair && !gaps && !evidence && !record) throw error;
+    if (!refused && !runtimeMounted() && !repair && !gaps && !evidence && !record && command !== 'settings') throw error;
     const fallback = evidence ? 'starter_order_evidence_unavailable' : repair || gaps ? 'starter_activation_repair_failed'
       : record ? 'starter_renewal_result_failed' : 'starter_installation_failed';
     const code = runtimeFinding(error) ?? readStarterDiagnostic(error)?.code
@@ -906,14 +977,17 @@ if (command === 'refusals') {
     }
   } catch (error) {
     const finding = commandRefusal(error, command === 'delivery' ? '/delivery' : '/jobs', true);
-    if (command === 'delivery' && finding.code.startsWith('starter_argument_')) {
+    if (command === 'jobs' && json) {
+      await emit({ command: 'jobs', ...installReport('', [], finding) });
+    } else if (command === 'delivery' && finding.code.startsWith('starter_argument_')) {
       process.stderr.write('Use ./lifecycle delivery [preview <mode> | apply <mode> <revision>] --configuration <id>. Modes: off, shadow, protect, auto_align.\n');
+      process.exitCode = 2;
     } else {
       process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
       if (command === 'delivery' && !installationFinding(error) && !readStarterDiagnostic(error))
         process.stderr.write('Check the database control, recorded delivery history and installer permissions. After maintenance, inspect the mode again before retrying.\n');
+      process.exitCode = 2;
     }
-    process.exitCode = 2;
   } finally { try { handoff?.cleanup(); } finally { await unlock?.(); } }
 } else if (command === 'operator' && runtimeMounted()) {
   // Internal entry inside the application container. The host command below adds the rosters as the database owner.
@@ -931,7 +1005,7 @@ if (command === 'refusals') {
     const [email, ...rest] = args;
     if (!email || email.startsWith('--')) throw starterDiagnostic('starter_argument_value_required');
     if (rest.length) throw starterDiagnostic('starter_argument_unknown');
-    if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu.test(email) || email.length > 254) throw starterDiagnostic('starter_operator_email_invalid');
+    assertOperatorEmail(email);
     checkDocker(dockerPrerequisites);
     const recorded = await recordedProject();
     const project = recorded ?? composeConfig({ args: ['compose'], env }).name;
@@ -947,11 +1021,7 @@ if (command === 'refusals') {
       process.stderr.write(`${message.code ? '6-digit code' : 'Token for the token form'}, valid until ${message.expiresAt}\n`);
       process.stdout.write((message.code ?? message.token) + '\n');
     } else {
-      composeRun(compose, ['exec', '-T', '--user', 'node', 'application', 'node', 'lifecycle.mjs', 'operator', email], undefined, notRunning);
-      const { operatorRosterSql } = await import('./installation/operator-roster.ts');
-      const { stdout } = composeRun(compose, ['exec', '-T', 'database', 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-v', `email=${email}`,
-        '-U', 'starter_install', '-d', 'neutral_store'], operatorRosterSql, notRunning);
-      if (stdout.trim() !== '1') throw starterDiagnostic('starter_operator_exists');
+      await bootstrapStoreOperator(compose, email, notRunning);
       // The port of the running container, because this shell may not have the variable that chose it.
       const [container] = composeRun(compose, ['ps', '--format', 'json', 'application'], undefined, notRunning).stdout.trim().split('\n')
         .flatMap(line => line ? JSON.parse(line) : []);
@@ -966,7 +1036,7 @@ if (command === 'refusals') {
     }
   } catch (error) {
     const finding = commandRefusal(error, '/operator', true);
-    process.stderr.write(`${finding.code}\nFix: ${finding.fix}\n`);
+    process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
     process.exitCode = 2;
   }
 } else if (command === 'down') {
@@ -1036,14 +1106,8 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
   process.exit(process.exitCode ?? 0);
-} else if (command === 'verify') {
-  const binary = resolve(root, 'node_modules/.bin/openlup');
-  try { await access(binary); }
-  catch { throw new Error('starter_installed_verify_unavailable'); }
-  const explicitApp = args.some(arg => arg === '--app' || arg.startsWith('--app='));
-  // Only the starter verifier is always local. A caller-supplied app owns its environment.
-  if (!explicitApp) delete env.OPENLUP_STOREFRONT_TARGET_URL;
-  delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', `./${managedPrefix}verification-input.ts`])]);
+} else if (command === 'verify' || command === 'readiness') {
+  await runReadinessCommand(command, args);
 } else if (command === 'upgrade') {
   if (['plan', 'apply', 'impact'].includes(args[0])) {
     const binary = resolve(root, 'node_modules/.bin/openlup');
@@ -1074,9 +1138,92 @@ if (command === 'refusals') {
     process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
     process.exitCode = 2;
   }
+} else if (command === 'help' || command === '--help' || command === '-h') {
+  process.stdout.write(lifecycleHelp);
+  process.exitCode = 0;
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--brief <file> | --configuration <id>] [--json] | operator <e-mail> | sign-in-code <e-mail> | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | scaffold client [--list --json] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | order-evidence <order-uuid> --configuration <id> | activation-gaps --configuration <id> [--cursor <position>] | repair-activation <order-uuid> --configuration <id> | checkout-recovery --configuration <id> --database-url <runtime-url> | checkout-recovery --configuration <id> --preview | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text> | mail-status --configuration <id> --database-url <runtime-url> | mail-reconcile --configuration <id> --database-url <runtime-url> | delivery [preview <mode> | apply <mode> <revision>] --configuration <id> | jobs [release <held-since>] [--configuration <id>] | backup [--stop] | restore <file> [--from <store>] | down | verify [--checkout <selection.json>] [--json] | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
+  process.stderr.write(lifecycleHelp);
   process.exitCode = 2;
+}
+
+async function probeLocalBackgroundStatus(configId) {
+  try {
+    const project = await recordedProject();
+    if (!project) return undefined;
+    const probe = spawnSync('docker', ['compose', '--project-name', project, 'exec', '-T', 'application',
+      'node', 'lifecycle.mjs', 'background-status', ...(configId ? ['--configuration', configId] : [])],
+      { cwd: root, env, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    if (probe.status !== 0 || !probe.stdout?.trim()) return undefined;
+    const parsed = JSON.parse(probe.stdout.trim());
+    if (typeof parsed?.worker !== 'boolean') return undefined;
+    return {
+      configuration: typeof parsed.configuration === 'string' ? parsed.configuration : configId ?? '',
+      project, worker: parsed.worker,
+      ...(parsed.hold ? { hold: parsed.hold } : {}),
+      ...(parsed.stockAvailability ? { stockAvailability: parsed.stockAvailability } : {}),
+    };
+  } catch { return undefined; }
+}
+
+async function runReadinessCommand(cmd, argv) {
+  let target = (env.OPENLUP_VERIFY_TARGET ?? '').trim() || 'local';
+  try {
+    const explicitApp = cmd === 'verify' && argv.some(arg => arg === '--app' || arg.startsWith('--app='));
+    let configuration;
+    const forwarded = [];
+    if (explicitApp) {
+      forwarded.push(...argv);
+    } else {
+      const { value: cfg, rest: r1 } = takeOption(argv, '--configuration');
+      const { value: tgt, rest: r2 } = takeOption(r1, '--target');
+      configuration = cfg;
+      if (tgt !== undefined) target = tgt.trim() || 'local';
+      if (cmd === 'readiness') {
+        const { value: checkout, rest: r3 } = takeOption(r2, '--checkout');
+        let jsonSeen = false;
+        for (const arg of r3) {
+          if (arg === '--json') { if (jsonSeen) throw starterDiagnostic('starter_argument_duplicate'); jsonSeen = true; forwarded.push(arg); }
+          else if (arg === '--help') forwarded.push(arg);
+          else throw starterDiagnostic('starter_argument_unknown');
+        }
+        if (checkout) forwarded.push('--checkout', checkout);
+      } else {
+        forwarded.push(...r2);
+      }
+      if (configuration !== undefined) {
+        const owner = await import('./owned/store.config.ts');
+        if (owner.configurations && !Object.hasOwn(owner.configurations, configuration))
+          throw starterDiagnostic('starter_configuration_unknown');
+      }
+    }
+    const binary = await resolveOpenlupBinary();
+    const childEnv = { ...env };
+    if (!explicitApp) {
+      delete childEnv.OPENLUP_STOREFRONT_TARGET_URL;
+      childEnv.OPENLUP_VERIFY_TARGET = target;
+      if (configuration) childEnv.OPENLUP_VERIFY_CONFIGURATION = configuration;
+      else delete childEnv.OPENLUP_VERIFY_CONFIGURATION;
+      if (!childEnv.OPENLUP_STARTER_BACKGROUND_STATUS) {
+        const bg = await probeLocalBackgroundStatus(configuration);
+        if (bg) childEnv.OPENLUP_STARTER_BACKGROUND_STATUS = JSON.stringify(bg);
+      }
+    }
+    delegate(binary, ['verify', ...forwarded, ...(explicitApp ? [] : ['--app', `./${managedPrefix}verification-input.ts`])], childEnv);
+  } catch (error) {
+    const finding = commandRefusal(error, '/arguments', true);
+    if (json) {
+      await emit({
+        formatVersion: 1, command: cmd, mode: target === 'local' ? 'local' : 'external', target,
+        status: 'unknown', state: 'unknown', notForLive: true, profileExclusions: [], items: [],
+        proof: { buildDigest: null, configDigest: null, origin: null, mode: null, version: null, time: null, scope: null, matched: false },
+        nextAction: { type: 'run', code: finding.code, observed: finding.observed, cause: finding.cause, command: finding.recheck, recheck: finding.recheck },
+        exitCode: 2, findings: [finding],
+      });
+    } else {
+      process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+      process.exitCode = 2;
+    }
+  }
 }
 
 /** Check the configuration that the settings command itself selects. */
@@ -1561,6 +1708,23 @@ function writeProofRefusal(error, write = output => process.stderr.write(output)
   write(`${error.code}\nPath: ${error.path ?? 'owned/storefront-proof.json'}\nObserved: ${error.observed}\nCause: ${error.causeText}\nFix: ${error.fix}\nRecheck: ${error.recheck}\n`);
 }
 
+async function writeProofError(error, tier, jsonMode, exitCode = 2) {
+  if (!jsonMode) {
+    writeProofRefusal(error);
+    process.exitCode = exitCode;
+    return;
+  }
+  const finding = typeof error?.observed === 'string'
+    ? { code: error.code, path: error.path ?? 'owned/storefront-proof.json', observed: error.observed, cause: error.causeText ?? error.cause ?? '', fix: error.fix, recheck: error.recheck }
+    : commandRefusal(error, '/proof', true);
+  await emit({
+    formatVersion: 1, tier, exitCode, passed: null,
+    proof: { buildDigest: null, configDigest: null, origin: null, mode: 'local', version: null, time: null, scope: null },
+    scenarios: [], notApplicable: [], findings: [finding],
+    nextAction: { type: 'run', code: finding.code, observed: finding.observed, cause: finding.cause, command: finding.recheck, recheck: finding.recheck },
+  });
+}
+
 function fixtureProofRefusal(code, observed, causeText, fix, recheck = fix) {
   return { code, path: 'argv', observed, causeText, fix, recheck };
 }
@@ -1591,12 +1755,18 @@ function parseTargetOrigin(value, createRefusal, { allowLocal = env.OPENLUP_STOR
 }
 
 function parseFixtureProofArgs(argv) {
-  let scenario, width, targetUrl, allowLocalTarget = false;
+  let scenario, width, targetUrl, allowLocalTarget = false, jsonMode = false;
   for (let index = 0; index < argv.length;) {
     const flag = argv[index];
     if (flag === '--allow-local-target') {
       if (allowLocalTarget) return null;
       allowLocalTarget = true;
+      index += 1;
+      continue;
+    }
+    if (flag === '--json') {
+      if (jsonMode) return null;
+      jsonMode = true;
       index += 1;
       continue;
     }
@@ -1617,10 +1787,10 @@ function parseFixtureProofArgs(argv) {
   }
   if (width !== undefined && scenario === undefined) return null;
   if (allowLocalTarget && targetUrl === undefined) return null;
-  return { scenario, width, targetUrl, allowLocalTarget };
+  return { scenario, width, targetUrl, allowLocalTarget, json: jsonMode };
 }
 
-async function runPublishGate({ targetUrl, proofFile, verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths, notApplicable, purchaseModes }) {
+async function runPublishGate({ targetUrl, proofFile, verdictDirectory, verdictFiles, identity, configuration, tier, scenarioId, widths, notApplicable, purchaseModes, output = process.stdout }) {
   const { evaluateStorefrontPublishGate, storefrontFlows, storefrontScenarioResult } = await import('@openlup/platform/lifecycle');
   const verdicts = await Promise.all(verdictFiles.map(async file =>
     JSON.parse(await readFile(resolve(root, verdictDirectory, file), 'utf8'))));
@@ -1661,16 +1831,18 @@ async function runPublishGate({ targetUrl, proofFile, verdictDirectory, verdictF
     const finding = await checkRequiredStoreOperations(proofFile.host.requiredOperations, { targetUrl, tier, clients: identity.build.clients });
     if (finding) throw refusal('starter_publish_gate_refused', finding.file, finding.observed, finding.cause, finding.fix, finding.recheck);
   }
-  process.stdout.write(`Publish gate (${tier}): admitted (${configuration})\n`);
+  output.write(`Publish gate (${tier}): admitted (${configuration})\n`);
 }
 
 async function storefrontProofFixture(argv) {
   const command = 'Run `npm run proof:fixture`.';
   const tier = 'fixture_preview';
+  const jsonMode = argv.includes('--json');
+  const progressOut = jsonMode ? process.stderr : process.stdout;
   const runPhase = (name, executable, args, environment = env) => {
     const start = performance.now();
-    const result = spawnSync(executable, args, { cwd: root, env: environment, stdio: 'inherit' });
-    process.stdout.write(`storefront proof phase ${name}: ${Math.round(performance.now() - start)} ms\n`);
+    const result = spawnSync(executable, args, { cwd: root, env: environment, stdio: jsonMode ? ['inherit', 2, 'inherit'] : 'inherit' });
+    progressOut.write(`storefront proof phase ${name}: ${Math.round(performance.now() - start)} ms\n`);
     return result.status ?? 1;
   };
   let kit, scenarios, proof, widths, targetUrl;
@@ -1708,8 +1880,7 @@ async function storefrontProofFixture(argv) {
       widths = [Number(width)];
     }
   } catch (error) {
-    writeProofRefusal(error);
-    process.exitCode = 2;
+    await writeProofError(error, tier, jsonMode, 2);
     return;
   }
   const childEnv = {
@@ -1724,8 +1895,7 @@ async function storefrontProofFixture(argv) {
     try {
       identity = await kit.storefrontBuildIdentity(root, proof, undefined, tier);
     } catch (error) {
-      writeProofRefusal(error);
-      process.exitCode = 2;
+      await writeProofError(error, tier, jsonMode, 2);
       return;
     }
   } else {
@@ -1741,11 +1911,14 @@ async function storefrontProofFixture(argv) {
       } catch { cachedBuild = false; }
     }
     if (cachedBuild) {
-      for (const phase of ['typecheck', 'build', 'build:fixture']) process.stdout.write(`storefront proof phase ${phase}: 0 ms\n`);
+      for (const phase of ['typecheck', 'build', 'build:fixture']) progressOut.write(`storefront proof phase ${phase}: 0 ms\n`);
     } else {
       for (const phase of ['typecheck', 'build', 'build:fixture']) {
         process.exitCode = runPhase(phase, 'npm', ['run', phase]);
-        if (process.exitCode !== 0) return;
+        if (process.exitCode !== 0) {
+          if (jsonMode) await writeProofError(refusal('starter_database_browser_command_failed', phase, `Fixture proof phase ${phase} exited with status ${process.exitCode}.`, 'The fixture client must typecheck and build before running browser proofs.', `Check the ${phase} output on stderr and fix the error.`, command), tier, true, 1);
+          return;
+        }
       }
       await mkdir(stampDir, { recursive: true });
       await writeFile(stampFile, `${JSON.stringify({ digest: buildDigest })}\n`);
@@ -1763,7 +1936,7 @@ async function storefrontProofFixture(argv) {
     const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
       proof: { ...proof, configuration }, ...(identity ? { identity } : {}), scenarios, playwrightExit, widths, tier,
     })));
-    process.stdout.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n${reports.map(report => report.text).join('\n')}\n`);
+    progressOut.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n`);
     process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
     if (targetUrl && process.exitCode === 0) {
       await runPublishGate({
@@ -1777,12 +1950,14 @@ async function storefrontProofFixture(argv) {
         tier,
         scenarioId: scenario,
         widths,
+        output: progressOut,
       });
     }
+    if (jsonMode) process.stdout.write(kit.formatStorefrontProofJson(reports, { tier, playwrightExit }) + '\n');
+    else process.stdout.write(`${reports.map(report => report.text).join('\n')}\n`);
   } catch (error) {
-    process.stdout.write(`storefront proof: Playwright exited with status ${playwrightExit}.\n`);
-    writeProofRefusal(error);
-    process.exitCode = error.code === 'starter_publish_gate_refused' ? 1 : 2;
+    if (!jsonMode) process.stdout.write(`storefront proof: Playwright exited with status ${playwrightExit}.\n`);
+    await writeProofError(error, tier, jsonMode, error.code === 'starter_publish_gate_refused' ? 1 : 2);
   }
 }
 
@@ -1859,10 +2034,13 @@ async function markDisposable(argv) {
 
 /** Install the configurations named by the storefront proof. */
 async function storefrontProofPostgres(argv) {
+  const tier = 'postgres_sandbox';
+  const jsonMode = argv.includes('--json');
+  const progressOut = jsonMode ? process.stderr : process.stdout;
   let options;
   let targetUrl;
   try {
-    options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root', '--target-url'], ['--allow-local-target', '--checkout']);
+    options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root', '--target-url'], ['--allow-local-target', '--checkout', '--json']);
     if (options['--checkout'] && (options['--target-url'] || options['--static-root'] || options['--database-url'])) {
       throw refusal('starter_argument_unknown', '--checkout', 'Checkout evidence needs the local disposable sandbox.',
         'The checkout test runs controlled changes on a fresh starter database.', 'Omit target, static root and database overrides.',
@@ -1887,8 +2065,7 @@ async function storefrontProofPostgres(argv) {
       installExternalGateImportGuard(root, true);
     }
   } catch (error) {
-    writeProofRefusal(error);
-    process.exitCode = 2;
+    await writeProofError(error, tier, jsonMode, 2);
     return;
   }
   const kit = await import('./browser/storefront-proof-kit.ts');
@@ -1907,7 +2084,7 @@ async function storefrontProofPostgres(argv) {
           recheck: 'Run `npm run proof:postgres` again.' });
       }
     }
-    proof = await kit.readStorefrontProof(root, 'postgres_sandbox', undefined, targetUrl);
+    proof = await kit.readStorefrontProof(root, tier, undefined, targetUrl);
     if (options['--database-url'] && proof.proofFile.configurations.length > 1)
       throw proofDatabaseRefusal('starter_proof_database_configuration_count', 'A supplied disposable database can prove one configuration per run.');
     if (options['--database-url']) {
@@ -1923,17 +2100,15 @@ async function storefrontProofPostgres(argv) {
       staticRoot = resolve(root, options['--static-root']);
       await kit.storefrontBuildIdentity(root, proof, staticRoot);
     } else if (targetUrl) {
-      identity = await kit.storefrontBuildIdentity(root, proof, undefined, 'postgres_sandbox');
+      identity = await kit.storefrontBuildIdentity(root, proof, undefined, tier);
     }
   } catch (error) {
-    writeProofRefusal(error);
-    process.exitCode = 2;
+    await writeProofError(error, tier, jsonMode, 2);
     return;
   }
   const version = JSON.parse(await readFile(resolve(root, 'node_modules/@openlup/platform/package.json'), 'utf8')).version;
   try { kit.assertRunnerIsolates(createPageHandle({}), version); } catch (error) {
-    writeProofRefusal(error);
-    process.exitCode = 1;
+    await writeProofError(error, tier, jsonMode, 1);
     return;
   }
   const tag = proofRunTag();
@@ -1948,7 +2123,7 @@ async function storefrontProofPostgres(argv) {
       const result = spawnSync('npx', ['--no', '--', 'playwright', 'test', '--config', `${managedPrefix}playwright.database.config.ts`,
         '--workers', '1', ...storefrontProofPlaywrightArguments(scenarioId)], {
         cwd: root,
-        stdio: 'inherit',
+        stdio: jsonMode ? ['inherit', 2, 'inherit'] : 'inherit',
         env: {
           ...env,
           OPENLUP_STOREFRONT_PROOF_RUN: tag,
@@ -1969,19 +2144,18 @@ async function storefrontProofPostgres(argv) {
       playwrightExit = await databaseBrowserRecipe(selection, false,
         { configurations: proof.proofFile.configurations, environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag,
           OPENLUP_STOREFRONT_PURCHASE_EVIDENCE: options['--checkout'] ? '1' : '0' },
-          databaseUrl, staticRoot, phases, returnTestExit: true });
+          databaseUrl, staticRoot, phases, returnTestExit: true, quietStdout: jsonMode });
     } catch (error) {
-      if (!databaseUrl && !error.observed) throw error;
-      writeProofRefusal(error.observed ? error : proofDatabaseRefusal('starter_proof_database_failed',
-        'The supplied database proof stopped before it could report a verdict.'));
-      process.exitCode = error.observed ? 2 : 1;
+      if (!databaseUrl && !error.observed && !jsonMode) throw error;
+      await writeProofError(error.observed ? error : proofDatabaseRefusal('starter_proof_database_failed',
+        'The supplied database proof stopped before it could report a verdict.'), tier, jsonMode, error.observed ? 2 : 1);
       return;
     }
   }
   const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
     proof: { ...proof, configuration }, ...(identity ? { identity } : {}), staticRoot, scenarios, playwrightExit, checkout: options['--checkout'] === true, suppliedClient: Boolean(staticRoot),
   })));
-  process.stdout.write(`${Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join('')}${reports.map(report => report.text).join('\n')}\n`);
+  progressOut.write(Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join(''));
   process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
   if (targetUrl && process.exitCode === 0) {
     try {
@@ -1993,15 +2167,18 @@ async function storefrontProofPostgres(argv) {
         purchaseModes: kit.proofPurchaseModes(proof),
         identity,
         configuration: proof.configuration,
-        tier: 'postgres_sandbox',
+        tier,
         scenarioId,
         widths: proof.proofFile.widths,
+        output: progressOut,
       });
     } catch (error) {
-      writeProofRefusal(error);
-      process.exitCode = 1;
+      await writeProofError(error, tier, jsonMode, 1);
+      return;
     }
   }
+  if (jsonMode) process.stdout.write(kit.formatStorefrontProofJson(reports, { tier, playwrightExit, checkout: options['--checkout'] === true }) + '\n');
+  else process.stdout.write(`${reports.map(report => report.text).join('\n')}\n`);
 }
 
 /**
@@ -2073,7 +2250,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
   const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const delay = (ms) => new Promise(done => setTimeout(done, ms));
   async function child(command, args, environment) {
-    const process = spawn(command, args, { cwd: application, stdio: 'inherit', ...(environment ? { env: { ...env, ...environment } } : {}) });
+    const process = spawn(command, args, { cwd: application, stdio: options.quietStdout ? ['inherit', 2, 'inherit'] : 'inherit', ...(environment ? { env: { ...env, ...environment } } : {}) });
     const [code] = await once(process, 'exit');
     if (code !== 0)
       throw Object.assign(new Error('starter_database_browser_command_failed'), { exitCode: code ?? 1 });

@@ -9,7 +9,7 @@ import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { storefrontAnchor } from '@openlup/platform/storefront';
@@ -19,7 +19,7 @@ import { digestStorefrontFiles, parseStorefrontVerdict, storefrontFlows, storefr
 import {
   assertRunnerIsolates, requireCommerceStep, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, explainNotRun, fixtureOutcomes, fixtureWidths, formatStorefrontProofJson, formatStorefrontProofSummary,
   judgeStorefrontVerdict, needsPurchaseProbe, postgresProofOutcomes, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, scenarioCommand, shippedStorefrontProof, starterSandboxOutcomes,
-  starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontProofFindings, storefrontProofReadiness, storefrontProofReport, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
+  starterStorefrontCommands, starterStorefrontKeyHeader, storefrontBuildIdentity, storefrontConfigDigest, storefrontProofFindings, storefrontProofReadiness, storefrontProofReport, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
   buildShippedProofFromConfigurations, checkoutProofFile, proofFileWithState, publishGateFlows, storeScenario, unsoldModeCart,
 } from '../browser/storefront-proof-kit.ts';
 import { assertFixtureMarker, writeStatesSheet } from '../browser/states-sheet.ts';
@@ -2936,4 +2936,189 @@ test('proof kit emits single-document bound proof JSON, explains not_run scenari
   });
   assert.equal(partialReport.passed, null);
   assert.equal(JSON.parse(formatStorefrontProofJson([partialReport], { tier: 'postgres_sandbox', playwrightExit: 0 })).passed, null);
+});
+
+test('per-verdict configDigest and origin binding rejects stale retained verdicts after partial rerun', async t => {
+  const { profile } = useDemoConfiguration(t);
+  const baseCfg = structuredClone(profile);
+  baseCfg.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
+  baseCfg.publicOrigin = 'https://shop.example';
+  for (const p of baseCfg.offer.products) Object.assign(p, { permittedPurchaseModes: ['one_time'] });
+  const proofFile = { ...shippedStorefrontProof, configurations: [baseCfg.id] as [string, ...string[]], widths: [1280] as [number, ...number[]] };
+  const app = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': JSON.stringify(proofFile),
+  });
+  const proofDef = await readStorefrontProof(app, undefined, undefined, '');
+  const fullProof: StorefrontProof = { ...proofDef, configuration: baseCfg.id, configurations: { [baseCfg.id]: baseCfg } };
+  const currentId = await storefrontBuildIdentity(app, fullProof, undefined, 'postgres_sandbox');
+  const oldDigest = storefrontConfigDigest([baseCfg], proofDef.digest);
+  const s0 = storefrontScenarios.find(s => s.id === 'lost_response_reload')!;
+  const s1 = storefrontScenarios.find(s => s.id === 'decline_retry')!;
+  const makeVerdict = (s: StorefrontScenario, runIdValue: string, completedAt: string) => verdictFor(s, 'passed', [], v => {
+    Object.assign(v, { runId: runIdValue, completedAt, tier: 'postgres_sandbox', profile: baseCfg.id, width: 1280, build: currentId.build });
+    v.control = { ...s.control, applied: s.control.kind !== 'none' };
+    v.harness = { ...v.harness, ...currentId.harness, observer: 'package', declaredOutcomes: [...postgresProofOutcomes()] };
+  });
+  for (const [s, rid] of [[s0, 'old-run-0'], [s1, 'old-run-1']] as const) {
+    const v = makeVerdict(s, rid, '2030-11-01T10:00:00.000Z');
+    await writeStorefrontVerdict(app, v);
+    await recordStorefrontRun(app, 'old-config-run', { runId: rid, scenario: s.id, width: 1280, configuration: baseCfg.id, tier: 'postgres_sandbox', configDigest: oldDigest, origin: baseCfg.publicOrigin });
+  }
+  // Mutate a setting and rerun only s0; s1 remains bound to oldDigest.
+  const editedCfg = structuredClone(baseCfg);
+  editedCfg.offer.shippingMinor += 500;
+  const newDigest = storefrontConfigDigest([editedCfg], proofDef.digest);
+  assert.notEqual(newDigest, oldDigest);
+  const freshS0 = makeVerdict(s0, 'new-run-0', '2030-11-02T10:00:00.000Z');
+  await writeStorefrontVerdict(app, freshS0);
+  await recordStorefrontRun(app, 'new-config-run', { runId: 'new-run-0', scenario: s0.id, width: 1280, configuration: editedCfg.id, tier: 'postgres_sandbox', configDigest: newDigest, origin: editedCfg.publicOrigin! });
+
+  const partialInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [editedCfg.id]: editedCfg },
+    backgroundStatus: { configuration: editedCfg.id, project: 'demo', worker: true },
+  });
+  const refusals = partialInput.storefront?.verdictRefusals ?? {};
+  assert.ok(Object.keys(refusals).some(k => k.includes('decline_retry')), 'stale slot must be refused');
+  assert.ok(!Object.keys(refusals).some(k => k.includes('lost_response_reload')), 'fresh slot must remain accepted');
+  const staleSlotRefusal = Object.entries(refusals).find(([k]) => k.includes('decline_retry'))![1]!;
+  assert.match(staleSlotRefusal.observed, /different store configuration/u);
+  assert.match(staleSlotRefusal.recheck, /proof:postgres -- --scenario decline_retry/u);
+  const partialReport = await verifyApp(partialInput);
+  assert.equal(partialReport.proof.matched, false);
+  assert.ok(partialReport.items.some(i => i.id === 'proof:storefront' && i.passed === null && i.code === 'OPENLUP_E_PROOF_MISMATCH' && i.observed?.includes('configDigest')));
+
+  // Origin mismatch on an older retained verdict is also surfaced even when the newest slot matches the new origin.
+  const reoriginCfg = structuredClone(editedCfg);
+  reoriginCfg.publicOrigin = 'https://new-shop.example';
+  const reoriginDigest = storefrontConfigDigest([reoriginCfg], proofDef.digest);
+  const freshOriginS0 = makeVerdict(s0, 'new-origin-0', '2030-11-03T10:00:00.000Z');
+  await writeStorefrontVerdict(app, freshOriginS0);
+  await recordStorefrontRun(app, 'new-origin-run', { runId: 'new-origin-0', scenario: s0.id, width: 1280, configuration: reoriginCfg.id, tier: 'postgres_sandbox', configDigest: reoriginDigest, origin: reoriginCfg.publicOrigin });
+  const originReport = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+    configurations: { [reoriginCfg.id]: reoriginCfg },
+    backgroundStatus: { configuration: reoriginCfg.id, project: 'demo', worker: true },
+  }));
+  assert.equal(originReport.proof.matched, false);
+  assert.ok(originReport.items.some(i => i.id === 'proof:storefront' && i.passed === null && i.code === 'OPENLUP_E_PROOF_MISMATCH' && i.observed?.includes('origin')));
+});
+
+test('all-declared-not_run proof run returns passed: null and exitCode: 1 with actionable rerun command', async () => {
+  const cfg = structuredClone(selectDemoConfiguration());
+  const app = await application({ ...verificationPackages, 'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>' });
+  const p: StorefrontProof = { source: 'shipped', proofFile: shippedStorefrontProof, digest: null, configuration: cfg.id, configurations: { [cfg.id]: cfg } };
+  const id = await storefrontBuildIdentity(app, p, undefined, 'postgres_sandbox');
+  const activation = storefrontScenarios.find(s => s.id === 'paid_pending_activation')!;
+  const notRunVerdict = verdictFor(activation, 'not_run', notAdmittedFindings(), v => {
+    Object.assign(v, { runId: 'only-not-run-1', tier: 'postgres_sandbox', profile: cfg.id, width: 1280, build: id.build });
+    v.control = { ...activation.control, applied: false };
+    v.harness = { ...v.harness, ...id.harness, observer: 'package', declaredOutcomes: [...postgresProofOutcomes(false)].sort() };
+  });
+  await writeStorefrontVerdict(app, notRunVerdict);
+  await recordStorefrontRun(app, 'all-not-run', { runId: 'only-not-run-1', scenario: activation.id, width: 1280, configuration: cfg.id, tier: 'postgres_sandbox' });
+
+  const report = await storefrontProofReport(app, 'all-not-run', {
+    proof: p, identity: id, scenarios: [activation], widths: [1280], playwrightExit: 0, tier: 'postgres_sandbox', checkout: false,
+  });
+  assert.equal(report.passed, null);
+  assert.equal(report.exitCode, 1);
+  assert.equal(report.findings[0]?.code, 'OPENLUP_E_PROOF_UNVERIFIED');
+  assert.equal(report.nextAction?.command, 'npm run proof:postgres -- --checkout');
+  assert.match(report.text, /OPENLUP_E_PROOF_UNVERIFIED/u);
+  const parsed = JSON.parse(formatStorefrontProofJson([report], { tier: 'postgres_sandbox', playwrightExit: 0, checkout: false }));
+  assert.equal(parsed.passed, null);
+  assert.equal(parsed.exitCode, 1);
+  assert.equal(parsed.nextAction.command, 'npm run proof:postgres -- --checkout');
+});
+
+test('live stock availability, occupied replenish guidance, foreign worker guard and HTTP Idempotency-Key', async t => {
+  const { profile } = useDemoConfiguration(t);
+  const cfg = structuredClone(profile);
+  cfg.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
+  for (const p of cfg.offer.products) Object.assign(p, { permittedPurchaseModes: ['one_time'] });
+  for (const sku of Object.keys(cfg.purchase.stock.quantities)) cfg.purchase.stock.quantities[sku] = 0;
+  const firstSku = cfg.offer.products[0]!.sku;
+  const app = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': await shippedText(),
+    'owned/brief.ts': 'export default { providers: { payments: "simulator", tax: "none", email: "capture", shipping: "manual" } };\n',
+    '.context/compose-project': 'local-store\n',
+  });
+
+  // Live stock via bindings.readAvailability flips empty static quantities to sellable without mutating config.
+  const bindingsWithStock: ApplicationBindings = {
+    actions: {}, authenticate: async () => ({ customerRef: null, operatorRef: null }), close: async () => {},
+    readAvailability: async (_c, sku) => (sku === firstSku ? 5 : 0),
+  };
+  const viaBindings = await verifyApp(await createVerificationInput(app, bindingsWithStock, undefined, {
+    configurations: { [cfg.id]: cfg },
+    backgroundStatus: { configuration: cfg.id, project: 'local-store', worker: true },
+  }));
+  assert.ok(viaBindings.items.some(i => i.id === 'inventory:sellable-stock' && i.passed === true));
+
+  // Live stock via backgroundStatus.stockAvailability flips 0 -> >0 and keeps occupied replenish guidance when 0.
+  const replenished = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+    configurations: { [cfg.id]: cfg },
+    backgroundStatus: { configuration: cfg.id, project: 'local-store', worker: true, stockAvailability: { [firstSku]: 3 } },
+  }));
+  assert.ok(replenished.items.some(i => i.id === 'inventory:sellable-stock' && i.passed === true));
+
+  const occupiedEmpty = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+    configurations: { [cfg.id]: cfg },
+    backgroundStatus: { configuration: cfg.id, project: 'local-store', worker: true, stockAvailability: { [firstSku]: 0 } },
+  }));
+  assert.ok(occupiedEmpty.items.some(i => i.id === 'inventory:sellable-stock' && i.passed === null && i.code === 'OPENLUP_E_INVENTORY_EMPTY'));
+  assert.notEqual(occupiedEmpty.nextAction?.file, 'owned/brief.ts');
+  assert.equal(occupiedEmpty.nextAction?.field, 'operator.stockCount');
+  assert.match(occupiedEmpty.nextAction?.file ?? '', /\/admin/u);
+
+  const occupiedProofReport = await storefrontProofReport(app, 'occupied-empty-run', {
+    proof: { source: 'shipped', proofFile: shippedStorefrontProof, digest: null, configuration: cfg.id, configurations: { [cfg.id]: cfg } },
+    scenarios: [storefrontScenarios[0]!], playwrightExit: 0, tier: 'postgres_sandbox',
+  });
+  assert.notEqual(occupiedProofReport.nextAction?.file, 'owned/brief.ts');
+  assert.equal(occupiedProofReport.nextAction?.field, 'operator.stockCount');
+
+  // Foreign compose project or mismatched configuration in backgroundStatus is treated as unknown.
+  for (const foreign of [
+    { configuration: cfg.id, project: 'other-store', worker: true },
+    { configuration: 'other-config', project: 'local-store', worker: true },
+  ]) {
+    const report = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+      configurations: { [cfg.id]: cfg }, backgroundStatus: foreign,
+    }));
+    const workerItem = report.items.find(i => i.id === 'worker:worker');
+    assert.equal(workerItem?.passed, null, JSON.stringify(foreign));
+    assert.ok(report.findings.some(f => f.schedule?.kind === 'worker' && f.schedule.effective === 'unknown'));
+  }
+
+  // HTTP fallback POST sends Idempotency-Key and validates configuration match.
+  let seenKey: string | string[] | undefined;
+  let replyConfig = cfg.id;
+  const server = createServer((req, res) => {
+    seenKey = req.headers['idempotency-key'];
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, value: { configuration: replyConfig, worker: true } }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const origin = `http://127.0.0.1:${addr.port}`;
+    const httpOk = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+      configurations: { [cfg.id]: cfg }, statusOrigin: origin,
+    }));
+    assert.ok(typeof seenKey === 'string' && seenKey.length >= 16, 'HTTP fallback must send Idempotency-Key');
+    assert.ok(httpOk.items.some(i => i.id === 'worker:worker' && i.passed === true));
+
+    replyConfig = 'foreign-config';
+    const httpForeign = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+      configurations: { [cfg.id]: cfg }, statusOrigin: origin,
+    }));
+    assert.ok(httpForeign.items.some(i => i.id === 'worker:worker' && i.passed === null));
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });
