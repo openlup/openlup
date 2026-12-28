@@ -1,4 +1,4 @@
-import type { createTpayHttpClient, TpayTransactionReadback } from "./tpayHttpClient.js";
+import type { TpayHttpClient, TpayTransactionReadback } from "./tpayHttpClient.js";
 import { readTransactionAmountEvidence } from "./tpayTransactionPayload.js";
 import { DECLINE_CODE_READING_TABLE, KNOWN_UNREADABLE_DECLINE_CODES } from "./declineFailureHints.js";
 
@@ -50,7 +50,7 @@ type Outcome = typeof review | { status: "failed"; captureZeroConfirmed: true };
 export async function reconcileTpayMandateDecline(input: Binding & {
   readonly budgetMs: number;
   readonly receipts: TpayCancelReceipts;
-  readonly client: Pick<ReturnType<typeof createTpayHttpClient>, "getTransaction" | "cancelTransaction">;
+  readonly client: Pick<TpayHttpClient, "getTransaction" | "cancelTransaction">;
 }): Promise<Outcome> {
   const { paymentAttemptId, transactionId, amountMinor, currency, budgetMs, receipts, client } = input;
   if (!Number.isSafeInteger(budgetMs) || budgetMs <= 0 || budgetMs > 2_147_483_647
@@ -67,7 +67,7 @@ export async function reconcileTpayMandateDecline(input: Binding & {
     if (expired() || authority?.flow !== "recurring_charge" || authority.payerPresent !== false
       || !authority.subscriptionCycleId.trim()) return review;
     if (authority.state !== "confirmed") {
-      if (authority.state !== "unclaimed") return review;
+      if (authority.state !== "unclaimed" || !client.cancelTransaction) return review;
       const before = await client.getTransaction(transactionId, signal);
       if (expired() || !unpaid(before, binding) || !declined(before)) return review;
       if (await receipts.claim(binding, signal) !== true || expired()) return review;

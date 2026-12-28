@@ -339,7 +339,7 @@ export { reconcileTpayMandateDecline, type TpayCancelReceipts } from "./mandateD
 ## dist/payments/tpay/mandateDecline.d.ts
 
 ```ts
-import type { createTpayHttpClient } from "./tpayHttpClient.js";
+import type { TpayHttpClient } from "./tpayHttpClient.js";
 interface Binding {
     readonly paymentAttemptId: string;
     readonly transactionId: string;
@@ -373,7 +373,7 @@ type Outcome = typeof review | {
 export declare function reconcileTpayMandateDecline(input: Binding & {
     readonly budgetMs: number;
     readonly receipts: TpayCancelReceipts;
-    readonly client: Pick<ReturnType<typeof createTpayHttpClient>, "getTransaction" | "cancelTransaction">;
+    readonly client: Pick<TpayHttpClient, "getTransaction" | "cancelTransaction">;
 }): Promise<Outcome>;
 export {};
 ```
@@ -635,6 +635,7 @@ export interface TpayPaymentChannel {
 export interface TpayHttpClient {
     createTransaction(input: TpayTransactionCreateInput): Promise<TpayTransactionCreated>;
     getTransaction(transactionId: string, signal?: AbortSignal): Promise<TpayTransactionReadback>;
+    cancelTransaction?(transactionId: string, signal?: AbortSignal): Promise<void>;
     listPaymentChannels(): Promise<TpayPaymentChannel[]>;
 }
 export interface TpayTransactionReadback extends Record<string, unknown> {
@@ -647,9 +648,7 @@ export interface TpayTransactionReadback extends Record<string, unknown> {
     requestId: string | null;
     payments: Record<string, unknown>;
 }
-export declare function createTpayHttpClient({ baseUrl, clientId, clientSecret, timeoutMs, fetchImpl, now, }: TpayHttpClientOptions): TpayHttpClient & {
-    cancelTransaction(transactionId: string, signal?: AbortSignal): Promise<void>;
-};
+export declare function createTpayHttpClient({ baseUrl, clientId, clientSecret, timeoutMs, fetchImpl, now, }: TpayHttpClientOptions): TpayHttpClient;
 ```
 ## dist/payments/tpay/tpayHttpFailure.d.ts
 

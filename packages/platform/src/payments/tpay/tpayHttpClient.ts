@@ -56,6 +56,7 @@ export interface TpayPaymentChannel {
 export interface TpayHttpClient {
   createTransaction(input: TpayTransactionCreateInput): Promise<TpayTransactionCreated>;
   getTransaction(transactionId: string, signal?: AbortSignal): Promise<TpayTransactionReadback>;
+  cancelTransaction?(transactionId: string, signal?: AbortSignal): Promise<void>;
   listPaymentChannels(): Promise<TpayPaymentChannel[]>;
 }
 
@@ -87,9 +88,7 @@ export function createTpayHttpClient({
   timeoutMs = DEFAULT_TPAY_TIMEOUT_MS,
   fetchImpl = globalThis.fetch as unknown as TpayFetchLike,
   now = () => Date.now(),
-}: TpayHttpClientOptions): TpayHttpClient & {
-  cancelTransaction(transactionId: string, signal?: AbortSignal): Promise<void>;
-} {
+}: TpayHttpClientOptions): TpayHttpClient {
   let token: OAuthToken | null = null;
   let inFlightToken: Promise<OAuthToken> | null = null;
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, "");

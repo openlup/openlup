@@ -962,6 +962,7 @@ function rejectOnAbort(signal: AbortSignal | undefined): ReturnType<TpayFetchLik
 it("cancels once using empty JSON, honors abort and bounds a stalled POST", async () => {
   const fetchImpl = fakeFetch([{ access_token: "token", expires_in: 7200 }, { result: "success" }]);
   const client = createTpayHttpClient({ baseUrl: "https://api.tpay.com", clientId: "id", clientSecret: "secret", fetchImpl });
+  if (!client.cancelTransaction) throw new Error("Missing cancellation capability");
   await expect(client.cancelTransaction("tx", AbortSignal.abort())).rejects.toThrow();
   expect(fetchImpl).not.toHaveBeenCalled();
   await client.cancelTransaction("tx");

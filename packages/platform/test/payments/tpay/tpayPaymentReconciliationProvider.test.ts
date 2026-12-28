@@ -864,6 +864,13 @@ describe("explicit mandate decline reconciliation", () => {
     expect(calls).toEqual(["get", "claim", "cancel"]);
   });
 
+  it("leaves a client without cancellation capability open without claiming", async () => {
+    const { input, calls } = fixture();
+    delete input.client.cancelTransaction;
+    expect(await reconcile(input)).toEqual({ status: "review" });
+    expect(calls).toEqual([]);
+  });
+
   it("stops a late claim from dispatching after the whole-run budget", async () => {
     const { input, calls } = fixture();
     let release!: (value: boolean) => void;

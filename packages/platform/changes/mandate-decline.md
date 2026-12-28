@@ -1,13 +1,13 @@
 - Add opt-in `reconcileTpayMandateDecline` with durable cancellation receipts and a single deadline. A confirmed terminal zero capture carries no automatic retry advice.
 
-  Migration: The HTTP factory adds `cancelTransaction(transactionId, signal?)`. Existing readbacks keep their behavior. If a double implements the entire factory return type, narrow it to the operations used.
+  Migration: The HTTP factory adds optional `cancelTransaction(transactionId, signal?)`. Existing clients and readbacks keep their behavior. A client without cancellation support leaves the attempt open.
 
   Before:
   ```ts
-  type Client = ReturnType<typeof createTpayHttpClient>;
+  await client.getTransaction(id);
   ```
 
   After:
   ```ts
-  type Client = Pick<ReturnType<typeof createTpayHttpClient>, "getTransaction">;
+  await client.getTransaction(id, signal);
   ```
