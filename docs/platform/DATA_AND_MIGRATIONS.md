@@ -311,6 +311,45 @@ Frozen historical record (2026-11-13) archived in [Data and migrations evidence]
 
 ## Retained renewal storage
 
+A trusted service can read a composed final calculation with
+`public.tax_calculation_read_probe_v1(uuid,text)` using the calculation ID and
+adapter evidence digest. Keep the result on the server. It includes the retained
+tax request without the address, the final adapter money and evidence. Reattach
+the current verified destination address and call `verifyTaxQuoteResult`.
+Stop on a null read or failed verification. Expired facts support comparison
+only. A match grants no permission to collect or post. The additive reader
+uses the existing erasure lock and requires READ COMMITTED.
+
+For an explicitly enrolled US net renewal, only the trusted server may call
+`public.renewal_sale_retry(intent, action, input)`. Install the native forward
+on every reader and writer before enabling an integration. The migration
+leaves existing sales untouched. Without enrollment the usual manual route
+applies. The SQL alone runs no worker and sends no payment.
+
+- Enroll with `enroll` before the first payment attempt. Pass the original
+  payment and tax scopes and the approved policy. Use the existing job
+  lease (60 to 3600 seconds), overdue limit (1 to 8760 hours), a probe
+  budget of one to three tries, positive capture and posting margins in
+  milliseconds and the digest of the complete policy. Recheck the live configuration before each external operation.
+  Use `disable` to stop new work. It preserves all existing records.
+- After a definitive refusal, `claim` locks the current obligation and pins
+  one tax instant and predecessor. Use the same logical quote key and pinned
+  instant after a lost response. An expired lease can change the generation
+  but cannot change that identity. Close and verify all earlier payments
+  outside the transaction. Use `check` before obtaining the fresh quote.
+- Only a trusted worker that verified the original inputs, current coverage,
+  matching money, source evidence and fiscal interval may call `bind`.
+  It supplies the address-free result, proof and closure digests, deadlines
+  and generation. SQL enforces the locked transition and timing. It cannot
+  authenticate an adapter response. Retain the original calculation and
+  reconstruct each successor request by changing only its tax instant and
+  input digest. The final entry in `versions` owns subsequent posting.
+- Treat a null result as a stop. Use `hold` for inconclusive evidence.
+  `read` keeps the history available for settlement and reconciliation.
+  Disable admissions before rollback and drain marked work with compatible
+  workers. Never send again from a prepared receipt or downgrade through
+  an unresolved payment or tax operation.
+
 `public.subscription_read_frozen_renewal_generation(uuid,uuid)` reads the original UTC anchor
 and frozen agreement by operation and commercial generation. Existing operations use their
 row UUID for both coordinates. The [projection contract](../../tests/postgres/subscriptionPublicRenewalFixture.ts)

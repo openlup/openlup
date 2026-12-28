@@ -86,10 +86,11 @@ describe.sequential('binds a mixed test card capture to its original card and re
   // Only this case provisions a second store and replays its restore before renewing the original.
   it('restores partially activated purchase groups', () => exerciseCard('restore'), 240_000);
   it('fences a group before its method receipt', () => exerciseCard('fence'), 120_000);
+  it('fences concurrent renewal sale retries on an enrolled US order', () => exerciseCard('retry'), 120_000);
   it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
 });
 
-async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', first?: 'read' | 'event',
+async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 'retry', first?: 'read' | 'event',
   reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict') {
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');
@@ -111,7 +112,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
   connection.searchParams.set('options', '-c lock_timeout=500ms');
   const sku = config.offer.products[0]!.sku;
   // The mixed case links its guest to a principal. Keep the next guest's payment identity distinct.
-  let cardBuyer = first ? first + '_' + reversal : (scenario === 'boxes' ? 'boxes' : 'mixed');
+  let cardBuyer = first ? first + '_' + reversal : (scenario === 'boxes' || scenario === 'retry' ? scenario : 'mixed');
   const input = {
     configuration: config.id, locale: 'en', acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
     country: 'US', subdivisionCode: 'CA', email: `card-${cardBuyer}@example.test`, phone: '4155550123',
@@ -135,7 +136,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
       card: {
         async customer() { return { id: 'cus_test_' + cardBuyer }; },
         async create(request: Intent, options: { idempotencyKey: string }) {
-          const id = 'pi_' + randomUUID();
+          const id = 'pi_' + (scenario === 'retry' ? randomUUID().replaceAll('-', '') : randomUUID());
           attempts.push({ ...request, id, key: options.idempotencyKey });
           if (beforeLostReply) {
             const overlap = beforeLostReply;
@@ -671,6 +672,165 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
     await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=now()-interval '29 days' WHERE subscription_id=$1", [sub]);
     const makeDue = (minutes: number) => installer!.query(
       "UPDATE public.subscriptions SET next_cycle_at=now()-$2::int*interval '1 minute' WHERE id=$1", [sub, minutes]);
+    if (scenario === 'retry') {
+      // The service binds eligibility before the first payment. Install a test-only hook
+      // at this boundary to exercise the database without enabling a worker.
+      await makeDue(3);
+      const policy = { digest: 'c'.repeat(64), captureMs: 2000, postingMs: 4000, maxAgeHours: 48, leaseSeconds: 120, probeLimit: 3 };
+      await installer!.query(`CREATE FUNCTION public.fixture_enroll() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+        DECLARE b jsonb; BEGIN
+          IF NOT EXISTS (SELECT FROM public.payment_provider_states
+            WHERE id=NEW.settlement_intent_id AND subscription_id='${sub}'::uuid) THEN RETURN NEW; END IF;
+          b:=public.renewal_sale_binding(NEW.settlement_intent_id,true);
+          IF b IS NULL THEN RAISE EXCEPTION 'missing fixture binding'; END IF;
+          IF public.renewal_sale_retry(NEW.settlement_intent_id,'enroll',jsonb_build_object(
+            'paymentScope',b->'scope','taxScope',b->'taxScope','policy','${JSON.stringify(policy)}'::jsonb)) IS NULL THEN
+            RAISE EXCEPTION 'fixture admission blocked';
+          END IF;
+          RETURN NEW;
+        END; $$;
+        CREATE TRIGGER fixture_enroll BEFORE INSERT ON public.payment_provider_attempts
+          FOR EACH ROW EXECUTE FUNCTION public.fixture_enroll();`);
+      decline = true;
+      try {
+        expect((await run(Date.now())).renewals).toContainEqual(expect.objectContaining({ subscriptionId: sub, status: 'refused' }));
+      } finally {
+        await installer!.query('DROP TRIGGER fixture_enroll ON public.payment_provider_attempts; DROP FUNCTION public.fixture_enroll()');
+      }
+      const manualReview = await verifyManualReview(sub);
+      const row = manualReview[0];
+      const intent = row.settlement_intent_id;
+      const saleAction = async (action: string, input: object = {}) => (await runtime!.query(
+        'SELECT public.renewal_sale_retry($1,$2,$3) AS data', [intent, action, { digest: policy.digest, ...input }])).rows[0].data;
+      expect(await saleAction('read')).toMatchObject({ policy, versions: [] });
+      expect(await saleAction('claim')).toBeNull();
+      // Advance the clock of the synthetic receipt and timer together. A future caller
+      // timestamp alone could not move either of them in verifyManualReview above.
+      await installer!.query(`WITH due AS (UPDATE public.subscription_retry_obligations SET next_retry_at=clock_timestamp()-interval '1 second'
+        WHERE id=$1 RETURNING id,next_retry_at)
+        UPDATE public.subscription_retry_receipts r SET result=jsonb_set(result,'{next_retry_at}',to_jsonb(due.next_retry_at))
+        FROM due WHERE r.obligation_id=due.id AND r.kind='failure'`,[row.id]);
+      expect(await saleAction('claim',{ digest:'f'.repeat(64) })).toBeNull();
+      const check = await runtime!.connect();
+      try {
+        await check.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const read = await check.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data',[row.id]);
+        expect(read.rows[0].data.route).toBe('manual');
+        expect(read.rows[0].data).not.toHaveProperty('saleRetry');
+      } finally { await check.query('ROLLBACK'); check.release(); }
+      const schedule = await installer!.connect();
+      try {
+        await schedule.query('BEGIN');
+        await schedule.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 day' WHERE id=$1", [sub]);
+        const deferred = await schedule.query("SELECT public.renewal_sale_retry($1,'claim',$2) data",[intent, {digest:policy.digest}]);
+        expect(deferred.rows[0].data).toBeNull();
+      } finally { await schedule.query('ROLLBACK'); schedule.release(); }
+      const alignment = async () => (await installer!.query(`SELECT
+        (SELECT jsonb_agg(r ORDER BY r.id) FROM public.subscription_delivery_alignment_admission_receipts r WHERE r.subscription_id=$1) receipts,
+        (SELECT jsonb_agg(c ORDER BY c.id) FROM public.subscription_delivery_alignment_cases c WHERE c.subscription_id=$1) cases`,[sub])).rows;
+      const beforeRetry = await alignment();
+      const claims = await Promise.all([saleAction('claim'),saleAction('claim')]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      const firstClaim = claims.find(Boolean);
+      expect(firstClaim?.claim?.generation).toBeTruthy();
+      const expireLease = () => installer!.query(`UPDATE public.tax_transactions
+        SET renewal_retry=jsonb_set(renewal_retry,'{claim,leaseUntil}',to_jsonb(now()-interval '1 second')) WHERE order_id=$1`, [row.order_id]);
+      await expireLease();
+      const { claim } = await saleAction('claim');
+      expect(claim.taxDate).toBe(firstClaim.claim.taxDate);
+      expect(claim.generation).not.toBe(firstClaim.claim.generation);
+      expect(await saleAction('check', {generation:firstClaim.claim.generation})).toBeNull();
+      const { generation, predecessor, taxDate } = claim;
+      expect(await saleAction('claim')).toBeNull();
+      expect(await saleAction('check', {generation: randomUUID()})).toBeNull();
+      expect((await saleAction('check', {generation})).claim).toEqual(claim);
+      const source = (await installer!.query(`SELECT public.tax_calculation_read_probe_v1(t.tax_calculation_id,$2) x,
+        o.operation_fingerprint as fingerprint, a.request_payload payload, a.provider
+        FROM public.tax_transactions t JOIN public.subscription_retry_obligations o ON o.order_id=t.order_id
+        JOIN public.payment_provider_attempts a ON a.settlement_intent_id=o.settlement_intent_id WHERE t.order_id=$1`,
+      [row.order_id, predecessor])).rows[0];
+      const { result } = source.x;
+      const postBefore = new Date(Date.now()+3600000).toISOString();
+      // The adapter and the trusted server own verification. Simulate their attested
+      // output here so these calls test only the locked state transitions.
+      const proof = { generation, predecessor, closeDigest: 'd'.repeat(64), proofDigest: 'e'.repeat(64),
+        captureBefore: new Date(Date.now()+300000).toISOString(), postBefore,
+        result: { ...result, evidenceDigest:'b'.repeat(64), evidence: { ...result.evidence,
+          calculationRef: 'taxcalc_fresh', inputDigest: 'a'.repeat(64), taxDate, calculatedAt: taxDate, expiresAt: postBefore } } };
+      expect(await saleAction('bind', { generation: randomUUID(), proof })).toBeNull();
+      expect(await saleAction('bind', { generation, proof:{...proof,predecessor:'0'.repeat(64)} })).toBeNull();
+      for (const change of [{ inputDigest: result.evidence.inputDigest }, { requestKey: 'replacement' },
+        { address: 'should-not-be-saved' }, { calculationRef: result.evidence.calculationRef }]) {
+        const conflict = { ...proof, result: { ...proof.result, evidence: { ...proof.result.evidence, ...change } } };
+        expect(await saleAction('bind', { generation, proof: conflict })).toBeNull();
+      }
+      const lateProof = {...proof, captureBefore: new Date().toISOString()};
+      await expect(saleAction('bind', { generation, proof:lateProof })).rejects.toThrow('renewal_sale_retry_window_closed');
+      expect((await saleAction('read')).versions).toEqual([]);
+      const bind = () => saleAction('bind', { generation, proof });
+      const winners = await Promise.all([bind(), bind()]);
+      expect(winners[0]?.versions).toHaveLength(1);
+      expect(winners[0]).toEqual(winners[1]);
+      expect(await saleAction('bind', { generation, proof:{...proof,closeDigest:'0'.repeat(64)} })).toBeNull();
+      const list = async (population: string) => (await runtime!.query("SELECT id FROM public.subscription_retry_job_candidates(clock_timestamp(),20,$1) WHERE id=$2", [population,row.id])).rowCount;
+      expect(await list('native')).toBe(0);
+      expect(await list('sale-retry:'+policy.digest)).toBe(1);
+      const key = 'sale-retry:' + generation;
+      const prepareInput = { idempotencyKey: key, providerIdempotencyKey: key,
+        providerRequestFingerprint: source.fingerprint, paymentIntentId: intent, orderRef: row.order_id,
+        amountMinor: Number(row.amount), currency: row.currency, paymentMethodRef: row.method };
+      const prepare = async () => (await runtime!.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp()) data',
+        [row.renewal_operation_id,key,prepareInput])).rows[0].data;
+      await expect(runtime!.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
+        [row.renewal_operation_id,randomUUID(),prepareInput])).rejects.toThrow('subscription_retry_recovery_not_authorized');
+      const control = await installer!.query('SELECT mode FROM public.subscription_delivery_alignment_control');
+      await installer!.query("UPDATE public.subscription_delivery_alignment_control SET mode='protect'");
+      try {
+        const prepares = await Promise.all([prepare(), prepare()]);
+        expect(prepares.filter(p => p.execute)).toHaveLength(1);
+        expect(prepares.filter(p => p.replayed)).toHaveLength(1);
+        const marker = async () => (await runtime!.query(`SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7) data`,
+          [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload])).rows[0].data;
+        for (const [flow, payload] of [
+          ['setup_reusable_method', source.payload],
+          [source.payload.providerFlow, { ...source.payload, providerAccount:{mode:'test',accountRef:'acct_other'} }],
+        ]) {
+          await expect(runtime!.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+            [key, intent, source.provider, source.fingerprint, flow, row.method, payload])).rejects.toThrow('payment_provider_scope_mismatch');
+        }
+        // A signed success can arrive after preparation but before the marker.
+        const late = await installer!.connect();
+        try {
+          await late.query('BEGIN');
+          await late.query(`INSERT INTO public.payment_provider_attempt_evidence
+            (provider,provider_event_id,event_type,settlement_intent_id,payment_attempt_id,signature_verified)
+            SELECT provider,$2,'payment.succeeded',$1,id,true FROM public.payment_provider_attempts
+            WHERE settlement_intent_id=$1`, [intent, randomUUID()]);
+          await expect(late.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+            [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload]))
+            .rejects.toThrow('subscription_retry_recovery_not_authorized');
+        } finally { await late.query('ROLLBACK'); late.release(); }
+        const hold = await runtime!.connect();
+        try {
+          await hold.query('BEGIN');
+          await hold.query("SELECT public.renewal_sale_retry($1,'disable',$2)",[intent, {digest: policy.digest}]);
+          await expect(hold.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+            [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload]))
+            .rejects.toThrow('subscription_retry_recovery_not_authorized');
+        } finally { await hold.query('ROLLBACK'); hold.release(); }
+        const markers = await Promise.all([marker(), marker()]);
+        expect(markers.map(p => p.paymentAttempt.replayed).sort()).toEqual([false, true]);
+        expect(markers[0].paymentAttempt.id).toBe(markers[1].paymentAttempt.id);
+        expect((await saleAction('disable')).withdrawn).toBe(true);
+        expect((await saleAction('read')).versions).toEqual([proof]);
+        expect(await saleAction('enroll',{policy,paymentScope:scope,taxScope:result.evidence.scope})).toBeNull();
+        expect((await marker()).paymentAttempt.replayed).toBe(true);
+        expect(await alignment()).toEqual(beforeRetry);
+      } finally {
+        await installer!.query('UPDATE public.subscription_delivery_alignment_control SET mode=$1',[control.rows[0].mode]);
+      }
+      return;
+    }
     const wrong = adapter('acct_other');
     await makeDue(3);
     expect((await run(Date.now(), wrong)).renewals).toContainEqual(
