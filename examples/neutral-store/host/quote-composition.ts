@@ -1,7 +1,7 @@
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { supportsDiscountCode } from '../shared/cart-draft.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import type { PurchaseMode, StoreConfig } from '../shared/config.ts';
+import type { PurchaseMode } from '../shared/config.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -33,15 +33,10 @@ import { assertNoAcquisitionCampaign, type AcquisitionPredecessors } from './acq
 import { ExclusiveQuoteRefusal, executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
 export function guardQuoteShipping<Request extends CreateQuoteRequest & { visitorId?: string }>(
-  config: StoreConfig,
   shipping: ReturnType<typeof createQuoteShipping<Request>>,
 ): ReturnType<typeof createQuoteShipping<Request>> {
   return {
     resolveQuoteShippingPromotions: async input => {
-      if (reachesNeverFree({ flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor }, input.subtotalGrossMinor)
-        && Date.parse(input.atTime) >= Date.parse(config.quote.policy.effectiveFrom)) {
-        throw new Error('starter_quote_unavailable');
-      }
       const result = await shipping.resolveQuoteShippingPromotions(input);
       if (reachesNeverFree(result.shippingTerms, input.subtotalGrossMinor)) {
         throw new Error('starter_quote_unavailable');
@@ -391,7 +386,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
             && row.discount_value > 0 && row.discount_value < extra.amountMinor)
             .map(row => ({ ...row, applies_to_payload: { cart_mode: 'one_time' } })) : activeDefinitions;
           const promoDataPort = { ...promotions, listActivePromotions: async () => structuredClone(eligible) };
-          const shipping = guardQuoteShipping(config, createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
+          const shipping = guardQuoteShipping(createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
           const result = await shipping.resolveQuoteShippingPromotions({
             request: extra ? { ...request, mode: 'one_time' } : request,
             atTime, regionCode: config.market.country, currency: config.market.currency,
@@ -442,7 +437,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const rows = code ? await promotions.listActivePromotions() : undefined;
     const coupon = code && rows ? orderCoupon(rows, code) : undefined;
     const promoDataPort = rows ? { ...promotions, listActivePromotions: async () => rows } : promotions;
-    const shipping = guardQuoteShipping(config, createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
+    const shipping = guardQuoteShipping(createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
     const expansion = await expand('gross');
     const eligibility = { clientId: resolvedClientId };
     const taxProfile = { included: true as const, country: config.market.country, ...config.purchase.tax };

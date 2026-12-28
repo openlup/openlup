@@ -285,7 +285,7 @@ test('omitted free delivery threshold never grants free shipping at MAX_MINOR ac
     const owned = { ...config, offer: { ...config.offer, shippingMinor, freeShippingFromMinor: threshold } };
     const req = { ...request('one_time'), lines: [{ sku: 'ITEM', quantity }] };
     const deps = dependencies(owned, []);
-    return quote(owned, deps, amount, guardQuoteShipping(owned, shipping(owned, deps))).createServerAuthoritativeQuote(req, { pricingPolicy });
+    return quote(owned, deps, amount, guardQuoteShipping(shipping(owned, deps))).createServerAuthoritativeQuote(req, { pricingPolicy });
   };
   assert.equal((await runQuote(neverFreeFromMinor - 1, neverFreeFromMinor)).quote.shippingGross?.amountMinor, 500);
   await assert.rejects(runQuote(neverFreeFromMinor, neverFreeFromMinor), /starter_quote_unavailable/u);
@@ -300,15 +300,31 @@ test('omitted free delivery threshold never grants free shipping at MAX_MINOR ac
         effectiveFrom: legacyOwned.quote.policy.effectiveFrom } } }) },
   });
   assert.equal(
-    (await quote(legacyOwned, legacyDeps, neverFreeFromMinor - 1, guardQuoteShipping(legacyOwned, legacyResolver))
+    (await quote(legacyOwned, legacyDeps, neverFreeFromMinor - 1, guardQuoteShipping(legacyResolver))
       .createServerAuthoritativeQuote(request('one_time'), { pricingPolicy })).quote.shippingGross?.amountMinor,
     500,
   );
   await assert.rejects(
-    quote(legacyOwned, legacyDeps, neverFreeFromMinor, guardQuoteShipping(legacyOwned, legacyResolver))
+    quote(legacyOwned, legacyDeps, neverFreeFromMinor, guardQuoteShipping(legacyResolver))
       .createServerAuthoritativeQuote(request('one_time'), { pricingPolicy }),
     /starter_quote_unavailable/u,
   );
+  // Custom shipping resolvers supplied to createQuoteShipping retain authority to override config.offer terms.
+  let customCalled = 0;
+  const customResolver = shipping(legacyOwned, legacyDeps, async input => {
+    customCalled += 1;
+    const base = await createQuoteShippingPromotions({
+      ...legacyDeps,
+      commerceSettingsPort: { getShippingSettings: async () => ({ legacyFlatMinor: 0, policy: { version: 'shipping-policy.v1',
+        current: { enabled: true, flatMinor: 500, freeThresholdMinor: 6000, effectiveFrom: legacyOwned.quote.policy.effectiveFrom } } }) },
+    }).resolveQuoteShippingPromotions(input);
+    return base;
+  });
+  const customQuote = await quote(legacyOwned, legacyDeps, neverFreeFromMinor, guardQuoteShipping(customResolver))
+    .createServerAuthoritativeQuote(request('one_time'), { pricingPolicy });
+  assert.equal(customCalled, 1);
+  assert.equal(customQuote.quote.shippingGross?.amountMinor ?? 0, 0);
+  assert.equal(customQuote.quote.context.shippingTerms?.freeThresholdMinor, 6000);
   // Explicit threshold at equality and above still grants free delivery.
   assert.equal((await runQuote(neverFreeFromMinor - 1, neverFreeFromMinor - 1)).quote.shippingGross?.amountMinor ?? 0, 0);
   assert.equal((await runQuote(neverFreeFromMinor, neverFreeFromMinor - 1)).quote.shippingGross?.amountMinor ?? 0, 0);
