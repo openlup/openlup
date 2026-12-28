@@ -958,3 +958,16 @@ function rejectOnAbort(signal: AbortSignal | undefined): ReturnType<TpayFetchLik
     signal?.addEventListener("abort", () => reject(new Error("aborted")));
   }) as ReturnType<TpayFetchLike>;
 }
+
+it("cancels once using empty JSON, honors abort and bounds a stalled POST", async () => {
+  const fetchImpl = fakeFetch([{ access_token: "token", expires_in: 7200 }, { result: "success" }]);
+  const client = createTpayHttpClient({ baseUrl: "https://api.tpay.com", clientId: "id", clientSecret: "secret", fetchImpl });
+  await expect(client.cancelTransaction("tx", AbortSignal.abort())).rejects.toThrow();
+  expect(fetchImpl).not.toHaveBeenCalled();
+  await client.cancelTransaction("tx");
+  expect(fetchImpl).toHaveBeenNthCalledWith(2, "https://api.tpay.com/transactions/tx/cancel",
+    expect.objectContaining({ method: "POST", body: "{}", signal: expect.any(AbortSignal) }));
+  vi.mocked(fetchImpl).mockImplementationOnce(() => new Promise<never>(() => {}));
+  await expect(client.cancelTransaction("tx", AbortSignal.timeout(25))).rejects.toThrow("tpay_request_timeout");
+  expect(fetchImpl).toHaveBeenCalledTimes(3);
+});

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { reconcileTpayMandateDecline as reconcile } from "../../../src/payments/tpay/index.js";
 import { readInvoicePaymentEvidence } from "@openlup/platform/invoicing";
-import { createTpayHttpClient } from "../../../src/payments/tpay/tpayHttpClient.js";
+import { createTpayHttpClient, type TpayTransactionReadback } from "../../../src/payments/tpay/tpayHttpClient.js";
 import {
   createTpayPaymentReconciliationProvider,
   normalizeTpayTransaction,
@@ -773,5 +774,103 @@ describe("requireExplicitZeroPaidOnFailure opt-in", () => {
         failureReason: "tpay_decline_103",
       });
     }
+  });
+});
+
+describe("explicit mandate decline reconciliation", () => {
+  const pending = {
+    transactionId: "tx", title: null, requestId: null, status: "pending", transactionPaymentUrl: null,
+    amount: 10, currency: "PLN", paidAmount: 0, payments: { attempts: [{ paymentErrorCode: "103" }] },
+  };
+  const terminal = { ...pending, status: "cancelled" };
+  function fixture(before: TpayTransactionReadback = pending, after: typeof before = terminal) {
+    const calls: string[] = [];
+    let state: "unclaimed" | "claimed" | "confirmed" = "unclaimed";
+    const input: Parameters<typeof reconcile>[0] = {
+      transactionId: "tx", paymentAttemptId: "attempt", amountMinor: 1000, currency: "PLN", budgetMs: 2000,
+      client: {
+        async getTransaction() { calls.push("get"); return state === "confirmed" ? after : before; },
+        async cancelTransaction() { calls.push("cancel"); },
+      },
+      receipts: {
+        async read() { return { flow: "recurring_charge", payerPresent: false, subscriptionCycleId: "cycle", state }; },
+        async claim() {
+          if (state !== "unclaimed") return false;
+          state = "claimed";
+          calls.push("claim");
+          return true;
+        },
+        async confirm() { calls.push("confirm"); state = "confirmed"; return true; },
+      },
+    };
+    return { input, calls };
+  }
+
+  it("only closes after the receipt and terminal GET, including replay", async () => {
+    const { input, calls } = fixture();
+    const closed = { status: "failed", captureZeroConfirmed: true };
+    expect(await reconcile(input)).toEqual(closed);
+    expect(calls).toEqual(["get", "claim", "cancel", "confirm", "get"]);
+    expect(await reconcile(input)).toEqual(closed);
+    expect(calls.slice(5)).toEqual(["get"]);
+  });
+
+  it("only the holder of a fresh claim can cancel, including lost responses", async () => {
+    const { input, calls } = fixture();
+    input.client.cancelTransaction = async () => { calls.push("cancel"); throw new Error("unknown"); };
+    expect(await Promise.all([reconcile(input), reconcile(input)])).toEqual([{ status: "review" }, { status: "review" }]);
+    expect(await reconcile(input)).toEqual({ status: "review" });
+    expect(calls.filter(call => call === "cancel")).toHaveLength(1);
+    expect(calls).not.toContain("confirm");
+  });
+
+  it.each([{ flow: "recurring_charge", payerPresent: true }, { flow: "one_time", payerPresent: false }])(
+    "never acts on $flow with payerPresent=$payerPresent", async authority => {
+      const { input, calls } = fixture();
+      input.receipts.read = async () => ({ ...authority, subscriptionCycleId: "cycle", state: "unclaimed" });
+      expect(await reconcile(input)).toEqual({ status: "review" });
+      expect(calls).toEqual([]);
+    });
+
+  it.each([
+    { paidAmount: undefined }, { paidAmount: 1 }, { tr_paid: "bad" }, { tr_status: "paid" }, { amountMinor: 10 },
+    { transactionId: "another" }, { currency: "EUR" },
+  ])("rejects ambiguous money or identity before and after cancellation %j", async fields => {
+    for (const [before, after, count] of [[{ ...pending, ...fields }, terminal, 0],
+      [pending, { ...terminal, ...fields }, 1]] as const) {
+      const { input, calls } = fixture(before, after);
+      expect(await reconcile(input)).toEqual({ status: "review" });
+      expect(calls.filter(call => call === "cancel")).toHaveLength(count);
+    }
+  });
+
+  it("does not search past a newer attempt or close a still-payable transaction", async () => {
+    const stale = fixture({ ...pending, payments: { attempts: [...pending.payments.attempts, { paymentErrorCode: "" }] } });
+    expect(await reconcile(stale.input)).toEqual({ status: "review" });
+    expect(stale.calls).toEqual(["get"]);
+    expect(await reconcile(fixture(pending, pending).input)).toEqual({ status: "review" });
+    expect(await reconcile(fixture(pending, { ...terminal, status: "paid" }).input)).toEqual({ status: "review" });
+  });
+
+  it("requires a cycle and a durable acknowledgement before checking terminality", async () => {
+    const { input, calls } = fixture();
+    const read = input.receipts.read;
+    input.receipts.read = async () => ({ subscriptionCycleId: "", payerPresent: false, flow: "recurring_charge", state: "unclaimed" });
+    expect(await reconcile(input)).toEqual({ status: "review" });
+    expect(calls).toEqual([]);
+    input.receipts.read = read;
+    input.receipts.confirm = async () => false;
+    expect(await reconcile(input)).toEqual({ status: "review" });
+    expect(calls).toEqual(["get", "claim", "cancel"]);
+  });
+
+  it("stops a late claim from dispatching after the whole-run budget", async () => {
+    const { input, calls } = fixture();
+    let release!: (value: boolean) => void;
+    input.receipts.claim = () => new Promise(resolve => { release = resolve; });
+    expect(await reconcile({ ...input, budgetMs: 25 })).toEqual({ status: "review" });
+    release(true);
+    await Promise.resolve();
+    expect(calls).toEqual(["get"]);
   });
 });

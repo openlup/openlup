@@ -55,7 +55,7 @@ export interface TpayPaymentChannel {
 
 export interface TpayHttpClient {
   createTransaction(input: TpayTransactionCreateInput): Promise<TpayTransactionCreated>;
-  getTransaction(transactionId: string): Promise<TpayTransactionReadback>;
+  getTransaction(transactionId: string, signal?: AbortSignal): Promise<TpayTransactionReadback>;
   listPaymentChannels(): Promise<TpayPaymentChannel[]>;
 }
 
@@ -87,7 +87,9 @@ export function createTpayHttpClient({
   timeoutMs = DEFAULT_TPAY_TIMEOUT_MS,
   fetchImpl = globalThis.fetch as unknown as TpayFetchLike,
   now = () => Date.now(),
-}: TpayHttpClientOptions): TpayHttpClient {
+}: TpayHttpClientOptions): TpayHttpClient & {
+  cancelTransaction(transactionId: string, signal?: AbortSignal): Promise<void>;
+} {
   let token: OAuthToken | null = null;
   let inFlightToken: Promise<OAuthToken> | null = null;
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, "");
@@ -146,9 +148,10 @@ export function createTpayHttpClient({
 
   async function request(
     path: string,
-    init: { method?: string; body?: unknown } = {},
+    init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
     deadline = requestDeadline(),
   ) {
+    init.signal?.throwIfAborted();
     const method = init.method ?? "GET";
     const send = async (accessToken: string) => {
       const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
@@ -161,9 +164,12 @@ export function createTpayHttpClient({
         method,
         headers,
         body,
-      }, remainingTimeoutMs(deadline, "tpay_request_timeout", now), "tpay_request_timeout");
+      }, remainingTimeoutMs(deadline, "tpay_request_timeout", now), "tpay_request_timeout", init.signal);
     };
-    const usedToken = await bearer(deadline);
+    const authenticate = () => init.signal
+      ? raceWithSignal(bearer(deadline), init.signal, "tpay_request_timeout")
+      : bearer(deadline);
+    const usedToken = await authenticate();
     let timed = await send(usedToken);
     try {
       if (timed.response.status === 401) {
@@ -171,7 +177,7 @@ export function createTpayHttpClient({
         if (method === "GET") {
           await cancelResponseBody(timed.response);
           timed.release();
-          timed = await send(await bearer(deadline));
+          timed = await send(await authenticate());
         }
       }
       return await readJson(timed.response, "tpay_request_failed", timed.signal, "tpay_request_timeout");
@@ -234,10 +240,21 @@ export function createTpayHttpClient({
       });
     },
 
-    async getTransaction(transactionId) {
+    async cancelTransaction(transactionId, signal) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(transactionId)) throw new Error("invalid_transaction_id");
+      const timeout = AbortSignal.timeout(timeoutMs);
+      const reply = await request(`/transactions/${transactionId}/cancel`, {
+        method: "POST", body: {}, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      if (reply.result !== "success" || (reply.transactionId !== undefined && reply.transactionId !== transactionId)) {
+        throw new TpayHttpError("tpay_cancel_unconfirmed", 502);
+      }
+    },
+
+    async getTransaction(transactionId, signal) {
       const json = await request(
         `/transactions/${encodeURIComponent(transactionId)}`,
-        {},
+        { signal },
         requestDeadline(),
       );
       const amount = readNullableTransactionAmount(json.amount);
@@ -320,21 +337,25 @@ async function openFetchWithTimeout(
   init: Parameters<TpayFetchLike>[1],
   timeoutMs: number,
   timeoutCode: string,
+  caller?: AbortSignal,
 ): Promise<TimedResponse> {
+  caller?.throwIfAborted();
   const controller = new AbortController();
+  const signal = caller ? AbortSignal.any([controller.signal, caller]) : controller.signal;
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   const release = () => clearTimeout(timeout);
   try {
     const requestInit = {
       ...init,
       redirect: "manual",
-      signal: controller.signal,
+      signal,
     } as Parameters<TpayFetchLike>[1];
-    const response = await fetchImpl(url, requestInit);
-    return { response, signal: controller.signal, release };
+    const pending = fetchImpl(url, requestInit);
+    const response = caller ? await raceWithSignal(pending, signal, timeoutCode) : await pending;
+    return { response, signal, release };
   } catch (error) {
     release();
-    if (controller.signal.aborted) {
+    if (signal.aborted) {
       throw new TpayHttpError(timeoutCode, 504);
     }
     throw error;
