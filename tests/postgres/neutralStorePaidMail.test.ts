@@ -1392,8 +1392,9 @@ it('routes post-purchase mail by parcel and paid component and requires independ
   const { bundleFixture } = await import('./checkoutBundleFixture.js');
   const { providerPayment, harness } = await import('./checkoutOrderRefunds.js');
   const bundle = await bundleFixture({ owner, runtime }, 'XTS');
-  const first = await bundle.component(), second = await bundle.component();
-  const code = await bundle.offer({ [first]: 1, [second]: 1 }, 7799);
+  // One unit is linked, two support the mismatched amount, and one backs the equal approval.
+  const first = await bundle.component(900), second = await bundle.component(4200);
+  const code = await bundle.offer({ [first]: 4, [second]: 1 }, 7799);
   const pair = await bundle.purchase([{ lineKey: 'pair', mode: 'one_time', quantity: 1, bundle: { code } }]);
   const { orderId, clientId } = await pair.submit();
   const payment = await providerPayment({ runtime }, orderId, new Date().toISOString(), 7799, 'XTS');
@@ -1475,14 +1476,15 @@ it('routes post-purchase mail by parcel and paid component and requires independ
         .toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
       expect(await dispatch(event('commerce.shipment.delivered', { shipmentUuid, trackingNumber: 'ORIGINAL' })))
         .toMatchObject({ detail: { skipped: 'parcel_unconfirmed' } });
-      const item = (await owner.query(`SELECT id, line_amount_minor::int AS amount FROM public.commerce_order_items
+      const item = (await owner.query(`SELECT id, quantity, unit_amount_minor::int AS amount FROM public.commerce_order_items
         WHERE order_id=$1 AND coalesce(source_line_ordinal,line_ordinal)=1`, [orderId])).rows[0];
-      const request = async (status: 'approved' | 'rejected', mode = 'partial', amount = item.amount) => {
+      expect(item).toMatchObject({ quantity: 4, amount: 900 });
+      const request = async (status: 'approved' | 'rejected', mode = 'partial', amount = item.amount, quantity = 1) => {
         const id = randomUUID();
         await owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status,refund_mode,refund_amount_minor)
           VALUES ($1,$2,$3,'other','requested',$4,$5)`, [id, orderId, clientId, mode, amount]);
         await owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
-          VALUES ($1,$2,1,'quarantine','untrusted')`, [id, item.id]);
+          VALUES ($1,$2,$3,'quarantine','untrusted')`, [id, item.id, quantity]);
         await owner.query('UPDATE public.commerce_return_requests SET status=$2 WHERE id=$1', [id, status]);
         const [row] = (await owner.query('SELECT * FROM public.outbox_events WHERE aggregate_id=$1', [id])).rows;
         const body = await sendOnce(row, id);
@@ -1592,7 +1594,7 @@ it('routes post-purchase mail by parcel and paid component and requires independ
           .toMatchObject({ detail: { skipped: 'refund_unconfirmed' } });
       };
       await refuseRefund(await request('approved', 'none'));
-      await refuseRefund(await request('approved', 'partial', item.amount + 1));
+      await refuseRefund(await request('approved', 'partial', item.amount + 1, 2));
       // An equal amount does not name the return. The operator confirms which refund paid it.
       await refuseRefund(returnRequestId);
       await expect(enqueuePartialRefund(runtime, returnRequestId)).rejects.toThrow('starter_refund_unconfirmed');

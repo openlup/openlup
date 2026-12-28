@@ -364,6 +364,25 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     expect((await owner.query('SELECT 1 FROM public.commerce_return_lines WHERE return_request_id=$1', [rejected.returnRequestId])).rows).toEqual([]);
   });
 
+  it.each([false, true])('counts physically received no-refund units without reserving money (correction %s)', async correcting => {
+    const f = await subject(), [first, second] = f.items;
+    const make = async (item: string) => (await request(f, randomUUID(), [{ orderItemId: item, quantity: 2 }])).returnRequestId;
+    const physical = await make(first), duplicate = await make(first), untouched = await make(second);
+    await approve(f, physical, randomUUID(), 'none');
+    if (correcting) await approve(f, duplicate, randomUUID(), 'partial', 150);
+    await call(runtime, 'SELECT public.commerce_return_receive($1,$2,$3,$4,$5) AS value',
+      [physical, f.actor, 'intact', { [first]: 2 }, randomUUID()]);
+    const before = await rows(), notices = await events(duplicate);
+    const port = createPostgresReturnAmountCorrectionPort(runtime);
+    await expect(correcting ? port.correctAmount({ returnRequestId: duplicate, actorUserId: f.actor,
+      expectedMinor: 150, revision: 0, idempotencyKey: randomUUID(), amountMinor: 100, reason: 'Reduce' })
+      : approve(f, duplicate, randomUUID(), 'partial', 200)).rejects.toThrow('commerce_return_amount_exceeded');
+    expect(await rows()).toEqual(before);
+    expect(await events(duplicate)).toEqual(notices);
+    expect(await port.amountState(duplicate)).toEqual(correcting ? { amountMinor: 150, revision: 0 } : null);
+    await approve(f, untouched, randomUUID(), 'partial', 200);
+  });
+
   it('receives exact approved contents once, regardless of earlier notes or competing approvals', async () => {
     const f = await subject(), [item, loose] = f.items as [string, string];
     const lines = [{ orderItemId: item, quantity: 2 }];

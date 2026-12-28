@@ -73,7 +73,8 @@ BEGIN
     WHERE r.order_id=purchase.id AND (r.id=p_request OR (r.status='approved' AND r.refund_mode<>'none'))
     GROUP BY r.id,l.order_item_id,i.id
   ), ordered AS (
-    SELECT *,coalesce(sum(quantity) OVER (PARTITION BY order_item_id
+    SELECT *,sum(quantity) OVER (PARTITION BY order_item_id) AS claimed,
+      coalesce(sum(quantity) OVER (PARTITION BY order_item_id
       ORDER BY status='requested',decided NULLS FIRST,id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior
     FROM claims
   ), shares AS (
@@ -85,7 +86,11 @@ BEGIN
           jsonb_build_object('kind','lines','lines',jsonb_build_array(jsonb_build_object('sourceOrdinal',ordinal,'quantity',quantity))),
           jsonb_build_array(jsonb_build_object('sourceOrdinal',ordinal,'quantity',prior)))->0->>'amountMinor')::numeric
         ELSE unit_price::numeric*quantity END) AS share,
-      bool_or(unit_price IS NULL OR units<=0 OR prior+quantity>units) AS bad
+      -- A receipt without a refund consumes physical units but no tax allocation.
+      bool_or(unit_price IS NULL OR claimed>units OR (id=p_request AND claimed+coalesce((
+        SELECT sum((h.quantities->>order_item_id::text)::int) FROM public.commerce_return_receipts h
+        JOIN public.commerce_return_requests sibling ON sibling.id=h.return_request_id
+        WHERE sibling.order_id=purchase.id AND sibling.refund_mode='none'),0)>units)) AS bad
     FROM ordered GROUP BY id,refund_mode,amount,settled
   )
   SELECT max(share) FILTER (WHERE id=p_request),

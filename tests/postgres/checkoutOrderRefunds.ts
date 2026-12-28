@@ -775,7 +775,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     } finally { await db.query("ROLLBACK"); db.release(); }
   });
 
-  it.each(["approve", "correct", "prior", "split"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
+  it.each(["approve", "correct", "prior", "split", "physical"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
     const env = getEnv();
     await taxedPurchase(env, {}, async ({ orderId, record, refunds, deliver, sends }) => {
       await record();
@@ -787,7 +787,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
           SELECT $1,id,client_id,'other','requested','full' FROM public.commerce_orders WHERE id=$2`, [id, orderId]);
         await env.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
           SELECT $1,id,$3,'quarantine','ignored' FROM public.commerce_order_items WHERE order_id=$2 AND line_ordinal=2`,
-        [id, orderId, mode === "split" ? 1 : 2]);
+        [id, orderId, mode === "split" || mode === "physical" ? 1 : 2]);
         return id;
       };
       const id = await request();
@@ -795,6 +795,15 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
         "SELECT public.commerce_return_approve($1,$2,$3,'partial',$4,NULL)", [ref, ref, actor, amount]);
       const correct = (previous: number, amount: number) => env.runtime.query(
         "SELECT public.commerce_return_correct_amount($1,$2,$3,$4,0,$5,'Include posted tax')", [id, id, actor, previous, amount]);
+      if (mode === "physical") {
+        await env.runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'none',NULL,NULL)", [id, id, actor]);
+        await env.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
+          (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
+           FROM jsonb_array_elements(public.commerce_return_contents($1)->'lines') line),$3)`, [id, actor, randomUUID()]);
+        await approve(await request(), 537);
+        await expect(approve(await request(), 536)).rejects.toThrow("commerce_return_amount_exceeded");
+        return;
+      }
       if (mode === "split") {
         await approve(id, 500);
         const second = await request();

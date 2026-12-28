@@ -623,7 +623,8 @@ the available order budget fails with `commerce_return_amount_exceeded`. Fix
 the input and resubmit. For tax-exclusive purchase selections, the limit
 includes the posted tax for those units, with the same cumulative rounding
 as the refund. Settled returns still consume their units. Their amounts
-no longer count as pending approvals.
+no longer count as pending approvals. Receiving an item without a refund
+uses its physical quantity without using any of the tax allocation.
 
 An earlier confirmed payment reversal may match this
 return. Link the existing refund before considering any further payment.
