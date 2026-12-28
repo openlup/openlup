@@ -5094,9 +5094,9 @@ for (const locale of market.locales) {
     const linkPosts:Array<{key:string|undefined;body:string|null}>=[];
     page.on('request',request=>{ if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/actions/checkout.paymentLink') linkPosts.push({key:request.headers()['idempotency-key'],body:request.postData()}); });
     await hatch.getByRole('button',{ name:copy[locale].buyerLinkSend,exact:true }).click();await expect(hatch).toContainText(copy[locale].buyerLinkSent);
-    const resend=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/actions/checkout.paymentLink');
+    const paymentLinkResponse=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/actions/checkout.paymentLink');
     await hatch.getByRole('button',{ name:copy[locale].buyerLinkResend,exact:true }).click();
-    expect((await resend).ok()).toBe(true);
+    expect((await paymentLinkResponse).ok()).toBe(true);
     await expect.poll(()=>linkPosts.length).toBe(2);
     expect(linkPosts.map(post=>post.body)).toEqual(['{}','{}']);
     expect(linkPosts.every(post=>typeof post.key==='string'&&post.key.length>0)).toBe(true);
