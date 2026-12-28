@@ -935,6 +935,12 @@ amounts are in minor currency units. It discovers review-marked events without
 already knowing their IDs and excludes ordinary open events. Use the returned
 `payment_truth_event_id` with the truth port's `readEvent` for effect details.
 The query records no decision and creates no refund or order transition.
+It also retains historical reviews. After installing the capture review forward,
+use the [server review binding](../../packages/core/docs/guide/how-to/build/oms-stores.md#record-a-full-external-refund-after-a-late-capture)
+for each event in the authorized order scope. Exclude only results with
+`status === "resolved"` from the pending list. Keep unsupported cases visible
+for manual reconciliation. The original truth flag remains authoritative for
+payment admission.
 
 ## Database test fixtures and witnesses
 

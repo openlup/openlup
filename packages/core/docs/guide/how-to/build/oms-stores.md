@@ -184,3 +184,64 @@ the journey store supplies no diagnostic-history route.
 
 Follow [account and support composition](account-and-support.md) for the
 surrounding read, command and privacy boundaries.
+
+## Record a full external refund after a late capture
+
+A cancelled or expired order may still have a captured payment. Keep the order
+closed. Check the transaction in the provider account before taking any action.
+Only use this optional PostgreSQL flow when one full refund has already completed.
+It records the decision without calling a refund API, changing fulfillment or
+clearing the original capture warning.
+
+Install the complete migration catalogue first. Bind the server to one store and
+one authenticated principal per request. Authorize the specific order and action
+in your host. Keep service credentials, principal IDs and the verifier outside
+model input. Use a preprovisioned active control operator for proposals and a
+different active human admin with a Commerce operator record and no control
+identity for confirmation. Use short, independent read-committed calls.
+
+```ts
+import { createPostgresCaptureReview } from "@openlup/platform/payments";
+
+const reviews = createPostgresCaptureReview(db, principalId, readFullRefund);
+const review = await reviews.read(eventId);
+```
+
+Use the review event ID from the payment review queue. Show the original order,
+capture and any proposal. Filter resolved results out of pending work. Keep
+unavailable results in manual review. Supply a read-only `readFullRefund` callback
+that checks the attempt and payment in the correct provider account and returns
+`null` on missing, conflicting, split, disputed or incomplete evidence. For one
+final full refund return the following fields from the trusted provider ledger.
+
+```ts
+return {
+  status: "fully_refunded" as const,
+  provider, providerPaymentId, amountMinor, currency, accountRef, refundRef,
+};
+```
+
+Use the original positive amount in minor units as a decimal string. Keep
+account and refund references stable, opaque and non-secret. Use 1–160 ASCII
+letters, digits, dots, underscores, colons or hyphens. The account reference
+must uniquely identify the account within the provider. The host verifies the
+account and final outcome. PostgreSQL binds the receipt to the local capture.
+
+1. From the agent binding call `reviews.propose(eventId, proposalId, previousId)`.
+   Use a new UUID and the currently displayed proposal ID, or null initially.
+   Retry the same request with the same IDs. A replacement supersedes the
+   previous proposal.
+2. On the human binding read the case again. Display the proposed capture,
+   account and refund reference. After explicit confirmation call
+   `reviews.confirm(eventId, proposalId)` with the ID the operator saw.
+   The server checks fresh provider evidence before recording the first
+   decision. After a lost reply the same authorized human can repeat the
+   confirmation without another provider lookup.
+3. On `capture_review_stale` reload and compare the new facts before proposing
+   again. On `capture_review_forbidden` check current permissions. For an
+   unavailable case, conflicting receipt or unverified refund keep the case
+   with the payments team. Never issue another refund to clear a review.
+
+The original `captureReviewRequired` flag remains set even after resolution.
+This flow covers one-time provider attempts with matching durable capture
+evidence. Other rails, including Managed, retain their existing manual process.

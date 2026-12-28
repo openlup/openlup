@@ -12690,6 +12690,19 @@
             "sha256": "29106fb05c52c8460c92d3034202a239748f59e762c13e1fd8e23cd068043fe8"
           }
         ]
+      },
+      {
+        "row": "capture-review",
+        "path": "db/platform/migrations/20261227140004_capture_review.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.payment_capture_review(uuid,uuid,text,uuid,uuid,jsonb,text,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19627,6 +19640,17 @@
           "signature": "public.commerce_return_correct_amount(text,uuid,uuid,bigint,integer,bigint,text)",
           "beforeSha256": null,
           "afterSha256": "77075fbcb8534c596899252239965a1b9f91371385776221bb08fabcf975faed"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140004_capture_review.sql",
+      "sha256": "beab8b81d0d81ed0939f8ea1cfcf999d90b8951a9469a134f6e7b303c7254703",
+      "functions": [
+        {
+          "signature": "public.payment_capture_review(uuid,uuid,text,uuid,uuid,jsonb,text,text)",
+          "beforeSha256": null,
+          "afterSha256": "5ea57454f3d6c75273d1092d74946ff94e641ba79503659e8e1754199f2af7fc"
         }
       ]
     }
