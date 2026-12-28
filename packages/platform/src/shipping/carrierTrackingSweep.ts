@@ -221,7 +221,6 @@ function latestCheckpointMessage(snapshot: CarrierTrackingSnapshot): string | nu
 }
 
 interface PreparedCandidate {
-  readonly sourceIndex: number;
   readonly candidate: CarrierTrackingSweepCandidate;
   readonly fulfillmentId: string;
   readonly trackingNumber: string;
@@ -297,7 +296,8 @@ function compareStalestOldestFirst(a: PreparedCandidate, b: PreparedCandidate): 
 }
 
 /**
- * Sweeps undelivered parcels in bounded oldest/stalest-first batches using a generic
+ * Sweeps undelivered parcels in bounded batches, stalest first by default and in
+ * listing order when an offset is provided. Uses a generic
  * `CarrierTrackingPort`. Only confirmed `delivered` snapshots with a valid timezone-explicit
  * `deliveredAtIso` trigger `recordDelivery`. Never confirms replacement attestation.
  */
@@ -322,14 +322,17 @@ export async function runCarrierTrackingSweep(
   const signal = timeout && input.signal ? AbortSignal.any([input.signal, timeout]) : timeout ?? input.signal;
   let consecutiveErrors = 0;
   let stoppedBy: CarrierTrackingSweepResult["stoppedBy"];
+  const expired = () => {
+    if (deadline !== undefined && (timeout?.aborted || !(clock() < deadline))) stoppedBy ??= "budget";
+    return stoppedBy === "budget";
+  };
   const stop = () => {
-    if (threshold !== undefined && consecutiveErrors >= threshold) stoppedBy = "circuit";
-    else if (deadline !== undefined && (timeout?.aborted || !(clock() < deadline))) stoppedBy = "budget";
-    return Boolean(stoppedBy || input.signal?.aborted);
+    if (threshold !== undefined && consecutiveErrors >= threshold) stoppedBy ??= "circuit";
+    return expired() || Boolean(stoppedBy || input.signal?.aborted);
   };
   const nowMs = resolveNowMs(input.now);
   const window = resolveSweepWindow(input, nowMs);
-  const page = input.listCandidates({
+  const page = expired() ? Promise.resolve([]) : input.listCandidates({
     dispatchedAfterIso: window.dispatchedAfterIso,
     dispatchedBeforeIso: window.dispatchedBeforeIso,
     limit: window.limit,
@@ -348,6 +351,7 @@ export async function runCarrierTrackingSweep(
   const eligible: PreparedCandidate[] = [];
 
   const emitAnomaly = async (anomaly: CarrierTrackingSweepAnomaly): Promise<void> => {
+    if (expired()) return;
     anomalies.push(anomaly);
     if (!input.recordAnomaly) return;
     try {
@@ -357,44 +361,42 @@ export async function runCarrierTrackingSweep(
     }
   };
 
-  for (const [sourceIndex, candidate] of candidates.entries()) {
+  const prepare = (candidate: CarrierTrackingSweepCandidate): PreparedCandidate | CarrierTrackingSweepAnomaly | null => {
     if (candidate.deliveredAt != null) {
       skippedDelivered += 1;
-      continue;
+      return null;
     }
     if (candidate.superseded === true) {
       skippedSuperseded += 1;
-      continue;
+      return null;
     }
 
     const fulfillmentId = candidate.fulfillmentId.trim();
     const trackingNumber = (input.multiParcel ? candidate.trackingNumbers?.[0] : candidate.trackingNumber)?.trim() ?? "";
     const carrierCode = candidate.carrierCode?.trim() ?? "";
     if (!fulfillmentId || !trackingNumber || !carrierCode) {
-      continue;
+      return null;
     }
 
     const validDispatchedAtIso = parseTimezoneExplicitIsoTimestamp(candidate.dispatchedAtIso);
     const dispatchedMs = validDispatchedAtIso ? Date.parse(validDispatchedAtIso) : Number.NaN;
     if (!validDispatchedAtIso || !Number.isFinite(dispatchedMs)) {
       errors += 1;
-      await emitAnomaly({
+      return {
         kind: "invalid_dispatched_at",
         fulfillmentId,
         orderId: candidate.orderId ?? null,
         trackingNumber,
         carrierCode,
         message: "Candidate parcel has an invalid or missing-timezone dispatchedAtIso timestamp.",
-      });
-      continue;
+      };
     }
     if (dispatchedMs > window.dispatchedBeforeMs || dispatchedMs < window.dispatchedAfterMs) {
-      continue;
+      return null;
     }
 
     const parsedCheckedMs = candidate.lastCheckedAtIso ? Date.parse(candidate.lastCheckedAtIso) : Number.NaN;
-    eligible.push({
-      sourceIndex,
+    return {
       candidate,
       fulfillmentId,
       trackingNumber,
@@ -402,11 +404,19 @@ export async function runCarrierTrackingSweep(
       dispatchedAtIso: validDispatchedAtIso,
       dispatchedMs,
       lastCheckedMs: Number.isFinite(parsedCheckedMs) ? parsedCheckedMs : null,
-    });
-  }
+    };
+  };
 
-  if (input.offset === undefined) eligible.sort(compareStalestOldestFirst);
-  const batch = eligible.slice(0, window.limit);
+  if (input.offset === undefined) {
+    for (const candidate of candidates) {
+      if (expired()) break;
+      const row = prepare(candidate);
+      if (row && "kind" in row) await emitAnomaly(row);
+      else if (row) eligible.push(row);
+    }
+    eligible.sort(compareStalestOldestFirst);
+  }
+  const count = Math.min(window.limit, input.offset === undefined ? eligible.length : candidates.length);
 
   let consumed = 0;
   let examined = 0;
@@ -416,9 +426,15 @@ export async function runCarrierTrackingSweep(
   let stillInTransit = 0;
   let lastExamined: CarrierTrackingSweepCursor | null = null;
 
-  for (const item of batch) {
+  while (consumed < count) {
     if (stop()) break;
-    consumed = item.sourceIndex + 1;
+    const item = input.offset === undefined ? eligible[consumed] : prepare(candidates[consumed]);
+    consumed += 1;
+    if (!item) continue;
+    if ("kind" in item) {
+      await emitAnomaly(item);
+      continue;
+    }
     examined += 1;
     lastExamined = {
       fulfillmentId: item.fulfillmentId,
@@ -454,7 +470,7 @@ export async function runCarrierTrackingSweep(
           throw new Error("carrier_tracking_identity_mismatch");
         consecutiveErrors = 0;
         snapshots.push(parcel);
-        if (input.onSilent && parcel.status === "unknown" && parcel.checkpoints.length === 0) {
+        if (input.onSilent && parcel.status === "unknown" && parcel.checkpoints.length === 0 && !expired()) {
           try { await input.onSilent({ kind: "silent", fulfillmentId, trackingNumber }); }
           catch { errors += 1; }
         }
@@ -502,8 +518,10 @@ export async function runCarrierTrackingSweep(
       }
 
       try {
+        if (expired()) break;
         const idempotencyKey = (input.buildIdempotencyKey ?? buildCarrierTrackingDeliveredIdempotencyKey)(fulfillmentId, trackingNumber);
         if (!idempotencyKey.trim()) throw new Error("carrier_tracking_empty_delivery_key");
+        if (expired()) break;
         await input.recordDelivery({
           fulfillmentId,
           orderId,
@@ -575,10 +593,10 @@ export async function runCarrierTrackingSweep(
     }
   }
 
-  if (consecutiveErrors) stop();
+  const interrupted = stop();
   return {
     ...(stoppedBy ? { stoppedBy } : {}),
-    ...(input.offset === undefined ? {} : { nextOffset: stoppedBy ? input.offset + consumed
+    ...(input.offset === undefined ? {} : { nextOffset: interrupted ? input.offset + consumed
       : candidates.length < window.limit ? 0 : input.offset + window.limit }),
     examined,
     deliveredRecorded,

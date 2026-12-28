@@ -526,6 +526,58 @@ describe("optional sweep controls", () => {
     expect(recordDelivery).not.toHaveBeenCalled();
   });
 
+  it.each([["bad", "good"], ["good", "bad"], ["bad", "bad"]])(
+    "resumes validation in source order after a slow write for %s then %s", async (first, second) => {
+      let elapsed = 0;
+      const writes: string[] = [];
+      const write = (value: string) => { writes.push(value); elapsed += 30; };
+      const rows = [{ ...candidate, superseded: true }, ...[first, second].map((kind, index) => ({
+        ...candidate, fulfillmentId: String(index), dispatchedAtIso: kind === "bad" ? "invalid" : candidate.dispatchedAtIso,
+      }))];
+      const sweep = (offset: number) => runCarrierTrackingSweep({ now: NOW_ISO, offset, limit: 3,
+        budgetMs: 20, clockMs: () => elapsed, listCandidates: async () => rows.slice(offset),
+        recordAnomaly: async row => write("bad" + row.fulfillmentId),
+        recordDelivery: async row => write("good" + row.fulfillmentId),
+        trackingPort: createStubTrackingPort(number => ({ ok: true,
+          snapshot: makeSnapshot(number, "delivered", { deliveredAtIso: "2024-06-19T10:00:00Z" }) })) });
+      const result = await sweep(0);
+      expect(writes).toEqual([first + "0"]);
+      expect(result).toMatchObject({ nextOffset: 2, stoppedBy: "budget", skippedSuperseded: 1 });
+      expect(await sweep(result.nextOffset!)).toMatchObject({ nextOffset: 3, stoppedBy: "budget" });
+      expect(writes).toEqual([first + "0", second + "1"]);
+    });
+
+  it("preserves source progress on external abort and bounds oversized pages", async () => {
+    const controller = new AbortController();
+    const recordAnomaly = vi.fn(async () => controller.abort());
+    const rows = [{ ...candidate, deliveredAt: NOW_ISO }, { ...candidate, dispatchedAtIso: "invalid" }, candidate];
+    const recordDelivery = vi.fn();
+    const common = { now: NOW_ISO, offset: 7, listCandidates: async () => rows, recordAnomaly, recordDelivery,
+      trackingPort: createStubTrackingPort(() => { throw Error("unexpected lookup"); }) };
+    expect(await runCarrierTrackingSweep({ ...common, limit: 1 })).toMatchObject({ nextOffset: 8, errors: 0 });
+    expect(recordAnomaly).not.toHaveBeenCalled();
+    const result = await runCarrierTrackingSweep({ ...common, signal: controller.signal, limit: 3 });
+    expect(result).toMatchObject({ nextOffset: 9, errors: 1, examined: 0 });
+    expect(result).not.toHaveProperty("stoppedBy");
+    expect(recordAnomaly).toHaveBeenCalledTimes(1);
+    expect(recordDelivery).not.toHaveBeenCalled();
+  });
+
+  it("checks the deadline after a custom key and retains the breaker anomaly", async () => {
+    let elapsed = 0;
+    const recordDelivery = vi.fn(), recordAnomaly = vi.fn();
+    const common = { now: NOW_ISO, recordDelivery, recordAnomaly, budgetMs: 20, clockMs: () => elapsed,
+      listCandidates: async () => [candidate] };
+    expect(await runCarrierTrackingSweep({ ...common, buildIdempotencyKey: () => { elapsed += 30; return "key"; },
+      trackingPort: createStubTrackingPort(number => ({ ok: true,
+        snapshot: makeSnapshot(number, "delivered", { deliveredAtIso: "2024-06-19T10:00:00Z" }) })) }))
+      .toMatchObject({ stoppedBy: "budget", deliveredRecorded: 0 });
+    expect(recordDelivery).not.toHaveBeenCalled();
+    expect(await runCarrierTrackingSweep({ ...common, maxConsecutiveErrors: 1,
+      trackingPort: createStubTrackingPort(() => { throw Error("offline"); }) })).toMatchObject({ stoppedBy: "circuit" });
+    expect(recordAnomaly).toHaveBeenCalledTimes(1);
+  });
+
   it("stops an incomplete group when the run budget expires", async () => {
     let elapsed = 0;
     const recordDelivery = vi.fn();
