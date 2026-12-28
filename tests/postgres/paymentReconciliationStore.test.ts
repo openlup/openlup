@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createPostgresPaymentProviderReconciliationPort, createPostgresPaymentWebhookControlPort,
+import { createPostgresCaptureReview, createPostgresPaymentProviderReconciliationPort, createPostgresPaymentWebhookControlPort,
   createPostgresProviderPaymentControlPort, createVerifiedPaymentIngress, runPaymentProviderReconciliationWorker } from "@openlup/platform/payments";
 import { createTpayPaymentReconciliationProvider } from "@openlup/platform/payments/tpay";
 import type { PaymentIngressPort } from "@openlup/platform/payments/contracts";
@@ -411,6 +411,10 @@ it.each([
     outcome: "captured", state: "open", review_required_at: expect.any(Date), settlement_transition_id: null,
     processing_status: "ignored", paid: 0, finalized: 0,
   }]);
+  const eventId = (await db.query("SELECT id FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND review_required_at IS NOT NULL", [f.intent])).rows[0].id;
+  await verifyCaptureReview(eventId, f, carrier);
+  expect(await readStates()).toEqual(before);
+  expect(await attemptRead()).toMatchObject({ captureReviewRequired: true });
 });
 
 it.each(["capture", "cancellation"] as const)("serializes an OMS cancellation and readback with %s first", async first => {
@@ -731,3 +735,92 @@ it("rejects invalid admitted table boundaries", async () => {
   await expect(call(env.runtime, "payment_refund_evidence_record", [randomUUID(), "unproven", 1, "XXX"]))
     .rejects.toBeInstanceOf(Error);
 });
+
+async function verifyCaptureReview(eventId: string, f: Fixture, carrier: string) {
+  const agent = randomUUID(), human = randomUUID(), first = randomUUID(), id = randomUUID();
+  await db.query("INSERT INTO public.commerce_operators(id,label,created_at) SELECT unnest($1::uuid[]),'Operator',now()", [[agent,human]]);
+  await db.query("INSERT INTO public.platform_control_operators(principal_id) VALUES($1)", [agent]);
+  const other = randomUUID();
+  await db.query("INSERT INTO public.commerce_operators(id,label,created_at) VALUES($1,'Second operator',now())", [other]);
+  for (const actor of [human, other]) {
+    await db.query("INSERT INTO public.platform_human_principals(principal_id,email,created_at) VALUES($1,$2,now())", [actor, actor+"@example.invalid"]);
+    await db.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES($1,'admin','active','legacy',now())`, [actor]);
+  }
+  const receipt = { provider: f.provider, providerPaymentId: "charge_"+f.attempt, amountMinor:"12999", currency:"XXX",
+    accountRef:"test-account", refundRef: randomUUID(), status: "fully_refunded" as const };
+  const bind = (actor: string, lookup = async () => receipt) => createPostgresCaptureReview(env.runtime, actor, lookup);
+  const machine = bind(agent), admin = bind(human);
+  await expect(env.runtime.query("SELECT * FROM public.payment_capture_proposals")).rejects.toMatchObject({code:"42501"});
+  await expect(bind(randomUUID()).read(eventId)).rejects.toThrow("capture_review_forbidden");
+  expect(await machine.read(eventId)).toMatchObject({ status:"open", proposal:null, capture:{orderId:f.order, attemptId:f.attempt} });
+  for (const mismatch of [{amountMinor:"12998"}, {currency:"USD"}, {providerPaymentId:"other"}, {provider:"other"}]) {
+    await expect(bind(agent, async () => ({...receipt,...mismatch})).propose(eventId,first)).rejects.toThrow("full_refund_unverified");
+  }
+  await expect(admin.propose(eventId, first)).rejects.toThrow("capture_review_forbidden");
+  expect(await machine.propose(eventId, first)).toMatchObject({status:"proposed", replayed:false});
+  expect(await machine.propose(eventId, first)).toMatchObject({replayed:true});
+  await expect(machine.propose(eventId, id)).rejects.toThrow("capture_review_stale");
+  await machine.propose(eventId, id, first);
+  await expect(admin.confirm(eventId,first)).rejects.toThrow("capture_review_stale");
+  await expect(machine.confirm(eventId,id)).rejects.toThrow("capture_review_forbidden");
+  await expect(bind(human, async () => ({...receipt,refundRef:randomUUID()})).confirm(eventId,id)).rejects.toThrow("capture_review_stale");
+  const change = async (active:boolean) => { await db.query("UPDATE public.platform_control_operators SET active=$2 WHERE principal_id=$1",[agent,active]); };
+  await expect(bind(human, async () => { await change(false); return receipt; }).confirm(eventId,id)).rejects.toThrow("capture_review_forbidden");
+  await expect(machine.read(eventId)).rejects.toThrow("capture_review_forbidden");
+  await change(true);
+  const lock = await env.runtime.connect();
+  try {
+    await lock.query("BEGIN");
+    await createPostgresCaptureReview(lock, human, async () => null).read(eventId);
+    await db.query("BEGIN");
+    await db.query("SET LOCAL lock_timeout='150ms'");
+    await expect(db.query("INSERT INTO public.platform_control_operators(principal_id) VALUES($1)",[human])).rejects.toMatchObject({code:"55P03"});
+  } finally {
+    await db.query("ROLLBACK");
+    await lock.query("ROLLBACK");
+    lock.release();
+  }
+  await expect(createPostgresCaptureReview(env.runtime, human, async () => null).confirm(eventId,id)).rejects.toThrow("full_refund_unverified");
+  const basis = async (value: string | null) => {
+    const changed = await db.query(`UPDATE public.payment_provider_attempt_evidence SET captured_amount_basis=$2
+      WHERE id::text=(SELECT source_evidence->>'sourceReference' FROM public.payment_truth_events WHERE id=$1)`, [eventId,value]);
+    expect(changed.rowCount).toBe(1);
+  };
+  await expect(bind(human, async () => { await basis(null); return receipt; }).confirm(eventId,id))
+    .rejects.toThrow("payment_control_result_success_evidence_required");
+  await basis("provider_capture_v1");
+  // Pause one lookup while two matching decisions complete. The delayed
+  // conflicting observation must not be reported as a successful replay.
+  const results: Awaited<ReturnType<typeof admin.confirm>>[] = [];
+  const delayed = bind(human, async () => {
+    results.push(...await Promise.all([admin.confirm(eventId,id), admin.confirm(eventId,id)]));
+    return carrier === "webhook" ? { ...receipt, accountRef: "different" } : { ...receipt, refundRef: randomUUID() };
+  });
+  await expect(delayed.confirm(eventId,id)).rejects.toThrow("capture_review_stale");
+  expect(results.map(x=>x.replayed).sort()).toEqual([false,true]);
+  const offline = bind(human, async () => { throw new Error("unexpected lookup"); });
+  await expect(bind(other).confirm(eventId,id)).rejects.toThrow("capture_review_closed");
+  const retained = await offline.confirm(eventId,id);
+  expect(retained).toEqual(results.find(x=>x.replayed));
+  expect(await offline.read(eventId)).toMatchObject({status:"resolved",proposal:{id,confirmedBy:human,proposer:agent,refundRef:receipt.refundRef}});
+  await expect(machine.propose(eventId,randomUUID(),id)).rejects.toThrow("capture_review_closed");
+  expect((await db.query("SELECT id FROM public.payment_capture_proposals WHERE event_id=$1 AND confirmed_at IS NOT NULL",[eventId])).rows).toEqual([{id}]);
+  // An external refund receipt must never close a second payment review.
+  const second = await fixture();
+  await createPostgresProviderPaymentControlPort(env.runtime, options).applyPaymentResult({
+    idempotencyKey: randomUUID(), paymentIntentId: second.intent, paymentEventId: null,
+    resultStatus: "failed", occurredAt: old, failureReason: "declined",
+  });
+  await call(env.runtime, "oms_cancel_unpaid_order_owned", [randomUUID(),second.order,"buyer_cancelled",null,{},old]);
+  await db.query("SELECT pg_temp.provider_capture($1::jsonb,$2,$3)", [second,randomUUID(),at]);
+  const next = (await db.query("SELECT id FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND review_required_at IS NOT NULL", [second.intent])).rows[0].id;
+  const reused = async () => ({ ...receipt, providerPaymentId: "charge_"+second.attempt });
+  await expect(bind(agent,reused).propose(next,id)).rejects.toMatchObject({code:"23505"});
+  const pending = randomUUID();
+  await bind(agent,reused).propose(next,pending);
+  await expect(bind(human,reused).confirm(next,pending)).rejects.toMatchObject({code:"23505",constraint:"payment_capture_refund"});
+  expect(await admin.read(next)).toMatchObject({status:"proposed",proposal:{confirmedAt:null}});
+  await db.query("UPDATE public.platform_human_memberships SET role='distributor' WHERE principal_id=$1",[human]);
+  await expect(offline.confirm(eventId,id)).rejects.toThrow("capture_review_forbidden");
+}

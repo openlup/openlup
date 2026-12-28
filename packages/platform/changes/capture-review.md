@@ -1,0 +1,1 @@
+- Add an optional PostgreSQL capture review for cancelled or expired orders. Apply the full migration catalogue before enabling proposals and human confirmation of a verified external refund.

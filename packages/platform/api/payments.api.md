@@ -527,6 +527,7 @@ export { DEFAULT_PAYMENT_DECLINE_NOTICE_DELAY_MINUTES, DEFAULT_PAYMENT_DECLINE_L
 export type { PaymentDeclineNoticeTimingPolicy } from "./declineNoticeTimingPolicy.js";
 export { createPostgresOrderRefunds, previewOrderRefund, refundSimulatedOrder } from "./postgresOrderRefunds.js";
 export type { OrderRefundCommand, OrderRefundTarget, OrderRefundPosition, OrderRefundSummary, OrderRefundReceipt, OrderRefundPreview, OrderRefundConfirmation, PostgresOrderRefunds } from "./postgresOrderRefunds.js";
+export { createPostgresCaptureReview } from "./postgresCaptureReview.js";
 ```
 ## dist/payments/methodExpiryWarningPolicy.d.ts
 
@@ -822,6 +823,153 @@ export interface PaymentFailureDunningPort {
  * silence, timeout and every other non-terminal answer are deliberate no-ops.
  */
 export declare function handoffExplicitPaymentRefusal(input: PaymentRefusalHandoff, port: PaymentFailureDunningPort): Promise<void>;
+```
+## dist/payments/postgresCaptureReview.d.ts
+
+```ts
+import { z } from "zod";
+import type { PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
+declare const capture: z.ZodObject<{
+    eventId: z.ZodGUID;
+    orderId: z.ZodGUID;
+    orderStatus: z.ZodEnum<{
+        cancelled: "cancelled";
+        expired: "expired";
+    }>;
+    intentId: z.ZodGUID;
+    attemptId: z.ZodGUID;
+    provider: z.ZodString;
+    providerPaymentId: z.ZodString;
+    amountMinor: z.ZodString;
+    currency: z.ZodString;
+    fingerprint: z.ZodString;
+}, z.core.$strip>;
+declare const refund: z.ZodObject<{
+    amountMinor: z.ZodString;
+    currency: z.ZodString;
+    provider: z.ZodString;
+    providerPaymentId: z.ZodString;
+    status: z.ZodLiteral<"fully_refunded">;
+    accountRef: z.ZodString;
+    refundRef: z.ZodString;
+}, z.core.$strip>;
+/** Trusted server binding, scoped to one authenticated principal per request.
+ * Read a final full refund in the store's provider account. Return null for
+ * unknown, disputed, partial or ambiguous evidence. Never initiate a refund. */
+export declare function createPostgresCaptureReview(db: PaymentProviderExecutor, principalId: string, readFullRefund: (payment: Readonly<z.infer<typeof capture>>) => Promise<z.infer<typeof refund> | null>): {
+    read: (eventId: string) => Promise<{
+        capture: {
+            eventId: string;
+            orderId: string;
+            orderStatus: "cancelled" | "expired";
+            intentId: string;
+            attemptId: string;
+            provider: string;
+            providerPaymentId: string;
+            amountMinor: string;
+            currency: string;
+            fingerprint: string;
+        };
+        replayed: boolean;
+        status: "open" | "resolved" | "proposed";
+        proposal: {
+            id: string;
+            capture: {
+                eventId: string;
+                orderId: string;
+                orderStatus: "cancelled" | "expired";
+                intentId: string;
+                attemptId: string;
+                provider: string;
+                providerPaymentId: string;
+                amountMinor: string;
+                currency: string;
+                fingerprint: string;
+            };
+            proposer: string;
+            proposedAt: string;
+            accountRef: string;
+            refundRef: string;
+            confirmedBy: string | null;
+            confirmedAt: string | null;
+        } | null;
+    }>;
+    propose(eventId: string, proposalId: string, previousId?: string | null): Promise<{
+        capture: {
+            eventId: string;
+            orderId: string;
+            orderStatus: "cancelled" | "expired";
+            intentId: string;
+            attemptId: string;
+            provider: string;
+            providerPaymentId: string;
+            amountMinor: string;
+            currency: string;
+            fingerprint: string;
+        };
+        replayed: boolean;
+        status: "open" | "resolved" | "proposed";
+        proposal: {
+            id: string;
+            capture: {
+                eventId: string;
+                orderId: string;
+                orderStatus: "cancelled" | "expired";
+                intentId: string;
+                attemptId: string;
+                provider: string;
+                providerPaymentId: string;
+                amountMinor: string;
+                currency: string;
+                fingerprint: string;
+            };
+            proposer: string;
+            proposedAt: string;
+            accountRef: string;
+            refundRef: string;
+            confirmedBy: string | null;
+            confirmedAt: string | null;
+        } | null;
+    }>;
+    confirm(eventId: string, proposalId: string): Promise<{
+        capture: {
+            eventId: string;
+            orderId: string;
+            orderStatus: "cancelled" | "expired";
+            intentId: string;
+            attemptId: string;
+            provider: string;
+            providerPaymentId: string;
+            amountMinor: string;
+            currency: string;
+            fingerprint: string;
+        };
+        replayed: boolean;
+        status: "open" | "resolved" | "proposed";
+        proposal: {
+            id: string;
+            capture: {
+                eventId: string;
+                orderId: string;
+                orderStatus: "cancelled" | "expired";
+                intentId: string;
+                attemptId: string;
+                provider: string;
+                providerPaymentId: string;
+                amountMinor: string;
+                currency: string;
+                fingerprint: string;
+            };
+            proposer: string;
+            proposedAt: string;
+            accountRef: string;
+            refundRef: string;
+            confirmedBy: string | null;
+            confirmedAt: string | null;
+        } | null;
+    }>;
+};
+export {};
 ```
 ## dist/payments/postgresMethodSetup.d.ts
 

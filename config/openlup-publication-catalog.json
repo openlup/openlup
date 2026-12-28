@@ -9742,6 +9742,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/payments/postgresCaptureReview.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/payments/postgresMethodSetup.ts",
       "class": "public-output"
     },
