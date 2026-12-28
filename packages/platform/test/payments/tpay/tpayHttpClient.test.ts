@@ -972,3 +972,15 @@ it("cancels once using empty JSON, honors abort and bounds a stalled POST", asyn
   await expect(client.cancelTransaction("tx", AbortSignal.timeout(25))).rejects.toThrow("tpay_request_timeout");
   expect(fetchImpl).toHaveBeenCalledTimes(3);
 });
+
+it("preserves unary readback callbacks with one shared authorization and ordered GETs", async () => {
+  const ids = ["tx/one", "second"];
+  const fetchImpl = fakeFetch([{ access_token: "token", expires_in: 7200 },
+    ...ids.map(transactionId => ({ transactionId, status: "pending" }))]);
+  const client = createTpayHttpClient({ baseUrl: "https://api.tpay.com", clientId: "id", clientSecret: "secret", fetchImpl });
+  const results = await Promise.all(ids.map(client.getTransaction));
+  expect(results.map(row => row.transactionId)).toEqual(ids);
+  expect(vi.mocked(fetchImpl).mock.calls.map(([url]) => url)).toEqual([
+    "https://api.tpay.com/oauth/auth", "https://api.tpay.com/transactions/tx%2Fone", "https://api.tpay.com/transactions/second",
+  ]);
+});

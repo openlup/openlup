@@ -885,6 +885,16 @@ describe("explicit mandate decline reconciliation", () => {
     expect(calls).toEqual([]);
   });
 
+  it("never claims a late refusal after the run has returned", async () => {
+    const { input, calls } = fixture();
+    let release!: () => void;
+    input.client.getTransaction = () => new Promise(resolve => { release = () => resolve(pending); });
+    expect(await reconcile({ ...input, budgetMs: 25 })).toEqual({ status: "review" });
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(calls).toEqual([]);
+  });
+
   it("stops a late claim from dispatching after the whole-run budget", async () => {
     const { input, calls } = fixture();
     let release!: (value: boolean) => void;

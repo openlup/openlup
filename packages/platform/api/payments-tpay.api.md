@@ -634,7 +634,7 @@ export interface TpayPaymentChannel {
 }
 export interface TpayHttpClient {
     createTransaction(input: TpayTransactionCreateInput): Promise<TpayTransactionCreated>;
-    getTransaction(transactionId: string, signal?: AbortSignal): Promise<TpayTransactionReadback>;
+    getTransaction(transactionId: string): Promise<TpayTransactionReadback>;
     cancelTransaction?(transactionId: string, signal?: AbortSignal): Promise<void>;
     listPaymentChannels(): Promise<TpayPaymentChannel[]>;
 }
@@ -756,6 +756,8 @@ export interface TpayPaymentReconciliationProviderOptions {
 }
 export declare function createTpayPaymentReconciliationProvider(client: Pick<TpayHttpClient, "getTransaction">, options?: TpayPaymentReconciliationProviderOptions): PaymentProviderRecoveryProvider;
 export declare function normalizeTpayTransaction(transaction: Record<string, unknown>, options?: TpayPaymentReconciliationProviderOptions): ProviderReconciliationStatus;
+/** Attempt timestamps arrive as `DD.MM.YYYY HH:mm`, which `Date.parse` misreads. */
+export declare function parseAttemptDate(value: unknown): string | null;
 ```
 ## dist/payments/tpay/tpayTransactionPayload.d.ts
 

@@ -55,7 +55,7 @@ export interface TpayPaymentChannel {
 
 export interface TpayHttpClient {
   createTransaction(input: TpayTransactionCreateInput): Promise<TpayTransactionCreated>;
-  getTransaction(transactionId: string, signal?: AbortSignal): Promise<TpayTransactionReadback>;
+  getTransaction(transactionId: string): Promise<TpayTransactionReadback>;
   cancelTransaction?(transactionId: string, signal?: AbortSignal): Promise<void>;
   listPaymentChannels(): Promise<TpayPaymentChannel[]>;
 }
@@ -176,7 +176,7 @@ export function createTpayHttpClient({
         if (method === "GET") {
           await cancelResponseBody(timed.response);
           timed.release();
-          timed = await send(await authenticate());
+          timed = await send(await bearer(deadline));
         }
       }
       return await readJson(timed.response, "tpay_request_failed", timed.signal, "tpay_request_timeout");
@@ -250,10 +250,10 @@ export function createTpayHttpClient({
       }
     },
 
-    async getTransaction(transactionId, signal) {
+    async getTransaction(transactionId) {
       const json = await request(
         `/transactions/${encodeURIComponent(transactionId)}`,
-        { signal },
+        {},
         requestDeadline(),
       );
       const amount = readNullableTransactionAmount(json.amount);

@@ -3522,6 +3522,9 @@ attempt of a pending transaction. Only a terminal unpaid readback with matching
 money and identity returns `failed` with `captureZeroConfirmed`. This grants no
 retry authority. On `review`, keep the attempt open and reconcile manually.
 Normal checkout and readback operations never call this helper.
+The budget bounds the decision and new business effects. An in-flight GET
+can finish under its own HTTP timeout, including token refresh. A late
+response cannot start a claim or turn a review into a failure.
 
 Verify certificate validity and notification freshness using original raw bytes.
 A signed protected-header `iat` supplies UTC-seconds provider time; absent time

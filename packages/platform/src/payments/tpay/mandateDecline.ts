@@ -76,17 +76,17 @@ export async function reconcileTpayMandateDecline(input: Binding & {
       || !authority.subscriptionCycleId.trim()) return review;
     if (authority.state !== "confirmed") {
       if (authority.state !== "unclaimed" || !client.cancelTransaction) return review;
-      const before = await client.getTransaction(transactionId, signal);
-      if (expired() || !unpaid(before, binding) || !declined(before)) return review;
+      const before = await client.getTransaction(transactionId);
+      if (expired() || !unpaid(before, binding) || !declined(before) || expired()) return review;
       if (await receipts.claim(binding, signal) !== true || expired()) return review;
       await client.cancelTransaction(transactionId, signal);
       if (expired() || await receipts.confirm(binding, signal) !== true || expired()) return review;
     }
-    const after = await client.getTransaction(transactionId, signal);
+    const after = await client.getTransaction(transactionId);
     if (expired() || !unpaid(after, binding) || !["canceled", "cancelled", "expired", "failed", "rejected"].includes(after.status)) {
       return review;
     }
-    return { status: "failed", captureZeroConfirmed: true };
+    return expired() ? review : { status: "failed", captureZeroConfirmed: true };
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
