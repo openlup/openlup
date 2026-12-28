@@ -37,6 +37,7 @@ import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { demoStorefrontProof, selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { createVerificationInput } from '../verification-input.ts';
+import { checksProductScreenPrice, commerceProfileToFill, observeBasePriceEvidence, readCommerceExpectations } from '../shared/commerce-expectations.ts';
 import { starterSellingConditions } from '../shared/selling-conditions.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -2454,4 +2455,158 @@ test('a database proof enters a state only where the managed checkout asks for o
   assert.deepEqual(proofFileWithState({ ...file, buyer: { city: 'Example' } }, store('US', 'tax_inclusive')).buyer, { city: 'Example', address_region: 'NY' });
   const declared = { ...file, buyer: { address_region: 'TX' } };
   assert.equal(proofFileWithState(declared, store('US', 'tax_exclusive', ['CA'])), declared);
+});
+
+test('price expectations follow the purchase modes that the store sells', () => {
+  const store = (modes: readonly ('one_time' | 'subscription')[]) => {
+    const config = structuredClone(selectDemoConfiguration());
+    for (const product of config.offer.products) Object.assign(product, { permittedPurchaseModes: modes });
+    return config;
+  };
+  const text = (config: StoreConfig, profile: unknown) => JSON.stringify({ schemaVersion: 1, profiles: { [config.id]: profile } });
+  const fill = (profile: unknown) => JSON.parse(JSON.stringify(profile, (key, value: unknown) => value === null && key.endsWith('Minor') ? 1 : value));
+  const refused = (config: StoreConfig, source: string | undefined, code: string, part = /./u) => assert.throws(
+    () => readCommerceExpectations(source, config),
+    (error: { code?: string; observed?: string; fix?: string }) => error.code === code && part.test(`${error.observed} ${error.fix}`),
+    code,
+  );
+  for (const modes of [['one_time'], ['subscription'], ['one_time', 'subscription']] as const) {
+    const config = store(modes);
+    const blank = commerceProfileToFill(config);
+    assert.deepEqual(blank.cases.map(row => row.mode), modes);
+    for (const source of [undefined, '{', '{"schemaVersion":1,"profiles":{}}']) {
+      refused(config, source, source === '{' ? 'commerce_expectations_invalid' : 'commerce_expectations_missing', new RegExp(`"id":"${blank.cases[0]!.id}"`, 'u'));
+    }
+    refused(config, text(config, blank), 'commerce_expectations_invalid', /cases\.0\.unitMinor.*cases\.0\.totalMinor/u);
+    assert.deepEqual(readCommerceExpectations(text(config, fill(blank)), config).cases.map(row => row.mode), modes);
+  }
+  const both = store(['one_time', 'subscription']), full = fill(commerceProfileToFill(both));
+  const onceOnly = store(['one_time']), onceProfile = fill(commerceProfileToFill(onceOnly));
+  const recurring = store(['subscription']), recurringProfile = fill(commerceProfileToFill(recurring));
+
+  // one_time-only store: accepts one-time, rejects subscription, enforces minimum one-time quantity.
+  assert.deepEqual(readCommerceExpectations(text(onceOnly, onceProfile), onceOnly).cases.map(row => row.mode), ['one_time']);
+  refused(onceOnly, text(onceOnly, full), 'commerce_expectations_mode_not_sold');
+  refused(onceOnly, text(onceOnly, { ...onceProfile, cases: [{ ...onceProfile.cases[0], quantity: onceOnly.offer.minUnits + 1 }] }), 'commerce_minimum_one_time_required');
+
+  // subscription-only store: accepts subscription without one_time or minimum one-time requirement, rejects one_time and stale/duplicate profiles.
+  const subOnlyCases = readCommerceExpectations(text(recurring, recurringProfile), recurring).cases;
+  assert.deepEqual(subOnlyCases.map(row => row.mode), ['subscription']);
+  refused(recurring, text(recurring, full), 'commerce_expectations_mode_not_sold');
+  refused(recurring, text(recurring, { ...recurringProfile, offerRevision: recurringProfile.offerRevision + 1 }), 'stale_offer_revision');
+  refused(recurring, text(recurring, { ...recurringProfile, asOf: new Date(Date.parse(recurringProfile.asOf) - 1000).toISOString() }), 'stale_offer_clock');
+  refused(recurring, text(recurring, { ...recurringProfile, cases: [recurringProfile.cases[0], { ...recurringProfile.cases[0] }] }), 'duplicate_commerce_case');
+
+  // dual-mode store: requires both modes and minimum one-time quantity.
+  refused(both, text(both, { ...full, cases: full.cases.slice(0, 1) }), 'commerce_expectations_missing', /no subscription case/u);
+  refused(both, text(both, { ...full, cases: [full.cases[1]] }), 'commerce_expectations_missing', /no one_time case/u);
+  refused(both, text(both, { ...full, cases: [{ ...full.cases[0], quantity: both.offer.minUnits + 1 }, full.cases[1]] }), 'commerce_minimum_one_time_required');
+  refused(both, text(both, { ...full, cases: [full.cases[0], { ...full.cases[1], id: full.cases[0].id }] }), 'duplicate_commerce_case');
+  refused(both, text(both, { ...full, offerRevision: full.offerRevision + 1 }), 'stale_offer_revision');
+  refused(both, text(both, { ...full, asOf: new Date(Date.parse(full.asOf) - 1000).toISOString() }), 'stale_offer_clock');
+
+  const taxed = store(['subscription']);
+  Object.assign(taxed.purchase, { taxBasis: 'tax_exclusive' });
+  const { destination, ...row } = fill(commerceProfileToFill(taxed)).cases[0];
+  assert.ok(destination);
+  refused(taxed, text(taxed, { ...recurringProfile, cases: [row] }), 'destination_required');
+
+  // Product screen price checks follow what a fresh product page renders.
+  const dualParsed = readCommerceExpectations(text(both, full), both);
+  assert.equal(checksProductScreenPrice(both, dualParsed.cases[0]!), true);
+  assert.equal(checksProductScreenPrice(both, { ...dualParsed.cases[0]!, quantity: both.offer.minUnits + 1 }), false);
+  assert.equal(checksProductScreenPrice(both, dualParsed.cases[1]!), false);
+  assert.equal(checksProductScreenPrice(recurring, subOnlyCases[0]!), true);
+  assert.equal(checksProductScreenPrice(recurring, { ...subOnlyCases[0]!, quantity: subOnlyCases[0]!.quantity + 1 }), false);
+  const subCase = subOnlyCases[0]!;
+  assert.equal(subCase.mode, 'subscription');
+  assert.equal(checksProductScreenPrice(recurring, { ...subCase, cadenceDays: recurring.offer.cadenceDays.find(days => days !== subCase.cadenceDays) ?? 56 }), false);
+});
+
+test('base price evidence observes a subscription-only store base entry and always rolls back reprices', async () => {
+  const variantId = '00000000-0000-4000-8000-000000000001';
+  const priceListId = '00000000-0000-4000-8000-000000000002';
+  const basePriceEntryId = '00000000-0000-4000-8000-000000000003';
+  const marker = 'openlup:demo:store';
+  type Entry = {
+    id: string; price_list_id: string; variant_id: string; mode: string; min_qty: number;
+    unit_price_minor: number; amount_kind: string; active: boolean; valid_from: string; valid_to: null;
+  };
+  const committed: Entry = {
+    id: basePriceEntryId, price_list_id: priceListId, variant_id: variantId, mode: 'one_time', min_qty: 1,
+    unit_price_minor: 3900, amount_kind: 'gross', active: true, valid_from: '2020-01-01T00:00:00.000Z', valid_to: null,
+  };
+  let txRow: Entry | undefined;
+  const log: string[] = [];
+  let failSelect = false;
+  const db = {
+    async query(sql: string, values?: unknown[]) {
+      const normalized = sql.trim().replace(/\s+/gu, ' ');
+      log.push(normalized.split(' ')[0]!);
+      if (normalized === 'BEGIN') {
+        txRow = { ...committed };
+        return { rows: [], rowCount: 0 };
+      }
+      if (normalized === 'ROLLBACK') {
+        txRow = undefined;
+        return { rows: [], rowCount: 0 };
+      }
+      if (normalized.startsWith('UPDATE public.price_entries SET unit_price_minor=unit_price_minor+1')) {
+        assert.match(normalized, /mode='one_time'/u);
+        const current = txRow ?? committed;
+        if (values?.[0] === current.id && values?.[1] === marker && current.active && current.mode === 'one_time') {
+          current.unit_price_minor += 1;
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      if (normalized.startsWith('SELECT e.id, e.price_list_id, e.unit_price_minor')) {
+        if (failSelect) return { rows: [], rowCount: 0 };
+        const current = txRow ?? committed;
+        assert.match(normalized, /e\.mode='one_time'/u);
+        if (values?.[0] === current.variant_id && values?.[1] === current.price_list_id
+          && Number(values?.[2]) >= current.min_qty && current.active) {
+          return {
+            rows: [{
+              id: current.id, price_list_id: current.price_list_id, unit_price_minor: current.unit_price_minor,
+              amount_kind: current.amount_kind, min_qty: current.min_qty, valid_from: current.valid_from, valid_to: current.valid_to,
+              policy_digest: 'policy-digest', revision_no: 1,
+            }],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      throw new Error(`unexpected query: ${normalized}`);
+    },
+  };
+  const input = {
+    configuration: 'sub-only', sku: 'SUB-SKU', mode: 'subscription' as const, quantity: 1,
+    variantId, priceListId, basePriceEntryId, storeMarker: marker, country: 'ZZ', currency: 'XTS', channel: 'D2C',
+  };
+  const before = await observeBasePriceEvidence(db, input);
+  assert.deepEqual([before.baseUnitMinor, before.revision], [3900, 1]);
+  assert.deepEqual(log, ['SELECT']);
+
+  log.length = 0;
+  const updated = await observeBasePriceEvidence(db, { ...input, reprice: true });
+  assert.deepEqual([updated.baseUnitMinor, updated.revision], [3901, 1]);
+  assert.notEqual(JSON.stringify(updated.row), JSON.stringify(before.row));
+  assert.deepEqual(log, ['BEGIN', 'UPDATE', 'SELECT', 'ROLLBACK']);
+
+  // The rollback left the committed row untouched.
+  const after = await observeBasePriceEvidence(db, input);
+  assert.deepEqual(after, before);
+
+  // A marker mismatch refuses and still rolls back.
+  log.length = 0;
+  await assert.rejects(observeBasePriceEvidence(db, { ...input, storeMarker: 'wrong-marker', reprice: true }), /proof_demo_price_required/u);
+  assert.deepEqual(log, ['BEGIN', 'UPDATE', 'ROLLBACK']);
+
+  // A missing SELECT row after reprice still rolls back and reports the case.
+  log.length = 0;
+  failSelect = true;
+  await assert.rejects(observeBasePriceEvidence(db, { ...input, reprice: true }), /commerce_price_missing: sub-only SUB-SKU subscription/u);
+  assert.deepEqual(log, ['BEGIN', 'UPDATE', 'SELECT', 'ROLLBACK']);
+  assert.equal(committed.unit_price_minor, 3900);
 });
