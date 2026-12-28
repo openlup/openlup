@@ -152,7 +152,7 @@ function errorShape(error: unknown) {
 }
 const rejected = (message = refusal, code = "22023") => ({ code, message, column: undefined, field: undefined, hint: undefined });
 
-async function isolatedProbe(store: AccountMutationsStore, f: Target, input: ProviderPaymentAttemptInput, providerStatus?: string) {
+async function isolatedProbe(store: AccountMutationsStore, f: Target, input: ProviderPaymentAttemptInput, providerStatus?: string, keepState = false) {
   const db = await store.owner.connect();
   try {
     await db.query("BEGIN");
@@ -172,7 +172,8 @@ async function isolatedProbe(store: AccountMutationsStore, f: Target, input: Pro
     const after = await census(db, f, input.idempotencyKey);
     const ids: Normalization = new Map([[result.decoded.id, "<attempt id>"]]);
     for (const label of ["attempts", "receipts", "transitions", "outbox"] as const) expect(after[label].count).toBe(before[label].count + 1);
-    expect(after.states.rows).toEqual(expect.arrayContaining([expect.objectContaining({
+    if (keepState) expect(after.states).toEqual(before.states);
+    else expect(after.states.rows).toEqual(expect.arrayContaining([expect.objectContaining({
       row: expect.objectContaining({ id: f.intent, active_attempt_id: result.decoded.id }),
     })]));
     registerGeneratedRows(before, after, ids);
@@ -388,7 +389,8 @@ it("compares the isolated refusal and parity matrix and replays committed histor
     const pausedOpen = await target(store, true);
     await direct(store.runtime, pausedOpen, "pause");
     expect(await status(store.owner, pausedOpen)).toMatchObject({ intent: "created", subscription: "paused", provider: "created" });
-    const open = [await target(store), await target(store, true), pausedOpen, await sameAttemptExpiry(store), await declined(store)];
+    const protectedRenewals = [await sameAttemptExpiry(store), await declined(store)];
+    const open = [await target(store), await target(store, true), pausedOpen, ...protectedRenewals];
     const { paused, subjects: closed } = await cancellationMatrix(store);
     const history = await historicalReplays(store);
     const unavailable = await target(store, false, false);
@@ -400,8 +402,23 @@ it("compares the isolated refusal and parity matrix and replays committed histor
           const before = await isolatedProbe(store, f, input, state);
           if (state) expect(before).toEqual(rejected());
           else expect(before).toMatchObject({ decoded: { status: variant, replayed: false } });
+          const protectedImport = !state && protectedRenewals.some(item => item.intent === f.intent);
+          const blocked = protectedImport && variant === "blocked_preflight";
+          const automatic = { ...input, requestPayload: { providerFlow: "off_session_payment" } };
+          const admitted = protectedImport && !blocked ? await isolatedProbe(store, f, automatic) : null;
           matched.push(async () => {
-            const after = await isolatedProbe(store, f, input, state);
+            const after = await isolatedProbe(store, f, input, state, blocked);
+            if (blocked) {
+              // The state rows were checked byte-for-byte against their preimage above.
+              if (!("snapshot" in before && "snapshot" in after)) throw new Error("Missing blocked receipt");
+              expect(after).toEqual({ ...before, snapshot: { ...before.snapshot, states: after.snapshot.states } });
+              return;
+            }
+            if (protectedImport) {
+              expect(after).toEqual(rejected("subscription_retry_recovery_not_authorized"));
+              expect(await isolatedProbe(store, f, automatic)).toEqual(admitted);
+              return;
+            }
             expect(after, `${variant} / ${state ?? "admissible"} / ${f.order}`).toEqual(closed.includes(f) ? rejected() : before);
           });
         }

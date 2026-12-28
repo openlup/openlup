@@ -1731,11 +1731,16 @@ describe("reviewed native execution boundaries", () => {
     });
     it("books the payment that the provider names, and gives its name to no other attempt", async () => {
       await leaseEnds();
-      await local.control.recordAttempt({ idempotencyKey: `blocked:${f.operation}`, paymentIntentId: prepared.settlementIntentId, provider: rail.provider,
+      const blocked = await local.control.recordAttempt({ idempotencyKey: `blocked:${f.operation}`, paymentIntentId: prepared.settlementIntentId, provider: rail.provider,
         providerAttemptId: null, providerSessionId: null, attemptStatus: "blocked_preflight", nextActionKind: null, requestPayload: {}, responsePayload: { providerCall: false } });
-      await expect(local.control.prepareProviderAttempt({ idempotencyKey: `second:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
+      const second = () => local.control.prepareProviderAttempt({ idempotencyKey: `second:${f.operation}`, paymentIntentId: prepared.settlementIntentId,
         provider: rail.provider, providerIdempotencyKey: `second-provider:${f.operation}`, providerRequestFingerprint: f.fingerprint,
-        providerFlow: "off_session_payment", paymentMethodRef: primary, requestPayload: {} })).rejects.toThrow("payment_control_renewal_attempt_unresolved");
+        providerFlow: "off_session_payment", paymentMethodRef: primary, requestPayload: {} });
+      expect(await second()).toMatchObject({ replayed: true, paymentAttemptId: attemptId });
+      // Reconstruct the old displaced pointer and verify exclusion there too.
+      await env.owner.query("UPDATE public.payment_provider_states SET active_attempt_id=$2 WHERE id=$1",
+        [prepared.settlementIntentId, blocked.id]);
+      await expect(second()).rejects.toThrow("payment_control_renewal_attempt_unresolved");
       // Older versions could prepare that second attempt after a blocked
       // preflight moved the pointer. Retain the three-attempt settlement proof.
       await env.owner.query(`WITH retained AS (
