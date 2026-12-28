@@ -264,6 +264,7 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     expect(await port.amountState(id)).toEqual({ revision: 0, amountMinor: 101 });
     const sibling = (await request(f, randomUUID(), [f.lines[0]])).returnRequestId;
     const key = randomUUID();
+    await expect(approve(f, sibling, key, 'full')).rejects.toThrow('commerce_return_amount_exceeded');
     await expect(approve(f, sibling, key, 'partial', 100)).rejects.toThrow('commerce_return_amount_exceeded');
     await approve(f, sibling, key, 'partial', 99);
     const raise = { returnRequestId: sibling, actorUserId: f.actor, expectedMinor: 99,
@@ -277,6 +278,35 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     await port.correctAmount(raise);
     expect(await port.amountState(sibling)).toEqual({ revision: 1, amountMinor: 100 });
   });
+
+  it.each([['full', 'full'], ['partial', 'full'], ['full', 'partial']])(
+    'serializes %s then %s against the same order budget', async (first, second) => {
+      const f = await subject();
+      const make = (orderItemId: string) => request(f, randomUUID(), [{ orderItemId, quantity: 2 }]);
+      const a = await make(f.items[0]), b = await make(f.items[0]), key = randomUUID();
+      const writer = await runtime.connect(), waiter = await runtime.connect();
+      try {
+        await writer.query('BEGIN');
+        await approve(f, a.returnRequestId, key, first, 200, null, writer);
+        const pid = (await waiter.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+        const pending = approve(f, b.returnRequestId, randomUUID(), second, 200, null, waiter)
+          .then(() => 'approved', (error: Error) => error.message);
+        const until = Date.now() + 3000;
+        while (!(await writer.query('SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS waiting', [pid])).rows[0].waiting) {
+          if (Date.now() > until) throw new Error('second approval did not wait for the order lock');
+        }
+        await writer.query('COMMIT');
+        expect(await pending).toContain('commerce_return_amount_exceeded');
+        expect(await events(b.returnRequestId)).toEqual([]);
+        expect(await approve(f, a.returnRequestId, key, first, 200)).toMatchObject({ replayed: true });
+        expect(await approve(f, (await make(f.items[1])).returnRequestId, randomUUID(), second, 200)).toMatchObject({ replayed: false });
+      } finally {
+        await writer.query('ROLLBACK');
+        writer.release();
+        waiter.release();
+      }
+    },
+  );
 
   it('caps a partial approval at the returned share before writing a decision', async () => {
     const f = await subject(), key = randomUUID();

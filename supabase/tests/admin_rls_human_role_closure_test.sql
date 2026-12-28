@@ -98,7 +98,7 @@ SELECT ok((SELECT count(*)::integer FROM public.admin_users) >= 5, 'human admin 
 SELECT is((SELECT count(*)::integer FROM public.notification_recipients WHERE id = 'ad300000-0000-4000-8000-000000000001'), 1, 'human admin reads notification_recipients under grant');
 
 SELECT set_config('request.jwt.claims', '{"sub":"ad100000-0000-4000-8000-000000000002","role":"authenticated"}', true);
-SELECT is(public.is_human_admin_user(), true, 'active human legacy NULL-role admin passes is_human_admin_user');
+SELECT is(public.is_human_admin_user(), false, 'active human legacy NULL-role membership fails is_human_admin_user');
 
 SELECT set_config('request.jwt.claims', '{"sub":"ad100000-0000-4000-8000-000000000003","role":"authenticated"}', true);
 SELECT is(public.is_human_admin_user(), false, 'active distributor fails is_human_admin_user');

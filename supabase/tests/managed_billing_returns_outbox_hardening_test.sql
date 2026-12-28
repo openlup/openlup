@@ -456,7 +456,7 @@ SELECT public.commerce_return_request_create(
 SELECT is((SELECT r->>'status' FROM _w2a_ret_3), 'requested', 'rejected request quantity is excluded from cumulative cap');
 SAVEPOINT uneven;
 RESET ROLE;
-DO $$
+CREATE FUNCTION pg_temp.seed_odd_return(discount integer, shipping integer) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
   target uuid := gen_random_uuid();
   item uuid := gen_random_uuid();
@@ -465,7 +465,7 @@ DECLARE
   second_id uuid := gen_random_uuid();
 BEGIN
   INSERT INTO public.commerce_orders(id,client_id,status,currency,subtotal_cents,discount_cents,shipping_cents,total_cents)
-    VALUES(target,'f2b10000-0000-4000-8000-000000000001','paid','XTS',202,1,10,211);
+    VALUES(target,'f2b10000-0000-4000-8000-000000000001','paid','XTS',202,discount,shipping,202-discount+shipping);
   INSERT INTO public.commerce_order_items(id,order_id,quantity,unit_price_cents,total_cents,discount_allocated_cents,
     effective_total_cents,effective_net_cents,product_snapshot,variant_snapshot)
     VALUES(item,target,2,101,202,1,201,186,'{"sku":"ODD"}','{}');
@@ -478,15 +478,63 @@ BEGIN
   PERFORM set_config('test.odd_item',item::text,true);
 END;
 $$;
+-- A legacy order may have less money available than its item totals.
+-- The two units carry 100 and 101 respectively after rounding.
+SAVEPOINT approval_budget;
+SELECT pg_temp.seed_odd_return(2,0);
+SAVEPOINT first_mode;
+UPDATE public.commerce_return_requests SET refund_amount_cents=17 WHERE id=current_setting('test.first_return')::uuid;
+SELECT public.commerce_return_approve('full-first',current_setting('test.first_return')::uuid,NULL,'full',NULL,NULL);
+SELECT is((SELECT ARRAY[refund_amount_cents::bigint,approved_share_cents] FROM public.commerce_return_requests
+  WHERE id=current_setting('test.first_return')::uuid),ARRAY[17,100]::bigint[],'full reserves its share without replacing a historical amount');
+SELECT is(public.commerce_return_approve('full-first',current_setting('test.first_return')::uuid,NULL,'full',NULL,NULL)->>'replayed',
+  'true','full replays without reserving twice');
+SELECT throws_ok($$SELECT public.commerce_return_approve('full-second',current_setting('test.second_return')::uuid,NULL,'full',NULL,NULL)$$,
+  '22023','commerce_return_amount_exceeded','two full decisions cannot exceed order total by one cent');
+SELECT throws_ok($$SELECT public.commerce_return_approve('part-second',current_setting('test.second_return')::uuid,NULL,'partial',101,NULL)$$,
+  '22023','commerce_return_amount_exceeded','partial after full must respect the same cap');
+SELECT is((SELECT count(*) FROM public.commerce_return_operations WHERE return_request_id=current_setting('test.second_return')::uuid),
+  0::bigint,'refused decisions record no operation');
+SELECT lives_ok($$SELECT public.commerce_return_approve('part-second',current_setting('test.second_return')::uuid,NULL,'partial',100,NULL)$$,
+  'partial can use exactly the residual');
+ROLLBACK TO SAVEPOINT first_mode;
+SELECT public.commerce_return_approve('part-first',current_setting('test.first_return')::uuid,NULL,'partial',100,NULL);
+SELECT throws_ok($$SELECT public.commerce_return_approve('full-second',current_setting('test.second_return')::uuid,NULL,'full',NULL,NULL)$$,
+  '22023','commerce_return_amount_exceeded','full after partial cannot be clipped to the remaining balance');
+ROLLBACK TO SAVEPOINT approval_budget;
+SELECT pg_temp.seed_odd_return(1,10);
+SAVEPOINT full_exact;
+SELECT public.commerce_return_approve('full-first',current_setting('test.first_return')::uuid,NULL,'full',NULL,NULL);
+SELECT public.commerce_return_approve('full-second',current_setting('test.second_return')::uuid,NULL,'full',NULL,NULL);
+SELECT is((SELECT approved_item_shares->>current_setting('test.odd_item') FROM public.commerce_return_requests
+  WHERE id=current_setting('test.second_return')::uuid),'101','last full approval receives the rounding cent once');
+ROLLBACK TO SAVEPOINT full_exact;
+SAVEPOINT consumed_units;
+UPDATE public.commerce_return_lines SET quantity=2 WHERE return_request_id=current_setting('test.first_return')::uuid;
+UPDATE public.commerce_return_requests SET status='received',refund_mode='none' WHERE id=current_setting('test.first_return')::uuid;
+SELECT throws_ok($$SELECT public.commerce_return_approve('none-received',current_setting('test.second_return')::uuid,NULL,'full',NULL,NULL)$$,
+  '22023','commerce_return_amount_exceeded','received non-refunded units cannot be returned again');
+UPDATE public.commerce_return_requests SET status='cancelled' WHERE id=current_setting('test.first_return')::uuid;
+SELECT lives_ok($$SELECT public.commerce_return_approve('none-cancelled',current_setting('test.second_return')::uuid,NULL,'full',NULL,NULL)$$,
+  'cancelled sibling does not consume units');
+ROLLBACK TO SAVEPOINT consumed_units;
 SAVEPOINT historical_amount;
 -- Model a pre-migration approval without an assigned share in this disposable fixture.
 ALTER TABLE public.commerce_return_requests DISABLE TRIGGER commerce_check_return_amount;
 SELECT public.commerce_return_approve('legacy-odd',current_setting('test.first_return')::uuid,
   'f2b90000-0000-4000-8000-000000000001','partial',102,NULL);
 ALTER TABLE public.commerce_return_requests ENABLE TRIGGER commerce_check_return_amount;
+SELECT throws_ok($$SELECT public.commerce_return_approve('legacy-full',current_setting('test.second_return')::uuid,NULL,'full',NULL,NULL)$$,
+  '22023','commerce_return_amount_exceeded','a full decision cannot consume shipping or clip a historically over-allocated item');
 SELECT throws_ok($$SELECT public.commerce_return_approve('legacy-other',current_setting('test.second_return')::uuid,
   'f2b90000-0000-4000-8000-000000000001','partial',100,NULL)$$,
   '22023','commerce_return_amount_exceeded','shipping cannot cover historical over-allocation');
+SAVEPOINT repair_full;
+SELECT public.commerce_return_correct_amount('repair-full',current_setting('test.first_return')::uuid,
+  'f2b90000-0000-4000-8000-000000000001',102,0,100,'Repair');
+SELECT lives_ok($$SELECT public.commerce_return_approve('legacy-full',current_setting('test.second_return')::uuid,NULL,'full',NULL,NULL)$$,
+  'full approval is possible once the historic decision is corrected');
+ROLLBACK TO SAVEPOINT repair_full;
 SELECT lives_ok($$SELECT public.commerce_return_approve('legacy-other',current_setting('test.second_return')::uuid,
   'f2b90000-0000-4000-8000-000000000001','partial',99,NULL)$$,'approve the residual');
 SELECT throws_ok($$SELECT public.commerce_return_correct_amount('legacy-rise',current_setting('test.second_return')::uuid,
@@ -618,15 +666,15 @@ SELECT extensions.dblink_exec(
     VALUES ('f2b00000-0000-4000-8000-000000000099', 'wave2a-ret-lock@example.invalid');
     INSERT INTO public.clients (id, email, auth_user_id)
     VALUES ('f2b10000-0000-4000-8000-000000000099', 'wave2a-ret-lock@example.invalid', 'f2b00000-0000-4000-8000-000000000099');
-    INSERT INTO public.commerce_orders (id, client_id, status, currency, metadata)
-    VALUES ('f2b50000-0000-4000-8000-000000000099', 'f2b10000-0000-4000-8000-000000000099', 'paid', 'XTS', '{}'::jsonb);
+    INSERT INTO public.commerce_orders (id, client_id, status, currency, subtotal_cents, total_cents, metadata)
+    VALUES ('f2b50000-0000-4000-8000-000000000099', 'f2b10000-0000-4000-8000-000000000099', 'paid', 'XTS', 1080, 1080, '{}'::jsonb);
     INSERT INTO public.commerce_order_items (
       id, order_id, quantity, unit_price_cents, total_cents,
       discount_allocated_cents, effective_total_cents, effective_net_cents,
       product_snapshot, variant_snapshot
     ) VALUES (
       'f2b30000-0000-4000-8000-000000000099', 'f2b50000-0000-4000-8000-000000000099',
-      1, 1080, 1080, 0, 1080, 1000, '{"sku":"WAVE2A-RET-LOCK"}'::jsonb, '{}'::jsonb
+      2, 1080, 2160, 0, 2160, 2000, '{"sku":"WAVE2A-RET-LOCK"}'::jsonb, '{}'::jsonb
     );
     INSERT INTO public.commerce_return_requests (
       id, order_id, status, reason_code, requested_by, idempotency_key
@@ -635,9 +683,16 @@ SELECT extensions.dblink_exec(
       'f2b50000-0000-4000-8000-000000000099',
       'requested', 'damaged', 'f2b00000-0000-4000-8000-000000000099', 'w2a-ret-lock-req'
     );
+    INSERT INTO public.commerce_return_requests(id,order_id,status,reason_code,requested_by,idempotency_key)
+    VALUES ('f2b40000-0000-4000-8000-000000000098','f2b50000-0000-4000-8000-000000000099',
+      'requested','damaged','f2b00000-0000-4000-8000-000000000099','w2a-ret-lock-sibling');
+    INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,sku,quantity)
+    SELECT id,'f2b30000-0000-4000-8000-000000000099','WAVE2A-RET-LOCK',1
+      FROM public.commerce_return_requests WHERE order_id='f2b50000-0000-4000-8000-000000000099';
   $setup$
 );
 
+SELECT extensions.dblink_exec('ret_lock_one','BEGIN');
 SAVEPOINT ret_lock_sp;
 SELECT id
   FROM public.commerce_return_requests
@@ -666,6 +721,18 @@ SELECT result.result
   FROM extensions.dblink_get_result('ret_lock_one') AS result(result jsonb);
 SELECT * FROM extensions.dblink_get_result('ret_lock_one') AS drained(result jsonb);
 SELECT is((SELECT result->>'status' FROM _ret_lock_res), 'approved', 'waiting approve succeeds once lock releases');
+
+-- The remote approval has completed its statement but still owns the
+-- order lock. A different request cannot spend its uncommitted reservation.
+SET LOCAL lock_timeout='250ms';
+SELECT throws_ok($$SELECT public.commerce_return_approve('race-full','f2b40000-0000-4000-8000-000000000098',NULL,'full',NULL,NULL)$$,
+  '55P03',NULL,'sibling full approval waits for the order lock');
+RESET lock_timeout;
+SELECT extensions.dblink_exec('ret_lock_one','COMMIT');
+SELECT throws_ok($$SELECT public.commerce_return_approve('race-full','f2b40000-0000-4000-8000-000000000098',NULL,'full',NULL,NULL)$$,
+  '22023','commerce_return_amount_exceeded','after commit the sibling sees the first full approval');
+SELECT is((SELECT status FROM public.commerce_return_requests WHERE id='f2b40000-0000-4000-8000-000000000098'),
+  'requested','losing approval does not change request state');
 
 -- Now test commerce_return_reject waiting on FOR UPDATE as well.
 SAVEPOINT ret_reject_lock_sp;
@@ -704,6 +771,8 @@ SELECT extensions.dblink_exec(
   $cleanup$
     DELETE FROM public.outbox_events WHERE aggregate_id = 'f2b40000-0000-4000-8000-000000000099';
     DELETE FROM public.commerce_return_operations WHERE return_request_id = 'f2b40000-0000-4000-8000-000000000099';
+    DELETE FROM public.commerce_return_lines WHERE order_item_id='f2b30000-0000-4000-8000-000000000099';
+    DELETE FROM public.commerce_return_requests WHERE id='f2b40000-0000-4000-8000-000000000098';
     DELETE FROM public.commerce_return_requests WHERE id = 'f2b40000-0000-4000-8000-000000000099';
     DELETE FROM public.commerce_order_items WHERE id = 'f2b30000-0000-4000-8000-000000000099';
     DELETE FROM public.commerce_orders WHERE id = 'f2b50000-0000-4000-8000-000000000099';

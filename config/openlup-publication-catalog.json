@@ -31582,6 +31582,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261227140006_managed_return_approval.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },

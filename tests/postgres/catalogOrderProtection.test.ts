@@ -1017,6 +1017,16 @@ describe.each(["simulator", "card"] as const)("a received return on the %s rail"
     });
   });
 
+  it("counts a matching unlinked refund only once before receipt", async () => {
+    await returnShop(rail, units(3), async ({ received, pay, paid }) => {
+      expect(await pay(refundLine, 1000)).toBe("paid");
+      expect(await pay(lineItems({ 1: 2 }), 2000)).toBe("paid");
+      await received({ 1: 1 }, undefined, false);
+      await expect(received({ 1: 1 }, undefined, false)).rejects.toThrow("commerce_return_amount_exceeded");
+      expect(await paid()).toBe(3000);
+    });
+  });
+
   it.each([["before", undefined], ["before", 1000], ["after", undefined], ["after", 1000]] as const)(
     "waits for the operator when an order refund came %s its approval (partial: %s)", async (when, approvedMinor) => {
     await returnShop(rail, units(3, 50), async ({ received, pay, direct, link, shown, found, paid }) => {
