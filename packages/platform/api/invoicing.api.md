@@ -1331,6 +1331,8 @@ export declare function runInvoiceCorrectionJob<Claim extends {
 import type { InvoiceUnsupported } from "./contracts/provider.js";
 import type { InvoiceStorePort } from "./contracts/store.js";
 import type { InvoiceDeliveryPort } from "./contracts/delivery.js";
+declare const pdfErrorCodes: readonly ["invoice_pdf_content_type_invalid", "invoice_pdf_empty", "invoice_pdf_too_large", "invoice_pdf_signature_invalid"];
+type PdfObserver<T> = (claim: T, code: typeof pdfErrorCodes[number]) => void | Promise<void>;
 type DeliveryOutcome = Omit<Extract<Awaited<ReturnType<InvoiceDeliveryPort["send"]>>, {
     kind: "provider_accepted";
 }>, "proof"> | Exclude<Awaited<ReturnType<InvoiceDeliveryPort["send"]>>, {
@@ -1352,6 +1354,7 @@ type DeliveryJobInput<Claim, Result extends DeliveryOutcome> = {
     claim(): Promise<readonly Claim[] | InvoiceUnsupported>;
     attemptCount(claim: Claim): number;
     validate(claim: Claim): void;
+    onPdfError?: PdfObserver<Claim>;
     download(claim: Claim): Promise<{
         content: Uint8Array;
         contentType: string;
@@ -1385,6 +1388,7 @@ type NativeDeliveryJobInput = {
     deliveryEnabled: boolean;
     store: Pick<InvoiceStorePort, "claimDeliveries" | "settleDelivery">;
     claimOptions: Parameters<InvoiceStorePort["claimDeliveries"]>[0];
+    onPdfError?: PdfObserver<NativeClaim>;
     download(claim: NativeClaim): Promise<{
         content: Uint8Array;
         contentType: string;
@@ -1465,7 +1469,8 @@ interface ResolveInvoiceDocumentHistoryInput {
     deliveryOutboxes?: InvoiceDocumentHistoryRow[];
     providerArtifactEligible?: (providerKind: string) => boolean;
 }
-export declare function resolveInvoiceDocumentHistory({ invoices, operations, deliveryOutboxes, providerArtifactEligible, }: ResolveInvoiceDocumentHistoryInput): InvoiceDocumentHistory;
+export declare function resolveInvoiceDocumentHistory<T>(input: ResolveInvoiceDocumentHistoryInput, map: (history: InvoiceDocumentHistory) => T): T;
+export declare function resolveInvoiceDocumentHistory(input: ResolveInvoiceDocumentHistoryInput): InvoiceDocumentHistory;
 export {};
 ```
 ## dist/invoicing/documentSync.d.ts
@@ -1794,6 +1799,8 @@ export declare function readInvoicePaymentEvidence(payment: {
         amountMinor: number | null;
         currency: string | null;
         configuredAmountMinor?: number;
+        title?: string | null;
+        providerPaymentId?: string | null;
         failureReason?: string | null;
     }>;
     resolveReadbackId?(snapshot: {
@@ -1802,7 +1809,17 @@ export declare function readInvoicePaymentEvidence(payment: {
         providerAttemptId?: string | null;
         providerSessionId?: string | null;
     }): string | null | undefined;
-} | undefined): Promise<PaymentEvidence>;
+} | undefined, options?: {
+    /** Reject missing readback binding instead of using a session as payment identity. */
+    requireReadbackId?: boolean;
+    /** Validate the signed-off claim against the provider response. Only true accepts. */
+    verifyReference?: (reference: {
+        expected: string;
+        readbackId: string;
+        title: string | null;
+        providerPaymentId: string | null;
+    }) => boolean;
+}): Promise<PaymentEvidence>;
 export {};
 ```
 ## dist/invoicing/postgresInvoiceStore.d.ts

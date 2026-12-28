@@ -96,3 +96,22 @@ it("keeps per-target polling failures visible and never fabricates accepted arti
   expect(result).toEqual({ ok: false, checked: 3, updated: 1, skipped: false, failures: 2 });
   expect(record).not.toHaveBeenCalled();
 });
+
+it("observes a typed PDF validation failure without changing the retry or sending", async () => {
+  const { input, send } = binding({ kind: "provider_accepted", receiptRef: "a", proof });
+  const onPdfError = vi.fn(() => { throw Error("telemetry"); });
+  input.download.mockResolvedValueOnce({ ...pdf, content: new Uint8Array() });
+  expect(await runInvoiceDeliveryJob({ ...input, onPdfError })).toMatchObject({ failures: 1 });
+  expect(onPdfError).toHaveBeenCalledWith(claim, "invoice_pdf_empty");
+  expect(input.failedBeforeSend).toHaveBeenCalledWith(claim, expect.objectContaining({ message: "invoice_pdf_empty" }), 900);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("settles the failed attempt even while the PDF observer remains pending", async () => {
+  const { input } = binding({ kind: "provider_accepted", receiptRef: "a", proof });
+  input.download.mockResolvedValueOnce({ ...pdf, content: new Uint8Array() });
+  const result = runInvoiceDeliveryJob({ ...input, onPdfError: () => new Promise<void>(() => {}) });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(input.failedBeforeSend).toHaveBeenCalledTimes(1);
+  expect(await result).toMatchObject({ failures: 1 });
+});

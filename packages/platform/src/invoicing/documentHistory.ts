@@ -54,12 +54,16 @@ interface ResolveInvoiceDocumentHistoryInput {
 const CURRENT_STATUSES = new Set(["issued", "accepted"]);
 const HISTORICAL_INVOICE_STATUSES = new Set(["issued", "accepted", "corrected"]);
 
-export function resolveInvoiceDocumentHistory({
+export function resolveInvoiceDocumentHistory<T>(
+  input: ResolveInvoiceDocumentHistoryInput, map: (history: InvoiceDocumentHistory) => T,
+): T;
+export function resolveInvoiceDocumentHistory(input: ResolveInvoiceDocumentHistoryInput): InvoiceDocumentHistory;
+export function resolveInvoiceDocumentHistory<T>({
   invoices,
   operations = [],
   deliveryOutboxes = [],
   providerArtifactEligible = () => true,
-}: ResolveInvoiceDocumentHistoryInput): InvoiceDocumentHistory {
+}: ResolveInvoiceDocumentHistoryInput, map?: (history: InvoiceDocumentHistory) => T): InvoiceDocumentHistory | T {
   const orderedInvoices = [...invoices].sort(compareRowsChronologically);
   const correctionOperations = operations.filter((row) => text(row.operation) === "correction_issued");
   const activeInvoice = [...orderedInvoices]
@@ -157,10 +161,11 @@ export function resolveInvoiceDocumentHistory({
   }
 
   documents.sort(compareDocumentsChronologically);
-  return {
+  const history = {
     current: documents.find((document) => document.isCurrent) ?? null,
     documents,
   };
+  return typeof map === "function" ? map(history) : history;
 }
 
 function currentInvoiceEligible(
