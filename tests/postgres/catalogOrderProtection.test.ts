@@ -1017,6 +1017,16 @@ describe.each(["simulator", "card"] as const)("a received return on the %s rail"
     });
   });
 
+  it("counts a matching unlinked refund only once before receipt", async () => {
+    await returnShop(rail, units(3), async ({ received, pay, paid }) => {
+      expect(await pay(refundLine, 1000)).toBe("paid");
+      expect(await pay(lineItems({ 1: 2 }), 2000)).toBe("paid");
+      await received({ 1: 1 }, undefined, false);
+      await expect(received({ 1: 1 }, undefined, false)).rejects.toThrow("commerce_return_amount_exceeded");
+      expect(await paid()).toBe(3000);
+    });
+  });
+
   it.each([["before", undefined], ["before", 1000], ["after", undefined], ["after", 1000]] as const)(
     "waits for the operator when an order refund came %s its approval (partial: %s)", async (when, approvedMinor) => {
     await returnShop(rail, units(3, 50), async ({ received, pay, direct, link, shown, found, paid }) => {
@@ -1074,6 +1084,15 @@ describe.each(["simulator", "card"] as const)("a received return on the %s rail"
       expect(await shown(first)).toEqual([amounts[0] === undefined ? owed : "return_amount", "review"]);
       expect(await pay(lineItems(items[0]), owed, first)).toBe(amounts[0] === undefined ? "paid" : "order_refund_return_amount");
       expect(await paid()).toBe(amounts[0] === undefined ? 1000 + owed : 1000);
+    });
+  });
+
+  it("closes a shipping-inclusive settlement before whole-order approval without another payout", async () => {
+    await returnShop(rail, units(2, 50), async ({ received, pay, shown, paid }) => {
+      expect(await pay(refundRest, 2050)).toBe("paid");
+      const ref = await received({ 1: 2 });
+      expect(await shown(ref)).toEqual(closed);
+      expect(await paid()).toBe(2050);
     });
   });
 

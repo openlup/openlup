@@ -53,6 +53,13 @@ SELECT throws_ok(
 );
 RESET ROLE;
 
+SAVEPOINT missing_admin_role;
+UPDATE public.admin_users SET role = NULL WHERE id = 'f2b00000-0000-4000-8000-000000000002';
+SELECT set_config('request.jwt.claims', '{"sub":"f2b00000-0000-4000-8000-000000000002","role":"authenticated"}', true);
+SET LOCAL ROLE authenticated;
+SELECT is(public.is_human_admin_user(), false, 'active human membership without an explicit admin role is insufficient');
+ROLLBACK TO SAVEPOINT missing_admin_role;
+
 -- Machine actor keeps is_admin_user() compatibility but cannot invoke human membership RPCs
 SELECT set_config('request.jwt.claims', '{"sub":"f2b00000-0000-4000-8000-000000000004","role":"authenticated"}', true);
 SET LOCAL ROLE authenticated;

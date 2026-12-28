@@ -13,8 +13,8 @@ SELECT plan(6);
 INSERT INTO auth.users(id) VALUES ('22220000-0000-0000-0000-0000000000d1');
 INSERT INTO public.clients(id,email,auth_user_id)
 VALUES ('22220000-0000-0000-0000-0000000000e1','return-2222@example.invalid','22220000-0000-0000-0000-0000000000d1');
-INSERT INTO public.commerce_orders (id, client_id, status, metadata)
-VALUES ('22220000-0000-0000-0000-0000000000a1', '22220000-0000-0000-0000-0000000000e1', 'paid', '{}'::jsonb);
+INSERT INTO public.commerce_orders (id, client_id, status, subtotal_cents, total_cents, metadata)
+VALUES ('22220000-0000-0000-0000-0000000000a1', '22220000-0000-0000-0000-0000000000e1', 'paid', 2980, 2980, '{}'::jsonb);
 INSERT INTO public.commerce_order_items (id, order_id, quantity, unit_price_cents, total_cents, discount_allocated_cents, effective_total_cents, effective_net_cents, product_snapshot, variant_snapshot)
 VALUES ('22220000-0000-0000-0000-0000000000b1', '22220000-0000-0000-0000-0000000000a1', 2, 1490, 2980, 0, 2980, round((2980)::numeric * 10000 / (10000 + (800)::integer))::integer,
         '{"sku":"SYNTHETIC-RETURN"}'::jsonb, '{}'::jsonb);
