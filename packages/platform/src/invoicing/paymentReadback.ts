@@ -19,6 +19,8 @@ export async function readInvoicePaymentEvidence(
     readPayment(input: { providerPaymentId: string }): Promise<{
       status: "succeeded" | "failed" | "pending" | "unknown"; providerStatus: string; amountMinor: number | null; currency: string | null;
       configuredAmountMinor?: number;
+      title?: string | null;
+      providerPaymentId?: string | null;
       failureReason?: string | null;
     }>;
     resolveReadbackId?(snapshot: {
@@ -28,6 +30,12 @@ export async function readInvoicePaymentEvidence(
       providerSessionId?: string | null;
     }): string | null | undefined;
   } | undefined,
+  options?: {
+    /** Reject missing readback binding instead of using a session as payment identity. */
+    requireReadbackId?: boolean;
+    /** Validate the signed-off claim against the provider response. Only true accepts. */
+    verifyReference?: (reference: { expected: string; readbackId: string; title: string | null; providerPaymentId: string | null }) => boolean;
+  },
 ): Promise<PaymentEvidence> {
   const providerName = payment.provider;
   const claimedId = normalizeId(payment.providerPaymentId);
@@ -40,12 +48,23 @@ export async function readInvoicePaymentEvidence(
     );
   }
 
-  const providerResolved = provider.resolveReadbackId?.({
-    providerPaymentId: payment.providerPaymentId,
-    intentProviderPaymentId: payment.intentProviderPaymentId ?? payment.providerPaymentId,
-    providerAttemptId: payment.providerAttemptId ?? null,
-    providerSessionId: payment.providerSessionId ?? null,
+  const unbound = (): PaymentEvidence => ({
+    ...unavailable(providerName, claimedId, "provider_readback_id_unavailable"), providerStatus: "unknown",
   });
+  if (options?.verifyReference && !claimedId) return unbound();
+  let providerResolved;
+  try {
+    providerResolved = provider.resolveReadbackId?.({
+      providerPaymentId: payment.providerPaymentId,
+      intentProviderPaymentId: payment.intentProviderPaymentId ?? payment.providerPaymentId,
+      providerAttemptId: payment.providerAttemptId ?? null,
+      providerSessionId: payment.providerSessionId ?? null,
+    });
+  } catch (error) {
+    if (options?.requireReadbackId) return unbound();
+    throw error;
+  }
+  if (options?.requireReadbackId && !(provider.resolveReadbackId ? normalizeId(providerResolved) : claimedId)) return unbound();
   const resolvedPaymentId = providerResolved !== undefined
     ? normalizeId(providerResolved)
     : (claimedId ?? sessionId);
@@ -64,6 +83,19 @@ export async function readInvoicePaymentEvidence(
     const readback = await provider.readPayment({
       providerPaymentId: resolvedPaymentId,
     });
+    if (options?.verifyReference && claimedId) {
+      let verified = false;
+      try {
+        verified = options.verifyReference({ expected: claimedId, readbackId: resolvedPaymentId,
+          title: normalizeId(readback.title), providerPaymentId: normalizeId(readback.providerPaymentId) }) === true;
+      } catch {
+        // A failed verifier cannot establish identity.
+      }
+      if (!verified) return {
+        ...unavailable(providerName, claimedId, "provider_payment_identity_mismatch", readbackPaymentId),
+        providerStatus: "unknown",
+      };
+    }
     const capturedAmount = integerOrNull(readback.amountMinor);
     const configuredAmount = readback.status === "succeeded" && capturedAmount === null
       ? integerOrNull(readback.configuredAmountMinor ?? null) : null;

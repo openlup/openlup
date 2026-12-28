@@ -102,3 +102,9 @@ it("keeps opaque history and ticket references case-sensitive", async () => {
   expect(await model.download({ accountRef: "Owner-A", orderId: "Order-A", documentRef: "doc-a" })).toEqual({ kind: "denied" });
   expect(download).not.toHaveBeenCalled();
 });
+
+it("maps the resolved history without changing the default document model", () => {
+  const input = { invoices: [{ id: "one", status: "issued", provider_kind: "a", provider_document_ref: "ref" }] };
+  expect(resolveInvoiceDocumentHistory(input, history => history.documents.map(row => row.invoiceId))).toEqual(["one"]);
+  expect(resolveInvoiceDocumentHistory(input).documents[0].invoiceId).toBe("one");
+});

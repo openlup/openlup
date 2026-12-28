@@ -102,3 +102,27 @@ it("consults provider.resolveReadbackId before reading and avoids querying displ
   });
   expect(readPayment).not.toHaveBeenCalled();
 });
+
+it("requires a bound readback and verifies the returned provider reference when selected", async () => {
+  const payment = { provider: "money-a", providerPaymentId: "expected", providerSessionId: "session" };
+  const readPayment = vi.fn(async () => ({ status: "succeeded" as const, providerStatus: "paid",
+    amountMinor: 120, currency: "XXX", title: "expected" }));
+  const strict = { requireReadbackId: true, verifyReference: (e: { title: string | null; expected: string }) => e.title === e.expected };
+  const resolveReadbackId = () => "bound";
+  expect(await readInvoicePaymentEvidence(payment, { readPayment, resolveReadbackId: () => null }, strict))
+    .toMatchObject({ providerStatus: "unknown", providerAmountCents: null });
+  expect(await readInvoicePaymentEvidence({ ...payment, providerPaymentId: null }, { readPayment }, strict))
+    .toMatchObject({ providerStatus: "unknown" });
+  expect(readPayment).not.toHaveBeenCalled();
+  expect(await readInvoicePaymentEvidence(payment, { readPayment, resolveReadbackId }, strict))
+    .toMatchObject({ providerStatus: "succeeded", providerAmountCents: 120 });
+  for (const title of ["other", ""]) {
+    readPayment.mockResolvedValueOnce({ title, status: "succeeded", providerStatus: "paid", amountMinor: 120, currency: "XXX" });
+    const answer = await readInvoicePaymentEvidence(payment, { readPayment, resolveReadbackId }, strict);
+    expect(answer).toMatchObject({ providerStatus: "unknown", providerAmountCents: null,
+      providerEvidence: { unavailableReason: "provider_payment_identity_mismatch" } });
+  }
+  expect(await readInvoicePaymentEvidence(payment, { readPayment }, {
+    verifyReference: () => { throw Error("offline"); },
+  })).toMatchObject({ providerStatus: "unknown" });
+});
