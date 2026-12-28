@@ -148,7 +148,7 @@ export function uncollectedInvalidRequest(input: unknown): boolean {
   return error.type === "invalid_request_error" && intent.status === "requires_payment_method"
     && intent.amount_received === 0 && intent.payment_method === null
     && (intent.amount_capturable == null || intent.amount_capturable === 0)
-    && intent.latest_charge == null && intent.next_action == null && intent.processing == null
+    && intent.latest_charge == null && intent.charges == null && intent.next_action == null && intent.processing == null
     && error.payment_intent == null && error.charge == null && error.decline_code == null && error.advice_code == null
     && (error.code == null || evidenceToken(error.code) !== null)
     && (intent.diagnosticFailureEvidence === undefined || (intent.uncollectedInvalidRequestVerified === true

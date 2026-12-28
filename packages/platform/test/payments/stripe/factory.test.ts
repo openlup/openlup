@@ -1061,6 +1061,7 @@ describe("uncollected invalid requests", () => {
   it.each([
     { amount_received: 1 }, { amount_received: undefined }, { amount_capturable: 1 }, { status: "processing" },
     { status: "requires_action" }, { payment_method: "pm_attached" }, { payment_method: undefined },
+    { processing: { type: "card" } }, { charges: { data: [{ captured: true, amount: 2599 }] } },
     { latest_charge: "ch_unresolved" }, { next_action: { type: "redirect" } },
     { last_payment_error: { ...failed.last_payment_error, payment_intent: "pi_conflict" } },
     { last_payment_error: { ...failed.last_payment_error, charge: "ch_conflict" } },
