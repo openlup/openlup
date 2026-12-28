@@ -311,6 +311,17 @@ const guard = `  IF EXISTS (
   END IF;
 
 `;
+const payerGuard = `  -- Imported attempts share the active pointer with prepared attempts.
+  -- A payer flow must not replace the predecessor of an automatic retry.
+  IF v_intent.target_kind='subscription_cycle'
+    AND p_request_payload->>'providerFlow' NOT IN ('off_session_payment','recurring_charge')
+    AND (EXISTS (SELECT FROM public.subscription_retry_obligations WHERE settlement_intent_id=v_intent.id)
+      OR EXISTS (SELECT FROM public.payment_provider_attempts WHERE id=v_intent.active_attempt_id
+        AND request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge'))) THEN
+    RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+  END IF;
+
+`;
 const seam = "  END IF;\n\n  INSERT INTO public.payment_provider_receipts (";
 const inserted = seam.replace("  INSERT", guard + "  INSERT");
 const digest = (source: string) => createHash("sha256").update(source).digest("hex");
@@ -345,10 +356,11 @@ async function upgrade(store: AccountMutationsStore) {
   expect((await store.runner.apply()).applied[0]).toBe(forward);
   const { body: after, ...installed } = await routine(store.owner);
   expect(installed).toEqual(attributes);
-  expect(after).toBe(before.replace(seam, inserted));
-  expect(source.normalized).toContain(`$$${after}$$;`);
+  const closed = before.replace(seam, inserted);
+  expect(source.normalized).toContain(`$$${closed}$$;`);
+  expect(after).toBe(closed.replace(guard, guard + payerGuard));
   expect((await store.runner.apply()).applied).toEqual([]);
-  console.info(`Recorder statement ${digest(source.before)} -> ${digest(source.normalized)}. Installed body ${digest(before)} -> ${digest(after)}. Added ${guard.trimEnd().split("\n").length} lines at the first-write seam.`);
+  console.info(`Recorder statement ${digest(source.before)} -> ${digest(source.normalized)}. Installed body ${digest(before)} -> ${digest(after)}. Added ${(guard + payerGuard).trimEnd().split("\n").length} lines at the first-write seam.`);
 }
 
 it.each(["legacy", "admin-managed"] as const)("upgrades the installed recorder and retains grants on %s", async profile => {
