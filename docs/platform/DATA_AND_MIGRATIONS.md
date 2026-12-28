@@ -336,7 +336,10 @@ applies. The SQL alone runs no worker and sends no payment.
   one tax instant and predecessor. Use the same logical quote key and pinned
   instant after a lost response. An expired lease can change the generation
   but cannot change that identity. Close and verify all earlier payments
-  outside the transaction. Use `check` before obtaining the fresh quote.
+  outside the transaction. A follow-up refusal must name every payment
+  known at that attempt. A closed status alone cannot prove zero collection.
+  Reconcile pending, incomplete or conflicting answers even if a later
+  observation reports a refusal. Use `check` before obtaining the fresh quote.
 - Only a trusted worker that verified the original inputs, current coverage,
   matching money, source evidence and fiscal interval may call `bind`.
   It supplies the address-free result, proof and closure digests, deadlines

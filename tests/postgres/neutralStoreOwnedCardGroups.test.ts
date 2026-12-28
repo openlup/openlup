@@ -747,6 +747,15 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const saleAction = async (action: string, input: object = {}) => (await runtime!.query(
         'SELECT public.renewal_sale_retry($1,$2,$3) AS data', [intent, action, { digest: policy.digest, ...input }])).rows[0].data;
       expect(await saleAction('read')).toMatchObject({ policy, versions: [] });
+      // The normal settlement pass asks again before the 24-hour retry.
+      // Its corroborating answer must not replace the original refusal.
+      decline = false;
+      await run(Date.now() + 2 * 3600_000);
+      const followup = await installer!.query(`SELECT provider_status,payload FROM public.payment_provider_reconciliation_runs
+        WHERE payment_intent_id=$1 AND payload->>'source'='renewal_payment_settle'`, [intent]);
+      expect(followup.rows).toEqual([{ provider_status: 'refused', payload: { source: 'renewal_payment_settle',
+        payments: [{ reference: attempts[1]!.id, state: 'refused' }] } }]);
+      expect(attempts).toHaveLength(2);
       expect(await saleAction('claim')).toBeNull();
       // Advance the clock of the synthetic receipt and timer together. A future caller
       // timestamp alone could not move either of them in verifyManualReview above.
@@ -775,6 +784,24 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const beforeRetry = await alignment();
       // An accelerated retry still needs a later whole fiscal second.
       await new Promise(resolve => setTimeout(resolve, 1010 - Date.now() % 1000));
+      const answer = { reference: attempts[1]!.id, state: 'refused' };
+      const observer = await installer!.connect();
+      try {
+        await observer.query('BEGIN');
+        for (const payments of [[], [answer, answer], [{ ...answer, reference: 'pi_unknown' }],
+          [{ ...answer, state: 'unfinished' }], [answer, { ...answer, state: 'unnamed' }], null]) {
+          await observer.query('SAVEPOINT observation');
+          await observer.query(`SELECT public.commerce_payment_control_record_reconciliation(
+            $2,provider,NULL,$1,id,'failed','refused','observed',clock_timestamp(),$3::jsonb)
+            FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`,
+          [intent, randomUUID(), { source: 'renewal_payment_settle', payments }]);
+          const blocked = await observer.query("SELECT public.renewal_sale_retry($1,'claim',$2) data", [intent, { digest: policy.digest }]);
+          const decision = await observer.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data',[row.id]);
+          expect(decision.rows[0].data).toEqual({ route: 'reconcile', reconcileReason: 'payment_outcome_unconfirmed' });
+          expect(blocked.rows[0].data).toBeNull();
+          await observer.query('ROLLBACK TO observation');
+        }
+      } finally { await observer.query('ROLLBACK'); observer.release(); }
       const claims = await Promise.all([saleAction('claim'),saleAction('claim')]);
       expect(claims.filter(Boolean)).toHaveLength(1);
       const firstClaim = claims.find(Boolean);

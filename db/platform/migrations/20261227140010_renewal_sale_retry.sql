@@ -125,13 +125,37 @@ BEGIN
   IF p_lock THEN
     PERFORM 1 FROM public.commerce_settlement_intents WHERE id=o.settlement_intent_id FOR UPDATE NOWAIT;
   END IF;
-  IF EXISTS (SELECT FROM public.payment_provider_reconciliation_runs r
-      WHERE r.payment_intent_id=o.settlement_intent_id AND (
-        r.provider_status<>'failed' OR coalesce(r.payload->>'normalizedStatus','failed')<>'failed'
-        OR r.correction_status='failed'))
+  -- The settlement worker also records follow-ups on waiting obligations.
+  -- Its "refused" summary may contain unfinished or unnamed payments. Accept
+  -- only the complete set of known references at that observation's rung.
+  -- A closed answer is not proof of zero. The worker must still verify each
+  -- remote payment before binding and again before dispatch.
+  IF EXISTS (
+    SELECT FROM public.payment_provider_reconciliation_runs r
+    LEFT JOIN public.subscription_retry_receipts observed ON observed.obligation_id=o.id
+      AND observed.kind='failure' AND observed.input->>'paymentAttemptId'=r.payment_attempt_id::text
+    WHERE r.payment_intent_id=o.settlement_intent_id AND (
+      observed.attempt_sequence BETWEEN 0 AND stage AND r.provider=observed.input->>'provider'
+      AND r.correction_status<>'failed' AND (
+        (r.provider_status='failed' AND jsonb_typeof(r.payload)='object' AND NOT (r.payload ? 'payments')
+          AND (NOT (r.payload ? 'normalizedStatus') OR r.payload->>'normalizedStatus'='failed'))
+        OR (r.provider_status='refused' AND r.local_status='failed' AND r.correction_status='observed'
+          AND r.provider_payment_id IS NULL
+          AND r.payload=jsonb_build_object('source','renewal_payment_settle','payments',r.payload->'payments')
+          AND CASE WHEN jsonb_typeof(r.payload->'payments')='array' THEN
+            jsonb_array_length(r.payload->'payments')=observed.attempt_sequence+1 AND
+            (SELECT count(DISTINCT a.id) FROM jsonb_array_elements(r.payload->'payments') answer
+              JOIN public.payment_provider_attempts a ON a.settlement_intent_id=o.settlement_intent_id
+                AND answer=jsonb_build_object('reference',coalesce(a.provider_attempt_id,a.response_payload->>'providerAttemptId'),
+                  'state',answer->>'state')
+              JOIN public.subscription_retry_receipts prior ON prior.obligation_id=o.id AND prior.kind='failure'
+                AND prior.input->>'paymentAttemptId'=a.id::text AND prior.attempt_sequence<=observed.attempt_sequence
+              WHERE answer->>'state' IN ('refused','closed'))=observed.attempt_sequence+1
+          ELSE false END)
+      )) IS NOT TRUE)
     OR EXISTS (SELECT FROM public.payment_provider_attempt_evidence e
       WHERE e.settlement_intent_id=o.settlement_intent_id AND e.signature_verified AND e.event_type<>'payment.failed')
-    THEN RETURN NULL; END IF;
+    THEN RETURN '{"route":"reconcile","reconcileReason":"payment_outcome_unconfirmed"}'::jsonb; END IF;
 
   SELECT (r.result->>'next_retry_at')::timestamptz INTO due FROM public.subscription_retry_receipts r
     WHERE r.obligation_id=o.id AND r.kind='failure' AND r.attempt_sequence=stage;
@@ -404,6 +428,7 @@ BEGIN
   END IF;
   IF o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed' THEN
     sale_retry:=public.renewal_sale_retry_state(o.id,p_method IS NOT NULL);
+    IF sale_retry->>'route'='reconcile' THEN RETURN sale_retry; END IF;
     IF sale_retry IS NULL OR NOT public.subscription_method_uses_recorded_refs(o.subscription_id)
       OR p_now IS NULL OR p_now<floor_at OR clock_timestamp()<floor_at THEN
       RETURN jsonb_build_object('route','manual','failureClass',code);

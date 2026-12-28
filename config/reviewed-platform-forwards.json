@@ -19757,12 +19757,12 @@
     },
     {
       "path": "db/platform/migrations/20261227140010_renewal_sale_retry.sql",
-      "sha256": "e8468c938db72be4dc2810cade790ec9e017e61c59f0b85fa350d253780a0af9",
+      "sha256": "5c1a9e9beac7be89bffefc99d25d2f688dafb9d49ae44326e246652cea79c15d",
       "functions": [
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
           "beforeSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e",
-          "afterSha256": "2db15669620c55992628a256478faf4192195461c13722524f16b7722d6860f5"
+          "afterSha256": "e2e38d2845d9dbb0108589568b46548d5cc13b61dc174a0cb400474808cb4890"
         },
         {
           "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
@@ -19787,7 +19787,7 @@
         {
           "signature": "public.renewal_sale_retry_state(uuid,boolean,uuid)",
           "beforeSha256": null,
-          "afterSha256": "5f070ef96d1de43ecaf9620ef42e18139b3d1eb1daf1c0e66b668f7c146690de"
+          "afterSha256": "f64b2f2bc579fa782334e2858fac36c14995d9174171a64d40f8e7d6567995a6"
         },
         {
           "signature": "public.renewal_sale_retry(uuid,text,jsonb)",
