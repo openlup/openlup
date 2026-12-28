@@ -1,7 +1,53 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.22.0",
+  "currentVersion": "1.23.0",
   "releases": [
+    {
+      "version": "1.23.0",
+      "previousVersion": "1.22.0",
+      "actionRequired": true,
+      "subpathsAdded": [],
+      "symbolsAdded": [
+        "ReturnAmountCorrectionPort",
+        "createAdminReturnCorrectAmountHandler",
+        "createPostgresCaptureReview",
+        "createPostgresReturnAmountCorrectionPort",
+        "createSupabaseReturnAmountCorrectionPort",
+        "returnAmountCorrectionSchema",
+        "returnAmountStateSchema"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql",
+        "db/platform/migrations/20261227140003_return_amounts.sql",
+        "db/platform/migrations/20261227140004_capture_review.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 2,
+      "changes": [
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Add an optional PostgreSQL capture review for cancelled or expired orders. Apply the full migration catalogue before enabling proposals and human confirmation of a verified external refund."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Bound partial return approvals and add opt-in server ports for audited amount corrections. Apply the matching database migration before enabling corrections."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/account-support",
+          "summary": "Order portable payment method registrations and lifecycle updates by provider event timestamp, record detach tombstones when revocations outrun registration, enforce CAS anti-revival guards in...",
+          "migration": "Apply `db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql`. Callers handling `applyPostgresPaymentMethodLifecycleEvent` on absent `method_revoked` / `method_expired` / `method_suspended` events..."
+        }
+      ]
+    },
     {
       "version": "1.22.0",
       "previousVersion": "1.21.0",
@@ -38,52 +84,52 @@
       "changes": [
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Delegate customer billing profile tax identifier normalization and validation strictly to the configured `BillingProfileTaxPolicy`, and coerce client-supplied verification assertions to..."
+          "summary": "Delegate customer billing profile tax identifier normalization and validation strictly to the configured `BillingProfileTaxPolicy`, and coerce client-supplied verification assertions to...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
+          "summary": "Added `runCarrierTrackingSweep`, `buildCarrierTrackingDeliveredIdempotencyKey`, `parseTimezoneExplicitIsoTimestamp`, and sweep defaults/contracts to `@openlup/platform/shipping`...",
           "audience": "npm",
-          "subpath": "@openlup/platform/shipping",
-          "summary": "Added `runCarrierTrackingSweep`, `buildCarrierTrackingDeliveredIdempotencyKey`, `parseTimezoneExplicitIsoTimestamp`, and sweep defaults/contracts to `@openlup/platform/shipping`..."
+          "subpath": "@openlup/platform/shipping"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Forward `OutboxHandlerExecutionContext` through `composeHandlers`, isolate per-row `markProcessed`, `markFailed`, and `releaseUnprocessed` store errors in the drain loop (reporting them via...",
+          "audience": "npm",
           "migration": "`withPayloadSchema` now returns `{ kind: \"discard\", reason: \"outbox_payload_invalid\" }` instead of `retry` when schema validation fails, and `OutboxDispatchRunResult` adds optional `markErrors?: number`."
         },
         {
           "kind": "fix",
+          "summary": "Harden `@openlup/platform` customer-read governance, operator removal, PostgREST filter escaping, email rendering, magic-link return paths, and quote limits:",
           "audience": "npm",
-          "subpath": "@openlup/platform/communications/contracts",
-          "summary": "Harden `@openlup/platform` customer-read governance, operator removal, PostgREST filter escaping, email rendering, magic-link return paths, and quote limits:"
+          "subpath": "@openlup/platform/communications/contracts"
         },
         {
           "kind": "fix",
+          "summary": "Support optional `CRON_SECRET_PREVIOUS` secret rotation alongside `CRON_SECRET` across scheduler auth helpers and guards using constant-time comparison, reject non-ASCII and invalid opaque SKU...",
           "audience": "npm",
           "subpath": "@openlup/platform/fulfillment/omnipack",
-          "summary": "Support optional `CRON_SECRET_PREVIOUS` secret rotation alongside `CRON_SECRET` across scheduler auth helpers and guards using constant-time comparison, reject non-ASCII and invalid opaque SKU...",
           "migration": "Existing two-argument `cronSecretMatches(presented, expected)` calls and `{ CRON_SECRET }` environments remain source- and runtime-compatible; `cronSecretMatches(presented, expected, previous?)` adds an optional third rotation parameter..."
         },
         {
           "kind": "fix",
+          "summary": "Classify payment-method tombstone refusal and adapter failure codes (`payment_method_ref_tombstone_invalid_input`, `method_ref_tombstone_failed`) in `@openlup/platform/payments` webhook failure...",
           "audience": "npm",
-          "subpath": "@openlup/platform/payments",
-          "summary": "Classify payment-method tombstone refusal and adapter failure codes (`payment_method_ref_tombstone_invalid_input`, `method_ref_tombstone_failed`) in `@openlup/platform/payments` webhook failure..."
+          "subpath": "@openlup/platform/payments"
         },
         {
           "kind": "fix",
+          "summary": "Harden payment webhook ingress and `@openlup/platform/payments/tpay` verification/reconciliation:",
           "audience": "npm",
           "subpath": "@openlup/platform/payments",
-          "summary": "Harden payment webhook ingress and `@openlup/platform/payments/tpay` verification/reconciliation:",
           "migration": "`PaymentIngressPort.receive` now returns `Promise<PaymentIngressResult>` (with optional `responseBody?: string; contentType?: string;` alongside `status` and `data`), and `createTpayPaymentReconciliationProvider` /..."
         },
         {
           "kind": "fix",
+          "summary": "Harden payment webhook ingress and `@openlup/platform/payments/tpay` verification/reconciliation:",
           "audience": "npm",
           "subpath": "@openlup/platform/payments/tpay",
-          "summary": "Harden payment webhook ingress and `@openlup/platform/payments/tpay` verification/reconciliation:",
           "migration": "`PaymentIngressPort.receive` now returns `Promise<PaymentIngressResult>` (with optional `responseBody?: string; contentType?: string;` alongside `status` and `data`), and `createTpayPaymentReconciliationProvider` /..."
         }
       ]
@@ -1302,423 +1348,6 @@
           "summary": "The scheduler HTTP entry refuses malformed bearer headers with 401 and treats blank or non-string cron configuration as missing (503). The shared comparison refuses empty credentials.",
           "audience": "npm",
           "migration": "Set a nonblank string for `CRON_SECRET`. Whitespace-only configuration previously returned 401."
-        }
-      ]
-    },
-    {
-      "version": "1.14.0",
-      "previousVersion": "1.13.0",
-      "actionRequired": true,
-      "subpathsAdded": [],
-      "symbolsAdded": [
-        "AggregateOutboxStore",
-        "AppliedOutboxMigration",
-        "BackgroundWorkPublishGateFinding",
-        "BackgroundWorkPublishGateInput",
-        "BackgroundWorkPublishGateReport",
-        "BackgroundWorkVerdict",
-        "CheckoutBundleExpansion",
-        "CheckoutBundleLine",
-        "CheckoutBundleOffer",
-        "CheckoutGoal",
-        "CheckoutGoalReport",
-        "CheckoutGoalRequirement",
-        "CheckoutRecoveryStoreJobOptions",
-        "ComposeStoreJobsOptions",
-        "ContractRefusal",
-        "CronManifestEntry",
-        "CronManifestProjection",
-        "CustomerDiagnosticPruneStoreJobOptions",
-        "DEFAULT_HOST_MARGIN_MS",
-        "DeclarativeHttpSchedulerAdapter",
-        "DeclarativeHttpSchedulerOptions",
-        "DomainJobRunSummaryInput",
-        "DomainStoreJobCommonOptions",
-        "DunningRetryAttemptKeys",
-        "DunningRetryPrepareTransition",
-        "EmailHealthEvaluationResult",
-        "EmailHealthWatchdogStoreJobOptions",
-        "EvaluateJobHealthInput",
-        "GroupEditPricing",
-        "HostBudgetMarginInput",
-        "ImmediateAggregateDrainDeps",
-        "ImmediateAggregateDrainResult",
-        "JOB_RUN_LEDGER_PRUNE_SQL_URL",
-        "JOB_RUN_LEDGER_V4_SQL_URL",
-        "JobHealthEntry",
-        "JobHealthFinding",
-        "JobHealthReport",
-        "JobRunPruneOptions",
-        "JobRunPruneResult",
-        "JobRunsPruneStoreJobOptions",
-        "OrderRefundCommand",
-        "OrderRefundPosition",
-        "OrderRefundReceipt",
-        "OrderRefundSummary",
-        "OrderRefundTarget",
-        "OutboxBatchClaimOutcome",
-        "OutboxDispatchStoreJobOptions",
-        "PLATFORM_RUNTIME_IDENTITY_SQL_URL",
-        "POSTGRES_OUTBOX_AGGREGATE_SCHEMA",
-        "PlatformJobClaimOptions",
-        "PlatformJobConfigApplyInput",
-        "PlatformJobConfigApplyResult",
-        "PlatformJobConfigControlState",
-        "PlatformJobConfigPatch",
-        "PlatformJobConfigReceipt",
-        "PlatformRuntimeIdentityCheck",
-        "PlatformRuntimeIdentityEnvironmentClass",
-        "PlatformRuntimeIdentityExpectation",
-        "PlatformRuntimeIdentityStatus",
-        "PlatformWatchdogStoreJobOptions",
-        "PollingWorker",
-        "PollingWorkerJob",
-        "PollingWorkerOptions",
-        "PostgresAggregateAdmissionDecision",
-        "PostgresAggregateOutboxStoreOptions",
-        "PostgresOrderRefunds",
-        "ProjectCronManifestOptions",
-        "PromotionClaimSweepStoreJobOptions",
-        "SCHEDULER_CAPABILITIES",
-        "ScheduledJobBackstopState",
-        "ScheduledJobFencing",
-        "ScheduledJobsFromContributionOptions",
-        "SchedulerCapability",
-        "StoreJobConstraint",
-        "StoreJobDefinition",
-        "StoreJobDeploymentEntry",
-        "StoreJobEditability",
-        "StoreJobHealthObservation",
-        "StoreJobLiveState",
-        "StoreJobOverride",
-        "StoreJobOwner",
-        "StoreJobPolicyRef",
-        "StoreJobProjectedEntry",
-        "StoreJobRunPruneOptions",
-        "StoreJobRunPruneResult",
-        "StoreJobScheduleSpec",
-        "StoreJobSqlExecutor",
-        "StoreJobsBuildIdentity",
-        "StoreJobsComposition",
-        "StoreJobsDeploymentInput",
-        "StoreJobsDeploymentProjection",
-        "StoreJobsProjection",
-        "StorefrontPurchaseEvidence",
-        "SubscriptionCareStoreJobOptions",
-        "SubscriptionRenewalStoreJobOptions",
-        "activateNativePurchaseGroups",
-        "activePurchaseGroup",
-        "applyManagedJobConfig",
-        "applyPostgresJobConfig",
-        "assertHostBudgetMargin",
-        "assessCheckout",
-        "browserVerdictSchema",
-        "buildDunningRetryAttemptKeys",
-        "checkManagedRuntimeIdentity",
-        "checkPostgresRuntimeIdentity",
-        "checkoutFlows",
-        "checkoutGoalSchema",
-        "classicPackageRepricer",
-        "classifyDunningRetryPrepareTransition",
-        "composeStoreJobs",
-        "computeJobConfigPatchDigest",
-        "createCheckoutRecoveryStoreJob",
-        "createCustomerDiagnosticPruneStoreJob",
-        "createDeclarativeHttpScheduler",
-        "createEmailHealthWatchdogStoreJob",
-        "createJobRunsPruneStoreJob",
-        "createManagedJobRunV3Calls",
-        "createManagedJobRunV4Calls",
-        "createOutboxDispatchStoreJob",
-        "createPlatformWatchdogStoreJob",
-        "createPollingWorker",
-        "createPostgresAggregateOutboxStore",
-        "createPostgresCommerceSettlementReadPort",
-        "createPostgresOrderRefunds",
-        "createPromotionClaimSweepStoreJob",
-        "createSubscriptionCareStoreJob",
-        "createSubscriptionRenewalStoreJob",
-        "evaluateBackgroundWorkPublishGate",
-        "evaluateCheckoutGoal",
-        "evaluateJobHealth",
-        "expandCheckoutBundles",
-        "frozenJsonSchema",
-        "hasStorefrontPurchaseEvidence",
-        "knownAdapterKinds",
-        "knownBuildSources",
-        "knownChangedPayloadPolicies",
-        "knownChannels",
-        "knownControlKinds",
-        "knownFindingCodes",
-        "knownObserverKinds",
-        "knownPhases",
-        "knownResults",
-        "knownRuns",
-        "knownTiers",
-        "listCheckoutBundles",
-        "normalizeJobRunPruneOptions",
-        "observeStorefront",
-        "openSet",
-        "openSetExcept",
-        "orderPurchaseLines",
-        "parseBackgroundWorkVerdict",
-        "parseVersionedContract",
-        "projectCronManifest",
-        "projectStoreJobsDeployment",
-        "proofFileSchema",
-        "pruneManagedJobRuns",
-        "prunePostgresJobRuns",
-        "quoteExactEdit",
-        "quoteSizedPackage",
-        "readGroupEditPricing",
-        "readManagedJobConfig",
-        "readManagedJobConfigReceipt",
-        "readPostgresJobConfig",
-        "readPostgresJobConfigReceipt",
-        "readPostgresStorefrontPurchase",
-        "readPostgresStorefrontRenewal",
-        "resolveCheckoutBundles",
-        "resolveImmediateRunConfig",
-        "resolveNativePurchaseGroupRefund",
-        "resolveOutboxRunConfig",
-        "resolvePostgresOutboxSchemaVersion",
-        "resolveSchedulerCapability",
-        "resultMeanings",
-        "resumeNativePurchaseGroups",
-        "runImmediateAggregateDrain",
-        "simulateNativePurchaseGroupRefund",
-        "storefrontFlows",
-        "storefrontScenarioResult",
-        "supportsRecreationQuote",
-        "tierMeanings",
-        "verdictSchema"
-      ],
-      "symbolsDeprecated": [],
-      "sqlAdded": [
-        "db/platform/migrations/20261207140007_outbox_claim_aggregate_batch.sql",
-        "db/platform/migrations/20261207140009_job_run_ledger_prune.sql",
-        "db/platform/migrations/20261207140010_platform_runtime_identity.sql",
-        "db/platform/migrations/20261207140011_checkout_purchase_selection.sql",
-        "db/platform/migrations/20261207140012_checkout_bundles.sql",
-        "db/platform/migrations/20261207140013_order_refunds.sql",
-        "db/platform/migrations/20261207140014_subscription_purchase_groups.sql",
-        "db/platform/migrations/20261207140015_group_delivery_alignment.sql",
-        "db/platform/migrations/20261207140016_group_destinations.sql",
-        "db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql",
-        "db/platform/migrations/20261207140019_stab_1_14_commerce_and_job_ledger_hardening.sql",
-        "db/platform/migrations/20261207140021_tax_calculation_posting.sql",
-        "packages/outbox/sql/0003_outbox_claim_aggregate_batch.sql"
-      ],
-      "settingsDelta": {
-        "added": [],
-        "removed": [],
-        "changed": []
-      },
-      "starterEntriesCount": 4,
-      "changes": [
-        {
-          "kind": "feature",
-          "summary": "Add `@experimental` operator change-control subcommands `openlup jobs diff`, `openlup jobs apply`, and `openlup jobs receipt` (`packages/platform/src/lifecycle/openlup-cli/jobsControl.mjs` wired...",
-          "audience": "npm",
-          "migration": "Apply `db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql` (or `supabase/migrations/20261207140018_managed_job_ledger_v4_controls_receipts.sql`) before running `openlup jobs diff|apply|receipt` against a database...."
-        },
-        {
-          "kind": "feature",
-          "summary": "Add `@experimental` versioned `v4` job-ledger migrations (`20261207140017_job_ledger_v4_controls_receipts.sql` and managed `20261207140018_managed_job_ledger_v4_controls_receipts.sql`) enforcing...",
-          "audience": "npm",
-          "migration": "Apply `db/platform/migrations/20261207140017_job_ledger_v4_controls_receipts.sql` (or `supabase/migrations/20261207140018_managed_job_ledger_v4_controls_receipts.sql`) before invoking `protocol: \"v4\"` or the `platform_control_*_job_*`..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Add additive migration `20261207140007_outbox_claim_aggregate_batch.sql` defining `public.outbox_claim_aggregate_batch(text,uuid,text[],text[],integer,integer,integer)` (`SECURITY INVOKER`, pinned...",
-          "audience": "npm",
-          "migration": "Apply `20261207140007_outbox_claim_aggregate_batch.sql` before deploying callers of `public.outbox_claim_aggregate_batch`. Existing `outbox_claim_batch` callers remain unaffected."
-        },
-        {
-          "kind": "feature",
-          "summary": "Add the Background jobs how-to guide and generated Jobs catalogue in `@openlup/core` (`docs/guide/how-to/operate/background-jobs.md` and `jobs-catalogue.md`), covering domain builders,...",
-          "audience": "npm"
-        },
-        {
-          "kind": "feature",
-          "summary": "Add the packaged `jobs-catalog.json` artifact covering all nine domain background-job builders (`outbox-dispatch`, `subscription-renewal`, `subscription-care`, `checkout-recovery`,...",
-          "audience": "npm",
-          "migration": "No breaking change for existing 1.x `@openlup/platform` consumers or CLI invocations."
-        },
-        {
-          "kind": "feature",
-          "summary": "Hosts can supply `beforeRenewalCompletion` to `activateNativePurchaseWithRenewal` to record acceptance against the actual subscription before the renewal attachment completes. Keep the write...",
-          "audience": "npm"
-        },
-        {
-          "kind": "feature",
-          "summary": "Run `openlup-context mcp --checkout-report checkout-report.json` to read the requirements, limitations and findings from a checkout verification saved in the application root. The optional tool...",
-          "audience": "npm"
-        },
-        {
-          "kind": "feature",
-          "summary": "Use `openlup verify --app ./verification-input.ts --checkout checkout.json --json` to check an example purchase against matching package versions, installed capabilities, observed bindings and...",
-          "audience": "npm",
-          "migration": "Existing 1.x v1 checkouts remain compatible without changes; stores enabling v2 mixed-order or purchase-selection flows must apply `20261207140011_checkout_purchase_selection.sql` first."
-        },
-        {
-          "kind": "feature",
-          "summary": "Extend `@openlup/core/platform-runtime` additively with `@experimental` `PlatformJobClaim` runtime configuration metadata (`runtimeConfig`, `configRevision`, `overrideExpiresAt`) and...",
-          "audience": "npm",
-          "subpath": "@openlup/core/platform-runtime"
-        },
-        {
-          "kind": "feature",
-          "summary": "Add `@experimental` per-run immutable runtime configuration resolution (`resolveOutboxRunConfig`, `resolveImmediateRunConfig`), `maxEventsPerRun` total-run cap (preserving `batchSize` strictly per...",
-          "audience": "npm",
-          "subpath": "@openlup/outbox"
-        },
-        {
-          "kind": "feature",
-          "summary": "Add experimental `AggregateOutboxStore`, `OutboxBatchClaimOutcome`, `runImmediateAggregateDrain`, `createPostgresAggregateOutboxStore`, `resolvePostgresOutboxSchemaVersion`, and...",
-          "audience": "npm",
-          "subpath": "@openlup/outbox",
-          "migration": "Apply `sql/0003_outbox_claim_aggregate_batch.sql` before calling `createPostgresAggregateOutboxStore` or `runImmediateAggregateDrain`. Existing `OutboxStore`, `createPostgresOutboxStore`, and `POSTGRES_OUTBOX_SCHEMA` callers require no..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Add experimental `AggregateOutboxStore`, `OutboxBatchClaimOutcome`, `runImmediateAggregateDrain`, `createPostgresAggregateOutboxStore`, `resolvePostgresOutboxSchemaVersion`, and...",
-          "audience": "npm",
-          "subpath": "@openlup/outbox/postgres",
-          "migration": "Apply `sql/0003_outbox_claim_aggregate_batch.sql` before calling `createPostgresAggregateOutboxStore` or `runImmediateAggregateDrain`. Existing `OutboxStore`, `createPostgresOutboxStore`, and `POSTGRES_OUTBOX_SCHEMA` callers require no..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Use `activateNativePurchaseGroups` from `@openlup/platform/subscriptions` for native sandbox orders with several renewal intervals. The first payment, consent and delivery are shared. Retry...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/account-support",
-          "migration": "Apply `20261207140014_subscription_purchase_groups.sql`, `20261207140015_group_delivery_alignment.sql` and `20261207140016_group_destinations.sql` in order before upgrading readers and workers, even with new sales disabled. Upgrade..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Use `resolveCheckoutBundles` from `@openlup/platform/catalog` to expand each eligible box into priced physical positions. Retain the purchase keys and allocations through order placement,...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/catalog",
-          "migration": "Apply `20261207140012_checkout_bundles.sql` and `20261207140013_order_refunds.sql` in order before deploying account and operator readers, even with bundle sales disabled. Upgrade renewal workers before enabling sales. Original SKU-only..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Use `createPostgresCommerceSettlementReadPort` from `@openlup/platform/commerce/server/postgres` on a dedicated reporting connection to reconcile up to 100 orders with payment evidence. See Orders...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/commerce/server/postgres",
-          "migration": "Apply `20261207140021_tax_calculation_posting.sql` before deploying the updated starter. This adds a service-only read for recovering tax posting references on replay. Existing calculations and orders stay unchanged."
-        },
-        {
-          "kind": "feature",
-          "summary": "Add `@experimental` domain `StoreJobDefinition` builders on `@openlup/platform/composition` (`createOutboxDispatchStoreJob`, `createSubscriptionRenewalStoreJob`, `createSubscriptionCareStoreJob`,...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/composition",
-          "migration": "No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/subscriptions` consumers."
-        },
-        {
-          "kind": "feature",
-          "summary": "Add `@experimental` store background-job composition and projection APIs on `@openlup/platform/composition`: `composeStoreJobs`, `projectStoreJobsDeployment`, `projectCronManifest`, and...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/composition",
-          "migration": "No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/lifecycle` consumers."
-        },
-        {
-          "kind": "feature",
-          "summary": "Add `@experimental` `createDeclarativeHttpScheduler`, `createPollingWorker`, `ScheduledJobFencing` (`\"outer_lease\"` / `\"self_fenced\"` enforcement), `{ preserveOutcome: true }` on...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/job-ledger"
-        },
-        {
-          "kind": "feature",
-          "summary": "Add the `@experimental` `platform_job_runs_prune` migration (`20261207140009_job_run_ledger_prune.sql`) and owner-only `platform_runtime_identity` + `platform_runtime_identity_matches` migration...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/job-ledger",
-          "migration": "Existing 1.x callers need no change. Adopters must apply `20261207140009_job_run_ledger_prune.sql` + `20261207140010_platform_runtime_identity.sql` (or `20261207140008_managed_job_ledger_fence_prune_identity.sql`) first."
-        },
-        {
-          "kind": "feature",
-          "summary": "Add `@experimental` `createDeclarativeHttpScheduler`, `createPollingWorker`, `ScheduledJobFencing` (`\"outer_lease\"` / `\"self_fenced\"` enforcement), `{ preserveOutcome: true }` on...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/kernel"
-        },
-        {
-          "kind": "feature",
-          "summary": "Add `@experimental` store background-job composition and projection APIs on `@openlup/platform/composition`: `composeStoreJobs`, `projectStoreJobsDeployment`, `projectCronManifest`, and...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/lifecycle",
-          "migration": "No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/lifecycle` consumers."
-        },
-        {
-          "kind": "feature",
-          "summary": "Use `resolveCheckoutBundles` from `@openlup/platform/catalog` to expand each eligible box into priced physical positions. Retain the purchase keys and allocations through order placement,...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/payments",
-          "migration": "Apply `20261207140012_checkout_bundles.sql` and `20261207140013_order_refunds.sql` in order before deploying account and operator readers, even with bundle sales disabled. Upgrade renewal workers before enabling sales. Original SKU-only..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Add `@experimental` domain `StoreJobDefinition` builders on `@openlup/platform/composition` (`createOutboxDispatchStoreJob`, `createSubscriptionRenewalStoreJob`, `createSubscriptionCareStoreJob`,...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/subscriptions",
-          "migration": "No breaking change for existing 1.x `@openlup/platform/composition` or `@openlup/platform/subscriptions` consumers."
-        },
-        {
-          "kind": "feature",
-          "summary": "Use `activateNativePurchaseGroups` from `@openlup/platform/subscriptions` for native sandbox orders with several renewal intervals. The first payment, consent and delivery are shared. Retry...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/subscriptions",
-          "migration": "Apply `20261207140014_subscription_purchase_groups.sql`, `20261207140015_group_delivery_alignment.sql` and `20261207140016_group_destinations.sql` in order before upgrading readers and workers, even with new sales disabled. Upgrade..."
-        },
-        {
-          "kind": "fix",
-          "summary": "Document cross-device saved carts (`offer.savedCartDays` / `account.cart`) and opt-in independent renewal intervals (`offer.independentRenewals` / `renewalSchedule.groups`) in the reader guide,...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "Harden `openlup jobs`: support colon-suffixed error lookup in `jobs explain`, cover all `BackgroundWorkPublishGateFinding` and missing composition/scheduler diagnostic codes, reject disallowed...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "Harden commerce restore, bundle subscription editing, group price-list resolution, delivery-alignment precedence, and rolling-upgrade order history reads:",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "Harden native commerce, delivery-alignment, and job-ledger SQL routines:",
-          "audience": "npm",
-          "migration": "Apply `20261207140019_stab_1_14_commerce_and_job_ledger_hardening.sql` after `20261207140017_job_ledger_v4_controls_receipts.sql`."
-        },
-        {
-          "kind": "fix",
-          "summary": "Fix `@openlup/outbox` `runImmediateAggregateDrain` to invoke `store.admitAndClaimAggregateBatch` as a bound method preserving `this`, and update `runOutboxDrainLoop` to count terminal `status ===...",
-          "audience": "npm",
-          "subpath": "@openlup/outbox"
-        },
-        {
-          "kind": "fix",
-          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/composition"
-        },
-        {
-          "kind": "fix",
-          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/job-ledger"
-        },
-        {
-          "kind": "fix",
-          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/lifecycle"
-        },
-        {
-          "kind": "fix",
-          "summary": "Fix `@openlup/platform/composition` multi-population `composeStoreJobs` identity and target resolution (`instanceKey` primary with unambiguous `definitionId` shorthand, rejecting ambiguous...",
-          "audience": "npm",
-          "subpath": "@openlup/platform/scheduler"
         }
       ]
     }

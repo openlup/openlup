@@ -4,6 +4,37 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.20.0]
+
+- Publishable on the npm `latest` dist-tag as `1.20.0`, from tag
+  `openlup-platform-v1.20.0`.
+
+### Stop delivery contact changes on cancelled orders
+
+- Native OMS refuses a new delivery contact correction after order cancellation. Refresh the order when a correction reports `order_cancelled`. Authorized exact replay still returns an earlier accepted receipt.
+
+Migration: Apply the updated platform migration catalogue before using the updated order and fulfillment readers. Existing contacts and receipts remain in place.
+
+### Finish activation when reconciliation settles a test card first
+
+- A scoped test checkout can attach the original card when its signed success arrives after reconciliation. The original settlement stays in place. A payment read alone cannot supply a reusable card.
+
+Migration: Apply the updated platform migration catalogue. Inspect pending paid orders with `activation-gaps`. Retry activation on the original order only after verified card evidence arrives. The migration does not replay orders or charge customers.
+
+### Reserve managed automatic promotion capacity before payment
+
+- Reserve active automatic promotion capacity (`public.commerce_promotion_claims`) atomically during managed checkout order-draft creation, include reserved capacity and canonical customer email aliases in `public.commerce_promotion_redemption_counts`, release unconsumed holds on cancellation/expiry/failure, and classify automatic promotion capacity errors cleanly in `createCommerceOrderDraftRpcPort`.
+
+### Read an order after a delivery contact correction
+
+- Native `control_plane_v1` detail keeps showing the order and its supported operations after a contact correction. Use the authorized rich order detail for the address correction audit.
+
+### Process verified reversals after a reconciled initial card payment
+
+- Scoped test checkouts can apply signed cumulative refunds and full disputes when reconciliation settled the initial payment before the signed capture arrived. A read alone cannot establish the charge. Direct retries of partial disputes on these initial payments now stay in review in either arrival order.
+
+Migration: Apply the updated platform migration catalogue. Review previously refused events against the original payment before redelivery. The migration does not replay events or issue refunds.
+
 ## [1.19.0]
 
 - Publishable on the npm `latest` dist-tag as `1.19.0`, from tag
