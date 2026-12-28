@@ -418,7 +418,8 @@ export declare function buildCarrierTrackingDeliveredIdempotencyKey(fulfillmentI
  */
 export declare function parseTimezoneExplicitIsoTimestamp(value: unknown): string | null;
 /**
- * Sweeps undelivered parcels in bounded oldest/stalest-first batches using a generic
+ * Sweeps undelivered parcels in bounded batches, stalest first by default and in
+ * listing order when an offset is provided. Uses a generic
  * `CarrierTrackingPort`. Only confirmed `delivered` snapshots with a valid timezone-explicit
  * `deliveredAtIso` trigger `recordDelivery`. Never confirms replacement attestation.
  */
