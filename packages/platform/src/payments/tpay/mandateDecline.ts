@@ -1,4 +1,5 @@
-import { parseAttemptDate } from "./tpayPaymentReconciliationProvider.js";
+import { uniqueAttemptInstant } from "./wallClockTime.js";
+import { REPORTING_TIME_ZONE } from "./tpayPaymentReconciliationProvider.js";
 import type { TpayHttpClient, TpayTransactionReadback } from "./tpayHttpClient.js";
 import { readTransactionAmountEvidence } from "./tpayTransactionPayload.js";
 import { DECLINE_CODE_READING_TABLE, KNOWN_UNREADABLE_DECLINE_CODES } from "./declineFailureHints.js";
@@ -39,11 +40,15 @@ function declined(row: TpayTransactionReadback): boolean {
   const attempts = row.payments.attempts;
   if (!Array.isArray(attempts)) return false;
   const last = attempts.at(-1);
-  if (attempts.length > 1) {
-    const times = attempts.map(item => typeof item?.date === "string" && /^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$/u.test(item.date)
-      ? parseAttemptDate(item.date) : null);
+  if (attempts.length > 1 || last?.date !== undefined) {
+    const times = attempts.map(item => {
+      if (typeof item?.date !== "string") return null;
+      const match = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}:\d{2})$/u.exec(item.date);
+      if (!match || match[3] === "0000") return null;
+      return uniqueAttemptInstant(`${match[3]}-${match[2]}-${match[1]}T${match[4]}:00`, REPORTING_TIME_ZONE);
+    });
     const latest = times.at(-1);
-    if (!latest || !times.slice(0, -1).every(time => time !== null && time < latest)) return false;
+    if (latest == null || !times.slice(0, -1).every(time => time !== null && time < latest)) return false;
   }
   const code = last?.paymentErrorCode;
   return row.status === "pending" && typeof code === "string"

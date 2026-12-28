@@ -848,6 +848,14 @@ describe("explicit mandate decline reconciliation", () => {
     ["28.12.2026 10:02", "28.12.2026 10:01", false],
     ["28.12.2026 10:01", "28.12.2026 10:01", false],
     ["31.02.2026 10:01", "01.03.2026 10:02", false],
+    ["01.03.2026 10:01", "31.02.2026 10:02", false],
+    ["28.02.2026 10:01", "29.02.2026 10:02", false],
+    ["28.02.2026 10:01", "28.02.2026 24:00", false],
+    ["29.03.2026 01:59", "29.03.2026 02:30", false],
+    ["25.10.2026 01:59", "25.10.2026 02:30", false],
+    ["04.08.1915 21:00", "04.08.1915 23:48", false],
+    ["28.02.2028 23:59", "29.02.2028 00:00", true],
+    ["29.03.2026 01:59", "29.03.2026 03:00", true],
     [undefined, "28.12.2026 10:01", false],
     ["31.12.2026 23:59", "01.01.2027 00:01", true],
   ] as const)("checks the latest refusal against %s and %s", async (first, last, allowed) => {
@@ -855,7 +863,13 @@ describe("explicit mandate decline reconciliation", () => {
       { date: first, paymentErrorCode: "" }, { date: last, paymentErrorCode: "103" },
     ] } });
     expect((await reconcile(input)).status).toBe(allowed ? "failed" : "review");
-    expect(calls.includes("claim")).toBe(allowed);
+    expect(calls).toEqual(allowed ? ["get", "claim", "cancel", "confirm", "get"] : ["get"]);
+  });
+
+  it.each(["31.02.2026 10:02", "25.10.2026 02:30", ""])("refuses a malformed singleton %s", async date => {
+    const { input, calls } = fixture({ ...pending, payments: { attempts: [{ date, paymentErrorCode: "103" }] } });
+    expect(await reconcile(input)).toEqual({ status: "review" });
+    expect(calls).toEqual(["get"]);
   });
 
   it("does not search past a newer attempt or close a still-payable transaction", async () => {

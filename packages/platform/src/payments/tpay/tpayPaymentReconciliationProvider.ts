@@ -195,10 +195,10 @@ function lastRefusal(rows: unknown, codeKey: string): AttemptRefusal | null {
  * belongs to the rail, not to the merchant, so it is named here — beside the
  * carriers it explains — and passed to the generic conversion.
  */
-const REPORTING_TIME_ZONE = "Europe/Warsaw";
+export const REPORTING_TIME_ZONE = "Europe/Warsaw";
 
 /** Attempt timestamps arrive as `DD.MM.YYYY HH:mm`, which `Date.parse` misreads. */
-export function parseAttemptDate(value: unknown): string | null {
+function parseAttemptDate(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const match = /^(\d{2})\.(\d{2})\.(\d{4})[ T](\d{2}):(\d{2})/.exec(value.trim());
   if (!match) return parseDate(value);

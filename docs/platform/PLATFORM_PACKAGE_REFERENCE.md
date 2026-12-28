@@ -3518,7 +3518,10 @@ confirmation only after the cancel acknowledgement. On a confirmed replay the
 helper reads the transaction again without another POST.
 
 The helper requires explicit zero paid and a recognized refusal on the last
-attempt of a pending transaction. Only a terminal unpaid readback with matching
+attempt of a pending transaction. A single attempt may omit the date. Each
+supplied date must identify one valid local minute in the provider's time zone.
+With multiple attempts, each must be dated and the last must be strictly latest.
+Only a terminal unpaid readback with matching
 money and identity returns `failed` with `captureZeroConfirmed`. This grants no
 retry authority. On `review`, keep the attempt open and reconcile manually.
 Normal checkout and readback operations never call this helper.

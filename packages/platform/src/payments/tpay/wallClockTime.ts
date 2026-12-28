@@ -42,6 +42,18 @@ export function wallClockToUtc(wallClock: string, timeZone: string): string | nu
   return new Date(asIfUtc - zoneOffsetMs(new Date(firstPass), timeZone)).toISOString();
 }
 
+/** Unlike display timestamps, dispatch evidence must name exactly one instant.
+ * Check both offsets around a Warsaw clock change, including non-hour changes. */
+export function uniqueAttemptInstant(label: string, timeZone: string): number | null {
+  const local = Date.parse(label + "Z");
+  if (!Number.isFinite(local) || new Date(local).toISOString() !== label + ".000Z") return null;
+  const day = 86_400_000;
+  const offsets = new Set([local - day, local + day].map(ms => zoneOffsetMs(new Date(ms), timeZone)));
+  const matches = [...offsets].map(offset => local - offset)
+    .filter(ms => ms + zoneOffsetMs(new Date(ms), timeZone) === local);
+  return matches.length === 1 ? matches[0]! : null;
+}
+
 /**
  * An ISO UTC instant for `value`, or `null` when it does not carry one. A
  * zone-less value is read as a wall clock in `timeZone`; a value stating its
