@@ -773,6 +773,8 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         (SELECT jsonb_agg(r ORDER BY r.id) FROM public.subscription_delivery_alignment_admission_receipts r WHERE r.subscription_id=$1) receipts,
         (SELECT jsonb_agg(c ORDER BY c.id) FROM public.subscription_delivery_alignment_cases c WHERE c.subscription_id=$1) cases`,[sub])).rows;
       const beforeRetry = await alignment();
+      // An accelerated retry still needs a later whole fiscal second.
+      await new Promise(resolve => setTimeout(resolve, 1010 - Date.now() % 1000));
       const claims = await Promise.all([saleAction('claim'),saleAction('claim')]);
       expect(claims.filter(Boolean)).toHaveLength(1);
       const firstClaim = claims.find(Boolean);
@@ -784,6 +786,19 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       expect(claim.taxDate).toBe(firstClaim.claim.taxDate);
       expect(claim.generation).not.toBe(firstClaim.claim.generation);
       expect(await saleAction('check', {generation:firstClaim.claim.generation})).toBeNull();
+      const budget = await installer!.connect();
+      try {
+        await budget.query('BEGIN');
+        const takeover = async () => {
+          await budget.query(`UPDATE public.tax_transactions
+            SET renewal_retry=jsonb_set(renewal_retry,'{claim,leaseUntil}',to_jsonb(now()-interval '1 second')) WHERE order_id=$1`, [row.order_id]);
+          return (await budget.query("SELECT public.renewal_sale_retry($1,'claim',$2) data", [intent, { digest: policy.digest }])).rows[0].data;
+        };
+        expect((await takeover()).claim).toMatchObject({ taxDate: claim.taxDate, tries: policy.probeLimit });
+        expect(await takeover()).toBeNull();
+        const stopped = await budget.query('SELECT renewal_retry FROM public.tax_transactions WHERE order_id=$1', [row.order_id]);
+        expect(stopped.rows[0].renewal_retry).toMatchObject({ held: true, claim: { taxDate: claim.taxDate }, versions: [] });
+      } finally { await budget.query('ROLLBACK'); budget.release(); }
       const { generation, predecessor, taxDate } = claim;
       expect(await saleAction('claim')).toBeNull();
       expect(await saleAction('check', {generation: randomUUID()})).toBeNull();
@@ -793,13 +808,13 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const probe = await installer!.connect();
       try {
         await probe.query('BEGIN');
-        await probe.query('SET LOCAL jit = on');
-        const result = await probe.query(`SELECT public.tax_calculation_read_probe_v1(t.tax_calculation_id,$2)->'result'->>'kind' kind,
-          (SELECT 'jit=off'=ANY(proconfig) FROM pg_catalog.pg_proc
-            WHERE oid='public.tax_calculation_read_probe_v1(uuid,text)'::regprocedure) bounded
-          FROM public.tax_transactions t WHERE t.order_id=$1`, [row.order_id, predecessor]);
-        expect(result.rows).toEqual([{ kind: 'final', bounded: true }]);
-        expect((await probe.query('SHOW jit')).rows).toEqual([{ jit: 'on' }]);
+        for (const jit of ['on', 'off']) {
+          await probe.query("SELECT set_config('jit',$1,true)", [jit]);
+          const result = await probe.query(`SELECT public.tax_calculation_read_probe_v1(t.tax_calculation_id,$2)->'result'->>'kind' kind
+            FROM public.tax_transactions t WHERE t.order_id=$1`, [row.order_id, predecessor]);
+          expect(result.rows).toEqual([{ kind: 'final' }]);
+          expect((await probe.query('SHOW jit')).rows).toEqual([{ jit }]);
+        }
       } finally { await probe.query('ROLLBACK'); probe.release(); }
       const source = (await installer!.query(`SELECT public.tax_calculation_read_probe_v1(t.tax_calculation_id,$2) x,
         o.operation_fingerprint as fingerprint, a.request_payload payload, a.provider
@@ -855,18 +870,29 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
           await expect(runtime!.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
             [key, intent, source.provider, source.fingerprint, flow, row.method, payload])).rejects.toThrow('payment_provider_scope_mismatch');
         }
-        // A signed success can arrive after preparation but before the marker.
-        const late = await installer!.connect();
-        try {
-          await late.query('BEGIN');
-          await late.query(`INSERT INTO public.payment_provider_attempt_evidence
-            (provider,provider_event_id,event_type,settlement_intent_id,payment_attempt_id,signature_verified)
-            SELECT provider,$2,'payment.succeeded',$1,id,true FROM public.payment_provider_attempts
-            WHERE settlement_intent_id=$1`, [intent, randomUUID()]);
-          await expect(late.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
-            [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload]))
-            .rejects.toThrow('subscription_retry_recovery_not_authorized');
-        } finally { await late.query('ROLLBACK'); late.release(); }
+        // A late signal on the refused payment can invalidate even a
+        // prepared retry. Roll back each signal to keep the positive control.
+        for (const signal of ['processing', 'payment.requires_action', 'payment.succeeded']) {
+          const late = await installer!.connect();
+          try {
+            await late.query('BEGIN');
+            if (signal === 'processing') {
+              await late.query(`SELECT public.commerce_payment_control_record_reconciliation(
+                $2,provider,NULL,$1,id,'failed','processing','observed',clock_timestamp(),
+                jsonb_build_object('source','renewal_payment_settle','payments',jsonb_build_array(
+                  jsonb_build_object('reference',coalesce(provider_attempt_id,response_payload->>'providerAttemptId'),'state','processing'))))
+                FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`, [intent, randomUUID()]);
+            } else {
+              await late.query(`INSERT INTO public.payment_provider_attempt_evidence
+                (provider,provider_event_id,event_type,settlement_intent_id,payment_attempt_id,signature_verified)
+                SELECT provider,$2,$3,$1,id,true FROM public.payment_provider_attempts
+                WHERE settlement_intent_id=$1`, [intent, randomUUID(), signal]);
+            }
+            await expect(late.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+              [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload]))
+              .rejects.toThrow('subscription_retry_recovery_not_authorized');
+          } finally { await late.query('ROLLBACK'); late.release(); }
+        }
         const hold = await runtime!.connect();
         try {
           await hold.query('BEGIN');

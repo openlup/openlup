@@ -119,6 +119,20 @@ BEGIN
     OR rec#>>'{binding,operation}' IS DISTINCT FROM o.renewal_operation_id::text
     OR rec#>>'{binding,order}' IS DISTINCT FROM o.order_id::text THEN RETURN NULL; END IF;
 
+  -- Reconciliation and signed ingress can append facts without changing
+  -- a failed attempt. Fence their intent FKs until this decision commits.
+  -- Unresolved history is manual even after an earlier definitive refusal.
+  IF p_lock THEN
+    PERFORM 1 FROM public.commerce_settlement_intents WHERE id=o.settlement_intent_id FOR UPDATE NOWAIT;
+  END IF;
+  IF EXISTS (SELECT FROM public.payment_provider_reconciliation_runs r
+      WHERE r.payment_intent_id=o.settlement_intent_id AND (
+        r.provider_status<>'failed' OR coalesce(r.payload->>'normalizedStatus','failed')<>'failed'
+        OR r.correction_status='failed'))
+    OR EXISTS (SELECT FROM public.payment_provider_attempt_evidence e
+      WHERE e.settlement_intent_id=o.settlement_intent_id AND e.signature_verified AND e.event_type<>'payment.failed')
+    THEN RETURN NULL; END IF;
+
   SELECT (r.result->>'next_retry_at')::timestamptz INTO due FROM public.subscription_retry_receipts r
     WHERE r.obligation_id=o.id AND r.kind='failure' AND r.attempt_sequence=stage;
   IF due IS NULL OR NOT isfinite(due) OR (o.state='waiting' AND o.next_retry_at IS DISTINCT FROM due)
