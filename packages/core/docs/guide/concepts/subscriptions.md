@@ -424,11 +424,17 @@ Closing an unpaid session leaves the original retry date and method checks
 in force. The subscription stays active.
 
 Only an unattended charge can authorize or use an automatic retry. A failed
-payer session requires reconciliation. An imported payer attempt cannot
+payer session requires reconciliation. Once the platform has prepared an unattended
+charge or recorded its retry obligation, an imported payer attempt cannot
 replace the active automatic attempt. A provider-facing import then requires
 an explicit unattended flow. A blocked preflight keeps its receipt without
-changing the active attempt. For a
-customer repairing a method, use the separate setup flow described below.
+changing the active attempt.
+
+If a worker stopped before preparing a charge, recovery can save a temporary
+attempt while it checks the provider. This row alone does not grant retry
+authority or protect the active pointer from an import. An unresolved
+attempt still blocks a new charge. For a customer repairing a method,
+use the separate setup flow described below.
 
 ### Check tax evidence before retrying a US renewal
 
