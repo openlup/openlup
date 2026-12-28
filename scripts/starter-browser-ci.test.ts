@@ -1054,7 +1054,7 @@ Recheck: Rerun the starter browser command with --tier fixture.`);
     const install = workflow.split('  install-browser:')[1]!.split('  install-fixture:')[0]!;
     const fixture = workflow.split('  install-fixture:')[1]!.split('  install-fresh-store:')[0]!;
     expect(install).toContain('packages: read');
-    expect(install).toContain(`timeout-minutes: \${{ matrix.groups == '${storefrontProofGroupIndex}' && 22 || 12 }}`);
+    expect(install).toContain(`timeout-minutes: \${{ matrix.groups == '${storefrontProofGroupIndex}' && 22 || matrix.groups == '7,8' && 15 || 12 }}`);
     // Reserve a minute and charge all elapsed time from the first job step.
     expect(install).toContain("OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: '660000'");
     for (const job of [install, fixture]) {

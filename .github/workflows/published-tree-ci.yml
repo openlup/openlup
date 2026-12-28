@@ -466,7 +466,7 @@ jobs:
     if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_browser != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     needs: [install-pack]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: ${{ matrix.groups == '6' && 22 || 12 }}
+    timeout-minutes: ${{ matrix.groups == '6' && 22 || matrix.groups == '7,8' && 15 || 12 }}
     permissions:
       contents: read
       actions: read

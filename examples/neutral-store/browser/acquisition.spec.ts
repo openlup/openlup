@@ -5094,7 +5094,9 @@ for (const locale of market.locales) {
     const linkPosts:Array<{key:string|undefined;body:string|null}>=[];
     page.on('request',request=>{ if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/actions/checkout.paymentLink') linkPosts.push({key:request.headers()['idempotency-key'],body:request.postData()}); });
     await hatch.getByRole('button',{ name:copy[locale].buyerLinkSend,exact:true }).click();await expect(hatch).toContainText(copy[locale].buyerLinkSent);
+    const resend=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/actions/checkout.paymentLink');
     await hatch.getByRole('button',{ name:copy[locale].buyerLinkResend,exact:true }).click();
+    expect((await resend).ok()).toBe(true);
     await expect.poll(()=>linkPosts.length).toBe(2);
     expect(linkPosts.map(post=>post.body)).toEqual(['{}','{}']);
     expect(linkPosts.every(post=>typeof post.key==='string'&&post.key.length>0)).toBe(true);
@@ -5102,7 +5104,10 @@ for (const locale of market.locales) {
     await expect(hatch.getByRole('button',{ name:copy[locale].buyerLinkResend,exact:true })).toBeEnabled();
     const events=async()=>(await runtime.query("SELECT id FROM public.outbox_events WHERE aggregate_id=$1 AND metadata->>'source'='buyer_payment_link'",[f.orderRef])).rows;
     expect(await events()).toHaveLength(1);
-    await page.locator('main').getByRole('link',{ name:copy[locale].account,exact:true }).click(); await page.goBack();
+    await page.locator('main').getByRole('link',{ name:copy[locale].account,exact:true }).click();
+    await expect(page).toHaveURL(new RegExp(routes.account[locale].replace(/[.*+?^${}()|[\]\\]/gu,'\\$&')));
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(routes.completion[locale].replace(/[.*+?^${}()|[\]\\]/gu,'\\$&')));
     await expect(hatch.getByRole('button',{ name:copy[locale].buyerLinkResend,exact:true })).toBeVisible();
     await page.route('**/api/actions/checkout.paymentLink',route=>route.abort());
     await hatch.getByRole('button',{ name:copy[locale].buyerLinkResend,exact:true }).click();await expect(hatch).toContainText(copy[locale].buyerLinkFailed);
