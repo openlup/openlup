@@ -60,6 +60,9 @@ BEGIN
     SELECT * INTO terms FROM public.subscription_renewal_terms WHERE subscription_id=sale.subscription_id;
     SELECT * INTO m FROM public.payment_method_refs WHERE id=public.subscription_active_method_id(sale.subscription_id);
   END IF;
+  -- The privacy seal can wait past credential expiry. Take it before
+  -- sampling eligibility, including on post-write validation.
+  tax:=public.tax_calculation_read_probe_v1(sale.tax_calculation_id,pricing->>'taxEvidenceDigest');
   IF (m.client_id=sale.client_id AND m.method_kind='card' AND m.provider_kind=terms.settlement_channel_key
     AND m.active AND m.status='active' AND m.provider_kind=scope->>'providerKey'
     AND m.provider_customer_ref IS NOT NULL AND m.provider_customer_ref=terms.payer_account_ref
@@ -69,7 +72,6 @@ BEGIN
     AND terms.unattended_charge_authorized_at<=clock_timestamp()
     AND public.subscription_method_chargeable_unattended(sale.subscription_id,clock_timestamp())) IS NOT TRUE THEN RETURN NULL; END IF;
 
-  tax:=public.tax_calculation_read_probe_v1(sale.tax_calculation_id,pricing->>'taxEvidenceDigest');
   IF (tax#>'{result,evidence,scope}'=pricing#>'{taxPostingSnapshot,scope}'
     AND tax#>>'{result,evidence,calculationRef}'=pricing->>'taxCalculationRef'
     AND tax#>'{result,money,payableMinor}'=pricing->'totalAmountMinor'
@@ -89,7 +91,7 @@ REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean) FROM PUBLIC;
 
 -- The decision checks normalized refusal evidence independently. This binds
 -- the provider requests, exact rung, original promise and refreshed proof.
-CREATE FUNCTION public.renewal_sale_retry_state(p_obligation uuid, p_lock boolean) RETURNS jsonb
+CREATE FUNCTION public.renewal_sale_retry_state(p_obligation uuid, p_lock boolean, p_marker uuid DEFAULT NULL) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   o public.subscription_retry_obligations;
@@ -120,7 +122,7 @@ BEGIN
   SELECT (r.result->>'next_retry_at')::timestamptz INTO due FROM public.subscription_retry_receipts r
     WHERE r.obligation_id=o.id AND r.kind='failure' AND r.attempt_sequence=stage;
   IF due IS NULL OR NOT isfinite(due) OR (o.state='waiting' AND o.next_retry_at IS DISTINCT FROM due)
-    OR (SELECT count(*) FROM public.payment_provider_attempts WHERE settlement_intent_id=o.settlement_intent_id)<>stage+1
+    OR (SELECT count(*) FROM public.payment_provider_attempts WHERE settlement_intent_id=o.settlement_intent_id AND id IS DISTINCT FROM p_marker)<>stage+1
     THEN RETURN NULL; END IF;
 
   SELECT encode(sha256(convert_to(jsonb_agg(jsonb_build_array(a.id,r.id,a.request_payload,a.response_payload,
@@ -169,7 +171,7 @@ BEGIN
   RETURN token || jsonb_build_object('step','bound','generation',claim->'generation');
 END;
 $$;
-REVOKE ALL ON FUNCTION public.renewal_sale_retry_state(uuid,boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.renewal_sale_retry_state(uuid,boolean,uuid) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION public.subscription_retry_decision(p_obligation uuid,p_now timestamptz,p_method text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -632,6 +634,10 @@ BEGIN
   'operationFingerprint',o.operation_fingerprint,'snapshot',o.cycle_snapshot,'request',p_input);
  INSERT INTO public.subscription_retry_receipts(obligation_id,receipt_key,kind,attempt_sequence,input,result)
  VALUES(o.id,p_key,'prepare',o.attempt_sequence,p_input,result);
+ IF o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed' AND
+   public.subscription_retry_decision(o.id,clock_timestamp(),p_input->>'paymentMethodRef')->>'reconcileReason' IS DISTINCT FROM 'prepared' THEN
+  RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+ END IF;
  RETURN result;
 END;
 $$;
@@ -927,12 +933,13 @@ BEGIN
         AND r.input->>'providerIdempotencyKey'=p_provider_idempotency_key
         AND r.input->>'paymentMethodRef'=p_payment_method_ref
         AND r.input->>'providerRequestFingerprint'=p_provider_request_fingerprint
-        AND (o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}' IS DISTINCT FROM 'net_fixed' OR sale_retry)
+        AND CASE WHEN o.cycle_snapshot#>>'{pricingSnapshot,pricingMode}'='net_fixed' THEN sale_retry
+          ELSE public.subscription_retry_decision(o.id,clock_timestamp(),p_payment_method_ref)->>'reconcileReason'='prepared' END
       FOR UPDATE OF o,c;
     -- The lock may have waited while another worker escalated the same
     -- sequence without updating the obligation tuple. Decide only now.
-    IF NOT FOUND OR public.subscription_retry_decision(locked_obligation,clock_timestamp(),p_payment_method_ref)
-      ->>'reconcileReason' IS DISTINCT FROM 'prepared' THEN
+    IF NOT FOUND OR (sale_retry AND public.subscription_retry_decision(locked_obligation,clock_timestamp(),p_payment_method_ref)
+      ->>'reconcileReason' IS DISTINCT FROM 'prepared') THEN
       RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
     END IF;
   END IF;
@@ -1048,6 +1055,11 @@ BEGIN
    WHERE scope = v_scope
      AND idempotency_key = p_idempotency_key;
 
+  -- A write can itself block. Validate the same pinned sale after the
+  -- final write, ignoring only the attempt this transaction just inserted.
+  IF sale_retry AND public.renewal_sale_retry_state(locked_obligation,true,v_attempt.id)->>'step' IS DISTINCT FROM 'bound' THEN
+    RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+  END IF;
   RETURN v_response;
 END;
 $$;
@@ -1172,7 +1184,9 @@ BEGIN
     END IF;
   END IF;
   UPDATE public.tax_transactions SET renewal_retry=rec WHERE id=sale.id;
-  IF p_action='bind' AND public.renewal_sale_retry_state(o.id,true)->>'step' IS DISTINCT FROM 'bound' THEN
+  IF p_action IN ('claim','bind') AND (
+    public.renewal_sale_retry_state(o.id,true)->>'step' IS DISTINCT FROM CASE WHEN p_action='bind' THEN 'bound' ELSE 'verify' END
+    OR clock_timestamp()>=(claim->>'leaseUntil')::timestamptz) THEN
     RAISE EXCEPTION 'renewal_sale_retry_window_closed' USING ERRCODE='22023';
   END IF;
   RETURN rec;
@@ -1181,13 +1195,13 @@ $$;
 REVOKE ALL ON FUNCTION public.renewal_sale_retry(uuid,text,jsonb) FROM PUBLIC;
 
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean), public.renewal_sale_retry_state(uuid,boolean), public.renewal_sale_retry(uuid,text,jsonb) FROM anon';
+  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean), public.renewal_sale_retry_state(uuid,boolean,uuid), public.renewal_sale_retry(uuid,text,jsonb) FROM anon';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean), public.renewal_sale_retry_state(uuid,boolean), public.renewal_sale_retry(uuid,text,jsonb) FROM authenticated';
+  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean), public.renewal_sale_retry_state(uuid,boolean,uuid), public.renewal_sale_retry(uuid,text,jsonb) FROM authenticated';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean), public.renewal_sale_retry_state(uuid,boolean), public.renewal_sale_retry(uuid,text,jsonb) FROM service_role';
+  EXECUTE 'REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean), public.renewal_sale_retry_state(uuid,boolean,uuid), public.renewal_sale_retry(uuid,text,jsonb) FROM service_role';
 END IF; END; $$;
 DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
   EXECUTE 'GRANT EXECUTE ON FUNCTION public.renewal_sale_retry(uuid,text,jsonb) TO service_role';

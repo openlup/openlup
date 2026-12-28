@@ -844,6 +844,44 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
           holder.release();
           sender.release();
         }
+        // Observe an actual wait on either side of the marker. Expiry must
+        // abort the transaction even if all earlier checks passed.
+        for (const lock of ['LOCK TABLE public.identity_privacy_erasures IN SHARE ROW EXCLUSIVE MODE',
+          'LOCK TABLE public.payment_provider_transitions IN SHARE MODE']) {
+          for (const expires of [true, false]) {
+            const owner = await installer!.connect(), writer = await runtime!.connect();
+            try {
+              const ownerId = await postgresBackendPid(owner), writerId = await postgresBackendPid(writer);
+              await writer.query('BEGIN');
+              await writer.query("SET LOCAL lock_timeout='10s'");
+              await owner.query(`UPDATE public.payment_method_refs SET expires_at=clock_timestamp()+$2::interval
+                WHERE id=public.subscription_active_method_id($1)`, [sub, expires ? '2 seconds' : '1 day']);
+              await owner.query('BEGIN');
+              await owner.query(lock);
+              const send = writer.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+                [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload])
+                .then(() => 'sent', (error: Error) => error.message);
+              await waitForPostgresBlocker(owner, writerId, ownerId);
+              const chargeable = async () => (await owner.query(
+                'SELECT public.subscription_method_chargeable_unattended($1,clock_timestamp()) ok', [sub])).rows[0].ok;
+              expect(await chargeable()).toBe(true);
+              if (expires) await expect.poll(chargeable, { timeout: 5000 }).toBe(false);
+              await owner.query('COMMIT');
+              expect(await send).toBe(expires ? 'subscription_retry_recovery_not_authorized' : 'sent');
+              // Roll back successful controls to keep the same prepared boundary.
+              if (expires) {
+                expect((await owner.query('SELECT status FROM public.payment_provider_attempts WHERE settlement_intent_id=$1',
+                  [intent])).rows).toEqual([{ status: 'failed' }]);
+                expect((await owner.query('SELECT FROM public.payment_provider_receipts WHERE idempotency_key=$1', [key])).rowCount).toBe(0);
+              }
+            } finally {
+              await owner.query('ROLLBACK');
+              await writer.query('ROLLBACK');
+              owner.release();
+              writer.release();
+            }
+          }
+        }
         const markers = await Promise.all([marker(), marker()]);
         expect(markers.map(p => p.paymentAttempt.replayed).sort()).toEqual([false, true]);
         expect(markers[0].paymentAttempt.id).toBe(markers[1].paymentAttempt.id);

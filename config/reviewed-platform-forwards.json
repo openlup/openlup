@@ -12748,7 +12748,7 @@
             "searchPath": "pg_catalog, pg_temp"
           },
           {
-            "signature": "public.renewal_sale_retry_state(uuid,boolean)",
+            "signature": "public.renewal_sale_retry_state(uuid,boolean,uuid)",
             "searchPath": "pg_catalog, pg_temp"
           },
           {
@@ -19722,7 +19722,7 @@
     },
     {
       "path": "db/platform/migrations/20261227140006_renewal_sale_retry.sql",
-      "sha256": "351079e9c81ce9071078cddf491b99f360308656ad600bfbe7f8f2a6eb53e3e6",
+      "sha256": "78a72fec3a0782cc1e48df156ba5032f2b6ad9bee6a2f339f5a9af6f2cd557b0",
       "functions": [
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
@@ -19737,27 +19737,27 @@
         {
           "signature": "public.subscription_retry_prepare(uuid,text,jsonb,timestamptz)",
           "beforeSha256": "04069b69e3dac262bd24cdac787f8ca4b62e26622c66b2de22660cd95a1b3d15",
-          "afterSha256": "47fe25b65fbff44cdb74fc43090bdb817e815bd581f452409deb91c684218c89"
+          "afterSha256": "0672672488612ffa68ff32568fd3985a2e0e5705bd9e4470dd39a21121542c83"
         },
         {
           "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
           "beforeSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e",
-          "afterSha256": "e83e8835d24cedf2b77d845a157921fcf3a916ef669e27e7ce989e01e1dc3696"
+          "afterSha256": "ec2323ef1b44b0f7f025acc3786f6c7af3eb5495d06a65ee564058632d05c8d8"
         },
         {
           "signature": "public.renewal_sale_binding(uuid,boolean)",
           "beforeSha256": null,
-          "afterSha256": "d25423044c2153bef27493fe18257d425c79ec059a579068ff7fb75a7ea226f3"
+          "afterSha256": "c379d80f0f2d11c841c1dfc8dbee6a64371310edbc77b80b540bbbd33c8b43d8"
         },
         {
-          "signature": "public.renewal_sale_retry_state(uuid,boolean)",
+          "signature": "public.renewal_sale_retry_state(uuid,boolean,uuid)",
           "beforeSha256": null,
-          "afterSha256": "509e5597bd3f48af1119e871a3b93e425e31d351e93a1cf503e440750b26ac43"
+          "afterSha256": "bf9c567b841366e46f0917cd62b008ed63eaf8ef7733d94a6841865f2e2cf121"
         },
         {
           "signature": "public.renewal_sale_retry(uuid,text,jsonb)",
           "beforeSha256": null,
-          "afterSha256": "7bcac392c1e25b94525958fa1136ce34fef7e70b6ce4ae781a5943adcdfb19c0"
+          "afterSha256": "1fe8186537f702cb0233b6917c83bf9187127608eb9e650577e480c29c06827b"
         }
       ]
     }
