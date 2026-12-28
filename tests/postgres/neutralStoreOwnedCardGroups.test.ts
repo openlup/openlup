@@ -931,6 +931,52 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         [row.renewal_operation_id, attemptKey, { ...prepareInput, idempotencyKey: attemptKey, providerIdempotencyKey: attemptKey }])).rows[0].data;
       await expect(runtime!.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
         [row.renewal_operation_id,randomUUID(),prepareInput])).rejects.toThrow('subscription_retry_recovery_not_authorized');
+      // Exercise the installed operator recorder. Roll back each observation
+      // so a definitive replay and the winner below start from the same sale.
+      const { composePortablePaymentRail } = await installed('host/portable-rail-composition.ts');
+      for (const kind of ['pending', 'hard', 'soft', 'stale']) {
+        const tx = await installer!.connect();
+        try {
+          await tx.query('BEGIN');
+          const adapter = { ...paymentAdapter, readbackPort: { ...paymentAdapter.readbackPort,
+            async readPayment(request: { identity: object; expectedMoney: object; purpose: string }) {
+              if (kind === 'stale') await tx.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
+                [row.renewal_operation_id, key, prepareInput]);
+              return { ...request, kind: kind === 'pending' ? 'pending' : 'failed', providerOccurredAt: null, intentRef: intent,
+                observedMoney: { amountMinor: Number(row.amount), currency: 'USD' },
+                refusal: kind === 'hard' ? { code: 'hard_do_not_retry', hints: [] } : { code: 'soft_retryable', hints: ['transient'] } };
+            } } };
+          const operator = composePortablePaymentRail({ enabled: true, adapter, mode: 'test', executor: tx,
+            withTransaction: (work: (db: typeof tx) => Promise<unknown>) => work(tx), now: () => new Date().toISOString(),
+            failureTemplate: 'dunning', recoveredTemplate: 'recovered', recoveryPath: '/recover', retry: {} });
+          const outcome = await operator.recordProviderPayment({ operationId: row.renewal_operation_id,
+            providerPaymentRef: answer.reference, operator: 'test', reason: 'verify observation' });
+          const audits = await tx.query(`SELECT r.provider_status FROM public.payment_provider_reconciliation_runs r
+            JOIN public.payment_provider_attempts a ON a.id=r.payment_attempt_id AND a.settlement_intent_id=r.payment_intent_id
+            WHERE r.payment_intent_id=$1 AND r.payload->>'source'='operator_renewal_payment'`, [intent]);
+          if (kind === 'soft') {
+            expect(outcome).toMatchObject({ kind: 'recorded', replayed: true, result: 'failed' });
+            expect(audits.rows).toEqual([]);
+          } else {
+            expect(outcome).toMatchObject({ kind: 'refused', reason: kind === 'stale' ? 'renewal_changed'
+              : kind === 'hard' ? 'provider_result_unknown' : 'provider_payment_unfinished' });
+            expect(audits.rows).toEqual([{ provider_status: 'unclear' }]);
+            const queued = await tx.query('SELECT state FROM public.subscription_retry_job_candidates(clock_timestamp(),20,$1) WHERE id=$2',
+              ['sale-retry:' + policy.digest, row.id]);
+            // Prepared attempts stay visible for readback, even while held.
+            expect(queued.rows, kind).toEqual(kind === 'stale' ? [{ state: 'prepared' }] : []);
+            if (kind === 'stale') {
+              await expect(tx.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+                [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload]))
+                .rejects.toThrow('subscription_retry_recovery_not_authorized');
+            } else {
+              await expect(tx.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
+                [row.renewal_operation_id, key, prepareInput])).rejects.toThrow('subscription_retry_recovery_not_authorized');
+            }
+          }
+          expect(attempts).toHaveLength(2);
+        } finally { await tx.query('ROLLBACK'); tx.release(); }
+      }
       const control = await installer!.query('SELECT mode FROM public.subscription_delivery_alignment_control');
       await installer!.query("UPDATE public.subscription_delivery_alignment_control SET mode='protect'");
       try {

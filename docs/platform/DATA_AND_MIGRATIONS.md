@@ -344,7 +344,10 @@ applies. The SQL alone runs no worker and sends no payment.
   observation reports a refusal. This includes observations linked only by
   attempt or provider reference. A failed provider read must explicitly
   confirm finality. Earlier ambiguous reads remain manual. Use `check`
-  before obtaining the fresh quote.
+  before obtaining the fresh quote. For enrolled sales an operator read
+  that conflicts with the original attempt leaves a reconciliation record
+  even if the command cannot apply the result. A matching soft refusal
+  can replay without adding a hold.
 - Only a trusted worker that verified the original inputs, current coverage,
   matching money, source evidence and fiscal interval may call `bind`.
   It supplies the address-free result, proof and closure digests, deadlines
