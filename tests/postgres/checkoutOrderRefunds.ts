@@ -1269,6 +1269,54 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
       .toMatchObject({ reconciled: true, lines: [{ effectiveNet: quote.netTotal.amountMinor }] });
   });
 
+  it.each(["early", "forward", "reverse"])("links each discounted bundle unit once (%s)", async mode => {
+    const env = getEnv(), fixture = await bundleFixture(env, "XTS");
+    const sku = await fixture.component();
+    const code = await fixture.offer({ [sku]: 2 }, 7600);
+    const basket = await fixture.purchase([{ lineKey: "pair", quantity: 1, mode: "one_time", bundle: { code } }], 7);
+    const { orderId } = await basket.submitQuoted(2000);
+    const payment = await capture(orderId, new Date().toISOString(), 7593, "XTS");
+    const [first, second] = (await env.runtime.query(`SELECT id, line_amount_minor::int AS paid
+      FROM public.commerce_order_items WHERE order_id=$1 AND source_line_ordinal=1 ORDER BY line_ordinal`, [orderId])).rows;
+    expect(first.paid).not.toBe(second.paid);
+    const { port, command, evidence, calls } = harness(env, orderId);
+    const actor = randomUUID();
+    await env.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
+    const items = [first, second].map(item => ({ ...item, ref: randomUUID() }));
+    for (const { ref, id } of items) {
+      await env.owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status)
+        VALUES ($1,$2,$3,'other','requested')`, [ref, orderId, fixture.clientId]);
+      await env.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
+        VALUES ($1,$2,1,'quarantine',$3)`, [ref, id, sku]);
+    }
+    const settle = async (index: number) => {
+      const input = command(1), paid = items[index]!.paid;
+      expect(await port.request(input)).toMatchObject({ status: "pending", amountMinor: paid });
+      await payment.refund(index === 0 ? "partially_refunded" : "refunded", paid, String(index + 1));
+      expect(await port.reconcile(evidence(input, index + 1))).toMatchObject({ status: "settled" });
+    };
+    await settle(0);
+    if (mode !== "early") await settle(1);
+    const refunds = composeOrderRefunds(env.runtime as Parameters<typeof composeOrderRefunds>[0]);
+    for (const index of mode === "reverse" ? [1, 0] : [0, 1]) {
+      const { id, ref, paid } = items[index]!;
+      const approve = (amount: number) => env.runtime.query(
+        "SELECT public.commerce_return_approve($1,$2,$3,'partial',$4,NULL)", [ref, ref, actor, amount]);
+      await expect(approve(paid + 1)).rejects.toThrow("commerce_return_amount_exceeded");
+      await approve(paid);
+      await approve(paid);
+      await env.runtime.query("SELECT public.commerce_return_receive($1,$2,'intact',$3,$4)", [ref, actor, { [id]: 1 }, randomUUID()]);
+      if (mode === "early" && index === 1) await settle(1);
+      const preview = await refunds.preview({ orderId, returnRef: ref });
+      if (!preview.ok) throw new Error(preview.code);
+      const refundRef = preview.value.found.find(row => row.amountMinor === paid)!.refundId;
+      const link = () => refunds.linkReturn({ returnRef: ref, refundRef });
+      expect(await link()).toMatchObject({ ok: true, replayed: false, value: { amountMinor: paid } });
+      expect(await link()).toMatchObject({ ok: true, replayed: true, value: { amountMinor: paid } });
+    }
+    expect(calls).toHaveLength(2);
+  });
+
   it.each(["the same", "another"])("keeps a partial return under review and withholds its notice until the operator names the refund of a different paid split (%s amount)", async approval => {
     const env = getEnv(), fixture = await bundleFixture(env, "XTS");
     const sku = await fixture.component();

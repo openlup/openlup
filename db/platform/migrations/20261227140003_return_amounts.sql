@@ -118,15 +118,26 @@ BEGIN
         jsonb_build_object('kind','lines','lines',jsonb_build_array(jsonb_build_object('sourceOrdinal',ordinal,'quantity',units))),
         '[]'::jsonb)->0->>'amountMinor')::numeric ELSE unit_price::numeric*units END AS gross,
       coalesce(sum(exposure) FILTER (WHERE id<>p_request) OVER item,0) AS approved,
-      coalesce(sum(exposure) FILTER (WHERE id<>p_request AND NOT settled) OVER item,0) AS pending
+      coalesce(sum(exposure) FILTER (WHERE id<>p_request AND NOT settled)
+        OVER (PARTITION BY ordinal),0) AS pending
     FROM obligations WINDOW item AS (PARTITION BY order_item_id)
-  ), bounded AS (
-    SELECT *,CASE WHEN id=p_request THEN least(
-      CASE WHEN posted AND matched IS NOT NULL AND NOT other_pending
+  ), item_limits AS (
+    -- Discounted units can have different prices but one refund ordinal.
+    -- Approvals consume their own item. Payouts consume the shared source once.
+    SELECT *,least(CASE WHEN posted AND matched IS NOT NULL AND NOT other_pending
         THEN (matched->>ordinal::text)::numeric ELSE projected END,
-      greatest(0,gross-greatest(approved,pending+coalesce(paid,0))))
-      ELSE projected END AS allowed
+      greatest(0,gross-approved)) AS item_cap,
+      CASE WHEN posted THEN gross ELSE (
+        SELECT sum(i.quantity::numeric*i.unit_amount_minor) FROM public.commerce_order_items i
+        WHERE i.order_id=purchase.id AND coalesce(i.source_line_ordinal,i.line_ordinal)=limits.ordinal
+      ) END - pending - coalesce(paid,0) AS source_remaining
     FROM limits LEFT JOIN exposure USING (ordinal)
+  ), bounded AS (
+    SELECT *,CASE WHEN id=p_request THEN least(item_cap,greatest(0,source_remaining-
+      coalesce(sum(item_cap) OVER (PARTITION BY id,ordinal ORDER BY order_item_id
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0)))
+      ELSE projected END AS allowed
+    FROM item_limits
   ), shares AS (
     SELECT id,refund_mode,amount,settled,sum(allowed) AS share,
       jsonb_object_agg(order_item_id,allowed) AS allocations,
