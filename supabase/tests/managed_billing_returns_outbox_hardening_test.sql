@@ -499,11 +499,11 @@ BEGIN
   PERFORM public.commerce_return_approve('second-odd',second_id,actor,'partial',101,NULL);
   PERFORM set_config('test.first_return',first_id::text,true);
   INSERT INTO public.commerce_payments(id,order_id,provider,status,amount_cents,currency)
-    VALUES(payment,target,'stripe','succeeded',211,'XTS');
+    VALUES(payment,target,'example-a','succeeded',211,'XTS');
   INSERT INTO public.commerce_payment_intents(id,target_kind,order_id,payment_id,status,amount_cents,currency)
     VALUES(intent,'one_time_order',target,payment,'succeeded',211,'XTS');
   INSERT INTO public.commerce_payment_attempts(id,payment_intent_id,payment_id,provider,idempotency_key,status,amount_cents,currency)
-    VALUES(attempt,intent,payment,'stripe',attempt::text,'succeeded',211,'XTS');
+    VALUES(attempt,intent,payment,'example-a',attempt::text,'succeeded',211,'XTS');
   PERFORM set_config('test.intent',intent::text,true);
   PERFORM set_config('test.attempt',attempt::text,true);
 END;
@@ -513,28 +513,28 @@ SELECT throws_ok($$SELECT public.commerce_return_correct_amount('correct-odd',cu
   '22023','commerce_return_amount_exceeded','the extra cent stays with the second returned unit');
 SAVEPOINT late_link;
 INSERT INTO public.inbound_provider_events(provider,provider_event_id,event_type,provider_payment_id,signature_verified)
-  VALUES('stripe','early-refund','payment.refunded','pi_late',true);
+  VALUES('example-a','early-refund','payment.refunded','pi_late',true);
 UPDATE public.commerce_payment_attempts SET provider_attempt_id='pi_late' WHERE id=current_setting('test.attempt')::uuid;
 SELECT throws_ok($$SELECT public.commerce_return_correct_amount('correct-odd',current_setting('test.first_return')::uuid,
   'f2b90000-0000-4000-8000-000000000001',100,0,99,'Payment under review')$$,
   '22023','commerce_return_payment_review','verified refund resolves after external reference arrives');
 ROLLBACK TO SAVEPOINT late_link;
 SAVEPOINT observed;
-SELECT public.commerce_payment_control_record_reconciliation('observed-dispute','stripe','pi_1',
+SELECT public.commerce_payment_control_record_reconciliation('observed-dispute','example-a','pi_1',
   current_setting('test.intent')::uuid,current_setting('test.attempt')::uuid,'succeeded','disputed','observed',now(),'{}');
 SELECT throws_ok($$SELECT public.commerce_return_correct_amount('correct-odd',current_setting('test.first_return')::uuid,
   'f2b90000-0000-4000-8000-000000000001',100,0,99,'Payment under review')$$,
   '22023','commerce_return_payment_review','a dispute observation alone blocks correction');
 ROLLBACK TO SAVEPOINT observed;
 SAVEPOINT external_session;
-UPDATE public.commerce_payment_attempts SET provider='tpay',provider_session_id='shared-ref'
+UPDATE public.commerce_payment_attempts SET provider='example-b',provider_session_id='shared-ref'
  WHERE id=current_setting('test.attempt')::uuid;
 INSERT INTO public.commerce_payment_reconciliation_runs(provider,provider_payment_id,local_status,provider_status,idempotency_key)
-  VALUES('stripe','shared-ref','succeeded','disputed','unrelated-observation');
+  VALUES('example-a','shared-ref','succeeded','disputed','unrelated-observation');
 SELECT lives_ok($$SELECT public.commerce_return_correct_amount('correct-odd',current_setting('test.first_return')::uuid,
   'f2b90000-0000-4000-8000-000000000001',100,0,99,'Adjust')$$,'external references are provider scoped');
 INSERT INTO public.commerce_payment_reconciliation_runs(provider,provider_payment_id,local_status,provider_status,idempotency_key)
-  VALUES('tpay','shared-ref','succeeded','chargeback','session-observation');
+  VALUES('example-b','shared-ref','succeeded','chargeback','session-observation');
 SELECT is(public.commerce_return_correct_amount('correct-odd',current_setting('test.first_return')::uuid,
   'f2b90000-0000-4000-8000-000000000001',100,0,99,'Adjust')->>'replayed','true','replay survives a subsequent chargeback');
 SELECT throws_ok($$SELECT public.commerce_return_correct_amount('fresh-odd',current_setting('test.first_return')::uuid,
@@ -542,7 +542,7 @@ SELECT throws_ok($$SELECT public.commerce_return_correct_amount('fresh-odd',curr
   '22023','commerce_return_payment_review','chargeback linked by session blocks a fresh change');
 ROLLBACK TO SAVEPOINT external_session;
 INSERT INTO public.inbound_provider_events(provider,provider_event_id,event_type,payment_attempt_id,signature_verified)
-  VALUES('stripe','odd-dispute','payment.disputed',current_setting('test.attempt')::uuid,true);
+  VALUES('example-a','odd-dispute','payment.disputed',current_setting('test.attempt')::uuid,true);
 SELECT throws_ok($$SELECT public.commerce_return_correct_amount('correct-odd',current_setting('test.first_return')::uuid,
   'f2b90000-0000-4000-8000-000000000001',100,0,99,'Payment under review')$$,
   '22023','commerce_return_payment_review','a verified event linked only by attempt blocks correction');

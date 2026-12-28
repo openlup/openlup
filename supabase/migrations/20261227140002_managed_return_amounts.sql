@@ -64,7 +64,7 @@ BEGIN
         OR e.payment_attempt_id IN (SELECT id FROM attempts)
         OR (nullif(btrim(e.provider_payment_id),'') IS NOT NULL AND (
           EXISTS (SELECT FROM attempts a WHERE a.provider=e.provider AND
-            (a.provider_attempt_id=e.provider_payment_id OR (e.reconciled AND a.provider='tpay'
+            (a.provider_attempt_id=e.provider_payment_id OR (e.reconciled
               AND a.provider_session_id=e.provider_payment_id)))
           OR EXISTS (SELECT FROM public.commerce_payments p LEFT JOIN intents i ON i.payment_id=p.id
             WHERE p.order_id=purchase.id AND p.provider=e.provider
