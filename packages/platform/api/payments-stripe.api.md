@@ -209,6 +209,35 @@ export interface StripeRecoveryClient {
         intent: StripeIntentLike;
         localIntentId: string | null;
         chargedAt: number | null;
+        /** Project only these facts from this PaymentIntent and its expanded failed card charge.
+         * Omit on incomplete or contradictory evidence. Never fill gaps from the original request. */
+        renewal?: {
+            livemode: boolean;
+            source: string;
+            providerFlow: string;
+            mode: string;
+            orderRef: string;
+            providerRequestFingerprint: string;
+            amountCapturable: number;
+            errorCharge: string | null;
+            errorMethod: string | null;
+            charge: {
+                id: string;
+                intent: string;
+                customer: string;
+                method: string;
+                methodType: string;
+                status: string;
+                amount: number;
+                currency: string;
+                livemode: boolean;
+                paid: boolean;
+                captured: boolean;
+                refunded: boolean;
+                amountCaptured: number;
+                amountRefunded: number;
+            };
+        };
     }>;
 }
 /** Optional list of a customer's payments. With it, a renewal whose payment reference was lost ends without a person. */
