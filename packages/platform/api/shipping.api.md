@@ -325,6 +325,10 @@ export interface CarrierTrackingSweepCandidate {
     readonly fulfillmentId: string;
     readonly orderId?: string | null;
     readonly trackingNumber: string | null | undefined;
+    /** Complete parcel set when multiParcel is enabled. */
+    readonly trackingNumbers?: readonly string[];
+    /** Returned tracking number to its distinct replacement. */
+    readonly replacements?: Readonly<Record<string, string>>;
     readonly carrierCode: string | null | undefined;
     readonly providerTrackingId?: string | null;
     readonly dispatchedAtIso: string;
@@ -336,6 +340,7 @@ export interface CarrierTrackingSweepCandidateQuery {
     readonly dispatchedAfterIso: string;
     readonly dispatchedBeforeIso: string;
     readonly limit: number;
+    readonly offset?: number;
 }
 export interface CarrierTrackingSweepDeliveryRecord {
     readonly fulfillmentId: string;
@@ -363,6 +368,8 @@ export interface CarrierTrackingSweepCursor {
     readonly dispatchedAtIso: string;
 }
 export interface CarrierTrackingSweepResult {
+    readonly nextOffset?: number;
+    readonly stoppedBy?: "budget" | "circuit";
     readonly examined: number;
     readonly deliveredRecorded: number;
     readonly returnToSenderObserved: number;
@@ -388,6 +395,19 @@ export interface RunCarrierTrackingSweepInput {
     readonly maxAgeDays?: number;
     readonly limit?: number;
     readonly signal?: AbortSignal;
+    readonly multiParcel?: boolean;
+    readonly buildIdempotencyKey?: (fulfillmentId: string, trackingNumber: string) => string;
+    /** Pass back nextOffset when listing a stable page order. */
+    readonly offset?: number;
+    readonly maxConsecutiveErrors?: number;
+    readonly budgetMs?: number;
+    readonly clockMs?: () => number;
+    /** An unknown status with no checkpoints is a check-in signal only. */
+    readonly onSilent?: (event: {
+        kind: "silent";
+        fulfillmentId: string;
+        trackingNumber: string;
+    }) => Promise<void>;
 }
 /**
  * Builds the deterministic per-parcel idempotency key for confirmed arrival records.

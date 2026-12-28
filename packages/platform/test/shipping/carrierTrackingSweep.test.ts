@@ -460,3 +460,75 @@ describe("carrierTrackingSweep", () => {
     expect(source).not.toContain("confirm_replacement");
   });
 });
+
+describe("optional sweep controls", () => {
+  const candidate = { fulfillmentId: "group", trackingNumber: "A", carrierCode: "parcel_post",
+    dispatchedAtIso: "2024-06-15T00:00:00Z", trackingNumbers: ["A", "B", "C"] };
+  it("requires a distinct later replacement and the last active parcel, independently of order", async () => {
+    const recordDelivery = vi.fn();
+    const run = (numbers: string[], replacements: Record<string, string>, third: CarrierTrackingStatus, arrival: string) =>
+      runCarrierTrackingSweep({ now: NOW_ISO, recordDelivery, multiParcel: true,
+        listCandidates: async () => [{ ...candidate, trackingNumbers: numbers, replacements }],
+        buildIdempotencyKey: (id, number) => id + "/" + number,
+        trackingPort: createStubTrackingPort(number => ({ ok: true, snapshot: makeSnapshot(number,
+          number === "A" ? "return_to_sender" : number === "B" ? "delivered" : third,
+          { deliveredAtIso: number === "B" ? arrival : "2024-06-20T09:00:00Z" }) })),
+      });
+    const later = "2024-06-19T10:00:00Z";
+    await run(["A", "B", "C"], { A: "B" }, "in_transit", later);
+    await run(["A", "B", "C"], {}, "delivered", later);
+    await run(["A", "B", "C"], { A: "B", C: "B" }, "return_to_sender", later);
+    await run(["A", "B", "C"], { A: "B" }, "delivered", "2024-06-18T10:00:00Z");
+    await run(["A", "B", "B"], { A: "B" }, "delivered", later);
+    await run([], {}, "delivered", later);
+    expect(recordDelivery).not.toHaveBeenCalled();
+    for (const numbers of [["A", "B", "C"], ["C", "B", "A"]]) {
+      expect((await run(numbers, { A: "B" }, "delivered", later)).deliveredRecorded).toBe(1);
+      expect(recordDelivery).toHaveBeenLastCalledWith(expect.objectContaining({
+        deliveredAtIso: "2024-06-20T09:00:00Z", trackingNumber: "C", idempotencyKey: "group/C",
+      }));
+    }
+    expect(recordDelivery).toHaveBeenCalledTimes(2);
+  });
+
+  it("rotates after consecutive provider errors and reports silence without a delivery", async () => {
+    const recordDelivery = vi.fn(), onSilent = vi.fn();
+    const listCandidates = vi.fn(async () => ["A","B","C","D","E"].map(fulfillmentId =>
+      ({ ...candidate, fulfillmentId, trackingNumber: fulfillmentId })));
+    const result = await runCarrierTrackingSweep({ now: NOW_ISO, recordDelivery, onSilent, listCandidates,
+      offset: 10, limit: 5, maxConsecutiveErrors: 2,
+      trackingPort: createStubTrackingPort(number => {
+        if (number === "A" || number === "D") throw Error("offline");
+        if (number === "C") return { ok: false, reason: "rate_limited", retryable: true, message: "limited" };
+        return { ok: true, snapshot: makeSnapshot(number, "unknown", { checkpoints: [] }) };
+      }) });
+    expect(listCandidates).toHaveBeenCalledWith(expect.objectContaining({ offset: 10 }));
+    expect(result).toMatchObject({ examined: 4, errors: 3, nextOffset: 14, stoppedBy: "circuit" });
+    expect(onSilent).toHaveBeenCalledWith(expect.objectContaining({ kind: "silent", trackingNumber: "B" }));
+    expect(recordDelivery).not.toHaveBeenCalled();
+  });
+
+  it("stops an incomplete group when the run budget expires", async () => {
+    let elapsed = 0;
+    const recordDelivery = vi.fn();
+    const result = await runCarrierTrackingSweep({ now: NOW_ISO, recordDelivery, multiParcel: true,
+      budgetMs: 20, clockMs: () => elapsed, listCandidates: async () => [candidate],
+      trackingPort: createStubTrackingPort(number => {
+        elapsed += 25;
+        return { ok: true, snapshot: makeSnapshot(number, "delivered", { deliveredAtIso: "2024-06-19T10:00:00Z" }) };
+      }) });
+    expect(elapsed).toBe(25);
+    expect(result.stoppedBy).toBe("budget");
+    expect(recordDelivery).not.toHaveBeenCalled();
+  });
+});
+
+it("bounds a stalled provider read without allowing a late delivery effect", async () => {
+  const recordDelivery = vi.fn();
+  const result = await runCarrierTrackingSweep({ now: NOW_ISO, budgetMs: 25, recordDelivery,
+    listCandidates: async () => [{ fulfillmentId: "x", trackingNumber: "A", carrierCode: "parcel_post",
+      dispatchedAtIso: "2024-06-15T00:00:00Z" }],
+    trackingPort: createStubTrackingPort(() => new Promise<CarrierTrackingResult>(() => {})) });
+  expect(result.stoppedBy).toBe("budget");
+  expect(recordDelivery).not.toHaveBeenCalled();
+});
