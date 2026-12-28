@@ -1,3 +1,5 @@
+const identityMismatch = "provider_payment_identity_mismatch";
+
 type PaymentEvidence = {
   providerStatus: "succeeded" | "failed" | "pending" | "unknown" | "unavailable";
   providerAmountCents: number | null;
@@ -92,7 +94,7 @@ export async function readInvoicePaymentEvidence(
         // A failed verifier cannot establish identity.
       }
       if (!verified) return {
-        ...unavailable(providerName, claimedId, "provider_payment_identity_mismatch", readbackPaymentId),
+        ...unavailable(providerName, claimedId, identityMismatch, readbackPaymentId),
         providerStatus: "unknown",
       };
     }
@@ -123,7 +125,7 @@ export async function readInvoicePaymentEvidence(
   } catch (error) {
     if (isPaymentIdentityMismatch(error)) {
       return {
-        ...unavailable(providerName, evidencePaymentId, "provider_payment_identity_mismatch", readbackPaymentId),
+        ...unavailable(providerName, evidencePaymentId, identityMismatch, readbackPaymentId),
         providerStatus: "unknown",
       };
     }
@@ -137,7 +139,7 @@ function normalizeId(value: string | null | undefined): string | null {
 
 function isPaymentIdentityMismatch(error: unknown): boolean {
   try {
-    return (error as { code?: unknown } | null)?.code === "provider_payment_identity_mismatch";
+    return (error as { code?: unknown } | null)?.code === identityMismatch;
   } catch {
     // A throwing property accessor is not structured refusal evidence.
     return false;
