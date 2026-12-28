@@ -1538,6 +1538,8 @@ describe('PostgreSQL suite closures registry', () => {
     const newlyRegistered = [
       'tests/postgres/ageSubjectRecords.test.ts',
       'tests/postgres/neutralStoreOwnedAdapters.test.ts',
+      'tests/postgres/neutralStoreOwnedCardGroups.test.ts',
+      'tests/postgres/neutralStoreOwnedTaxIndependence.test.ts',
       'tests/postgres/orderDraftCreatedV2Claim.test.ts',
       'tests/postgres/paidOrderMoneyV2Read.test.ts',
       'tests/postgres/paidOrderMoneyV2ReadPgtap.test.ts',
@@ -1556,7 +1558,14 @@ describe('PostgreSQL suite closures registry', () => {
     const starterEdit = excludedToolingTests(['examples/neutral-store/owned/store.config.ts']);
     expect(starterEdit).not.toContain('tests/postgres/ageSubjectRecords.test.ts');
     expect(starterEdit).not.toContain('tests/postgres/neutralStoreOwnedAdapters.test.ts');
+    expect(starterEdit).not.toContain('tests/postgres/neutralStoreOwnedCardGroups.test.ts');
+    expect(starterEdit).not.toContain('tests/postgres/neutralStoreOwnedTaxIndependence.test.ts');
     expect(starterEdit).toContain('tests/postgres/settingsWave3bPolicies.test.ts');
+
+    const harnessEdit = excludedToolingTests(['tests/helpers/neutralStoreOwnedAdaptersHarness.ts']);
+    expect(harnessEdit).not.toContain('tests/postgres/neutralStoreOwnedAdapters.test.ts');
+    expect(harnessEdit).not.toContain('tests/postgres/neutralStoreOwnedCardGroups.test.ts');
+    expect(harnessEdit).not.toContain('tests/postgres/neutralStoreOwnedTaxIndependence.test.ts');
 
     const supabaseEdit = excludedToolingTests(['supabase/migrations/20990101000000_example.sql']);
     expect(supabaseEdit).not.toContain('tests/postgres/paidOrderMoneyV2ReadPgtap.test.ts');

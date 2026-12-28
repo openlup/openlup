@@ -121,6 +121,8 @@ const GIT_FIXTURE_SUITE_SET = new Set(GIT_FIXTURE_SUITES);
 export const PACKED_DOCKER_SUITES = Object.freeze([
   "tests/postgres/neutralStarterE4.test.ts",
   "tests/postgres/neutralStoreOwnedAdapters.test.ts",
+  "tests/postgres/neutralStoreOwnedCardGroups.test.ts",
+  "tests/postgres/neutralStoreOwnedTaxIndependence.test.ts",
   "tests/postgres/neutralStoreProviderRetry.test.ts",
   "tests/postgres/starterBackup.test.ts",
   "tests/postgres/starterUpgradeVolumes.test.ts",
