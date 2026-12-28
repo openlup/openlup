@@ -19645,12 +19645,12 @@
     },
     {
       "path": "db/platform/migrations/20261227140004_capture_review.sql",
-      "sha256": "beab8b81d0d81ed0939f8ea1cfcf999d90b8951a9469a134f6e7b303c7254703",
+      "sha256": "7770f5d91dd793ac28c55626b2b6058f946fa0e52ae012a38ff746c21f77a8f1",
       "functions": [
         {
           "signature": "public.payment_capture_review(uuid,uuid,text,uuid,uuid,jsonb,text,text)",
           "beforeSha256": null,
-          "afterSha256": "5ea57454f3d6c75273d1092d74946ff94e641ba79503659e8e1754199f2af7fc"
+          "afterSha256": "105af15da33980456446bc926dedcb446ba057bd447aa1eb976b0aa01ea1e0a5"
         }
       ]
     }

@@ -69,6 +69,12 @@ BEGIN
       OR p_action <> 'confirm' OR p_actor <> current_proposal.confirmed_by) THEN
       RAISE EXCEPTION 'capture_review_closed' USING ERRCODE='23505';
     END IF;
+    -- A lookup started before closure still has to agree with the receipt.
+    IF (p_capture IS NOT NULL OR p_account IS NOT NULL OR p_refund IS NOT NULL)
+      AND (p_capture,p_account,p_refund) IS DISTINCT FROM
+        (current_proposal.capture,current_proposal.account_ref,current_proposal.refund_ref) THEN
+      RAISE EXCEPTION 'capture_review_stale' USING ERRCODE='23505';
+    END IF;
     snapshot := current_proposal.capture;
     replay := p_action='confirm';
   ELSE

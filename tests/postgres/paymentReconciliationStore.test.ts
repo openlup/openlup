@@ -412,7 +412,7 @@ it.each([
     processing_status: "ignored", paid: 0, finalized: 0,
   }]);
   const eventId = (await db.query("SELECT id FROM public.payment_truth_events WHERE settlement_intent_id=$1 AND review_required_at IS NOT NULL", [f.intent])).rows[0].id;
-  await verifyCaptureReview(eventId, f);
+  await verifyCaptureReview(eventId, f, carrier);
   expect(await readStates()).toEqual(before);
   expect(await attemptRead()).toMatchObject({ captureReviewRequired: true });
 });
@@ -736,7 +736,7 @@ it("rejects invalid admitted table boundaries", async () => {
     .rejects.toBeInstanceOf(Error);
 });
 
-async function verifyCaptureReview(eventId: string, f: Fixture) {
+async function verifyCaptureReview(eventId: string, f: Fixture, carrier: string) {
   const agent = randomUUID(), human = randomUUID(), first = randomUUID(), id = randomUUID();
   await db.query("INSERT INTO public.commerce_operators(id,label,created_at) SELECT unnest($1::uuid[]),'Operator',now()", [[agent,human]]);
   await db.query("INSERT INTO public.platform_control_operators(principal_id) VALUES($1)", [agent]);
@@ -790,7 +790,14 @@ async function verifyCaptureReview(eventId: string, f: Fixture) {
   await expect(bind(human, async () => { await basis(null); return receipt; }).confirm(eventId,id))
     .rejects.toThrow("payment_control_result_success_evidence_required");
   await basis("provider_capture_v1");
-  const results = await Promise.all([admin.confirm(eventId,id),admin.confirm(eventId,id)]);
+  // Pause one lookup while two matching decisions complete. The delayed
+  // conflicting observation must not be reported as a successful replay.
+  const results: Awaited<ReturnType<typeof admin.confirm>>[] = [];
+  const delayed = bind(human, async () => {
+    results.push(...await Promise.all([admin.confirm(eventId,id), admin.confirm(eventId,id)]));
+    return carrier === "webhook" ? { ...receipt, accountRef: "different" } : { ...receipt, refundRef: randomUUID() };
+  });
+  await expect(delayed.confirm(eventId,id)).rejects.toThrow("capture_review_stale");
   expect(results.map(x=>x.replayed).sort()).toEqual([false,true]);
   const offline = bind(human, async () => { throw new Error("unexpected lookup"); });
   await expect(bind(other).confirm(eventId,id)).rejects.toThrow("capture_review_closed");
