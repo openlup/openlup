@@ -861,6 +861,23 @@ async function applySettings({ database, app, configuration, dryRun, exportSql, 
     return { schemaVersion: 1, mode: "export-sql", configuration: configuration ?? null, rail: exportSql.rail, dryRun: false, results, sql: script };
   }
 
+  if (app) {
+    const { createSettingsBindings } = await import(pathToFileURL(resolve(app)).href);
+    const preloaded = await createSettingsBindings({ db: undefined, configuration });
+    if (preloaded?.policyAuthority === "repo") {
+      return makeRefusal("commerce_setting_apply_unsupported", {
+        path: ["policyAuthority"],
+        rule: "Direct database settings apply is refused while policyAuthority is 'repo' (repository configuration owns policy).",
+        hint: "Observed: store uses policyAuthority: 'repo'. Cause: direct database settings apply is refused while repository configuration owns policy. Fix: edit owned/store.config.ts (or set policyAuthority: 'database' explicitly if database-managed settings are intended) and re-run installation.",
+        remediation: {
+          retry: false,
+          action: "Edit owned/store.config.ts and re-run installation (or switch policyAuthority to 'database'), then re-run openlup settings diff / apply.",
+          command: "npm --silent run settings -- diff --app <module> --database-url <read-capable-url> --json",
+        },
+      });
+    }
+  }
+
   const pool = await createPool(database);
   let client;
   try {

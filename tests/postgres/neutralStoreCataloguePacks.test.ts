@@ -527,7 +527,7 @@ it("app_with_only_starter_pack_installs_as_today including an empty list with no
   const baseline = materialize();
   // Keep the predecessor seed reader, physical admission and owned inputs on the same contract.
   for (const path of ["installation/install.ts", "host/editor-catalogue.ts", "shared/config.ts",
-    "shared/subscription-edit.ts", "owned/store.config.ts"]) {
+    "shared/subscription-edit.ts", "owned/store.config.ts", "owned/demo-seed.ts"]) {
     writeFileSync(join(baseline, path), execFileSync("git", ["show", `7b5329459:examples/neutral-store/${path}`]));
   }
   const legacy = await runPostgresContainer({ name: `starter-legacy-packs-${process.pid}`, database: "legacy_template", password: "synthetic-conformance" });

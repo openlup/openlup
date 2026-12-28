@@ -12,7 +12,8 @@ import { savedAddressValidation } from '../owned/acquisition-policy.ts';
 import { fragments } from '../owned/fragments.ts';
 import { createSettingsBindings } from '../owned/settings-host.ts';
 import { configurations } from '../owned/store.config.ts';
-import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';
+import { assertConfig, isValidMarketTimeZone, resolvePolicyAuthority, starterPolicyRevision } from '../shared/config.ts';
+import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { env } from 'node:process';
@@ -2100,8 +2101,32 @@ test('settings check accepts custom snake_case returns.reasons and rejects malfo
     assert.equal(valid.rows.find((row: { key: string }) => row.key === 'returns.reasons')?.validation.state, 'valid');
     assert.deepEqual(
       valid.rows.find((row: { key: string }) => row.key === 'commerce.returnReasons')?.file.value,
-      { revision: 'starter-1', reasons: ['custom_reason_a', 'custom_reason_b'] },
+      { revision: starterPolicyRevision({ reasons: ['custom_reason_a', 'custom_reason_b'] }), reasons: ['custom_reason_a', 'custom_reason_b'] },
     );
+    // Policy authority defaults to 'repo' and deterministic starter-<sha8> revisions match across config, demo seed, and settings host.
+    assert.equal(resolvePolicyAuthority(scratchConfig), 'repo');
+    assert.equal(resolvePolicyAuthority({ policyAuthority: 'database' }), 'database');
+    const hostBindings = createSettingsBindings({ configuration });
+    assert.equal('policyAuthority' in hostBindings ? hostBindings.policyAuthority : undefined, 'repo');
+    const expectedSha8 = createHash('sha256').update(JSON.stringify({ reasons: ['custom_reason_a', 'custom_reason_b'] })).digest('hex').slice(0, 8);
+    assert.equal(starterPolicyRevision({ reasons: ['custom_reason_a', 'custom_reason_b'] }), `starter-${expectedSha8}`);
+    assert.equal(
+      starterPolicyRevision({ revision: 'ignored', b: 2, a: 1 }),
+      starterPolicyRevision({ a: 1, b: 2 }),
+    );
+    assert.notEqual(
+      starterPolicyRevision({ renewalProtectionDays: 14 }),
+      starterPolicyRevision({ renewalProtectionDays: 21 }),
+    );
+    const seedSettings = new Map(buildDemoSeed(scratchConfig).settings.map(entry => [entry.key, JSON.parse(entry.value)]));
+    const fileEntries = 'file' in hostBindings ? hostBindings.file?.entries : undefined;
+    assert.match(scratchConfig.inventory.renewalProtection.revision, /^starter-[0-9a-f]{8}$/u);
+    assert.match(scratchConfig.checkoutRecoveryReminders.revision, /^starter-[0-9a-f]{8}$/u);
+    assert.deepEqual(fileEntries?.inventory_renewal_protection?.value, scratchConfig.inventory.renewalProtection);
+    assert.deepEqual(fileEntries?.checkout_recovery_reminders?.value, scratchConfig.checkoutRecoveryReminders);
+    assert.deepEqual(fileEntries?.['subscriptions.rescheduleTimeZone']?.value, seedSettings.get('subscription_reschedule_timezone'));
+    assert.deepEqual(fileEntries?.['subscriptions.retrySchedule']?.value, seedSettings.get('subscription_retry_schedule'));
+    assert.deepEqual(fileEntries?.['commerce.returnReasons']?.value, seedSettings.get('commerce_return_reasons'));
 
     scratchConfig.returns.reasons = [{ code: 'Bad-Code', label: { en: 'Bad', pl: 'Zły' } }];
     const invalid = await starterSettings(configuration, ['check'], 1);

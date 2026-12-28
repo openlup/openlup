@@ -7,7 +7,7 @@ import { createCommercePriceAuthorityPort, createDbBackedCommerceQuotePort,
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import type { CompositionRulesPort } from '@openlup/core/bundle';
 import type { SizedCatalogFact, SizedHostPorts, SubscriptionQueryExecutor, PackageEditConstraintMapper } from '@openlup/platform/subscriptions';
-import type { StoreConfig } from '../shared/config.ts';
+import { resolvePolicyAuthority, type StoreConfig } from '../shared/config.ts';
 import { bindRecurringVariants, isRecord, starterQuoteCatalogMaxItems } from '../shared/offer.ts';
 import type { EditorCandidate } from '../shared/subscription-edit.ts';
 import { databaseTime } from './bundle-cards.ts';
@@ -148,6 +148,37 @@ export function sizedHostPorts(config: StoreConfig, now: () => string, connectio
   };
 }
 
+async function readInstalledMinimumBaseUnits(db: SubscriptionQueryExecutor): Promise<number> {
+  const raw = (await db.query("SELECT value_text FROM public.commerce_settings WHERE key='subscription_minimum_base_units'")).rows[0]?.value_text;
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/u.test(raw)) throw new Error('subscription_reprice_terms_not_admitted');
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 2147483647) throw new Error('subscription_reprice_terms_not_admitted');
+  return parsed;
+}
+
+/** Resolves sized edit policy, reading DB intro-phase and minimum-base-unit settings under `policyAuthority: 'database'`. */
+export async function resolveSizedPolicy(db: SubscriptionQueryExecutor, config: StoreConfig) {
+  const base = config.subscriptionEditing.sized;
+  if (resolvePolicyAuthority(config) !== 'database') return base;
+  const raw = (await db.query("SELECT value_text FROM public.commerce_settings WHERE key='subscription_sized_intro_phase'")).rows[0]?.value_text;
+  let parsed: unknown;
+  try { parsed = typeof raw === 'string' ? JSON.parse(raw) : undefined; } catch { throw new Error('subscription_edit_invalid_sized_configuration'); }
+  if (!isRecord(parsed) || Object.keys(parsed).length !== 2
+    || !Number.isSafeInteger(parsed.fixedThroughCycle) || Number(parsed.fixedThroughCycle) < 1 || Number(parsed.fixedThroughCycle) > 2147483647
+    || !Number.isSafeInteger(parsed.graduationCycle) || Number(parsed.graduationCycle) < 1 || Number(parsed.graduationCycle) > 2147483647
+    || Number(parsed.graduationCycle) <= Number(parsed.fixedThroughCycle)) {
+    throw new Error('subscription_edit_invalid_sized_configuration');
+  }
+  const minimum = await readInstalledMinimumBaseUnits(db);
+  return {
+    ...base,
+    fixedThroughCycle: Number(parsed.fixedThroughCycle),
+    graduationCycle: Number(parsed.graduationCycle),
+    minimumCoreUnits: minimum,
+    offer: { ...base.offer, minimumBaseUnits: minimum },
+  };
+}
+
 /** A store can list a product that was already published, and that product keeps its own ID. Published variants are classic bases. */
 export async function editorOffer(db: SubscriptionQueryExecutor, config: StoreConfig, mode: 'classic' | 'sized', skus: readonly string[]) {
   const seeds = editorProducts(config), seedSkus = new Set(seeds.map(item => item.sku));
@@ -164,7 +195,11 @@ export async function editorOffer(db: SubscriptionQueryExecutor, config: StoreCo
   for (const { sku, variantId, name, minQuantity, productSlug } of published) {
     products.set(sku, { variantId, name, minQuantity, groupId: productSlug, isAddon: false });
   }
-  return { products, plan: bindRecurringVariants(config, published).subscriptionOffers[mode] };
+  const basePlan = bindRecurringVariants(config, published).subscriptionOffers[mode];
+  const plan = resolvePolicyAuthority(config) === 'database'
+    ? { ...basePlan, minimumBaseUnits: await readInstalledMinimumBaseUnits(db) }
+    : basePlan;
+  return { products, plan };
 }
 
 /** Effect-free admission of the full resulting set; completed receipts bypass it in the package. */
@@ -178,7 +213,9 @@ export function starterTermsAdmission(db: SubscriptionQueryExecutor, config: Sto
       })) {
       throw new Error('subscription_reprice_terms_not_admitted');
     }
-    const installed = (await db.query("SELECT value_text FROM public.commerce_settings WHERE key='subscription_minimum_base_units'")).rows[0]?.value_text;
-    if (Number(installed) !== config.subscriptionOffers.classic.minimumBaseUnits) throw new Error('subscription_reprice_terms_not_admitted');
+    if (resolvePolicyAuthority(config) !== 'database') {
+      const installed = await readInstalledMinimumBaseUnits(db);
+      if (installed !== config.subscriptionOffers.classic.minimumBaseUnits) throw new Error('subscription_reprice_terms_not_admitted');
+    }
   };
 }

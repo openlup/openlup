@@ -5,7 +5,7 @@
 import { market } from '../../owned/market.config.ts';
 import type { StorefrontProofFile } from '@openlup/platform/lifecycle';
 import { demoRecoveryConfiguration } from '../../shared/recovery-config.ts';
-import type { StoreConfig } from '../../shared/config.ts';
+import { starterPolicyRevision, type StoreConfig } from '../../shared/config.ts';
 import type { QuoteConfiguration } from '../../shared/quote-config.ts';
 import { assertSubscriptionOffer, type SubscriptionOffers } from '../../shared/subscription-offer.ts';
 import { choice, choices, set, range, type Numbers } from '../../shared/policy.ts';
@@ -82,14 +82,24 @@ function offers(days: Numbers, defaultDays: number, skus: readonly string[]): Su
   return { classic: { ...common, minimumBaseUnits: 6, checkoutMinimumBaseUnits: 1 }, sized: { ...common, minimumBaseUnits: 6 } };
 }
 
+const defaultRenewalProtectionPayload = { renewalProtectionDays: 14 } as const;
+const defaultCheckoutRecoveryRemindersPayload = {
+  abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
+  checkoutRecovery: [{ stage: 'first', afterHours: 1 }, { stage: 'last', afterHours: 20 }],
+} as const;
+const defaultRenewalProtection = { revision: starterPolicyRevision(defaultRenewalProtectionPayload), ...defaultRenewalProtectionPayload };
+const defaultCheckoutRecoveryReminders = {
+  revision: starterPolicyRevision(defaultCheckoutRecoveryRemindersPayload),
+  abandonedCart: defaultCheckoutRecoveryRemindersPayload.abandonedCart,
+  checkoutRecovery: defaultCheckoutRecoveryRemindersPayload.checkoutRecovery,
+};
+
 const inputs = {
   supplements: {
     id: 'supplements',
     mode: 'demo',
-    inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
-    checkoutRecoveryReminders: { revision: 'starter-1',
-      abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
-      checkoutRecovery: [{ stage: 'first', afterHours: 1 }, { stage: 'last', afterHours: 20 }] },
+    inventory: { renewalProtection: structuredClone(defaultRenewalProtection) },
+    checkoutRecoveryReminders: structuredClone(defaultCheckoutRecoveryReminders),
     subscriptionCreation: { editWindowHours: 72 },
     subscriptionOffers: offers(set(28, 56), 28, ['ASTER-DAWN-60', 'ASTER-DAWN-60-L', 'ASTER-DAWN-60-EXTRA',
       'ASTER-NOON-60', 'ASTER-NOON-60-L', 'ASTER-DUSK-30', 'ASTER-DUSK-30-L']),
@@ -194,10 +204,8 @@ const inputs = {
   coffee: {
     id: 'coffee',
     mode: 'demo',
-    inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
-    checkoutRecoveryReminders: { revision: 'starter-1',
-      abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
-      checkoutRecovery: [{ stage: 'first', afterHours: 1 }, { stage: 'last', afterHours: 20 }] },
+    inventory: { renewalProtection: structuredClone(defaultRenewalProtection) },
+    checkoutRecoveryReminders: structuredClone(defaultCheckoutRecoveryReminders),
     subscriptionCreation: { editWindowHours: 72 },
     subscriptionOffers: offers(set(14, 28, 56), 28, ['PEBBLE-LIGHT-250', 'PEBBLE-LIGHT-250-L', 'PEBBLE-LIGHT-250-EXTRA',
       'PEBBLE-MEDIUM-250', 'PEBBLE-MEDIUM-250-L', 'PEBBLE-DARK-250', 'PEBBLE-DARK-250-L']),

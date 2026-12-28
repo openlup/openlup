@@ -106,6 +106,7 @@ export type SettingsAppBindings = {
   writers?: Readonly<Record<string, SettingWriter>>;
   previewers?: Readonly<Record<string, SettingPreviewer<PreviewDocument>>>;
   stockSourceKey?: string;
+  policyAuthority?: "repo" | "database";
   file?: {
     configuration: string;
     entries: Readonly<Record<string, SettingsFileEntry>>;
@@ -149,6 +150,19 @@ const missingAppHint = "Check the --app path and the createSettingsBindings expo
 const operationalControlKey = "communications.nativeDeliveryControls";
 const pricePolicyKey = "pricing.subscriptionPricePolicy";
 const hostCasKeys = new Set(["commerce.money_limits.v2", "tax.coverage"]);
+
+function repoPolicyAuthorityRefusal(): { refusal: SettingRefusal } {
+  return catalogueRefusal("commerce_setting_apply_unsupported", {
+    path: ["policyAuthority"],
+    rule: "Direct database settings apply is refused while policyAuthority is 'repo' (repository configuration owns policy).",
+    hint: "Observed: store uses policyAuthority: 'repo'. Cause: direct database settings apply is refused while repository configuration owns policy. Fix: edit owned/store.config.ts (or set policyAuthority: 'database' explicitly if database-managed settings are intended) and re-run installation.",
+    remediation: {
+      retry: false,
+      action: "Edit owned/store.config.ts and re-run installation (or switch policyAuthority to 'database'), then re-run openlup settings diff / apply.",
+      command: "npm --silent run settings -- diff --app <module> --database-url <read-capable-url> --json",
+    },
+  });
+}
 
 function catalogueRefusal(code: string, detail?: Partial<Pick<SettingRefusal, "path" | "rule" | "hint" | "remediation">>): { refusal: SettingRefusal } {
   const base = loadSettingsCatalogue().byCode.get(code)!;
@@ -509,6 +523,13 @@ export async function runSettingsCommand(argv: readonly string[], io: SettingsIo
         }), 1);
       }
       targets.push({ key, value: fv.value });
+      if (!exportSql && values.app && host?.loadCheck) {
+        const loaded = await loadAppBindings(host, values.app, values.configuration);
+        if (loaded.status === "missing") return emit(catalogueRefusal("commerce_setting_apply_unavailable", { path: ["app"], hint: missingAppHint }), 74);
+        if (loaded.status === "failed") return emit(catalogueRefusal("commerce_setting_apply_unavailable", { path: ["app"], hint: checkErrorMessage(loaded.error) }), 1);
+        if (loaded.status === "unknown-configuration") return emit(invalidConfiguration(loaded.configurationIds), 64);
+        if (loaded.bindings.policyAuthority === "repo") return emit(repoPolicyAuthorityRefusal(), 1);
+      }
     } else {
       if (key) {
         const blocked = staticApplyRefusal(key, exportSql);
@@ -518,6 +539,7 @@ export async function runSettingsCommand(argv: readonly string[], io: SettingsIo
       if (loaded.status === "missing") return emit(catalogueRefusal("commerce_setting_apply_unavailable", { path: ["app"], hint: missingAppHint }), 74);
       if (loaded.status === "failed") return emit(catalogueRefusal("commerce_setting_apply_unavailable", { path: ["app"], hint: checkErrorMessage(loaded.error) }), 1);
       if (loaded.status === "unknown-configuration") return emit(invalidConfiguration(loaded.configurationIds), 64);
+      if (!exportSql && loaded.bindings.policyAuthority === "repo") return emit(repoPolicyAuthorityRefusal(), 1);
       const admitted = declaredSettings(loaded.bindings.file, io.warn);
       if ("refusal" in admitted) return emit(admitted, 64);
       const file = loaded.bindings.file;

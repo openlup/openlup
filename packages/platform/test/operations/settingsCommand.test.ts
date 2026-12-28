@@ -1895,8 +1895,9 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
     return { Pool: MockPool, Client: MockClient };
   });
 
-  const invokeCli = async (args: string[], entries = initialEntries) => {
+  const invokeCli = async (args: string[], entries = initialEntries, policyAuthority?: "repo" | "database") => {
     (globalThis as Record<string, unknown>).__testSettingsApp = {
+      ...(policyAuthority ? { policyAuthority } : {}),
       file: { configuration: "sample", validate() {}, entries },
     };
     const { runSettingsCli } = await import("../../src/lifecycle/openlup-cli/settings.mjs");
@@ -2069,6 +2070,45 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
     ]);
     expect(dollarExport.exit).toBe(0);
     expect(dollarExport.body.sql).toContain("DO $openlup_cas$");
+
+    // 12. policyAuthority: 'repo' refuses live DB apply (both batch --app and single-key --value --app) before DB mutation,
+    // while allowing offline --export-sql and allowing policyAuthority: 'database'.
+    const snapshotBeforeRepoRefusal = new Map(committedSnapshot);
+    const repoBatchRefused = await invokeCli(["apply", "--app", appPath, "--database-url", url], {
+      shipping_flat_minor: { value: 999 },
+    }, "repo");
+    expect(repoBatchRefused.exit).toBe(1);
+    expect(repoBatchRefused.body.refusal).toMatchObject({
+      code: "commerce_setting_apply_unsupported",
+      path: ["policyAuthority"],
+      hint: expect.stringContaining("policyAuthority: 'repo'"),
+      remediation: { retry: false },
+    });
+    expect(committedSnapshot).toEqual(snapshotBeforeRepoRefusal);
+
+    const repoSingleRefused = await invokeCli([
+      "apply", "shipping_flat_minor", "--value", "999", "--app", appPath, "--database-url", url,
+    ], { shipping_flat_minor: { value: 999 } }, "repo");
+    expect(repoSingleRefused.exit).toBe(1);
+    expect(repoSingleRefused.body.refusal).toMatchObject({
+      code: "commerce_setting_apply_unsupported",
+      path: ["policyAuthority"],
+      hint: expect.stringContaining("owned/store.config.ts"),
+    });
+    expect(committedSnapshot).toEqual(snapshotBeforeRepoRefusal);
+
+    const repoExportSql = await invokeCli([
+      "apply", "--app", appPath, "--export-sql", "--rail", "native",
+    ], { shipping_flat_minor: { value: 999 } }, "repo");
+    expect(repoExportSql.exit).toBe(0);
+    expect(repoExportSql.body.mode).toBe("export-sql");
+
+    const dbAuthorityApplied = await invokeCli([
+      "apply", "--app", appPath, "--database-url", url,
+    ], { shipping_flat_minor: { value: 710 } }, "database");
+    expect(dbAuthorityApplied.exit).toBe(0);
+    expect(dbAuthorityApplied.body.results[0]).toMatchObject({ key: "shipping_flat_minor", action: "updated" });
+    expect(committedSnapshot.get("shipping_flat_minor")?.value_minor).toBe(710);
   } finally {
     delete (globalThis as Record<string, unknown>).__testSettingsApp;
     vi.doUnmock("pg");
