@@ -9,12 +9,12 @@ import type { PromotionRow } from '@openlup/core/promo';
 import { createDbBackedCommerceQuotePort, ACQUISITION_TERMS_CAPABILITY,
   type AcquisitionQuoteRequest, type QuoteShippingPromotionInput } from '@openlup/platform/pricing';
 import { createQuotePromoDiscounts, createQuotePromotionV2,
-  createQuoteAutomaticPromotions, createQuotePromotionCodeAdjustments,
+  createQuoteAutomaticPromotions, createQuotePromotionCodeAdjustments, createQuoteShippingPromotions,
   type QuoteShippingPromotionsDeps, type CommercePromoDataPort } from '@openlup/platform/promotions';
 import { configurations } from '../owned/store.config.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { createQuoteShipping as shipping } from '../owned/quote-shipping.ts';
-import { makeRenewalSchedule, pricingPolicy, projectQuote } from '../host/quote-composition.ts';
+import { guardQuoteShipping, makeRenewalSchedule, pricingPolicy, projectQuote } from '../host/quote-composition.ts';
 import type { StoreConfig } from '../shared/config.ts';
 
 // Synthetic offline facts; real package promotion and money algorithms run below.
@@ -284,11 +284,31 @@ test('omitted free delivery threshold never grants free shipping at MAX_MINOR ac
   const runQuote = async (amount: number, threshold: number, shippingMinor = 500, quantity = 1) => {
     const owned = { ...config, offer: { ...config.offer, shippingMinor, freeShippingFromMinor: threshold } };
     const req = { ...request('one_time'), lines: [{ sku: 'ITEM', quantity }] };
-    return quote(owned, dependencies(owned, []), amount).createServerAuthoritativeQuote(req, { pricingPolicy });
+    const deps = dependencies(owned, []);
+    return quote(owned, deps, amount, guardQuoteShipping(owned, shipping(owned, deps))).createServerAuthoritativeQuote(req, { pricingPolicy });
   };
   assert.equal((await runQuote(neverFreeFromMinor - 1, neverFreeFromMinor)).quote.shippingGross?.amountMinor, 500);
   await assert.rejects(runQuote(neverFreeFromMinor, neverFreeFromMinor), /starter_quote_unavailable/u);
   await assert.rejects(runQuote(1_073_741_824, neverFreeFromMinor, 500, 2), /starter_quote_unavailable/u);
+  // Preserved pre-1.23.0 owned/quote-shipping.ts wrappers (raw createQuoteShippingPromotions without the MAX_MINOR guard) still fail closed through guardQuoteShipping.
+  const legacyOwned = { ...config, offer: { ...config.offer, shippingMinor: 500, freeShippingFromMinor: neverFreeFromMinor } };
+  const legacyDeps = dependencies(legacyOwned, []);
+  const legacyResolver = createQuoteShippingPromotions({
+    ...legacyDeps,
+    commerceSettingsPort: { getShippingSettings: async () => ({ legacyFlatMinor: 0, policy: { version: 'shipping-policy.v1',
+      current: { enabled: true, flatMinor: legacyOwned.offer.shippingMinor, freeThresholdMinor: legacyOwned.offer.freeShippingFromMinor,
+        effectiveFrom: legacyOwned.quote.policy.effectiveFrom } } }) },
+  });
+  assert.equal(
+    (await quote(legacyOwned, legacyDeps, neverFreeFromMinor - 1, guardQuoteShipping(legacyOwned, legacyResolver))
+      .createServerAuthoritativeQuote(request('one_time'), { pricingPolicy })).quote.shippingGross?.amountMinor,
+    500,
+  );
+  await assert.rejects(
+    quote(legacyOwned, legacyDeps, neverFreeFromMinor, guardQuoteShipping(legacyOwned, legacyResolver))
+      .createServerAuthoritativeQuote(request('one_time'), { pricingPolicy }),
+    /starter_quote_unavailable/u,
+  );
   // Explicit threshold at equality and above still grants free delivery.
   assert.equal((await runQuote(neverFreeFromMinor - 1, neverFreeFromMinor - 1)).quote.shippingGross?.amountMinor ?? 0, 0);
   assert.equal((await runQuote(neverFreeFromMinor, neverFreeFromMinor - 1)).quote.shippingGross?.amountMinor ?? 0, 0);

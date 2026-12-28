@@ -1,7 +1,7 @@
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { supportsDiscountCode } from '../shared/cart-draft.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import type { PurchaseMode } from '../shared/config.ts';
+import type { PurchaseMode, StoreConfig } from '../shared/config.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -13,7 +13,7 @@ import { resolveCheckoutBundles, type CheckoutBundleExpansion, createPostgresCom
 import { createPostgresCommercePriceAuthorityReadPort } from '@openlup/platform/commerce/server/postgres';
 import { createCommercePriceAuthorityPort, createDbBackedCommerceQuotePort, AcquisitionTermsError, CommerceQuoteError,
   ACQUISITION_TERMS_CAPABILITY, projectPublicQuoteSnapshot, acquisitionProjectionFreshness, projectAcquisitionTerms,
-  type AcquisitionQuoteRequest, type ResolvedAcquisitionTerms, type CreateQuoteResponse } from '@openlup/platform/pricing';
+  type AcquisitionQuoteRequest, type CreateQuoteRequest, type ResolvedAcquisitionTerms, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createPostgresCommercePromoDataPort, createQuotePromoDiscounts, createQuotePromotionV2,
   createQuoteAutomaticPromotions, createQuotePromotionCodeAdjustments,
   createPromotionQuoteAcceptance, type PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
@@ -31,6 +31,25 @@ import { projectStarterQuoteView } from './quote-view.ts';
 import { databaseTime, matchesAdmittedBox, resolveBundleCards } from './bundle-cards.ts';
 import { assertNoAcquisitionCampaign, type AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { ExclusiveQuoteRefusal, executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+
+export function guardQuoteShipping<Request extends CreateQuoteRequest & { visitorId?: string }>(
+  config: StoreConfig,
+  shipping: ReturnType<typeof createQuoteShipping<Request>>,
+): ReturnType<typeof createQuoteShipping<Request>> {
+  return {
+    resolveQuoteShippingPromotions: async input => {
+      if (reachesNeverFree({ flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor }, input.subtotalGrossMinor)
+        && Date.parse(input.atTime) >= Date.parse(config.quote.policy.effectiveFrom)) {
+        throw new Error('starter_quote_unavailable');
+      }
+      const result = await shipping.resolveQuoteShippingPromotions(input);
+      if (reachesNeverFree(result.shippingTerms, input.subtotalGrossMinor)) {
+        throw new Error('starter_quote_unavailable');
+      }
+      return result;
+    },
+  };
+}
 
 export function isInclusiveQuoteSnapshot(snapshot: CreateQuoteResponse | CreateExclusiveQuoteResponse): snapshot is CreateQuoteResponse {
   return snapshot.quote.taxIncluded === true;
@@ -372,7 +391,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
             && row.discount_value > 0 && row.discount_value < extra.amountMinor)
             .map(row => ({ ...row, applies_to_payload: { cart_mode: 'one_time' } })) : activeDefinitions;
           const promoDataPort = { ...promotions, listActivePromotions: async () => structuredClone(eligible) };
-          const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
+          const shipping = guardQuoteShipping(config, createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
           const result = await shipping.resolveQuoteShippingPromotions({
             request: extra ? { ...request, mode: 'one_time' } : request,
             atTime, regionCode: config.market.country, currency: config.market.currency,
@@ -423,7 +442,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const rows = code ? await promotions.listActivePromotions() : undefined;
     const coupon = code && rows ? orderCoupon(rows, code) : undefined;
     const promoDataPort = rows ? { ...promotions, listActivePromotions: async () => rows } : promotions;
-    const shipping = createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
+    const shipping = guardQuoteShipping(config, createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
     const expansion = await expand('gross');
     const eligibility = { clientId: resolvedClientId };
     const taxProfile = { included: true as const, country: config.market.country, ...config.purchase.tax };
