@@ -467,15 +467,65 @@ async function betweenCheckAndCall(change: string) {
     FOR EACH ROW WHEN (NEW.kind='prepare') EXECUTE FUNCTION public.between_check_and_call()`);
 }
 
+async function addAttemptOnPrepare(reference: string | null) {
+  await betweenCheckAndCall(`INSERT INTO public.payment_provider_attempts SELECT (jsonb_populate_record(a, jsonb_build_object('id', gen_random_uuid(),
+        'idempotency_key', 'synthetic:'||a.id, 'created_at', clock_timestamp(), 'response_payload', a.response_payload||jsonb_build_object('providerAttemptId', ${reference ? `'${reference}'` : 'NULL'})))).*
+      FROM public.payment_provider_attempts a JOIN public.subscription_retry_obligations o ON o.settlement_intent_id=a.settlement_intent_id WHERE o.id=NEW.obligation_id;`);
+}
+
+it.each([
+  'unfinished', 'provider', 'providerPaymentRef', 'intentRef', 'attemptRef', 'reported intent', 'reported account',
+  'expected amount', 'expected currency', 'observed amount', 'observed currency',
+] as const)('blocks a conflicting close before and after preparation: %s', problem => withStore(async (provider, store, adapter) => {
+  const subject = await subscribed(store, provider, adapter);
+  const original = await decline(subject, provider, 0);
+  const newer = `pi_${randomUUID().replaceAll('-', '')}`;
+  let disputed = original.id;
+  const close = vi.spyOn(adapter.readbackPort, 'close').mockImplementation(async input => {
+    const { identity, expectedMoney } = input;
+    const answer = { ...input, kind: 'failed' as const, observedMoney: expectedMoney, providerOccurredAt: null };
+    if (identity.providerPaymentRef !== disputed) return answer;
+    switch (problem) {
+      case 'unfinished': return { ...answer, unfinished: true as const };
+      case 'reported intent': return { ...answer, intentRef: 'another' };
+      case 'reported account': return { ...answer, providerAccountRef: 'another' };
+      case 'expected amount': return { ...answer, expectedMoney: { ...expectedMoney, amountMinor: expectedMoney.amountMinor + 1 } };
+      case 'expected currency': return { ...answer, expectedMoney: { ...expectedMoney, currency: 'XXX' } };
+      case 'observed amount': return { ...answer, observedMoney: { ...expectedMoney, amountMinor: expectedMoney.amountMinor + 1 } };
+      case 'observed currency': return { ...answer, observedMoney: { ...expectedMoney, currency: 'XXX' } };
+      default: return { ...answer, identity: { ...identity, [problem]: 'another' } };
+    }
+  });
+  const send = vi.spyOn(adapter.attemptPort, 'execute');
+  const held = await subject.run(25);
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
+  expect(await ofSubject(subject, held)).toMatchObject([{ status: 'deferred', reason: 'earlier_payment_unresolved' }]);
+  expect(await subject.facts()).toMatchObject({ state: 'waiting', attempt_sequence: 0 });
+
+  disputed = newer;
+  close.mockClear();
+  await addAttemptOnPrepare(newer);
+  await subject.run(26);
+  expect(close.mock.calls.map(([input]) => input.identity.providerPaymentRef)).toEqual([original.id, newer]);
+  expect(send).not.toHaveBeenCalled();
+  expect(await subject.facts()).toMatchObject({ state: 'prepared', attempt_sequence: 1 });
+
+  // Reconcile the unsent attempt so it cannot consume a readback slot in another case.
+  provider.intents.push({ ...original, id: newer, payment_method: null, status: 'canceled' });
+  original.status = 'canceled';
+  await subject.run(28);
+  expect(send).not.toHaveBeenCalled();
+  expect(await subject.facts()).toMatchObject({ state: 'waiting', retry_attempt: 2 });
+}), 120_000);
+
 it('closes a payment that appeared after the check, or sends nothing', () => withStore(async (provider, store, adapter) => {
   for (const closable of [true, false]) {
     const subject = await subscribed(store, provider, adapter);
     const row = await decline(subject, provider, 0);
     const newer: Row = { ...row, id: `pi_${randomUUID().replaceAll('-', '')}`, payment_method: null };
     provider.intents.push(newer);
-    await betweenCheckAndCall(`INSERT INTO public.payment_provider_attempts SELECT (jsonb_populate_record(a, jsonb_build_object('id', gen_random_uuid(),
-        'idempotency_key', 'synthetic:'||a.id, 'created_at', clock_timestamp(), 'response_payload', a.response_payload||jsonb_build_object('providerAttemptId', ${closable ? `'${newer.id}'` : 'NULL'})))).*
-      FROM public.payment_provider_attempts a JOIN public.subscription_retry_obligations o ON o.settlement_intent_id=a.settlement_intent_id WHERE o.id=NEW.obligation_id;`);
+    await addAttemptOnPrepare(closable ? newer.id : null);
     if (!closable) provider.state.before = call => { if (call === 'list') throw new Error('synthetic outage'); };
     await subject.run(25);
     expect(newer.status).toBe(closable ? 'canceled' : 'requires_payment_method');
