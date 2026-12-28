@@ -203,23 +203,24 @@ identity for confirmation. Use short, independent read-committed calls.
 ```ts
 import { createPostgresCaptureReview } from "@openlup/platform/payments";
 
-const reviews = createPostgresCaptureReview(db, principalId, readFullRefund);
-const review = await reviews.read(eventId);
+export async function readCaptureReview(
+  eventId: string,
+  ...binding: Parameters<typeof createPostgresCaptureReview>
+) {
+  const reviews = createPostgresCaptureReview(...binding);
+  return reviews.read(eventId);
+}
 ```
 
-Use the review event ID from the payment review queue. Show the original order,
+Pass the review event ID from the payment review queue, the store database
+executor, the authenticated principal ID and the verifier, in that order. Show the original order,
 capture and any proposal. Filter resolved results out of pending work. Keep
 unavailable results in manual review. Supply a read-only `readFullRefund` callback
 that checks the attempt and payment in the correct provider account and returns
 `null` on missing, conflicting, split, disputed or incomplete evidence. For one
-final full refund return the following fields from the trusted provider ledger.
-
-```ts
-return {
-  status: "fully_refunded" as const,
-  provider, providerPaymentId, amountMinor, currency, accountRef, refundRef,
-};
-```
+final full refund return an object with `status: "fully_refunded"` and the
+verified ledger fields `provider`, `providerPaymentId`, `amountMinor`,
+`currency`, `accountRef` and `refundRef`.
 
 Use the original positive amount in minor units as a decimal string. Keep
 account and refund references stable, opaque and non-secret. Use 1–160 ASCII
