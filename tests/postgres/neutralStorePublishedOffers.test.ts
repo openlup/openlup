@@ -21,6 +21,8 @@ type State = Record<string, { mode: string; price: string; availability?: string
 interface Page { status: number; state: State; offers: Offer[]; visible: string; soldOut: boolean; products: { sku: string; unitPrice: { amountMinor: number } }[] }
 type Quote = { ok: true; unitMinor: number; line?: string } | { ok: false; code: string };
 interface Purchase { ok: boolean; code: string | null; orders: { status: string; total: number }[] }
+interface OperatorStock { availableQuantity: number | null; stale: boolean; source: string | null;
+  allocation: { observed: number | null; held: number; renewalDemand: number; sellable: number | null } }
 interface Link { path: string; decision: string; quote: Quote }
 interface Price { page: Page; listed: number; oneTime: Quote; subscription: Quote }
 
@@ -153,9 +155,21 @@ async function waiting(count) {
   }
   return false;
 }
-async function act(operation, payload) {
+async function act(operation, payload, headers = {}) {
   return (await fetch(base + '/api/actions/' + operation, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json',
-    'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, body: JSON.stringify(payload) })).json();
+    'X-Starter-Request': '1', 'Idempotency-Key': randomUUID(), ...headers }, body: JSON.stringify(payload) })).json();
+}
+let operatorCookie;
+async function operatorStock(sku) {
+  if (!operatorCookie) {
+    const { accessToken } = await createPostgresSessionStore(owner, false).issuer('operator').issue({ principalId: fixture.operator, email: 'operator@example.test', role: 'admin' });
+    operatorCookie = 'starter_session=' + accessToken;
+  }
+  const answer = await act('operator.catalogStockList', {}, { Cookie: operatorCookie });
+  if (!answer.ok) throw new Error('stock list ' + answer.code);
+  const item = answer.value.items.find(entry => entry.sku === sku);
+  if (!item) throw new Error('stock list missing ' + sku);
+  return { availableQuantity: item.availableQuantity, stale: item.stale, source: item.source, allocation: item.allocation };
 }
 const stateOf = html => JSON.parse(/<script type="application\/json" data-openlup-ssr>([\s\S]*?)<\/script>/u.exec(html)[1]);
 const linksOf = html => [...new Set([...html.matchAll(/href="(\/cart\?[^"]+)"/gu)].map(match => match[1].replaceAll('&amp;', '&')))];
@@ -255,7 +269,7 @@ const of = (page: Page, mode: Offer['mode']) => page.offers.find(offer => offer.
 describe('a created store', () => {
   let seen: { price: Record<'before' | 'raised' | 'restarted' | 'lowered', Price>; purchase: Purchase; aheadClock: Price;
     boundary: { from: number; to: number; price: string }[]; start: number;
-    stock: Record<'none' | 'last' | 'taken' | 'released' | 'stale' | 'unrecorded' | 'counted' | 'unread', { page: Page; purchase?: Purchase }>;
+    stock: Record<'none' | 'last' | 'taken' | 'released' | 'stale' | 'unrecorded' | 'counted' | 'unread', { page: Page; operator?: OperatorStock; purchase?: Purchase }>;
     reads: Record<string, { skus: string[][]; state: State }>; unpriced: { page: Page; catalogue: unknown }; busy: { quote: Quote; pages: Page[] };
     links: Record<string, { offers: Offer[]; links: (Link & { besideOtherCart: string })[]; button: Link[] }> };
   beforeAll(async () => {
@@ -303,18 +317,18 @@ describe('a created store', () => {
   try { seen.aheadClock = { page: await page(dawn.slug) }; } finally { globalThis.Date = Real; }
 
   await count(noon.sku, 0);
-  seen.stock = { none: { page: await page(noon.slug), purchase: await buy(noon.sku) } };
+  seen.stock = { none: { page: await page(noon.slug), operator: await operatorStock(noon.sku), purchase: await buy(noon.sku) } };
   await count(noon.sku, 1);
-  seen.stock.last = { page: await page(noon.slug), purchase: await buy(noon.sku) };
-  seen.stock.taken = { page: await page(noon.slug), purchase: await buy(noon.sku) };
+  seen.stock.last = { page: await page(noon.slug), operator: await operatorStock(noon.sku), purchase: await buy(noon.sku) };
+  seen.stock.taken = { page: await page(noon.slug), operator: await operatorStock(noon.sku), purchase: await buy(noon.sku) };
   await createPostgresPurchaseReservationPort(runtime).expireReservations({ now: new Date(Date.now() + 7_200_000).toISOString() });
-  seen.stock.released = { page: await page(noon.slug), purchase: await buy(noon.sku) };
+  seen.stock.released = { page: await page(noon.slug), operator: await operatorStock(noon.sku), purchase: await buy(noon.sku) };
   await count(dusk.sku, 50);
-  seen.stock.counted = { page: await page(dusk.slug), purchase: await buy(dusk.sku) };
+  seen.stock.counted = { page: await page(dusk.slug), operator: await operatorStock(dusk.sku), purchase: await buy(dusk.sku) };
   await owner.query('UPDATE public.fulfillment_stock_current SET stale_after=clock_timestamp() WHERE sku=$1', [dusk.sku]);
-  seen.stock.stale = { page: await page(dusk.slug), purchase: await buy(dusk.sku) };
+  seen.stock.stale = { page: await page(dusk.slug), operator: await operatorStock(dusk.sku), purchase: await buy(dusk.sku) };
   await owner.query('DELETE FROM public.fulfillment_stock_current WHERE sku=$1', [dusk.sku]);
-  seen.stock.unrecorded = { page: await page(dusk.slug), purchase: await buy(dusk.sku) };
+  seen.stock.unrecorded = { page: await page(dusk.slug), operator: await operatorStock(dusk.sku), purchase: await buy(dusk.sku) };
   // Many visitors of one page wait for a slow stock read while one buyer asks for a quote.
   const slow = await owner.connect();
   await slow.query('BEGIN; LOCK TABLE public.fulfillment_stock_current');
@@ -374,12 +388,22 @@ describe('a created store', () => {
     expect(of(seen.aheadClock.page, 'one_time')?.price, 'the application clock does not start a price').toBe('35.00');
   });
 
-  it.each([['none', false], ['last', true], ['taken', false], ['released', true], ['counted', true], ['stale', false], ['unrecorded', false]] as const)(
-    'publishes the stock that checkout can reserve: %s', (state, sells) => {
-      const { page, purchase } = seen.stock[state];
+  const stockFacts: Record<'none' | 'last' | 'taken' | 'released' | 'counted' | 'stale' | 'unrecorded', [boolean, OperatorStock]> = {
+    none: [false, { availableQuantity: 0, stale: false, source: 'starter-demo:supplements', allocation: { observed: 0, held: 0, renewalDemand: 0, sellable: 0 } }],
+    last: [true, { availableQuantity: 1, stale: false, source: 'starter-demo:supplements', allocation: { observed: 1, held: 0, renewalDemand: 0, sellable: 1 } }],
+    taken: [false, { availableQuantity: 0, stale: false, source: 'starter-demo:supplements', allocation: { observed: 1, held: 1, renewalDemand: 0, sellable: 1 } }],
+    released: [true, { availableQuantity: 1, stale: false, source: 'starter-demo:supplements', allocation: { observed: 1, held: 0, renewalDemand: 0, sellable: 1 } }],
+    counted: [true, { availableQuantity: 50, stale: false, source: 'starter-demo:supplements', allocation: { observed: 50, held: 0, renewalDemand: 0, sellable: 50 } }],
+    stale: [false, { availableQuantity: 0, stale: true, source: 'starter-demo:supplements', allocation: { observed: 50, held: 1, renewalDemand: 0, sellable: 50 } }],
+    unrecorded: [false, { availableQuantity: null, stale: false, source: null, allocation: { observed: null, held: 1, renewalDemand: 0, sellable: null } }],
+  };
+  it.each(Object.entries(stockFacts) as [keyof typeof stockFacts, [boolean, OperatorStock]][])(
+    'publishes the stock that checkout can reserve: %s', (state, [sells, operator]) => {
+      const { page, operator: reported, purchase } = seen.stock[state];
       expect(purchase?.ok).toBe(sells);
       expect(page.offers.map(offer => offer.availability)).toEqual(Array(2).fill(sells ? 'InStock' : 'OutOfStock'));
       expect(page.soldOut, 'visible button').toBe(!sells);
+      expect(reported, 'operator stock list').toEqual(operator);
     });
   it('publishes offers on a product page only, and keeps the other prices for the next page', () => {
     const [dawn, ...others] = ['ASTER-DAWN-60', 'ASTER-NOON-60', 'ASTER-DUSK-30'], all = [dawn!, ...others].sort();
@@ -467,27 +491,37 @@ describe('every offer that the quote accepts stays published, at its price', () 
   }, 95_000);
   const dawn = 'ASTER-DAWN-60', noon = 'ASTER-NOON-60', dusk = 'ASTER-DUSK-30', availability = (page: Page) => page.offers.map(offer => offer.availability);
   it('a stock count before the first order, which the page and checkout both follow', async () => {
-    type Seen = { page: Page; purchase: Purchase };
-    const seen = await observe<{ more: Seen; none: Seen; first: Purchase; edited: Seen; rows: Record<string, string> }>(
+    type Seen = { page: Page; operator: OperatorStock; purchase: Purchase };
+    const seen = await observe<{ more: Seen; none: Seen; first: Purchase; edited: Seen; stillZero: Seen; seedAfter: number; rows: Record<string, string> }>(
       join(work, 'demo'), 'offers_counted', String.raw`
   const store = structuredClone(selectConfiguration()), [dawn, noon, dusk] = store.offer.products, { quantities } = store.purchase.stock;
   quantities[dusk.sku] = 0;
   await install(store, false);
   await count(dusk.sku, 50);
-  seen.more = { page: await page(dusk.slug), purchase: await buy(dusk.sku) };
+  seen.more = { page: await page(dusk.slug), operator: await operatorStock(dusk.sku), purchase: await buy(dusk.sku) };
   await count(noon.sku, 0);
-  seen.none = { page: await page(noon.slug), purchase: await buy(noon.sku) };
+  seen.none = { page: await page(noon.slug), operator: await operatorStock(noon.sku), purchase: await buy(noon.sku) };
   // An owner edits the configuration after the first order of a product.
   seen.first = await buy(dawn.sku);
   const edited = structuredClone(store);
   edited.purchase.stock.quantities[dawn.sku] = 5;
   await mount(edited);
-  seen.edited = { page: await page(dawn.slug), purchase: await buy(dawn.sku) };
+  seen.edited = { page: await page(dawn.slug), operator: await operatorStock(dawn.sku), purchase: await buy(dawn.sku) };
+  // Restarting against a configuration whose static seed for noon is still positive keeps noon at zero.
+  seen.seedAfter = edited.purchase.stock.quantities[noon.sku];
+  seen.stillZero = { page: await page(noon.slug), operator: await operatorStock(noon.sku), purchase: await buy(noon.sku) };
   seen.rows = await stockRows();
 `);
-    expect.soft([availability(seen.more.page), seen.more.purchase.ok]).toEqual([['InStock', 'InStock'], true]);
+    const demoSource = 'starter-demo:supplements';
+    expect.soft([availability(seen.more.page), seen.more.page.soldOut, seen.more.purchase.ok]).toEqual([['InStock', 'InStock'], false, true]);
+    expect.soft(seen.more.operator).toEqual({ availableQuantity: 50, stale: false, source: demoSource, allocation: { observed: 50, held: 0, renewalDemand: 0, sellable: 50 } });
     expect.soft([availability(seen.none.page), seen.none.page.soldOut, seen.none.purchase.ok]).toEqual([['OutOfStock', 'OutOfStock'], true, false]);
-    expect.soft([seen.first.ok, availability(seen.edited.page), seen.edited.purchase.ok]).toEqual([true, ['InStock', 'InStock'], true]);
+    expect.soft(seen.none.operator).toEqual({ availableQuantity: 0, stale: false, source: demoSource, allocation: { observed: 0, held: 0, renewalDemand: 0, sellable: 0 } });
+    expect.soft([seen.first.ok, availability(seen.edited.page), seen.edited.page.soldOut, seen.edited.purchase.ok]).toEqual([true, ['InStock', 'InStock'], false, true]);
+    expect.soft(seen.edited.operator).toEqual({ availableQuantity: 999, stale: false, source: demoSource, allocation: { observed: 1000, held: 1, renewalDemand: 0, sellable: 1000 } });
+    expect.soft(seen.seedAfter).toBeGreaterThan(0);
+    expect.soft([availability(seen.stillZero.page), seen.stillZero.page.soldOut, seen.stillZero.purchase.ok]).toEqual([['OutOfStock', 'OutOfStock'], true, false]);
+    expect.soft(seen.stillZero.operator).toEqual({ availableQuantity: 0, stale: false, source: demoSource, allocation: { observed: 0, held: 0, renewalDemand: 0, sellable: 0 } });
     expect.soft(seen.rows).toEqual({ [dusk]: '50 operator-stock', [noon]: '0 operator-stock', [dawn]: '1000 starter-stock' });
   }, 95_000);
   it('two first orders of the last unit at once', async () => {
