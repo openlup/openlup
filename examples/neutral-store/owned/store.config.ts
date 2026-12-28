@@ -17,16 +17,44 @@ function offers(days: Numbers, defaultDays: number, skus: readonly string[]): Su
   return { classic: { ...common, minimumBaseUnits: 6, checkoutMinimumBaseUnits: 1 }, sized: { ...common, minimumBaseUnits: 6 } };
 }
 
+/** Neutral starter policy defaults shared across stores; editing them here updates stores built from a brief too. */
+const storeDefaults = {
+  inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
+  checkoutRecoveryReminders: { revision: 'starter-1',
+    abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
+    checkoutRecovery: [{ stage: 'first', afterHours: 1 }, { stage: 'last', afterHours: 20 }] },
+  subscriptionCreation: { editWindowHours: 72 },
+  purchase: {
+    inputLimits: { text: 200, postalCode: 32, email: 160, name: 64, phone: 32 }, reservationMinutes: 30,
+    responseFloorMs: 150,
+    attemptLimits: { windowMs: 180000, maxPerRequester: 36, maxPerEmail: 12, retentionMs: 900000, maxEntries: 2000 },
+    tax: { vatRateBps: 0, category: 'standard' },
+    sandbox: { dunningTemplateSlug: 'starter-sandbox-refused', recoveryTemplateSlug: 'starter-sandbox-recovered', recoveryUrlPath: '/payment-repair' },
+  },
+  returns: { reasons: [{ code: 'changed_mind', label: { en: 'Changed my mind', pl: 'Zmiana decyzji' } },
+    { code: 'damaged', label: { en: 'Damaged item', pl: 'Uszkodzony produkt' } }] },
+  orderControls: {
+    holdReasons: [
+      { code: 'payment_not_succeeded', label: { en: 'Payment review', pl: 'Weryfikacja płatności' } },
+      { code: 'inventory_review', label: { en: 'Inventory review', pl: 'Weryfikacja zapasu' } },
+      { code: 'risk_review', label: { en: 'Risk review', pl: 'Weryfikacja ryzyka' } },
+      { code: 'address_review', label: { en: 'Address review', pl: 'Weryfikacja adresu' } },
+      { code: 'fulfillment_exception', label: { en: 'Fulfillment exception', pl: 'Wyjątek realizacji' } },
+      { code: 'manual_support', label: { en: 'Manual support', pl: 'Obsługa ręczna' } },
+    ],
+  },
+  legal: { returnsDays: 14 },
+  features: { reviews: true, acquisition: true, research: true, partners: true, risk: false, normalizedIngest: true },
+} as const;
+
 /** The two shipped demos. Change them here, or replace them with one store from a brief: `./lifecycle up --brief <file>`. */
 const inputs = {
   supplements: {
     id: 'supplements',
     mode: 'demo',
-    inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
-    checkoutRecoveryReminders: { revision: 'starter-1',
-      abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
-      checkoutRecovery: [{ stage: 'first', afterHours: 1 }, { stage: 'last', afterHours: 20 }] },
-    subscriptionCreation: { editWindowHours: 72 },
+    inventory: structuredClone(storeDefaults.inventory),
+    checkoutRecoveryReminders: structuredClone(storeDefaults.checkoutRecoveryReminders),
+    subscriptionCreation: { ...storeDefaults.subscriptionCreation },
     subscriptionOffers: offers(set(28, 56), 28, ['ASTER-DAWN-60', 'ASTER-DAWN-60-L', 'ASTER-DAWN-60-EXTRA',
       'ASTER-NOON-60', 'ASTER-NOON-60-L', 'ASTER-DUSK-30', 'ASTER-DUSK-30-L']),
     quote: quoteConfigurations.supplements,
@@ -105,27 +133,17 @@ const inputs = {
         expiryLabel: { en: 'Link expires at:', pl: 'Link wygasa:' },
         orderLabel: { en: 'Order:', pl: 'Zamówienie:' },
       },
-      inputLimits: { text: 200, postalCode: 32, email: 160, name: 64, phone: 32 }, reservationMinutes: 30,
-      contact: { acquisitionSource: 'local-demonstration', lifecycleStage: 'lead' }, responseFloorMs: 150,
-      attemptLimits: { windowMs: 180000, maxPerRequester: 36, maxPerEmail: 12, retentionMs: 900000, maxEntries: 2000 },
+      ...structuredClone(storeDefaults.purchase),
+      contact: { acquisitionSource: 'local-demonstration', lifecycleStage: 'lead' },
       stock: { quantities: { 'ASTER-DAWN-60': 1000, 'ASTER-NOON-60': 1000, 'ASTER-DUSK-30': 1000 },
         collectedAt: '2000-01-01T00:00:00.000Z', staleAfter: '3000-01-01T00:00:00.000Z', providerRef: 'starter-sandbox', syncRunId: 'starter-demo-v1' },
-      tax: { vatRateBps: 0, category: 'standard', legalBasis: 'Fictional local demonstration' },
-      sandbox: { dunningTemplateSlug: 'starter-sandbox-refused', recoveryTemplateSlug: 'starter-sandbox-recovered', recoveryUrlPath: '/payment-repair' },
+      tax: { ...storeDefaults.purchase.tax, legalBasis: 'Fictional local demonstration' },
     },
     documents: { sandbox: { enabled: true, providerRef: 'captured-demo' } },
-    returns: { reasons: [{ code: 'changed_mind', label: { en: 'Changed my mind', pl: 'Zmiana decyzji' } },
-      { code: 'damaged', label: { en: 'Damaged item', pl: 'Uszkodzony produkt' } }] },
-    orderControls: { holdReasons: [
-      { code: 'payment_not_succeeded', label: { en: 'Payment review', pl: 'Weryfikacja płatności' } },
-      { code: 'inventory_review', label: { en: 'Inventory review', pl: 'Weryfikacja zapasu' } },
-      { code: 'risk_review', label: { en: 'Risk review', pl: 'Weryfikacja ryzyka' } },
-      { code: 'address_review', label: { en: 'Address review', pl: 'Weryfikacja adresu' } },
-      { code: 'fulfillment_exception', label: { en: 'Fulfillment exception', pl: 'Wyjątek realizacji' } },
-      { code: 'manual_support', label: { en: 'Manual support', pl: 'Obsługa ręczna' } },
-    ] },
-    legal: { revision: 'demo-1', returnsDays: 14 },
-    features: { reviews: true, acquisition: true, research: true, partners: true, risk: false, normalizedIngest: true },
+    returns: structuredClone(storeDefaults.returns),
+    orderControls: structuredClone(storeDefaults.orderControls),
+    legal: { revision: 'demo-1', ...storeDefaults.legal },
+    features: { ...storeDefaults.features },
   },
   coffee: {
     id: 'coffee',
@@ -235,8 +253,43 @@ function configured<Input extends { subscriptionOffers: SubscriptionOffers; offe
   return { ...config, offer: { ...config.offer as Input['offer'], cadenceDays: choices(classic.checkoutDays ?? classic.days), defaultCadenceDays: classic.defaultDays } };
 }
 
+/** Neutral starter defaults for stores built from a brief, with no demo catalogue or copy residue. */
+function briefBase(storeId: string): Omit<StoreConfig, 'subscriptionEditing' | 'offer'> & { offer: Omit<StoreConfig['offer'], 'cadenceDays' | 'defaultCadenceDays'> } {
+  const en = (value: string) => ({ en: value, pl: value });
+  return {
+    id: storeId, mode: 'test_store',
+    inventory: structuredClone(storeDefaults.inventory),
+    checkoutRecoveryReminders: structuredClone(storeDefaults.checkoutRecoveryReminders),
+    subscriptionCreation: { ...storeDefaults.subscriptionCreation },
+    subscriptionOffers: offers(set(30), 30, []),
+    quote: { ...structuredClone(quoteConfigurations.supplements),
+      document: { ...quoteConfigurations.supplements.document, sourceRef: 'store-brief-v1' },
+      acquisition: { ...quoteConfigurations.supplements.acquisition, revision: 'store-brief-acquisition-v1', enabled: false, graduationCadenceDays: 30 } },
+    renewal: demoRenewalConfig(storeId), recovery: structuredClone(demoRecoveryConfiguration),
+    brand: { name: storeId, strapline: en(''), description: en('') },
+    theme: { ink: '#14231b', paper: '#fbfaf6', accent: '#1f6b45', accentInk: '#ffffff', border: '#d9ddd3' },
+    copy: { heroTitle: en(''), heroBody: en(''), offerTitle: en(''), offerBody: en('') },
+    media: { hero: '/media/product.svg', heroAlt: en('') },
+    market: { country: 'US', currency: 'USD', timezone: 'UTC', ...market },
+    offer: { layout: 'cards', minUnits: 1, maxUnits: 12, shippingMinor: 0, freeShippingFromMinor: 2_147_483_647,
+      subscriptionDiscountBps: 0, subscriptionRoundingQuantumMinor: 1, products: [] },
+    purchase: {
+      ...structuredClone(storeDefaults.purchase),
+      recoveryMessage: { subject: en('Complete your order'), body: en('Use this private link to view your order and complete its payment.'),
+        expiryLabel: en('Link expires at:'), orderLabel: en('Order:') },
+      contact: { acquisitionSource: 'store', lifecycleStage: 'lead' },
+      stock: { quantities: {}, collectedAt: '2000-01-01T00:00:00.000Z', staleAfter: '3000-01-01T00:00:00.000Z', providerRef: 'starter-sandbox', syncRunId: 'store-brief-v1' },
+      tax: { ...storeDefaults.purchase.tax, legalBasis: 'Sales tax is not calculated. Test orders only.' } },
+    documents: { sandbox: { enabled: true, providerRef: 'captured-store' } },
+    returns: structuredClone(storeDefaults.returns),
+    orderControls: structuredClone(storeDefaults.orderControls),
+    legal: { revision: 'brief-1', ...storeDefaults.legal },
+    features: { ...storeDefaults.features, acquisition: false, research: false },
+  };
+}
+
 /** The store that a checked brief describes. The lifecycle command also calls it before it writes anything. */
-export const configurationFromBrief = (value: StoreBrief, key: string): StoreConfig => configured(storeFromBrief(value, key, inputs.supplements));
+export const configurationFromBrief = (value: StoreBrief, key: string): StoreConfig => configured(storeFromBrief(value, key, briefBase(value.store.id)));
 
 /** With a brief, that store is the only configuration, so no demo product can reach its database. */
 export const configurations: Record<string, StoreConfig> = brief ? { [brief.store.id]: configurationFromBrief(brief, briefKey) }

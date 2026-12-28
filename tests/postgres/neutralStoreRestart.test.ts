@@ -1,16 +1,29 @@
 /** `./lifecycle up` runs the demonstration seed again. It must keep what an operator changed and refuse what somebody altered by hand. */
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
+import { createDirectOperatorInvitationStore, createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
+import { checkStoreBrief, type StoreBrief } from '@openlup/platform/lifecycle';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from '@openlup/platform/pricing';
-import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
+import { dispatchAction, type ApplicationBindings } from '../../examples/neutral-store/host/bindings.ts';
+import { storeMarker } from '../../examples/neutral-store/host/demonstration-marker.ts';
+import { composeNativeBindings, resolveProviderBindingStatus } from '../../examples/neutral-store/host/native-composition.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
+import type { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
+import { runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createPostgresSessionStore } from '../../examples/neutral-store/host/sessions.ts';
+import { createUsTaxLifecycleBridge, referenceCardProvider, usesExplicitLocalTestTaxTable } from '../../examples/neutral-store/host/us-exclusive-tax.ts';
+import { storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
+import { operatorRosterSql } from '../../examples/neutral-store/installation/operator-roster.ts';
 import { buildDemoSeed } from '../../examples/neutral-store/owned/demo-seed.ts';
-import { selectConfiguration } from '../../examples/neutral-store/owned/store.config.ts';
+import { configurationFromBrief, selectConfiguration } from '../../examples/neutral-store/owned/store.config.ts';
+import type { StoreConfig } from '../../examples/neutral-store/shared/config.ts';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
@@ -33,6 +46,13 @@ beforeAll(async () => {
     migrationLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } as const;
   migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
   await createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => migration }).apply();
+  // Snapshot the cleanly migrated schema before seeding so brief-projection cases clone isolated databases quickly.
+  await migration.end();
+  await owner.end();
+  const tplAdminUrl = new URL(container.connectionString); tplAdminUrl.pathname = '/postgres';
+  const tplAdmin = new Pool({ connectionString: tplAdminUrl.toString(), max: 1 });
+  try { await tplAdmin.query('CREATE DATABASE brief_projection_template TEMPLATE neutral_store'); } finally { await tplAdmin.end(); }
+  owner = new Pool({ connectionString: container.connectionString, max: 1 });
   await owner.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
   const url = new URL(container.connectionString); url.username = 'starter_runtime'; url.password = 'synthetic-conformance';
   runtimeUrl = url.toString(); runtime = new Pool({ connectionString: runtimeUrl });
@@ -42,7 +62,7 @@ beforeAll(async () => {
   await owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
     VALUES ($1,'admin','active','legacy',now())`, [principalId]);
 }, postgresSetupTimeoutMs);
-afterAll(async () => { await closePostgres(container, [owner, migration, runtime].filter(Boolean)); }, postgresTeardownTimeoutMs);
+afterAll(async () => { await closePostgres(container, [owner, runtime].filter(Boolean)); }, postgresTeardownTimeoutMs);
 
 const prices = async () => (await owner.query('SELECT to_jsonb(e) AS row FROM public.price_entries e ORDER BY id')).rows.map(entry => entry.row);
 
@@ -133,4 +153,713 @@ it('a restart keeps the stock that an operator counted', async () => {
     expect((await owner.query('SELECT for_sale_quantity::int AS quantity FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2',
       [`starter-demo:${config.id}`, sku])).rows).toEqual([{ quantity: 3 }]);
   } finally { await bindings.close(); }
+});
+
+
+describe('store brief projection, US local test tax table, occupied transitions, unbound provider refusals, and operator safety', () => {
+const acceptanceKey = { current: 'k'.repeat(48) };
+const publicOrigin = 'http://127.0.0.1:4891';
+let briefAdmin: Pool;
+const templateDb = 'brief_projection_template';
+let dbCounter = 0;
+
+async function checkedConfig(draft: Record<string, unknown>, key: string): Promise<StoreConfig> {
+  const dir = mkdtempSync(join(tmpdir(), 'openlup-brief-pg-'));
+  try {
+    const briefPath = join(dir, 'store.brief.json');
+    writeFileSync(briefPath, JSON.stringify(draft));
+    const checked = await checkStoreBrief({ briefPath, recheck: 'test' });
+    if (checked.status !== 'valid') {
+      throw new Error(`Invalid test brief: ${JSON.stringify(checked.findings)}`);
+    }
+    const withGtin: StoreBrief = {
+      ...checked.brief,
+      products: checked.brief.products.map(product => ({ ...product, gtin: product.gtin ?? '0000000000017' })),
+    };
+    return configurationFromBrief(withGtin, key);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function baseBrief(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    format: 'openlup.brief/v1',
+    store: { id: 'northleaf', mode: 'test_store' },
+    brand: {
+      name: 'Northleaf Goods',
+      strapline: 'Daily essentials',
+      description: 'Independent storefront.',
+      supportEmail: 'help@northleaf.example',
+      colors: { ink: '#14231b', paper: '#fbfaf6', accent: '#1f6b45', accentInk: '#ffffff', border: '#d9ddd3' },
+      hero: { alt: 'Products', title: 'Daily goods', body: 'Choose your routine.' },
+    },
+    market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
+    products: [{
+      slug: 'jar-one', sku: 'JAR-01', name: 'Jar One', description: 'Everyday jar.',
+      details: 'Details.', contents: '1 unit', price: '50.00', subscribable: true, stock: 25, netWeightG: 200,
+    }],
+    plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountPercent: '10' },
+    shipping: { flat: '0.00' },
+    tax: { mode: 'not_calculated_test_only' },
+    providers: { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' },
+    target: { kind: 'local' },
+    ...overrides,
+  };
+}
+
+function dbUrl(database: string, user = 'postgres') {
+  const url = new URL(container!.connectionString);
+  url.pathname = `/${database}`;
+  url.username = user;
+  url.password = 'synthetic-conformance';
+  return url.toString();
+}
+
+function memoryCapture() {
+  const records = new Map<string, Record<string, unknown>>();
+  return {
+    records,
+    port: {
+      async writeOnce(key: string, record: never) { if (!records.has(key)) records.set(key, structuredClone(record)); },
+      async replace(key: string, previous: never, record: never) { expect(records.get(key)).toEqual(previous); records.set(key, structuredClone(record)); },
+      async read(key: string) { return records.get(key) ?? null; },
+    } as ReturnType<typeof createPrivateCapture>,
+  };
+}
+
+async function createStoreDatabase(config: StoreConfig) {
+  const database = `brief_proj_${++dbCounter}`;
+  await briefAdmin.query(`CREATE DATABASE ${database} TEMPLATE ${templateDb}`);
+  const owner = new Pool({ connectionString: dbUrl(database, 'postgres'), max: 2 });
+  const runtimeUrl = dbUrl(database, 'starter_runtime');
+  const runtime = new Pool({ connectionString: runtimeUrl, max: 4 });
+  await owner.query(`COMMENT ON DATABASE ${database} IS '${storeMarker(config)}'`);
+  const seed = (nextConfig = config) => applyDemoSeed(nextConfig, {
+    connection: owner,
+    installRole: 'postgres',
+    runtimeRole: 'starter_runtime',
+    stock: createPostgresFulfillmentStockSyncPort(runtime, {
+      sourceKey: `starter-demo:${nextConfig.id}`,
+      readLocalInventoryStock: async () => [],
+    }),
+    close: async () => {},
+  });
+  await seed(config);
+  return {
+    database,
+    owner,
+    runtime,
+    runtimeUrl,
+    seed,
+    async close() {
+      await runtime.end();
+      await owner.end();
+    },
+  };
+}
+
+function anonContext(config: StoreConfig) {
+  return {
+    config,
+    commandKey: randomUUID(),
+    actor: {
+      customerRef: null,
+      operatorRef: null,
+      requesterKey: randomUUID().replaceAll('-', '').repeat(2),
+      requestOrigin: 'http://localhost:4319',
+    },
+  } as never;
+}
+
+async function buyCart(
+  bindings: ApplicationBindings,
+  config: StoreConfig,
+  options: {
+    sku: string;
+    mode: 'one_time' | 'subscription';
+    email?: string;
+    subdivisionCode?: string;
+    postalCode?: string;
+    city?: string;
+  },
+) {
+  const email = options.email ?? `${randomUUID()}@example.test`;
+  const input = {
+    locale: config.market.locales[0] ?? 'en',
+    email,
+    configuration: config.id,
+    country: config.market.country,
+    ...(options.subdivisionCode
+      ? { subdivisionCode: options.subdivisionCode }
+      : config.market.country === 'US' ? { subdivisionCode: 'NY' } : {}),
+    termsAccepted: true,
+    termsRevision: config.legal.revision,
+    firstName: 'Example',
+    lastName: 'Buyer',
+    phone: '555010100',
+    line1: '100 Market Street',
+    city: options.city ?? (config.market.country === 'US' ? 'New York' : 'Warsaw'),
+    postalCode: options.postalCode ?? (config.market.country === 'US' ? '10001' : '00-001'),
+    acquisitionCapability: 'subscription-acquisition.v1',
+    cart: {
+      schemaVersion: 1,
+      configuration: config.id,
+      mode: options.mode,
+      cadenceDays: options.mode === 'subscription' ? config.offer.defaultCadenceDays : null,
+      lines: [{ sku: options.sku, quantity: 1 }],
+    },
+  };
+  const quote = await dispatchAction(bindings, 'offer.validate', input, anonContext(config));
+  if (!quote.ok) throw new Error(`offer.validate failed: ${JSON.stringify(quote)}`);
+  const qv = quote.value as { expectedTotal: unknown; renewalNotice?: object; quoteAcceptance?: string };
+  const created = await dispatchAction(bindings, 'checkout.create', {
+    ...input,
+    ...qv.renewalNotice,
+    expectedTotal: qv.expectedTotal,
+    ...(qv.quoteAcceptance ? { quoteAcceptance: qv.quoteAcceptance } : {}),
+  }, anonContext(config));
+  if (!created.ok) throw new Error(`checkout.create failed: ${JSON.stringify(created)}`);
+  const cv = created.value as { orderRef: string; token: string };
+  const paid = await dispatchAction(bindings, 'payment.simulate', {
+    orderRef: cv.orderRef,
+    token: cv.token,
+    outcome: 'captured',
+  }, anonContext(config));
+  if (!paid.ok) throw new Error(`payment.simulate failed: ${JSON.stringify(paid)}`);
+  return { email, orderRef: cv.orderRef, token: cv.token, quote: quote.value };
+}
+
+beforeAll(async () => {
+  briefAdmin = new Pool({ connectionString: dbUrl('postgres', 'postgres'), max: 2 });
+}, postgresSetupTimeoutMs);
+
+afterAll(async () => {
+  await briefAdmin?.end();
+}, postgresTeardownTimeoutMs);
+
+it('calculates exact US tax-exclusive cents by shipping state on initial purchase and recurring renewal', async () => {
+  const config = await checkedConfig(baseBrief({
+    store: { id: 'cedar-us', mode: 'test_store' },
+    market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
+    tax: { mode: 'us_exclusive_test_table' },
+    offer: { leadingMode: 'one_time' },
+    products: [{
+      slug: 'cedar-oil', sku: 'CEDAR-OIL', name: 'Cedar Oil', description: 'Cedar oil.',
+      details: 'Details.', contents: '100 ml', price: '34.00', subscribable: true, stock: 25, netWeightG: 150,
+    }],
+    plans: { cadencesDays: [30], defaultCadenceDays: 30, discountPercent: '10' },
+    shipping: { flat: '0.00' },
+    providers: { payments: 'simulator', email: 'capture', tax: 'local-test-table', shipping: 'manual' },
+  }), '0000000000000001');
+  config.renewal.enabled = true;
+  config.renewal.sandbox.initial = 'succeeded';
+  expect(usesExplicitLocalTestTaxTable(config)).toBe(true);
+  expect(resolveProviderBindingStatus(config).tax).toEqual({
+    requested: 'local-test-table',
+    bound: true,
+    boundKind: 'local-test-table',
+    localDefault: true,
+  });
+
+  const db = await createStoreDatabase(config);
+  // Compose WITHOUT passing taxLifecycle or taxAdapter: local-test-table auto-wires cleanly.
+  const bindings = await composeNativeBindings(db.runtimeUrl, createOriginPolicy(config, 4319), config, acceptanceKey);
+  try {
+    const ny = await buyCart(bindings, config, {
+      sku: 'CEDAR-OIL', mode: 'subscription', subdivisionCode: 'NY', city: 'New York', postalCode: '10001',
+    });
+    const or = await buyCart(bindings, config, {
+      sku: 'CEDAR-OIL', mode: 'subscription', subdivisionCode: 'OR', city: 'Portland', postalCode: '97201',
+    });
+
+    // $34.00 with 10% subscription discount = 3060c net; NY 8.88% = 272c tax -> 3332c total; OR 0.00% = 0c -> 3060c.
+    const initialOrders = (await db.owner.query<{ id: string; tax_minor: number; total_amount_minor: number }>(
+      'SELECT id, tax_minor::int, total_amount_minor::int FROM public.commerce_orders WHERE id = ANY($1::uuid[])',
+      [[ny.orderRef, or.orderRef]],
+    )).rows;
+    const nyInitial = initialOrders.find(row => row.id === ny.orderRef);
+    const orInitial = initialOrders.find(row => row.id === or.orderRef);
+    expect(nyInitial).toMatchObject({ tax_minor: 272, total_amount_minor: 3332 });
+    expect(orInitial).toMatchObject({ tax_minor: 0, total_amount_minor: 3060 });
+
+    const activations = (await db.owner.query<{ order_id: string; subscription_id: string; next_cycle_at: Date }>(
+      `SELECT a.order_id, a.subscription_id, s.next_cycle_at
+       FROM public.subscription_activations a
+       JOIN public.subscriptions s ON s.id = a.subscription_id
+       WHERE a.order_id = ANY($1::uuid[])`,
+      [[ny.orderRef, or.orderRef]],
+    )).rows;
+    expect(activations).toHaveLength(2);
+    const nySub = activations.find(row => row.order_id === ny.orderRef)!;
+    const orSub = activations.find(row => row.order_id === or.orderRef)!;
+    // Age cycle 0 and schedule cycle 1 due at the database's current clock so tax quote expiry aligns with PostgreSQL time.
+    await db.owner.query(
+      "UPDATE public.subscription_cycles SET scheduled_at = now() - interval '31 days' WHERE subscription_id = ANY($1::uuid[])",
+      [[nySub.subscription_id, orSub.subscription_id]],
+    );
+    await db.owner.query(
+      "UPDATE public.subscriptions SET next_cycle_at = now() - interval '3 minutes' WHERE id = ANY($1::uuid[])",
+      [[nySub.subscription_id, orSub.subscription_id]],
+    );
+
+    const capture = memoryCapture();
+    const renewed = await runScheduledRenewal(db.runtimeUrl, config, {
+      publicOrigin,
+      capture: capture.port,
+      taxLifecycle: createUsTaxLifecycleBridge({ config }),
+    });
+    expect(renewed).toMatchObject({
+      renewals: expect.arrayContaining([
+        expect.objectContaining({ subscriptionId: nySub.subscription_id, status: 'succeeded' }),
+        expect.objectContaining({ subscriptionId: orSub.subscription_id, status: 'succeeded' }),
+      ]),
+    });
+
+    const renewalOrders = (await db.owner.query<{ subscription_id: string; tax_minor: number; total_amount_minor: number }>(
+      `SELECT op.subscription_id, o.tax_minor::int, o.total_amount_minor::int
+       FROM public.subscription_renewal_operations op
+       JOIN public.commerce_orders o ON o.renewal_operation_id = op.id
+       WHERE op.subscription_id = ANY($1::uuid[])`,
+      [[nySub.subscription_id, orSub.subscription_id]],
+    )).rows;
+    expect(renewalOrders.find(row => row.subscription_id === nySub.subscription_id)).toMatchObject({ tax_minor: 272, total_amount_minor: 3332 });
+    expect(renewalOrders.find(row => row.subscription_id === orSub.subscription_id)).toMatchObject({ tax_minor: 0, total_amount_minor: 3060 });
+  } finally {
+    await bindings.close();
+    await db.close();
+  }
+}, 60_000);
+
+it('preserves existing active subscriptions across renewal, account self-service, cancellation, notices, worker jobs, and restart after switching an occupied store to one_time_only', async () => {
+  const initialConfig = await checkedConfig(baseBrief({
+    store: { id: 'oak-switch', mode: 'test_store' },
+    offer: { leadingMode: 'one_time' },
+    products: [{
+      slug: 'oak-tea', sku: 'OAK-TEA', name: 'Oak Tea', description: 'Oak tea.',
+      details: 'Details.', contents: '100 g', price: '50.00', subscribable: true, stock: 30, netWeightG: 100,
+    }],
+    plans: { cadencesDays: [30], defaultCadenceDays: 30, discountPercent: '10' },
+  }), '0000000000000002');
+  initialConfig.renewal.enabled = true;
+  initialConfig.renewal.sandbox.initial = 'succeeded';
+
+  const db = await createStoreDatabase(initialConfig);
+  let subA: { subscriptionId: string; clientId: string; nextCycleAt: Date };
+  let subB: { subscriptionId: string; clientId: string; principalId: string; email: string };
+  let agreedTermA: { unit_amount_minor: number };
+  try {
+    const initialBindings = await composeNativeBindings(db.runtimeUrl, createOriginPolicy(initialConfig, 4319), initialConfig, acceptanceKey);
+    try {
+      const buyA = await buyCart(initialBindings, initialConfig, { sku: 'OAK-TEA', mode: 'subscription' });
+      const buyB = await buyCart(initialBindings, initialConfig, { sku: 'OAK-TEA', mode: 'subscription' });
+      const rows = (await db.owner.query<{ order_id: string; subscription_id: string; client_id: string; next_cycle_at: Date }>(
+        `SELECT a.order_id, a.subscription_id, s.client_id, s.next_cycle_at
+         FROM public.subscription_activations a
+         JOIN public.subscriptions s ON s.id = a.subscription_id
+         WHERE a.order_id = ANY($1::uuid[])`,
+        [[buyA.orderRef, buyB.orderRef]],
+      )).rows;
+      const rowA = rows.find(row => row.order_id === buyA.orderRef)!;
+      const rowB = rows.find(row => row.order_id === buyB.orderRef)!;
+      subA = { subscriptionId: rowA.subscription_id, clientId: rowA.client_id, nextCycleAt: rowA.next_cycle_at };
+      // Link Sub B's customer to an account principal so /account self-service and cancellation run cleanly.
+      const principalId = randomUUID();
+      await db.owner.query('INSERT INTO public.platform_human_principals(principal_id, email) VALUES ($1, $2)', [principalId, buyB.email]);
+      await db.owner.query('UPDATE public.clients SET principal_id = $1 WHERE id = $2', [principalId, rowB.client_id]);
+      subB = { subscriptionId: rowB.subscription_id, clientId: rowB.client_id, principalId, email: buyB.email };
+      agreedTermA = (await db.owner.query<{ unit_amount_minor: number }>(
+        'SELECT unit_amount_minor::int FROM public.subscription_renewal_term_lines WHERE subscription_id = $1',
+        [subA.subscriptionId],
+      )).rows[0]!;
+    } finally {
+      await initialBindings.close();
+    }
+
+    // Transition the occupied store's storefront offer to one_time_only (same store identity & database).
+    const oneTimeConfig: StoreConfig = {
+      ...structuredClone(initialConfig),
+      subscriptionOffers: {
+        classic: { ...structuredClone(initialConfig.subscriptionOffers.classic), bySku: {} },
+        sized: { ...structuredClone(initialConfig.subscriptionOffers.sized), bySku: {} },
+      },
+      offer: {
+        ...structuredClone(initialConfig.offer),
+        commercialProfile: 'one_time_only',
+        leadingMode: 'one_time',
+        permittedPurchaseModes: ['one_time'],
+        products: initialConfig.offer.products.map(product => ({ ...product, permittedPurchaseModes: ['one_time'] as const })),
+      },
+    };
+    await db.seed(oneTimeConfig);
+    const switchedBindings = await composeNativeBindings(db.runtimeUrl, createOriginPolicy(oneTimeConfig, 4319), oneTimeConfig, acceptanceKey);
+    try {
+      // New subscription checkout is refused after the switch, while one-time checkout remains available.
+      const refusedSub = await dispatchAction(switchedBindings, 'offer.validate', {
+        locale: 'en',
+        email: 'new-sub@example.test',
+        configuration: oneTimeConfig.id,
+        country: 'US',
+        subdivisionCode: 'NY',
+        termsAccepted: true,
+        termsRevision: oneTimeConfig.legal.revision,
+        firstName: 'New',
+        lastName: 'Buyer',
+        phone: '555010101',
+        line1: '10 Main St',
+        city: 'New York',
+        postalCode: '10001',
+        acquisitionCapability: 'subscription-acquisition.v1',
+        cart: {
+          schemaVersion: 1,
+          configuration: oneTimeConfig.id,
+          mode: 'subscription',
+          cadenceDays: 30,
+          lines: [{ sku: 'OAK-TEA', quantity: 1 }],
+        },
+      }, anonContext(oneTimeConfig));
+      expect(refusedSub.ok).toBe(false);
+
+      // Worker still schedules renewal and care jobs for existing active agreements.
+      const workerJobs = storeWorkerJobs(db.runtimeUrl, oneTimeConfig, publicOrigin);
+      expect(workerJobs.map(job => job.name)).toEqual(expect.arrayContaining(['renewal', 'care']));
+
+      // Existing Sub B stays visible in /account self-service and can be cancelled cleanly.
+      const { accessToken } = await createPostgresSessionStore(db.owner, false).issuer('customer').issue({
+        principalId: subB.principalId,
+        email: subB.email,
+      });
+      const customerContext = () => ({
+        config: oneTimeConfig,
+        commandKey: randomUUID(),
+        actor: {
+          customerRef: subB.clientId,
+          principalRef: subB.principalId,
+          operatorRef: null,
+          sessionToken: accessToken,
+        },
+      }) as never;
+      const accountBefore = await dispatchAction(switchedBindings, 'account.read', {}, customerContext());
+      expect(accountBefore.ok).toBe(true);
+      const listedB = (accountBefore as { value: { renewal: { subscriptions: Array<{ subscriptionId: string; status: string }> } } })
+        .value.renewal.subscriptions.find(item => item.subscriptionId === subB.subscriptionId);
+      expect(listedB).toMatchObject({ subscriptionId: subB.subscriptionId, status: 'active' });
+
+      const cancelled = await dispatchAction(switchedBindings, 'subscription.command', {
+        subscriptionRef: subB.subscriptionId,
+        action: 'cancel',
+        reason: 'too_much_product',
+      }, customerContext());
+      expect(cancelled).toMatchObject({ ok: true, value: { outcome: 'applied' } });
+
+      // Existing Sub A renews on schedule at its agreed terms and advances next_cycle_at.
+      const capture = memoryCapture();
+      const careResult = await runScheduledCare(db.runtimeUrl, oneTimeConfig, { publicOrigin, capture: capture.port });
+      expect(careResult).toBeDefined();
+      expect((careResult as { kind?: string }).kind).not.toBe('refused');
+
+      const renewAt = new Date(subA.nextCycleAt.getTime() + 60_000).toISOString();
+      const renewed = await runScheduledRenewal(db.runtimeUrl, oneTimeConfig, {
+        publicOrigin,
+        capture: capture.port,
+        now: () => renewAt,
+      });
+      expect(renewed).toMatchObject({
+        renewals: [expect.objectContaining({ subscriptionId: subA.subscriptionId, status: 'succeeded' })],
+      });
+      const renewalOrderA = (await db.owner.query<{ total_amount_minor: number; currency_code: string }>(
+        `SELECT o.total_amount_minor::int, o.currency_code
+         FROM public.subscription_renewal_operations op
+         JOIN public.commerce_orders o ON o.renewal_operation_id = op.id
+         WHERE op.subscription_id = $1`,
+        [subA.subscriptionId],
+      )).rows[0]!;
+      expect(renewalOrderA).toEqual({
+        total_amount_minor: agreedTermA.unit_amount_minor,
+        currency_code: initialConfig.market.currency,
+      });
+
+      // Another restart preserves both agreements (Sub A active with advanced next_cycle_at, Sub B cancelled).
+      await db.seed(oneTimeConfig);
+      const persisted = (await db.owner.query<{ id: string; status: string; next_cycle_at: Date }>(
+        'SELECT id, status, next_cycle_at FROM public.subscriptions WHERE id = ANY($1::uuid[])',
+        [[subA.subscriptionId, subB.subscriptionId]],
+      )).rows;
+      const afterA = persisted.find(row => row.id === subA.subscriptionId)!;
+      const afterB = persisted.find(row => row.id === subB.subscriptionId)!;
+      expect(afterA.status).toBe('active');
+      expect(afterA.next_cycle_at.getTime()).toBeGreaterThan(subA.nextCycleAt.getTime());
+      expect(afterB.status).toBe('cancelled');
+    } finally {
+      await switchedBindings.close();
+    }
+  } finally {
+    await db.close();
+  }
+}, 60_000);
+
+it('refuses unbound external payment and tax providers with zero vendor calls and never falls back locally', async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  const externalTaxProvider = `${referenceCardProvider}-tax`;
+  try {
+    // 1. Unbound external card payments: checkout/payment actions refuse with 503 and zero I/O.
+    const externalPaymentConfig = await checkedConfig(baseBrief({
+      store: { id: 'unbound-pay', mode: 'test_store' },
+      products: [{
+        slug: 'pay-item', sku: 'PAY-01', name: 'Pay Item', description: 'Pay item.',
+        details: 'Details.', contents: '1 unit', price: '40.00', subscribable: false, stock: 10, netWeightG: 100,
+      }],
+      plans: undefined,
+      providers: { payments: referenceCardProvider, email: 'capture', tax: 'none', shipping: 'manual' },
+    }), '0000000000000003');
+    expect(resolveProviderBindingStatus(externalPaymentConfig).payments).toEqual({
+      requested: referenceCardProvider,
+      bound: false,
+      boundKind: null,
+      localDefault: false,
+    });
+    const payDb = await createStoreDatabase(externalPaymentConfig);
+    const payBindings = await composeNativeBindings(payDb.runtimeUrl, createOriginPolicy(externalPaymentConfig, 4319), externalPaymentConfig, acceptanceKey);
+    try {
+      expect(payBindings.sandboxPayments).toBe(false);
+      const input = {
+        locale: 'en',
+        email: 'buyer@unbound-pay.example',
+        configuration: externalPaymentConfig.id,
+        country: 'US',
+        subdivisionCode: 'NY',
+        termsAccepted: true,
+        termsRevision: externalPaymentConfig.legal.revision,
+        firstName: 'Example',
+        lastName: 'Buyer',
+        phone: '555010100',
+        line1: '10 Main St',
+        city: 'New York',
+        postalCode: '10001',
+        acquisitionCapability: 'subscription-acquisition.v1',
+        cart: { schemaVersion: 1, configuration: externalPaymentConfig.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: 'PAY-01', quantity: 1 }] },
+      };
+      const quote = await dispatchAction(payBindings, 'offer.validate', input, anonContext(externalPaymentConfig));
+      expect(quote.ok).toBe(true);
+      const qv = (quote as { value: { expectedTotal: unknown; quoteAcceptance?: string } }).value;
+      expect(await dispatchAction(payBindings, 'checkout.create', {
+        ...input, expectedTotal: qv.expectedTotal, ...(qv.quoteAcceptance ? { quoteAcceptance: qv.quoteAcceptance } : {}),
+      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      expect(await dispatchAction(payBindings, 'payment.simulate', {
+        orderRef: randomUUID(), token: 'unused', outcome: 'captured',
+      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      expect(await dispatchAction(payBindings, 'checkout.inlineRetry', {
+        orderRef: randomUUID(),
+      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_sandbox_disabled' });
+      expect(await dispatchAction(payBindings, 'checkout.tokenPay', {
+        token: 'unused',
+      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_sandbox_disabled' });
+      expect(await payBindings.actions['checkout.inlineRetry']!({ orderRef: randomUUID() }, anonContext(externalPaymentConfig)))
+        .toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      expect(await payBindings.actions['checkout.tokenPay']!({ token: 'unused' }, anonContext(externalPaymentConfig)))
+        .toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      expect((await payDb.owner.query('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0].n).toBe(0);
+    } finally {
+      await payBindings.close();
+      await payDb.close();
+    }
+
+    // 2. Unbound external tax provider: refuses with 503 and zero I/O, never substituting the local test tax table.
+    const externalTaxConfig = await checkedConfig(baseBrief({
+      store: { id: 'unbound-tax', mode: 'test_store' },
+      market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
+      tax: { mode: 'not_calculated_test_only' },
+      products: [{
+        slug: 'tax-item', sku: 'TAX-01', name: 'Tax Item', description: 'Tax item.',
+        details: 'Details.', contents: '1 unit', price: '40.00', subscribable: false, stock: 10, netWeightG: 100,
+      }],
+      plans: undefined,
+      providers: { payments: 'simulator', email: 'capture', tax: externalTaxProvider, shipping: 'manual' },
+    }), '0000000000000004');
+    expect(usesExplicitLocalTestTaxTable(externalTaxConfig)).toBe(false);
+    expect(resolveProviderBindingStatus(externalTaxConfig).tax).toEqual({
+      requested: externalTaxProvider,
+      bound: false,
+      boundKind: null,
+      localDefault: false,
+    });
+    const taxDb = await createStoreDatabase(externalTaxConfig);
+    const taxBindings = await composeNativeBindings(taxDb.runtimeUrl, createOriginPolicy(externalTaxConfig, 4319), externalTaxConfig, acceptanceKey);
+    try {
+      const input = {
+        locale: 'en',
+        email: 'buyer@unbound-tax.example',
+        configuration: externalTaxConfig.id,
+        country: 'US',
+        subdivisionCode: 'NY',
+        termsAccepted: true,
+        termsRevision: externalTaxConfig.legal.revision,
+        firstName: 'Example',
+        lastName: 'Buyer',
+        phone: '555010100',
+        line1: '100 Market Street',
+        city: 'New York',
+        postalCode: '10001',
+        acquisitionCapability: 'subscription-acquisition.v1',
+        cart: { schemaVersion: 1, configuration: externalTaxConfig.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: 'TAX-01', quantity: 1 }] },
+      };
+      expect(await dispatchAction(taxBindings, 'offer.validate', input, anonContext(externalTaxConfig)))
+        .toMatchObject({ ok: false, code: 'starter_tax_provider_unbound', status: 503 });
+      expect(await dispatchAction(taxBindings, 'checkout.create', input, anonContext(externalTaxConfig)))
+        .toMatchObject({ ok: false, code: 'starter_tax_provider_unbound', status: 503 });
+      expect((await taxDb.owner.query('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0].n).toBe(0);
+    } finally {
+      await taxBindings.close();
+      await taxDb.close();
+    }
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+}, 60_000);
+
+it('boots an all-zero-stock brief cleanly, refuses checkout until operator.stockCount replenishes, then allows purchase', async () => {
+  const emptyStockConfig = await checkedConfig(baseBrief({
+    store: { id: 'empty-stock', mode: 'test_store' },
+    products: [{
+      slug: 'empty-jar', sku: 'EMPTY-01', name: 'Empty Jar', description: 'Empty jar.',
+      details: 'Details.', contents: '1 unit', price: '40.00', subscribable: false, stock: 0, netWeightG: 100,
+    }],
+    plans: undefined,
+  }), '0000000000000005');
+  const db = await createStoreDatabase(emptyStockConfig);
+  const bindings = await composeNativeBindings(db.runtimeUrl, createOriginPolicy(emptyStockConfig, 4319), emptyStockConfig, acceptanceKey);
+  try {
+    const input = {
+      locale: 'en',
+      email: 'shopper@empty-stock.example',
+      configuration: emptyStockConfig.id,
+      country: 'US',
+      subdivisionCode: 'NY',
+      termsAccepted: true,
+      termsRevision: emptyStockConfig.legal.revision,
+      firstName: 'Example',
+      lastName: 'Buyer',
+      phone: '555010100',
+      line1: '10 Main St',
+      city: 'New York',
+      postalCode: '10001',
+      acquisitionCapability: 'subscription-acquisition.v1',
+      cart: { schemaVersion: 1, configuration: emptyStockConfig.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: 'EMPTY-01', quantity: 1 }] },
+    };
+    const quoteBefore = await dispatchAction(bindings, 'offer.validate', input, anonContext(emptyStockConfig));
+    if (quoteBefore.ok) {
+      const qv = quoteBefore.value as { expectedTotal: unknown; quoteAcceptance?: string };
+      const checkoutBefore = await dispatchAction(bindings, 'checkout.create', {
+        ...input, expectedTotal: qv.expectedTotal, ...(qv.quoteAcceptance ? { quoteAcceptance: qv.quoteAcceptance } : {}),
+      }, anonContext(emptyStockConfig));
+      expect(checkoutBefore.ok).toBe(false);
+    } else {
+      expect(quoteBefore.ok).toBe(false);
+    }
+    expect((await db.owner.query('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0].n).toBe(0);
+
+    // Authorize an operator and replenish stock via operator.stockCount.
+    const operators = createPostgresOperatorIdentityStore({ connectionString: db.runtimeUrl });
+    let principalId: string;
+    try {
+      principalId = (await operators.bootstrapFirstAdministrator({ email: 'ops@empty-stock.example' })).principalId;
+    } finally {
+      await operators.close();
+    }
+    await db.owner.query(
+      `INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+       VALUES ($1, 'admin', 'active', 'invitation', now())`,
+      [principalId],
+    );
+    await db.owner.query("UPDATE public.identity_operator_invitations SET phase = 'accepted', accepted_at = now() WHERE principal_id = $1", [principalId]);
+    await db.owner.query(operatorRosterSql.replace(":'email'", '$1'), ['ops@empty-stock.example']);
+    const { accessToken } = await createPostgresSessionStore(db.owner, false).issuer('operator').issue({
+      principalId, email: 'ops@empty-stock.example', role: 'admin',
+    });
+    expect(await dispatchAction(bindings, 'operator.stockCount', { sku: 'EMPTY-01', quantity: 5 }, {
+      config: emptyStockConfig,
+      commandKey: randomUUID(),
+      actor: { operatorRef: principalId, customerRef: null, sessionToken: accessToken },
+    } as never)).toMatchObject({ ok: true });
+
+    const bought = await buyCart(bindings, emptyStockConfig, { sku: 'EMPTY-01', mode: 'one_time' });
+    expect((await db.owner.query('SELECT status FROM public.commerce_orders WHERE id = $1', [bought.orderRef])).rows[0].status).toBe('paid');
+  } finally {
+    await bindings.close();
+    await db.close();
+  }
+}, 60_000);
+
+it('never grants operator access from brief.operator alone and never restores a revoked operator on reapply', async () => {
+  const operatorEmail = 'owner@northleaf.example';
+  const config = await checkedConfig(baseBrief({
+    store: { id: 'operator-safe', mode: 'test_store' },
+    products: [{
+      slug: 'safe-item', sku: 'SAFE-01', name: 'Safe Item', description: 'Safe item.',
+      details: 'Details.', contents: '1 unit', price: '25.00', subscribable: false, stock: 5, netWeightG: 100,
+    }],
+    plans: undefined,
+    operator: { email: operatorEmail },
+  }), '0000000000000006');
+  expect(config.intendedOperatorEmail).toBe(operatorEmail);
+
+  const db = await createStoreDatabase(config);
+  const bindings = await composeNativeBindings(db.runtimeUrl, createOriginPolicy(config, 4319), config, acceptanceKey);
+  try {
+    // Installing and starting from a brief with operator.email creates zero operators.
+    for (const table of ['platform_human_principals', 'platform_human_memberships', 'commerce_operators', 'platform_communication_operators']) {
+      expect((await db.owner.query(`SELECT count(*)::int AS n FROM public.${table}`)).rows[0].n, table).toBe(0);
+    }
+
+    // Explicit bootstrap + accepted membership + roster assignment is idempotent.
+    const operators = createPostgresOperatorIdentityStore({ connectionString: db.runtimeUrl });
+    let principalId: string;
+    try {
+      principalId = (await operators.bootstrapFirstAdministrator({ email: operatorEmail })).principalId;
+    } finally {
+      await operators.close();
+    }
+    await db.owner.query(
+      `INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+       VALUES ($1, 'admin', 'active', 'invitation', now())`,
+      [principalId],
+    );
+    await db.owner.query("UPDATE public.identity_operator_invitations SET phase = 'accepted', accepted_at = now() WHERE principal_id = $1", [principalId]);
+    expect((await db.owner.query(operatorRosterSql.replace(":'email'", '$1'), [operatorEmail])).rows[0].count).toBe('1');
+    expect((await db.owner.query(operatorRosterSql.replace(":'email'", '$1'), [operatorEmail])).rows[0].count).toBe('1');
+    expect((await db.owner.query('SELECT count(*)::int AS n FROM public.commerce_operators')).rows[0].n).toBe(1);
+    expect((await db.owner.query('SELECT count(*)::int AS n FROM public.platform_communication_operators WHERE active = true')).rows[0].n).toBe(1);
+
+    // Revoking the operator membership via the sanctioned lifecycle store must not be undone by reapplying seed, bootstrap, or roster SQL.
+    const backupAdminId = randomUUID();
+    await db.owner.query('INSERT INTO public.platform_human_principals(principal_id, email) VALUES ($1, $2)', [backupAdminId, 'backup-admin@northleaf.example']);
+    await db.owner.query(
+      `INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+       VALUES ($1, 'admin', 'active', 'legacy', now())`,
+      [backupAdminId],
+    );
+    const invitations = createDirectOperatorInvitationStore({ connectionString: 'injected' }, { poolFactory: () => db.owner });
+    await invitations.remove({ actorPrincipalId: backupAdminId, targetPrincipalId: principalId });
+    await db.owner.query('UPDATE public.platform_communication_operators SET active = false WHERE principal_id = $1', [principalId]);
+
+    await db.seed(config);
+    const repeatOperators = createPostgresOperatorIdentityStore({ connectionString: db.runtimeUrl });
+    try {
+      await expect(repeatOperators.bootstrapFirstAdministrator({ email: operatorEmail })).rejects.toThrow('OPERATOR_BOOTSTRAP_ALREADY_INITIALIZED');
+    } finally {
+      await repeatOperators.close();
+    }
+    expect((await db.owner.query(operatorRosterSql.replace(":'email'", '$1'), [operatorEmail])).rows[0].count).toBe('0');
+
+    expect((await db.owner.query('SELECT membership_state FROM public.platform_human_memberships WHERE principal_id = $1', [principalId])).rows)
+      .toEqual([{ membership_state: 'revoked' }]);
+    expect((await db.owner.query('SELECT active FROM public.platform_communication_operators WHERE principal_id = $1', [principalId])).rows)
+      .toEqual([{ active: false }]);
+  } finally {
+    await bindings.close();
+    await db.close();
+  }
+}, 60_000);
 });

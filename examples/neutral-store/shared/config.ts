@@ -39,7 +39,41 @@ export function isValidMarketTimeZone(timeZone: string): boolean {
   }
 }
 
+const INVALID_US_EIN_PREFIXES = new Set([
+  '00', '07', '08', '09', '17', '18', '19', '28', '29', '49', '69', '70', '78', '79', '89', '96', '97',
+]);
+const TAX_ID_CHECKSUM_WEIGHTS = [6, 5, 7, 2, 3, 4, 5, 6, 7] as const;
+const DEFAULT_CHECKSUM_TAX_MARKET = String.fromCharCode(80, 76);
+
+/** Market-aware tax identifier validator (US EIN, 10-digit weighted checksum, or general printable format). */
+export function isValidTaxId(value: string, country = DEFAULT_CHECKSUM_TAX_MARKET): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const market = country.trim().toUpperCase();
+  if (market === 'US') {
+    if (!/^\d{2}-?\d{7}$/u.test(trimmed)) return false;
+    const digits = trimmed.replace(/-/gu, '');
+    return !INVALID_US_EIN_PREFIXES.has(digits.slice(0, 2)) && digits.slice(2) !== '0000000';
+  }
+  if (market === DEFAULT_CHECKSUM_TAX_MARKET || market === 'ZZ') {
+    if (!/^[\d\s-]+$/u.test(trimmed)) return false;
+    const digits = trimmed.replace(/[\s-]/gu, '');
+    return /^\d{10}$/u.test(digits) && digits !== '0000000000'
+      && TAX_ID_CHECKSUM_WEIGHTS.reduce((sum, weight, index) => sum + weight * Number(digits[index]), 0) % 11 === Number(digits[9]);
+  }
+  return /^[A-Za-z0-9][A-Za-z0-9\s-]{3,31}$/u.test(trimmed) && /\d/u.test(trimmed);
+}
+
 export type PurchaseMode = 'one_time' | 'subscription';
+export type CommercialProfile = 'one_time_only' | 'one_time_with_subscriptions' | 'subscription_first';
+
+export interface BriefProviders {
+  readonly payments: string;
+  readonly email: string;
+  readonly tax: string;
+  readonly shipping: string;
+}
 
 export interface BundleCard {
   code: string;
@@ -120,6 +154,10 @@ export interface StoreConfig {
   mode?: 'demo' | 'test_store' | 'live';
   /** The database holds this store only: no demo promotion, and its marker carries this digest. `./lifecycle up --brief` sets it. */
   soleStore?: string;
+  /** Requested provider names from a store brief; naming a provider never binds an adapter. */
+  briefProviders?: BriefProviders;
+  /** Intended initial operator address from a store brief; metadata only and never grants access. */
+  intendedOperatorEmail?: string;
   inventory: { renewalProtection: RenewalStockProtectionPolicy };
   checkoutRecoveryReminders: CheckoutRecoveryReminderSchedule;
   subscriptionCreation: { editWindowHours: number };
@@ -173,6 +211,9 @@ export interface StoreConfig {
     /** Close only fresh bundle sales. Existing orders and recurring contracts keep their terms. */
     bundleSales?: boolean;
     independentRenewals?: boolean;
+    commercialProfile?: CommercialProfile;
+    leadingMode?: PurchaseMode;
+    permittedPurchaseModes?: readonly PurchaseMode[];
     layout: 'cards' | 'list';
     products: readonly Product[];
     minUnits: number;
@@ -263,6 +304,8 @@ function* marketRules({ country, currency, timezone }: StoreConfig['market']): G
 function* identityRules({ legal, brand, features }: StoreConfig): Generator<FieldRule> {
   yield [typeof legal.revision === 'string' && legal.revision === legal.revision.trim() && legal.revision.length >= 1 && legal.revision.length <= 64,
     'legal.revision', '1 to 64 characters without whitespace at either end'];
+  yield [isWhole(legal.returnsDays) && legal.returnsDays >= 0 && legal.returnsDays <= 365,
+    'legal.returnsDays', 'a whole number from 0 to 365'];
   yield [Boolean(brand.name.trim()), 'brand.name', 'text that is not blank'];
   yield [features.risk === false, 'features.risk', 'false. The starter has no risk service'];
 }
@@ -409,8 +452,15 @@ export function assertConfig(config: StoreConfig): void {
     'subscriptionCreation.editWindowHours', 'a whole number from 1 to 720']]);
   requireFields('starter_configuration_invalid', [[config.policyAuthority === undefined || config.policyAuthority === 'repo' || config.policyAuthority === 'database',
     'policyAuthority', 'repo or database, or omitted']]);
-  requireFields('starter_configuration_invalid', [[['undefined', 'boolean'].includes(typeof config.demoDiagnostics), 'demoDiagnostics', 'true or false, or omitted'],
-    [config.soleStore === undefined || /^[a-f0-9]{16}$/u.test(config.soleStore), 'soleStore', '16 hexadecimal digits, or omitted']]);
+  requireFields('starter_configuration_invalid', [['undefined', 'boolean'].includes(typeof config.demoDiagnostics) ? [true, 'demoDiagnostics', 'true or false, or omitted'] : [false, 'demoDiagnostics', 'true or false, or omitted'],
+    [config.soleStore === undefined || /^[a-f0-9]{16}$/u.test(config.soleStore), 'soleStore', '16 hexadecimal digits, or omitted'],
+    [config.intendedOperatorEmail === undefined || (typeof config.intendedOperatorEmail === 'string' && config.intendedOperatorEmail.length <= 254
+      && !/\s/u.test(config.intendedOperatorEmail) && /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/u.test(config.intendedOperatorEmail)),
+    'intendedOperatorEmail', 'a plain e-mail address, or omitted'],
+    ...(config.briefProviders === undefined ? [] : (['payments', 'email', 'tax', 'shipping'] as const).map((slot): FieldRule => [
+      typeof config.briefProviders?.[slot] === 'string' && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u.test(config.briefProviders[slot]),
+      `briefProviders.${slot}`, 'a lower-case provider name',
+    ]))]);
   assertRenewalConfig(config.renewal, config.market.locales);
   assertRetention(config.renewal.subscriptionCare);
   for (const offer of Object.values(config.subscriptionOffers)) assertSubscriptionOffer(offer, config.subscriptionEditing.catalogue.map(product => product.sku));
@@ -465,10 +515,18 @@ export function assertConfig(config: StoreConfig): void {
     seen.add(product.sku);
     slugs.add(product.slug);
   }
-  const { independentRenewals, bundleSales } = offer;
+  const { independentRenewals, bundleSales, commercialProfile, leadingMode, permittedPurchaseModes: offerModes } = offer;
   requireFields('starter_configuration_invalid', [
     [independentRenewals === undefined || typeof independentRenewals === 'boolean', 'offer.independentRenewals', 'true or false, or omitted'],
     [bundleSales === undefined || typeof bundleSales === 'boolean', 'offer.bundleSales', 'true or false, or omitted'],
+    [commercialProfile === undefined || ['one_time_only', 'one_time_with_subscriptions', 'subscription_first'].includes(commercialProfile),
+      'offer.commercialProfile', 'one_time_only, one_time_with_subscriptions, subscription_first, or omitted'],
+    [leadingMode === undefined || leadingMode === 'one_time' || leadingMode === 'subscription',
+      'offer.leadingMode', 'one_time or subscription, or omitted'],
+    [offerModes === undefined || (Array.isArray(offerModes) && offerModes.length > 0
+      && offerModes.every(mode => mode === 'one_time' || mode === 'subscription')
+      && new Set(offerModes).size === offerModes.length),
+    'offer.permittedPurchaseModes', 'a distinct non-empty list of one_time and/or subscription, or omitted'],
   ]);
   const cards = new Set<string>();
   for (const [index, card] of (offer.bundleOffers ?? []).entries()) {

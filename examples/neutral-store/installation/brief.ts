@@ -39,10 +39,14 @@ export const briefText = (findings: ReturnType<typeof briefReport>['findings'], 
 type Media = { name: string; file: string; sha256: string; bytes: number };
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-/** What the generated store runs without a provider. */
+/** What the generated store runs without an external provider adapter. */
 const builtIn = { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' } as const;
-const unconnected = ({ providers }: StoreBrief) => (Object.keys(builtIn) as (keyof typeof builtIn)[])
-  .filter(kind => providers[kind] !== builtIn[kind]).map(kind => `${kind} ${providers[kind]} (uses ${builtIn[kind]})`).join(', ');
+const unconnected = ({ providers, tax }: StoreBrief) => (Object.keys(builtIn) as (keyof typeof builtIn)[])
+  .filter(kind => !(kind === 'tax' && tax.mode === 'us_exclusive_test_table' && providers.tax === 'local-test-table') && providers[kind] !== builtIn[kind])
+  .map(kind => kind === 'payments' || kind === 'tax'
+    ? `${kind} ${providers[kind]} (unbound; refuses until bound)`
+    : `${kind} ${providers[kind]} (uses ${builtIn[kind]})`)
+  .join(', ');
 
 /** Reads and checks the brief and builds the complete store from it. Writes nothing. */
 export async function prepareBrief(root: string, briefPath: string) {
@@ -80,29 +84,36 @@ export async function prepareBrief(root: string, briefPath: string) {
 }
 
 /** The part that the installed database keeps. Everything else may change with the next `up`. */
-function kept({ store, market, plans, products }: StoreBrief): Record<string, unknown> {
-  const facts: Record<string, unknown> = { 'store.id': store.id, 'store.mode': store.mode, market, plans: plans ?? null, 'products (order or number)': products.map(({ sku }) => sku) };
-  for (const { sku, slug, priceMinor, subscribable, stock, netWeightG, gtin } of products) {
-    for (const [name, value] of Object.entries({ slug, price: priceMinor, subscribable, stock, netWeightG, gtin })) facts[`products.${sku}.${name}`] = value;
+function kept({ store, market, plans, products, tax }: StoreBrief): Record<string, unknown> {
+  const facts: Record<string, unknown> = {
+    'store.id': store.id,
+    'store.mode': store.mode,
+    market,
+    plans: plans ?? null,
+    'tax.mode': tax.mode,
+    'products (order or number)': products.map(({ sku }) => sku),
+  };
+  for (const { sku, slug, priceMinor, subscribable, oneTime, stock, netWeightG, gtin } of products) {
+    for (const [name, value] of Object.entries({ slug, price: priceMinor, subscribable, oneTime: oneTime ?? true, stock, netWeightG, gtin })) {
+      facts[`products.${sku}.${name}`] = value;
+    }
   }
   return facts;
 }
 
-/** Selects the first sellable product (`stock > 0`) for each purchase mode offered by the brief. */
+/** Selects the first sellable product (`stock > 0`) for each purchase mode offered by the brief, falling back to the first offered SKU when stock is zero so the store still boots while checkout and storefront proof fail closed until stock is replenished. */
 function selectionEntryForBrief(brief: StoreBrief): Record<string, string> {
   const sellable = (product: StoreBrief['products'][number]) => product.stock > 0;
-  const candidates: readonly (readonly [mode: 'one_time' | 'subscription', sku: string | undefined])[] = [
-    ['one_time', brief.products.find(sellable)?.sku],
-    ...(brief.products.some(product => product.subscribable)
-      ? [['subscription', brief.products.find(product => product.subscribable && sellable(product))?.sku] as const]
-      : []),
-  ];
-  const missing = candidates.filter(([, sku]) => !sku).map(([mode]) => mode);
-  if (missing.length) {
-    throw refused('starter_brief_stock_unavailable', 'products',
-      `No sellable product (stock above 0) is available for ${missing.join(', ')}.`);
+  const entries: [mode: 'one_time' | 'subscription', sku: string][] = [];
+  const oneTimeProducts = brief.products.filter(product => product.oneTime ?? true);
+  if (oneTimeProducts.length) {
+    entries.push(['one_time', (oneTimeProducts.find(sellable) ?? oneTimeProducts[0]!).sku]);
   }
-  return Object.fromEntries(candidates.map(([mode, sku]) => [mode, `/cart?${new URLSearchParams({ mode, line: `${sku}:1` })}`]));
+  const subscriptionProducts = brief.products.filter(product => product.subscribable);
+  if (subscriptionProducts.length) {
+    entries.push(['subscription', (subscriptionProducts.find(sellable) ?? subscriptionProducts[0]!).sku]);
+  }
+  return Object.fromEntries(entries.map(([mode, sku]) => [mode, `/cart?${new URLSearchParams({ mode, line: `${sku}:1` })}`]));
 }
 
 async function applyBrief(root: string, brief: StoreBrief, key: string, current: StoreBrief | null, images: ReadonlyMap<string, Media>, volume?: string) {

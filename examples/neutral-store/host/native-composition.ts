@@ -37,7 +37,7 @@ import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
 import { storeMode, type StoreConfig } from '../shared/config.ts';
-import { storeRefusal } from '../shared/refusals.ts';
+import { storeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
 import { storeMailSigns } from '../shared/store-sign.ts';
 import { warnLegacyStore } from './demonstration-marker.ts';
 import type { StoreProviderBindings } from './store-operations.ts';
@@ -69,7 +69,7 @@ import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/se
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation, isAcceptedSubscriptionPurchase, operatorPurchaseFacts, repairPaidActivation, singleActivationPending } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
-import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+import { referenceCardProvider, createUsTaxLifecycleBridge, matchesMixedPaymentScope, usesExplicitLocalTestTaxTable, type UsTaxLifecycleBridge, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { composeOrderRefunds, settleRefundWebhook } from './order-refund.ts';
 import { composeReturnRefunds } from './return-refund.ts';
 import { renewalAdapter } from './portable-rail-composition.ts';
@@ -296,6 +296,66 @@ export async function loadOwnedPaymentRailModule(): Promise<OwnedPaymentRailModu
   return existsSync(ownedRail)
     ? await import(ownedRail.href) as OwnedPaymentRailModuleLike
     : undefined;
+}
+
+export interface RequestedProviderStatus {
+  readonly requested: string;
+  readonly bound: boolean;
+  readonly boundKind: string | null;
+  readonly localDefault: boolean;
+}
+
+export interface ResolvedProviderBindings {
+  readonly payments: RequestedProviderStatus;
+  readonly tax: RequestedProviderStatus;
+  readonly email: RequestedProviderStatus;
+  readonly shipping: RequestedProviderStatus;
+}
+
+const normalizeProviderName = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]/gu, '');
+const taxAdapterMatches = (requested: string, boundAdapter: string): boolean => {
+  const req = normalizeProviderName(requested), bound = normalizeProviderName(boundAdapter);
+  return req === bound || (req === referenceCardProvider && bound === `${referenceCardProvider}tax`);
+};
+
+/** Compares brief-requested provider names against actual bound adapters; a configured name alone is never a binding. */
+export function resolveProviderBindingStatus(
+  config: StoreConfig,
+  mounted: { paymentKind?: string | null; taxAdapterKind?: string | null; emailMode?: string; fulfillmentKind?: string | null } = {},
+): ResolvedProviderBindings {
+  const briefProviders = config.briefProviders;
+  if (!briefProviders) {
+    const paymentKind = mounted.paymentKind ?? 'simulator';
+    const taxKind = mounted.taxAdapterKind ?? (config.purchase.taxBasis === 'tax_exclusive' ? 'external' : 'none');
+    const emailKind = mounted.emailMode ?? 'capture';
+    return {
+      payments: { requested: paymentKind, bound: true, boundKind: paymentKind, localDefault: paymentKind === 'simulator' },
+      tax: { requested: taxKind, bound: true, boundKind: taxKind, localDefault: taxKind === 'none' },
+      email: { requested: emailKind, bound: true, boundKind: emailKind, localDefault: emailKind === 'capture' },
+      shipping: { requested: mounted.fulfillmentKind ?? 'manual', bound: true, boundKind: mounted.fulfillmentKind ?? 'manual', localDefault: !mounted.fulfillmentKind },
+    };
+  }
+  const match = (requested: string, boundKind: string | null, local: boolean, same = (a: string, b: string) => normalizeProviderName(a) === normalizeProviderName(b)): RequestedProviderStatus =>
+    local ? { requested, bound: true, boundKind: requested, localDefault: true }
+      : { requested, bound: boundKind !== null && same(requested, boundKind), boundKind, localDefault: false };
+  return {
+    payments: match(briefProviders.payments, mounted.paymentKind ?? null, briefProviders.payments === 'simulator'),
+    tax: match(briefProviders.tax, mounted.taxAdapterKind ?? null,
+      (briefProviders.tax === 'none' && config.purchase.taxBasis !== 'tax_exclusive')
+      || (briefProviders.tax === 'local-test-table' && usesExplicitLocalTestTaxTable(config)), taxAdapterMatches),
+    email: briefProviders.email === 'capture'
+      ? { requested: 'capture', bound: true, boundKind: 'capture', localDefault: true }
+      : { requested: briefProviders.email, bound: mounted.emailMode === 'test', boundKind: mounted.emailMode === 'test' ? briefProviders.email : null, localDefault: false },
+    shipping: match(briefProviders.shipping, mounted.fulfillmentKind ?? null, briefProviders.shipping === 'manual'),
+  };
+}
+
+function unboundProviderAction(kind: 'payments' | 'tax', requested: string): ActionBinding {
+  const { code, observed, cause, fix, recheck } = unboundProviderRefusal(kind, requested);
+  const answer = { ok: false as const, code, status: 503 as const, message: `Observed: ${observed} Cause: ${cause} Recheck: ${recheck}`, fix };
+  const action: ActionBinding = async () => answer;
+  action.readsCheckoutReceipt = true;
+  return action;
 }
 
 /** The host cannot see the key of a ready-made adapter, so a store with an explicit mode uses the simulator only. */
@@ -568,11 +628,21 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const personalData = createStarterPersonalDataRegistry();
   const destinationV2 = destinationV2Capabilities({ rail: 'native', installed: true, issuanceEnabled: true, privacyRegistry: personalData });
   const taxLane = createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
+  const explicitLocalTax = !options?.taxAdapter && !options?.taxLifecycle && !ownedTaxAdapter && usesExplicitLocalTestTaxTable(config);
   const effectiveTaxLifecycle = options?.taxLifecycle
     ?? (!options?.taxAdapter && ownedTaxAdapter && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive
       ? createUsTaxLifecycleBridge({ config, adapter: ownedTaxAdapter })
-      : undefined);
+      : explicitLocalTax
+        ? createUsTaxLifecycleBridge({ config })
+        : undefined);
   const effectiveTaxAdapter = options?.taxAdapter ?? effectiveTaxLifecycle?.taxAdapter ?? ownedTaxAdapter;
+  const externalTaxKind = options?.taxAdapter
+    ? options.taxAdapter.capabilities().scope.adapter
+    : ownedTaxAdapter
+      ? ownedTaxAdapter.capabilities().scope.adapter
+      : options?.taxLifecycle && !options.taxLifecycle.offline
+        ? options.taxLifecycle.taxAdapter.capabilities().scope.adapter
+        : null;
   const exclusiveTax = effectiveTaxAdapter && destinationV2.destinationAddressV2.available
     ? {
       pool,
@@ -773,9 +843,17 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return cardSetup ? { ...rail, ingress: cardSetup.ingress(db => createRail(db).ingress) } : rail;
       })()
       : undefined);
-  const channelKey = options?.channelKey ?? activePaymentRail?.provider ?? 'sandbox';
-  // Sandbox simulator writes need the sandbox channel and no mounted provider rail, in test or live mode.
-  const sandboxWrites = channelKey === 'sandbox' && !activePaymentRail;
+  const providerStatus = resolveProviderBindingStatus(config, {
+    paymentKind: activePaymentRail?.provider ?? configuredPaymentAdapter?.capabilities.providerKind ?? null,
+    taxAdapterKind: externalTaxKind,
+    emailMode: delivery.mode,
+    fulfillmentKind: options?.fulfillmentAdapters?.[0]?.capabilities.providerRef ?? null,
+  });
+  const paymentUnbound = !providerStatus.payments.bound;
+  const taxUnbound = !providerStatus.tax.bound;
+  const channelKey = options?.channelKey ?? activePaymentRail?.provider ?? (paymentUnbound ? providerStatus.payments.requested : 'sandbox');
+  // Sandbox simulator writes need the sandbox channel, no mounted provider rail, and no unbound external payment provider.
+  const sandboxWrites = channelKey === 'sandbox' && !activePaymentRail && !paymentUnbound;
   const offlineMixedCard = options?.paymentAdapter?.offlineMixedCard === true
     && options.paymentRailMode === 'test' && !options.paymentRail && activePaymentRail?.adapter === options.paymentAdapter;
   const actions: ApplicationBindings['actions'] = { ...capabilities.actions, 'storefront.catalogue': storefront.action,
@@ -826,6 +904,17 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   }));
   Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { channelKey, sandboxWrites, ...(privateCapture ? { capture: privateCapture } : {}) }));
   Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { sandboxWrites, ...(privateCapture ? { capture: privateCapture } : {}) }));
+  if (taxUnbound) {
+    const refuseTax = unboundProviderAction('tax', providerStatus.tax.requested);
+    for (const operation of ['offer.validate', 'checkout.create'] as const) actions[operation] = refuseTax;
+  }
+  if (paymentUnbound) {
+    const refusePayment = unboundProviderAction('payments', providerStatus.payments.requested);
+    const guarded = taxUnbound
+      ? (['payment.simulate', 'checkout.inlineRetry', 'checkout.tokenPay'] as const)
+      : (['checkout.create', 'payment.simulate', 'checkout.inlineRetry', 'checkout.tokenPay'] as const);
+    for (const operation of guarded) actions[operation] = refusePayment;
+  }
   actions['checkout.recoveryStart'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');
     if (Object.keys(payload).some(key => !['orderRef', 'subscriptionRef', 'locale'].includes(key))) return refused('starter_input_invalid');
