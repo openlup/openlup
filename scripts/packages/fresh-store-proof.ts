@@ -120,7 +120,9 @@ export function verifyEnumeratedCatalogue(
       assert(abs.startsWith(`${recipeDir}/`), `Declared file escapes recipe directory for ${entry.id}: ${rel}`);
       assert(existsSync(abs), `Missing declared file ${entry.id}/${rel}`);
     }
-    assert(existsSync(join(recipeDir, manifest.files.serverEntry)), `Missing serverEntry for ${entry.id}`);
+    const serverEntryAbs = resolve(recipeDir, manifest.files.serverEntry);
+    assert(serverEntryAbs.startsWith(`${recipeDir}/`), `serverEntry escapes recipe directory for ${entry.id}: ${manifest.files.serverEntry}`);
+    assert(existsSync(serverEntryAbs), `Missing serverEntry for ${entry.id}`);
     for (const specifier of entry.contractImports ?? []) assert(specifier.startsWith("@openlup/"), `Non-platform contractImport in ${entry.id}: ${specifier}`);
     ranges[entry.openlupPlatformRange] = (ranges[entry.openlupPlatformRange] ?? 0) + 1;
     entries.push({ id: entry.id, serverEntry: manifest.files.serverEntry, recipeDir });
@@ -150,10 +152,10 @@ console.log(JSON.stringify(failed));`;
   return { count: indexIds.length, ids: indexIds, ranges };
 }
 
-function runExpectingRefusal(command: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv): { status: number | null; stdout: string } {
-  const child = spawnSync(command, args, { cwd, env: environment, encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+function runOpenlupCli(openlupBin: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv): { status: number | null; stdout: string; stderr: string } {
+  const child = spawnSync(process.execPath, [openlupBin, ...args], { cwd, env: environment, encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
   if (child.error) throw child.error;
-  return { status: child.status, stdout: child.stdout ?? "" };
+  return { status: child.status, stdout: child.stdout ?? "", stderr: child.stderr ?? "" };
 }
 
 /** Proves compatible plan success and pre-write refusal across plan, add (with and without --verify), and verify. */
@@ -166,11 +168,15 @@ export function proveVersionRangeRefusal(
   const index = JSON.parse(readFileSync(join(catalogueDir, "index.json"), "utf8")) as { recipes: CatalogueIndexEntry[] };
   const entry = index.recipes.find(item => item.id === recipeId);
   assert(entry, `Recipe ${recipeId} missing from catalogue index.json`);
-  const installedVersion = (JSON.parse(readFileSync(join(application, "node_modules/@openlup/platform/package.json"), "utf8")) as { version: string }).version;
+  const platformPkgDir = resolve(application, "node_modules/@openlup/platform");
+  const platformPkg = JSON.parse(readFileSync(join(platformPkgDir, "package.json"), "utf8")) as { version: string; bin?: { openlup?: string } };
+  const installedVersion = platformPkg.version;
+  const openlupBin = resolve(platformPkgDir, platformPkg.bin?.openlup ?? "src/lifecycle/openlup.mjs");
+  assert(openlupBin.startsWith(`${platformPkgDir}/`), `openlup bin escapes @openlup/platform: ${openlupBin}`);
+  assert(existsSync(openlupBin), `Missing openlup CLI entry: ${openlupBin}`);
 
   // 1. Compatible recipe plan succeeds on the changed US store.
-  const compatible = spawnSync("npx", ["--no", "--", "openlup", "recipe", "plan", recipeId, "--catalog", catalogueDir, "--json"],
-    { cwd: application, env: environment, encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+  const compatible = runOpenlupCli(openlupBin, ["recipe", "plan", recipeId, "--catalog", catalogueDir, "--json"], application, environment);
   assert.equal(compatible.status, 0, compatible.stdout || compatible.stderr);
   assert.equal((JSON.parse(compatible.stdout) as { state: string }).state, "complete");
 
@@ -198,12 +204,13 @@ export function proveVersionRangeRefusal(
     const beforeEntries = existsSync(adaptersRoot) ? readdirSync(adaptersRoot).sort() : undefined;
     const assertUnmutated = (dest: string) => {
       assert.equal(existsSync(dest), false, `Refused command mutated destination: ${dest}`);
+      assert.equal(existsSync(`${dest}.provenance.json`), false, `Refused command wrote sibling provenance: ${dest}.provenance.json`);
       assert.deepEqual(existsSync(adaptersRoot) ? readdirSync(adaptersRoot).sort() : undefined, beforeEntries, "Refused command mutated owned/adapters entries");
       assert.equal(existsSync(indexPath) ? readFileSync(indexPath, "utf8") : undefined, beforeIndex, "Refused command mutated owned/adapters/index.json");
       assert.equal(existsSync(provPath) ? readFileSync(provPath, "utf8") : undefined, beforeProv, "Refused command mutated provenance ledger");
     };
 
-    const plan = runExpectingRefusal("npx", ["--no", "--", "openlup", "recipe", "plan", recipeId, "--catalog", scratch, "--json"], application, environment);
+    const plan = runOpenlupCli(openlupBin, ["recipe", "plan", recipeId, "--catalog", scratch, "--json"], application, environment);
     assert.equal(plan.status, 1, plan.stdout);
     const planReport = JSON.parse(plan.stdout) as { conflicts: { code: string }[] };
     assert(planReport.conflicts.some(c => c.code === "OPENLUP_E_RECIPE_PLAN_PLATFORM_CONFLICT"), plan.stdout);
@@ -212,7 +219,7 @@ export function proveVersionRangeRefusal(
     for (const extra of [[], ["--verify"], ["--force"], ["--allow-unverified"]] as const) {
       const tag = extra.length ? extra[0]!.slice(2) : "plain";
       const dest = join(adaptersRoot, recipeId.split("/")[0]!, `refused-${tag}`);
-      const added = runExpectingRefusal("npx", ["--no", "--", "openlup", "recipe", "add", recipeId, "--dest", dest, "--catalog", scratch, ...extra, "--json"], application, environment);
+      const added = runOpenlupCli(openlupBin, ["recipe", "add", recipeId, "--dest", dest, "--catalog", scratch, ...extra, "--json"], application, environment);
       assert.equal(added.status, 1, added.stdout);
       const addReport = JSON.parse(added.stdout) as { state: string; installedPlatformVersion: string; requiredPlatformRange: string; findings: { code: string }[] };
       assert.equal(addReport.state, "refused", added.stdout);
@@ -222,7 +229,7 @@ export function proveVersionRangeRefusal(
       assertUnmutated(dest);
     }
 
-    const verified = runExpectingRefusal("npx", ["--no", "--", "openlup", "recipe", "verify", recipeCopy, "--skip-tests", "--skip-typecheck", "--json"], application, environment);
+    const verified = runOpenlupCli(openlupBin, ["recipe", "verify", recipeCopy, "--skip-tests", "--skip-typecheck", "--json"], application, environment);
     assert.equal(verified.status, 1, verified.stdout);
     const verifyReport = JSON.parse(verified.stdout) as { findings: { code: string }[] };
     assert(verifyReport.findings.some(f => f.code === "OPENLUP_E_RECIPE_PLATFORM_RANGE"), verified.stdout);
