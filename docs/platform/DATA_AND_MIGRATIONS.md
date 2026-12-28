@@ -311,6 +311,15 @@ Frozen historical record (2026-11-13) archived in [Data and migrations evidence]
 
 ## Retained renewal storage
 
+A trusted service can read a composed final calculation with
+`public.tax_calculation_read_probe_v1(uuid,text)` using the calculation ID and
+adapter evidence digest. Keep the result on the server. It includes the retained
+tax request without the address, the final adapter money and evidence. Reattach
+the current verified destination address and call `verifyTaxQuoteResult`.
+Stop on a null read or failed verification. Expired facts support comparison
+only. A match grants no permission to collect or post. The additive reader
+uses the existing erasure lock and requires READ COMMITTED.
+
 `public.subscription_read_frozen_renewal_generation(uuid,uuid)` reads the original UTC anchor
 and frozen agreement by operation and commercial generation. Existing operations use their
 row UUID for both coordinates. The [projection contract](../../tests/postgres/subscriptionPublicRenewalFixture.ts)

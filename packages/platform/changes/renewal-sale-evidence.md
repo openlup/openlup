@@ -1,0 +1,1 @@
+A trusted worker can recover the address-free request and final tax evidence for comparison after restart. Run the native migrations before using the optional reader. Existing stores keep manual handling.

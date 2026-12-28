@@ -12703,6 +12703,19 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "tax-calculation-probe",
+        "path": "db/platform/migrations/20261227140005_tax_calculation_probe.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.tax_calculation_read_probe_v1(uuid,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19651,6 +19664,17 @@
           "signature": "public.payment_capture_review(uuid,uuid,text,uuid,uuid,jsonb,text,text)",
           "beforeSha256": null,
           "afterSha256": "105af15da33980456446bc926dedcb446ba057bd447aa1eb976b0aa01ea1e0a5"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140005_tax_calculation_probe.sql",
+      "sha256": "679f19488abf9e916404229087458eb19a33ef16e59f91385b89e8edf807e422",
+      "functions": [
+        {
+          "signature": "public.tax_calculation_read_probe_v1(uuid,text)",
+          "beforeSha256": null,
+          "afterSha256": "3b104fa48d5f13cd6219d97d6ed882cf701d81f1cd51d8dc1206c5bac7b4c6c0"
         }
       ]
     }
