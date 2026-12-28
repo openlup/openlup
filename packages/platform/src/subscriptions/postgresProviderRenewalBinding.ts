@@ -354,18 +354,25 @@ export function createPostgresProviderRenewalBinding(input: {
     if (observed.observedMoney.amountMinor !== attempt.amountMinor || observed.observedMoney.currency !== attempt.currency) throw new Error("subscription_renewal_provider_money_mismatch");
     // A provider time remains nullable. Neither the clock nor checkedAt repairs it.
     const occurredAt = observed.providerOccurredAt ? nativeInstant(observed.providerOccurredAt) : null;
-    // Retain the historical lookup key for exact completed readback replay.
+    // Enrollment precedes the first attempt. Keep the historical read key
+    // and payload everywhere else, including on an older database.
+    const enrolled = netFixed && observed.kind === "failed"
+      && (await db.query("SELECT to_regprocedure('public.renewal_sale_retry(uuid,text,jsonb)') IS NOT NULL AS installed")).rows[0]?.installed === true
+      && (await db.query("SELECT public.renewal_sale_retry($1,'read','{}') IS NOT NULL AS enrolled", [intent])).rows[0]?.enrolled === true;
+    const final = !observed.unfinished && (observed.intentRef === undefined || observed.intentRef === intent)
+      && (observed.providerAccountRef === undefined || observed.providerAccountRef === payments.adapter.accountScope?.accountRef);
     const refusal = observed.kind === "failed" && "refusal" in observed ? renewalRefusal(observed.refusal) : undefined;
     const historicalPayload = { observedMoney: observed.observedMoney, providerOccurredAt: occurredAt,
-      ...(refusal ? { refusal } : {}) };
+      ...(refusal ? { refusal } : {}), ...(enrolled ? { final } : {}) };
     const key = `provider-read:${a.id}:${createHash("sha256").update(JSON.stringify({ checkedAt, ...historicalPayload, status: observed.kind })).digest("hex")}`;
     const payload = { ...historicalPayload, ...(observed.kind === "succeeded" && observed.capturedAmountBasis
       ? { capturedAmountBasis: observed.capturedAmountBasis,
           ...(observed.providerAccountRef ? { providerAccountRef: observed.providerAccountRef } : {}) } : {}) };
     const recorded = await payments.reconciliation.recordEvidence({ idempotencyKey: key, provider: payments.provider,
       providerPaymentId: remote, paymentIntentId: intent, paymentAttemptId: a.id, localStatus: a.status,
-      providerStatus: observed.kind, correctionStatus: "observed", checkedAt, payload: historicalPayload });
+      providerStatus: enrolled && !final ? "pending" : observed.kind, correctionStatus: "observed", checkedAt, payload: historicalPayload });
     if (!recorded.reconciliationId) throw new Error("payment_reconciliation_evidence_readback_invalid");
+    if (enrolled && !final) return { ...empty, status: "pending", verifiedEvidenceRef: recorded.reconciliationId, eventKey: key };
     if (!occurredAt) return { ...empty, status: observed.kind, verifiedEvidenceRef: recorded.reconciliationId,
       eventKey: key, amountMinor: observed.observedMoney.amountMinor, currency: observed.observedMoney.currency };
     if (observed.kind === "succeeded" && observed.capturedAmountBasis !== "provider_capture_v1") return empty;

@@ -98,6 +98,8 @@ DECLARE
   rec jsonb;
   token jsonb;
   history text;
+  attempts uuid[];
+  names text[];
   due timestamptz;
   stage integer;
   checked_at timestamptz;
@@ -119,12 +121,17 @@ BEGIN
     OR rec#>>'{binding,operation}' IS DISTINCT FROM o.renewal_operation_id::text
     OR rec#>>'{binding,order}' IS DISTINCT FROM o.order_id::text THEN RETURN NULL; END IF;
 
-  -- Reconciliation and signed ingress can append facts without changing
-  -- a failed attempt. Fence their intent FKs until this decision commits.
-  -- Unresolved history is manual even after an earlier definitive refusal.
+  -- Either foreign key can be absent. Fence both parents before the
+  -- final read and include even orphan observations by every saved name.
   IF p_lock THEN
     PERFORM 1 FROM public.commerce_settlement_intents WHERE id=o.settlement_intent_id FOR UPDATE NOWAIT;
+    PERFORM 1 FROM public.payment_provider_attempts WHERE settlement_intent_id=o.settlement_intent_id
+      ORDER BY id FOR UPDATE NOWAIT;
   END IF;
+  SELECT array_agg(DISTINCT a.id),array_agg(DISTINCT name) FILTER (WHERE name<>'')
+    INTO attempts,names FROM public.payment_provider_attempts a
+    CROSS JOIN LATERAL unnest(ARRAY[a.provider_attempt_id,a.provider_session_id,a.response_payload->>'providerAttemptId']) name
+    WHERE a.settlement_intent_id=o.settlement_intent_id;
   -- The settlement worker also records follow-ups on waiting obligations.
   -- Its "refused" summary may contain unfinished or unnamed payments. Accept
   -- only the complete set of known references at that observation's rung.
@@ -134,7 +141,9 @@ BEGIN
     SELECT FROM public.payment_provider_reconciliation_runs r
     LEFT JOIN public.subscription_retry_receipts observed ON observed.obligation_id=o.id
       AND observed.kind='failure' AND observed.input->>'paymentAttemptId'=r.payment_attempt_id::text
-    WHERE r.payment_intent_id=o.settlement_intent_id AND (
+    WHERE (r.payment_intent_id=o.settlement_intent_id OR r.payment_attempt_id=ANY(attempts)
+        OR (r.provider=rec#>>'{binding,scope,providerKey}' AND r.provider_payment_id=ANY(names))) AND (
+      r.payment_intent_id=o.settlement_intent_id AND r.payment_attempt_id=ANY(attempts) AND
       observed.attempt_sequence BETWEEN 0 AND stage AND r.provider=observed.input->>'provider'
       AND r.correction_status='observed' AND (
         -- The operator recorder can report failed while storing pending.
@@ -145,11 +154,14 @@ BEGIN
             WHERE a.id=r.payment_attempt_id AND a.settlement_intent_id=o.settlement_intent_id
               AND r.provider_payment_id=coalesce(a.provider_attempt_id,a.response_payload->>'providerAttemptId')
               AND r.payload=jsonb_build_object(
-                'observedMoney',jsonb_build_object('amountMinor',a.amount_minor,'currency',a.currency),
+                'final',true,'observedMoney',jsonb_build_object('amountMinor',a.amount_minor,'currency',a.currency),
                 'providerOccurredAt',r.payload->'providerOccurredAt','refusal',r.payload->'refusal')
               AND jsonb_typeof(r.payload->'providerOccurredAt') IN ('string','null')
               AND r.payload#>>'{refusal,code}'=observed.input->>'failureClass'
+              AND (NOT (r.payload->'refusal' ? 'adviceCode') OR r.payload#>>'{refusal,adviceCode}'='try_again_later')
               AND jsonb_typeof(r.payload#>'{refusal,hints}')='array'
+              AND r.payload#>'{refusal,hints}' <@ CASE WHEN observed.input->>'failureClass'='soft_retry_delayed'
+                THEN '["transient","limitExceeded"]'::jsonb ELSE '["transient"]'::jsonb END
               AND (r.payload->'refusal')-ARRAY['code','hints','adviceCode']='{}'::jsonb))
         OR (r.provider_status='refused' AND r.local_status='failed'
           AND r.provider_payment_id IS NULL
@@ -166,7 +178,13 @@ BEGIN
           ELSE false END)
       )) IS NOT TRUE)
     OR EXISTS (SELECT FROM public.payment_provider_attempt_evidence e
-      WHERE e.settlement_intent_id=o.settlement_intent_id AND e.signature_verified AND e.event_type<>'payment.failed')
+      WHERE e.signature_verified AND (e.settlement_intent_id=o.settlement_intent_id OR e.payment_attempt_id=ANY(attempts)
+          OR (e.provider=rec#>>'{binding,scope,providerKey}' AND e.provider_payment_id=ANY(names)))
+        AND NOT EXISTS (SELECT FROM public.payment_provider_attempts a
+          WHERE e.event_type='payment.failed' AND e.settlement_intent_id=o.settlement_intent_id
+            AND a.id=e.payment_attempt_id AND a.settlement_intent_id=o.settlement_intent_id
+            AND a.provider=e.provider AND e.provider_payment_id=coalesce(a.provider_attempt_id,a.response_payload->>'providerAttemptId')
+            AND e.processing_status='processed'))
     THEN RETURN '{"route":"reconcile","reconcileReason":"payment_outcome_unconfirmed"}'::jsonb; END IF;
 
   SELECT (r.result->>'next_retry_at')::timestamptz INTO due FROM public.subscription_retry_receipts r

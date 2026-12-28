@@ -812,15 +812,40 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
           await observer.query('ROLLBACK TO observation');
         }
       } finally { await observer.query('ROLLBACK'); observer.release(); }
-      // Corroboration from the renewal binding has a different identity
-      // and payload than either the operator audit or the periodic scan.
-      await installer!.query(`SELECT public.commerce_payment_control_record_reconciliation(
-        'provider-read:'||a.id||':'||$2,a.provider,$3,$1,a.id,'processing','failed','observed',clock_timestamp(),
-        jsonb_build_object('observedMoney',jsonb_build_object('amountMinor',a.amount_minor,'currency',a.currency),
-          'providerOccurredAt',NULL,'refusal',jsonb_build_object('code',r.input->>'failureClass','hints','["transient"]'::jsonb)))
-        FROM public.payment_provider_attempts a JOIN public.subscription_retry_receipts r
-          ON r.kind='failure' AND r.input->>'paymentAttemptId'=a.id::text
-        WHERE a.settlement_intent_id=$1`, [intent, 'b'.repeat(64), answer.reference]);
+      // A reference without both local links is ambiguous. A legacy failed
+      // read also lost the distinction between unfinished and final.
+      const linked = await installer!.connect();
+      try {
+        await linked.query('BEGIN');
+        for (const shape of ['attempt', 'remote', 'event', 'legacy', 'unfinished', 'final']) {
+          await linked.query('SAVEPOINT fact');
+          if (shape === 'event') {
+            await linked.query(`INSERT INTO public.payment_provider_attempt_evidence
+              (provider,provider_event_id,event_type,provider_payment_id,signature_verified)
+              SELECT provider,$2,'payment.requires_action',$3,true FROM public.payment_provider_attempts
+              WHERE settlement_intent_id=$1`, [intent, randomUUID(), answer.reference]);
+          } else {
+            await linked.query(`SELECT public.commerce_payment_control_record_reconciliation(
+              'provider-read:'||a.id||':'||$2,a.provider,$3,
+              CASE WHEN $4 IN ('attempt','remote') THEN NULL ELSE a.settlement_intent_id END,
+              CASE WHEN $4='remote' THEN NULL ELSE a.id END,'processing',
+              CASE WHEN $4 IN ('attempt','remote','unfinished') THEN 'pending' ELSE 'failed' END,'observed',clock_timestamp(),
+              jsonb_build_object('observedMoney',jsonb_build_object('amountMinor',a.amount_minor,'currency',a.currency),
+                'providerOccurredAt',NULL,'refusal',jsonb_build_object('code',r.input->>'failureClass','hints','["transient"]'::jsonb))
+              || CASE WHEN $4='legacy' THEN '{}'::jsonb ELSE jsonb_build_object('final',$4='final') END)
+              FROM public.payment_provider_attempts a JOIN public.subscription_retry_receipts r
+                ON r.kind='failure' AND r.input->>'paymentAttemptId'=a.id::text
+              WHERE a.settlement_intent_id=$1`, [intent, 'b'.repeat(64), answer.reference, shape]);
+          }
+          if (shape === 'final') break;
+          const decision = await linked.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data',[row.id]);
+          expect(decision.rows[0].data, shape).toEqual({ route: 'reconcile', reconcileReason: 'payment_outcome_unconfirmed' });
+          const blocked = await linked.query("SELECT public.renewal_sale_retry($1,'claim',$2) data", [intent, { digest: policy.digest }]);
+          expect(blocked.rows[0].data, shape).toBeNull();
+          await linked.query('ROLLBACK TO fact');
+        }
+        await linked.query('COMMIT');
+      } finally { linked.release(true); }
       const claims = await Promise.all([saleAction('claim'),saleAction('claim')]);
       expect(claims.filter(Boolean)).toHaveLength(1);
       const firstClaim = claims.find(Boolean);
@@ -926,11 +951,15 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         }
         // A late signal on the refused payment can invalidate even a
         // prepared retry. Roll back each signal to keep the positive control.
-        for (const signal of ['processing', 'payment.requires_action', 'payment.succeeded']) {
+        for (const signal of ['attempt', 'processing', 'payment.requires_action', 'payment.succeeded']) {
           const late = await installer!.connect();
           try {
             await late.query('BEGIN');
-            if (signal === 'processing') {
+            if (signal === 'attempt') {
+              await late.query(`SELECT public.commerce_payment_control_record_reconciliation(
+                $2,provider,$3,NULL,id,'processing','pending','observed',clock_timestamp(),'{}')
+                FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`, [intent, randomUUID(), answer.reference]);
+            } else if (signal === 'processing') {
               await late.query(`SELECT public.commerce_payment_control_record_reconciliation(
                 $2,provider,NULL,$1,id,'failed','processing','observed',clock_timestamp(),
                 jsonb_build_object('source','renewal_payment_settle','payments',jsonb_build_array(
