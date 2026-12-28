@@ -1087,6 +1087,15 @@ describe.each(["simulator", "card"] as const)("a received return on the %s rail"
     });
   });
 
+  it("closes a shipping-inclusive settlement before whole-order approval without another payout", async () => {
+    await returnShop(rail, units(2, 50), async ({ received, pay, shown, paid }) => {
+      expect(await pay(refundRest, 2050)).toBe("paid");
+      const ref = await received({ 1: 2 });
+      expect(await shown(ref)).toEqual(closed);
+      expect(await paid()).toBe(2050);
+    });
+  });
+
   it("is paid for a whole order, with the delivery only under a full approval", async () => {
     await returnShop(rail, units(2, 50), async ({ received, pay, shown, paid }) => {
       const returnRef = await received({ 1: 2 }, 2000);

@@ -8,7 +8,7 @@ DECLARE
   invalid boolean;
   -- NULL denotes a full line entitlement, never a caller-provided amount.
   full_share boolean := p_amount IS NULL;
-  matched_amount bigint;
+  candidates jsonb;
   matched jsonb;
   entitlements jsonb;
   posted boolean;
@@ -31,8 +31,10 @@ BEGIN
     -- A merchant can name an existing payout after it settled. Only credit
     -- an unlinked settlement with the exact paid amount and returned items.
     available := least(available,(balance->>'remainingMinor')::bigint);
-    SELECT x.amount_minor,(SELECT jsonb_object_agg(pos->>'sourceOrdinal',pos->'amountMinor')
-      FROM jsonb_array_elements(x.positions) pos) INTO matched_amount,matched FROM (
+    -- Quantity matches may differ by one tax cent. Retain the lowest
+    -- UUID per amount (last value wins), then match the computed full share.
+    SELECT jsonb_object_agg(x.amount_minor,(SELECT jsonb_object_agg(pos->>'sourceOrdinal',pos->'amountMinor')
+      FROM jsonb_array_elements(x.positions) pos) ORDER BY x.id DESC) INTO candidates FROM (
         SELECT id,intent_id,amount_minor,positions FROM public.payment_simulator_refunds
         UNION ALL
         SELECT id,intent_id,amount_minor,positions FROM public.payment_order_refund_requests WHERE status='settled'
@@ -44,9 +46,8 @@ BEGIN
               SELECT coalesce(t.source_line_ordinal,t.line_ordinal) AS ordinal,sum(l.quantity) AS units
               FROM public.commerce_return_lines l JOIN public.commerce_order_items t ON t.id=l.order_item_id
               WHERE l.return_request_id=p_request GROUP BY 1
-            ) items)
-      ORDER BY x.id LIMIT 1;
-    IF matched IS NOT NULL THEN available := least(purchase.total_amount_minor,available+matched_amount); END IF;
+            ) items);
+    matched := candidates->p_amount::text;
   ELSIF purchase.status='refunded' THEN
     RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023';
   END IF;
@@ -142,13 +143,10 @@ BEGIN
     INTO ceiling_minor,reserved,invalid,entitlements FROM shares;
   IF full_share THEN
     p_amount := ceiling_minor;
-    IF matched IS NOT NULL AND matched_amount IS DISTINCT FROM p_amount THEN
-      available := least(purchase.total_amount_minor,(balance->>'remainingMinor')::bigint);
-    END IF;
-    -- A whole-order return can close the confirmed remaining balance
-    -- after earlier line payouts. No other request can claim these units.
+    -- A whole-order return can close a confirmed residual or an already
+    -- settled order including shipping. No other request can claim these units.
     -- Keep nominal allocations intact and never subsidize a sibling.
-    IF balance IS NOT NULL AND reserved=0 AND (balance->>'remainingMinor')::bigint>0
+    IF balance IS NOT NULL AND reserved=0 AND (balance->>'remainingMinor')::bigint>=0
       AND NOT EXISTS (
         SELECT FROM public.commerce_order_items item
         WHERE item.order_id=purchase.id AND item.quantity IS DISTINCT FROM (
@@ -158,6 +156,9 @@ BEGIN
       ) THEN
       available := purchase.total_amount_minor;
     END IF;
+  END IF;
+  IF candidates ? p_amount::text THEN
+    available := least(purchase.total_amount_minor::numeric,available::numeric+p_amount);
   END IF;
   IF invalid OR ceiling_minor IS NULL OR p_amount IS NULL OR p_amount>ceiling_minor
     OR p_amount+reserved>available THEN
