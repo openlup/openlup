@@ -1,7 +1,7 @@
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { supportsDiscountCode } from '../shared/cart-draft.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
-import type { PurchaseMode } from '../shared/config.ts';
+import type { PurchaseMode, StoreConfig } from '../shared/config.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -19,10 +19,10 @@ import { createPostgresCommercePromoDataPort, createQuotePromoDiscounts, createQ
   createPromotionQuoteAcceptance, type PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import { verifyProductDocument, type MixedProductRead } from './editor-catalogue.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
-import { createQuoteShipping } from '../owned/quote-shipping.ts';
+import * as quoteShippingComposition from '../owned/quote-shipping.ts';
 import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, productCarts, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
-import { reachesNeverFree } from '../shared/offer-estimate.ts';
+import { neverFreeFromMinor, reachesNeverFree } from '../shared/offer-estimate.ts';
 import type { ActionContext } from './bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { resolveLocale, type Locale } from '../shared/locales.ts';
@@ -33,15 +33,32 @@ import { assertNoAcquisitionCampaign, type AcquisitionPredecessors } from './acq
 import { ExclusiveQuoteRefusal, executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
 export function guardQuoteShipping<Request extends CreateQuoteRequest & { visitorId?: string }>(
-  shipping: ReturnType<typeof createQuoteShipping<Request>>,
-): ReturnType<typeof createQuoteShipping<Request>> {
+  config: StoreConfig,
+  shipping: ReturnType<typeof quoteShippingComposition.createQuoteShipping<Request>>,
+): ReturnType<typeof quoteShippingComposition.createQuoteShipping<Request>> {
+  const isDefault = 'ownsDefaultShipping' in quoteShippingComposition
+    && typeof quoteShippingComposition.ownsDefaultShipping === 'function'
+    && quoteShippingComposition.ownsDefaultShipping(shipping.resolveQuoteShippingPromotions, config) === true;
+  const configNeverFree = (input: { subtotalGrossMinor: number; atTime: string }) =>
+    reachesNeverFree({ flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor }, input.subtotalGrossMinor)
+    && Date.parse(input.atTime) >= Date.parse(config.quote.policy.effectiveFrom);
   return {
     resolveQuoteShippingPromotions: async input => {
-      const result = await shipping.resolveQuoteShippingPromotions(input);
-      if (reachesNeverFree(result.shippingTerms, input.subtotalGrossMinor)) {
+      if (isDefault && configNeverFree(input)) {
         throw new Error('starter_quote_unavailable');
       }
-      return result;
+      try {
+        const result = await shipping.resolveQuoteShippingPromotions(input);
+        if (reachesNeverFree(result.shippingTerms, input.subtotalGrossMinor)) {
+          throw new Error('starter_quote_unavailable');
+        }
+        return result;
+      } catch (error) {
+        if (!isDefault && input.subtotalGrossMinor > neverFreeFromMinor && error instanceof Error && error.name === 'ZodError' && configNeverFree(input)) {
+          throw new Error('starter_quote_unavailable');
+        }
+        throw error;
+      }
     },
   };
 }
@@ -386,7 +403,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
             && row.discount_value > 0 && row.discount_value < extra.amountMinor)
             .map(row => ({ ...row, applies_to_payload: { cart_mode: 'one_time' } })) : activeDefinitions;
           const promoDataPort = { ...promotions, listActivePromotions: async () => structuredClone(eligible) };
-          const shipping = guardQuoteShipping(createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
+          const shipping = guardQuoteShipping(config, quoteShippingComposition.createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
           const result = await shipping.resolveQuoteShippingPromotions({
             request: extra ? { ...request, mode: 'one_time' } : request,
             atTime, regionCode: config.market.country, currency: config.market.currency,
@@ -437,7 +454,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const rows = code ? await promotions.listActivePromotions() : undefined;
     const coupon = code && rows ? orderCoupon(rows, code) : undefined;
     const promoDataPort = rows ? { ...promotions, listActivePromotions: async () => rows } : promotions;
-    const shipping = guardQuoteShipping(createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
+    const shipping = guardQuoteShipping(config, quoteShippingComposition.createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
     const expansion = await expand('gross');
     const eligibility = { clientId: resolvedClientId };
     const taxProfile = { included: true as const, country: config.market.country, ...config.purchase.tax };
