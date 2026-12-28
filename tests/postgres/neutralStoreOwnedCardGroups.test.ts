@@ -40,7 +40,6 @@ let app = '';
 let runtimeUrl = '';
 let baseURL = '';
 const { runCommand, readAdapterLog, callAction, installCatalogue, startOwnedApp } = fixture;
-const setPrice = (sku: string, price: number) => setSkuOneTimePrice(installer!, sku, price);
 
 beforeAll(async () => {
   ({
@@ -65,17 +64,46 @@ describe.sequential('binds a mixed test card capture to its original card and re
     for (const file of ['host/provider-response.ts', 'host/provider-transport.ts']) {
       cpSync(join('examples/neutral-store', file), join(app, file));
     }
+    await installLimits(installer!);
+  });
+
+  async function installLimits(owner: Pool) {
     const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
     const { referenceCardProvider } = await installed('host/us-exclusive-tax.ts');
     const require = createRequire(join(app, 'package.json'));
     const { installCommerceMoneyLimitsV2 } = require('@openlup/platform/commerce/server') as typeof import('@openlup/platform/commerce/server');
     const cfg = buildUsConfiguration().purchase.taxExclusive!;
-    expect(await installCommerceMoneyLimitsV2(installer!, { expectedRevision: null, value: {
+    expect(await installCommerceMoneyLimitsV2(owner, { expectedRevision: null, value: {
       schemaVersion: 2, active: true, profileRef: 'standard', minMinor: 50, maxMinor: 99_999_999,
       installationRef: cfg.installationRef, channelKey: referenceCardProvider, providerKey: referenceCardProvider, accountRef: ownAccountRef,
       methodKey: 'card', mode: 'test', currency: 'USD',
     } })).toHaveProperty('kind', 'installed');
-  });
+  }
+
+  // This case leaves a prepared attempt for readback. Keep that real work
+  // out of the other schedulers, using the existing pristine restore template.
+  it('fences concurrent renewal sale retries on an enrolled US order', async ({ onTestFailed }) => {
+    onTestFailed(async () => {
+      // Only lock metadata, never SQL text, arguments or customer data.
+      const waits = await bootstrap!.query(`SELECT pid,state,wait_event,pg_blocking_pids(pid) blockers,
+        backend_type FROM pg_stat_activity
+        WHERE state IS NOT NULL AND state <> 'idle' AND pid<>pg_backend_pid()`);
+      console.warn('Renewal race sessions', waits.rows);
+    });
+    await bootstrap!.query('CREATE DATABASE retry TEMPLATE recovery OWNER starter_install');
+    const store = connectCopy(runtimeUrl, 'retry');
+    try {
+      const seed = await import(/* @vite-ignore */ pathToFileURL(join(app, 'installation/install.ts')).href);
+      const config = buildUsConfiguration();
+      config.subscriptionOffers.classic.checkoutDays = config.subscriptionOffers.classic.days;
+      await store.owner.query("COMMENT ON DATABASE retry IS 'openlup-neutral-store-demo-v1'");
+      await seed.applyDemoSeed(config, { connection: store.owner, installRole: 'starter_install', runtimeRole: 'starter_runtime' });
+      await store.owner.query('INSERT INTO public.payment_capture_time_test_qualification VALUES (true, now(), $1, $2, $3)',
+        [providerKind, 'signed_webhook', ownAccountRef]);
+      await installLimits(store.owner);
+      await exerciseCard('retry', undefined, undefined, { ...store, installer: store.owner });
+    } finally { await Promise.all([store.owner.end(), store.runtime.end()]); }
+  }, 120_000);
 
   for (const reversal of ['refund', 'dispute', 'partial-dispute'] as const) {
     it.each(['read', 'event'] as const)('renews then checks ' + reversal + ' when %s arrives before the other capture evidence',
@@ -87,12 +115,27 @@ describe.sequential('binds a mixed test card capture to its original card and re
   // Only this case provisions a second store and replays its restore before renewing the original.
   it('restores partially activated purchase groups', () => exerciseCard('restore'), 240_000);
   it('fences a group before its method receipt', () => exerciseCard('fence'), 120_000);
-  it('fences concurrent renewal sale retries on an enrolled US order', () => exerciseCard('retry'), 120_000);
   it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
 });
 
+function connectCopy(source: string, name: string) {
+  const url = new URL(source);
+  url.password = 'synthetic-conformance';
+  url.search = '';
+  url.pathname = '/' + name;
+  const runtime = new Pool({ connectionString: url.href });
+  const runtimeUrl = url.href;
+  url.username = 'starter_install';
+  const require = createRequire(join(app, 'package.json'));
+  const owner = new Pool({ connectionString: url.href,
+    options: (require('@openlup/platform/migrations') as typeof Migrations).qualifiedPostgresStartupOptions(selection) });
+  return { owner, runtime, runtimeUrl };
+}
+
 async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 'retry', first?: 'read' | 'event',
-  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict') {
+  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict', store = { installer, runtime, runtimeUrl }) {
+  const { installer, runtime, runtimeUrl } = store;
+  const setPrice = (sku: string, price: number) => setSkuOneTimePrice(installer!, sku, price);
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');
   const { dispatchAction } = await installed('host/bindings.ts');
@@ -1227,13 +1270,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         const hosts: (typeof bindings)[] = [];
         type Conflict = 'fenced' | 'disputed' | 'refunded';
         const connect = (name: 'recovery' | Conflict) => {
-          const url = new URL(connection.href);
-          url.search = ''; url.pathname = '/' + name;
-          const runtime = new Pool({ connectionString: url.href });
-          const runtimeUrl = url.href;
-          url.username = 'starter_install';
-          const owner = new Pool({ connectionString: url.href,
-            options: (require('@openlup/platform/migrations') as typeof Migrations).qualifiedPostgresStartupOptions(selection) });
+          const { runtime, owner, runtimeUrl } = connectCopy(connection.href, name);
           pools.push(runtime, owner);
           return { owner, runtime, runtimeUrl };
         };
