@@ -296,7 +296,7 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     : activeConfigs.every(c => !soldModes(c).includes('subscription')) ? [{ id: 'subscriptions', reason: 'Commercial profile one_time_only excludes subscriptions and scheduled renewals.' }]
     : activeConfigs.every(c => !soldModes(c).includes('one_time')) ? [{ id: 'one_time_checkout', reason: 'Commercial profile subscription_only excludes one-time checkout.' }] : [];
   const declaredConfigs = proof ? declaredProofConfigs(proof, configurations) : [];
-  const proofConfigs = goal ? activeConfigs : (declaredConfigs.length ? declaredConfigs : activeConfigs);
+  const proofConfigs = declaredConfigs.length ? declaredConfigs : activeConfigs;
   const configDigest = storefrontConfigDigest(proofConfigs, proof?.digest ?? null);
   const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: primaryConfig?.id ?? proof?.configuration ?? defaultConfigurationId, environment: mode === 'local' ? 'local' : target, database: 'unobserved', schema: 'unobserved' };
   const platformVersion = build.packages.find(pkg => pkg.name === '@openlup/platform')?.version ?? null;

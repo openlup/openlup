@@ -2829,6 +2829,55 @@ test('createVerificationInput reuses canonical provider binding truth, recurring
   });
   assert.equal(multiVerified.proof.matched, true);
   assert.equal(multiVerified.status, 'satisfied');
+
+  // Checkout goal on a multi-configuration proof file keeps single-profile goal scoping while sharing the multi-config configDigest.
+  const goalProfile = multiIds.at(-1)!;
+  const goalSku = multiConfigs[goalProfile]!.offer.products[0]!.sku;
+  const multiGoal: CheckoutGoal = { configuration: goalProfile, client: 'owned', lines: [{ sku: goalSku, quantity: 1, mode: 'one_time' }] };
+  const platformVersion = multiIdentity.build.packages.find(p => p.name === '@openlup/platform')!.version;
+  const goalVerdicts = multiVerdicts.map(v => ({ ...v, harness: { ...v.harness, runnerVersion: platformVersion } }));
+  const goalInput = await createVerificationInput(multiApp, undefined, multiGoal, {
+    configurations: multiConfigs,
+    proofObserved: multiProofReport.proof,
+  });
+  assert.equal(goalInput.candidate.configuration, goalProfile);
+  assert.equal(goalInput.storefront?.checkoutSelection?.accepted, true);
+  assert.equal(goalInput.storefront?.checkoutSelection?.configuration, goalProfile);
+  assert.equal(goalInput.storefront?.readinessMeta?.proofExpected?.configDigest, multiProofReport.proof.configDigest);
+  const goalVerified = await verifyApp({
+    ...goalInput,
+    inventoryComplete: true,
+    storefront: {
+      ...goalInput.storefront!,
+      boundOperations: Object.keys(goalInput.storefront!.declaredOperations),
+      judgedVerdicts: goalVerdicts,
+    },
+  }, multiGoal);
+  assert.equal(goalVerified.candidate.configuration, goalProfile);
+  assert.equal(goalVerified.storefront?.checkoutGoal?.ok, true);
+  assert.equal(goalVerified.proof.matched, true);
+  assert.equal(goalVerified.status, 'satisfied');
+
+  // Mutating a configuration invalidates configDigest under checkout goal verification too.
+  const mutatedMultiConfigs = structuredClone(multiConfigs);
+  mutatedMultiConfigs[primaryMultiId]!.offer.shippingMinor += 500;
+  const mutatedGoalInput = await createVerificationInput(multiApp, undefined, multiGoal, {
+    configurations: mutatedMultiConfigs,
+    proofObserved: multiProofReport.proof,
+  });
+  assert.notEqual(mutatedGoalInput.storefront?.readinessMeta?.proofExpected?.configDigest, multiProofReport.proof.configDigest);
+  const mutatedGoalVerified = await verifyApp({
+    ...mutatedGoalInput,
+    inventoryComplete: true,
+    storefront: {
+      ...mutatedGoalInput.storefront!,
+      boundOperations: Object.keys(mutatedGoalInput.storefront!.declaredOperations),
+      judgedVerdicts: goalVerdicts,
+    },
+  }, multiGoal);
+  assert.equal(mutatedGoalVerified.proof.matched, false);
+  assert.equal(mutatedGoalVerified.status, 'unknown');
+  assert.ok(mutatedGoalVerified.items.some(i => i.id === 'proof:storefront' && i.passed === null && i.code === 'OPENLUP_E_PROOF_MISMATCH' && i.observed?.includes('configDigest')));
 });
 
 test('proof kit emits single-document bound proof JSON, explains not_run scenarios and reports empty stock as passed: null', async () => {
