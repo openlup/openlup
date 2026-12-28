@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { basename, dirname } from "node:path";
 import { z } from "zod";
 import { isInternalGtinRange } from "../../_internal/gtinRange.js";
-import type { StoreBrief, StoreBriefFinding, StoreBriefImage, StoreBriefReport } from "./contracts.js";
+import type { StoreBrief, StoreBriefCommercialProfile, StoreBriefFinding, StoreBriefImage, StoreBriefPurchaseMode, StoreBriefReport } from "./contracts.js";
 import { parseCsv } from "./csv.js";
 import { decode, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, readInput, type FileProblem } from "./files.js";
 import { readImageFacts } from "./image.js";
@@ -70,6 +70,22 @@ function contrast(left: string, right: string): number {
     .reduce((sum, part, index) => sum + part * [0.2126, 0.7152, 0.0722][index]!, 0);
   const [dark, bright] = [light(left), light(right)].sort((a, b) => a - b);
   return (bright! + 0.05) / (dark! + 0.05);
+}
+
+function normalizeOffer(parsed: z.infer<typeof briefSchema>): StoreBrief["offer"] {
+  const hasOneTime = parsed.products.some(item => item.oneTime);
+  const hasSubscription = parsed.products.some(item => item.subscribable);
+  const leadingMode: StoreBriefPurchaseMode = parsed.offer?.leadingMode ?? (hasOneTime ? "one_time" : "subscription");
+  const permittedPurchaseModes: StoreBriefPurchaseMode[] = [
+    ...(hasOneTime ? ["one_time" as const] : []),
+    ...(hasSubscription ? ["subscription" as const] : []),
+  ];
+  const profile: StoreBriefCommercialProfile = !hasSubscription
+    ? "one_time_only"
+    : leadingMode === "subscription"
+      ? "subscription_first"
+      : "one_time_with_subscriptions";
+  return { profile, leadingMode, permittedPurchaseModes };
 }
 
 /**
@@ -191,7 +207,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
       const cell = cells[header.cells.indexOf(name)] ?? "";
       if (cell === "") return [];
       // A value that does not convert stays text, and the schema refuses it with its original spelling.
-      if (key === "subscribable" && /^(?:true|false)$/iu.test(cell)) return [[key, cell.toLowerCase() === "true"]];
+      if ((key === "subscribable" || key === "oneTime") && /^(?:true|false)$/iu.test(cell)) return [[key, cell.toLowerCase() === "true"]];
       return [[key, (key === "stock" || key === "netWeightG") && /^[0-9]{1,15}$/u.test(cell) ? Number(cell) : cell]];
     })));
   }
@@ -294,7 +310,17 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
         add(["products", index, "imageAlt"], { code: "brief_field_required", observed: "The image has no alternative text.", cause: "People who cannot see the image need its description.", fix: "Describe the image" });
       }
       await checkImage(["products", index, "image"], value("image"));
-      if (value("subscribable") !== true) continue;
+      const subscribable = value<boolean>("subscribable");
+      const oneTime = value<boolean>("oneTime") ?? (failed.has(pointerOf(["products", index, "oneTime"])) ? undefined : true);
+      if (subscribable === false && oneTime === false) {
+        add(["products", index, "oneTime"], {
+          code: "brief_offer_invalid",
+          observed: "The product allows neither one-time purchases nor subscriptions.",
+          cause: "Each product must allow one-time purchases, subscriptions, or both.",
+          fix: "Set oneTime or subscribable to true",
+        });
+      }
+      if (subscribable !== true) continue;
       const price = value<string>("price");
       const discount = get<string>("plans", "discountPercent");
       if (brief["plans"] === undefined) {
@@ -303,9 +329,67 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
         add(["products", index, "price"], { code: "brief_price_invalid", observed: "The price with the subscription discount is below 0.01.", cause: "Each payment is at least 0.01.", fix: "Raise the price or lower plans.discountPercent" });
       }
     }
-    const flags = products.map((_, index) => get("products", index, "subscribable"));
+    const flags = products.map((_, index) => get<boolean>("products", index, "subscribable"));
+    const oneTimeFlags = products.map((_, index) => get<boolean>("products", index, "oneTime")
+      ?? (failed.has(pointerOf(["products", index, "oneTime"])) ? undefined : true));
     if (plans && flags.length > 0 && flags.every(flag => flag === false)) {
       add(["plans"], { code: "brief_plan_invalid", observed: "No product has subscriptions.", cause: "Plans apply to products with subscribable set to true.", fix: "Set subscribable to true for a product, or remove plans" });
+    }
+    const leadingMode = get<string>("offer", "leadingMode");
+    if (leadingMode === "subscription" && brief["plans"] === undefined) {
+      add(["offer", "leadingMode"], {
+        code: "brief_offer_invalid",
+        observed: "The store leads with subscriptions, but the brief has no plans.",
+        cause: "A subscription-first store requires plans.",
+        fix: "Add plans to the brief, or set leadingMode to one_time",
+      });
+    } else if (leadingMode === "subscription" && flags.length > 0 && flags.every(flag => flag === false)) {
+      add(["offer", "leadingMode"], {
+        code: "brief_offer_invalid",
+        observed: "The store leads with subscriptions, but no product has subscriptions.",
+        cause: "A subscription-first store requires at least one subscribable product.",
+        fix: "Set subscribable to true for a product, or set leadingMode to one_time",
+      });
+    } else if (leadingMode === "one_time" && oneTimeFlags.length > 0 && oneTimeFlags.every(flag => flag === false)) {
+      add(["offer", "leadingMode"], {
+        code: "brief_offer_invalid",
+        observed: "The store leads with one-time purchases, but no product allows one-time purchases.",
+        cause: "A one-time-leading store requires at least one product with oneTime enabled.",
+        fix: "Set oneTime to true for a product, or set leadingMode to subscription",
+      });
+    }
+    const reasons = get<unknown[]>("returns", "reasons") ?? [];
+    const seenReasons = new Map<string, number>();
+    for (const index of reasons.keys()) {
+      const code = get<string>("returns", "reasons", index, "code");
+      if (code === undefined) continue;
+      const first = seenReasons.get(code);
+      if (first === undefined) seenReasons.set(code, index);
+      else {
+        add(["returns", "reasons", index, "code"], {
+          code: "brief_duplicate",
+          observed: `This return reason code is already used by /returns/reasons/${first}.`,
+          cause: "Each return reason has its own code.",
+          fix: "Give this return reason its own code",
+        });
+      }
+    }
+    const taxMode = get<string>("tax", "mode");
+    const taxProvider = get<string>("providers", "tax");
+    if (taxMode === "us_exclusive_test_table" && taxProvider !== undefined && taxProvider !== "local-test-table") {
+      add(["providers", "tax"], {
+        code: "brief_tax_invalid",
+        observed: "The local US test tax table requires providers.tax to be local-test-table.",
+        cause: "us_exclusive_test_table uses the built-in local test tax table and cannot be paired with none or an external tax provider.",
+        fix: 'Set providers.tax to "local-test-table", or set tax.mode to "not_calculated_test_only"',
+      });
+    } else if (taxMode === "not_calculated_test_only" && taxProvider === "local-test-table") {
+      add(["providers", "tax"], {
+        code: "brief_tax_invalid",
+        observed: "providers.tax is local-test-table while tax.mode disables tax calculation.",
+        cause: "The local test tax table is used only with tax.mode set to us_exclusive_test_table.",
+        fix: 'Set tax.mode to "us_exclusive_test_table", or set providers.tax to "none"',
+      });
     }
   }
 
@@ -331,5 +415,7 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
   if (!result.success) addIssues(briefSchema, result.error, brief);
   await checkTogether(brief);
   if (findings.length > 0 || !result.success) return refused();
-  return { formatVersion: 1, status: "valid", brief: result.data as StoreBrief, images: Object.fromEntries(accepted), findings: [], omittedFindings: 0 };
+  const parsed = result.data as z.infer<typeof briefSchema>;
+  const normalized: StoreBrief = { ...parsed, offer: normalizeOffer(parsed) };
+  return { formatVersion: 1, status: "valid", brief: normalized, images: Object.fromEntries(accepted), findings: [], omittedFindings: 0 };
 }

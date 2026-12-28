@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -218,7 +218,7 @@ function buildRawUstarEntry(name: string, typeflag: string, payload = Buffer.all
   return Buffer.concat([header, payload, Buffer.alloc(padLen, 0)]);
 }
 
-interface Result { state: string; text?: string; operator?: Record<string, string>; brief?: Record<string, string>; recommendedStart?: string; exitCode: number; code?: string; release?: string; start?: string; composeProject?: string; addresses?: Record<string, string>; findings?: { fix: string; observed: string }[] }
+interface Result { state: string; text?: string; operator?: Record<string, string>; brief?: Record<string, string>; briefPath?: string; omittedFindings?: number; recommendedStart?: string; exitCode: number; code?: string; release?: string; start?: string; composeProject?: string; addresses?: Record<string, string>; findings?: { code?: string; fix: string; observed: string; location?: { pointer: string } }[] }
 
 /** `available` releases have both inputs; every other release answers 404 as before qualification. */
 async function create(
@@ -438,11 +438,79 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     expect(readdirSync(root)).toContain("mine.txt");
   });
 
-  it.each([[[]], [["a", "b"]], [["a", "--release", "latest"]], [["a", "--release", "../1.0.0"]], [["a", "--relase", "1.0.0"]], [["a", "--release"]]])("refuses arguments %j before any download", async args => {
+  it.each([[[]], [["a", "b"]], [["a", "--release", "latest"]], [["a", "--release", "../1.0.0"]], [["a", "--relase", "1.0.0"]], [["a", "--release"]], [["a", "--brief"]], [["a", "--brief", ""]]])("refuses arguments %j before any download", async args => {
     const { result, urls } = await create(args, []);
     expect(result).toMatchObject({ state: "refused", exitCode: 64, code: "OPENLUP_E_CLI_INPUT" });
-    expect(result.findings![0].fix).toContain("openlup create <directory> [--release X.Y.Z] [--json]");
+    expect(result.findings![0].fix).toContain("openlup create <directory> [--release X.Y.Z] [--brief <file>] [--json]");
     expect(urls).toEqual([]);
+  });
+
+  it("validates --brief before any download or directory creation and records the validated brief reference on success", async () => {
+    const validBrief = {
+      format: "openlup.brief/v1",
+      store: { id: "northleaf", mode: "test_store" },
+      brand: {
+        name: "Northleaf", strapline: "Daily supplements", description: "Simple daily supplements.", supportEmail: "help@northleaf.example",
+        colors: { ink: "#14231b", paper: "#fbfaf6", accent: "#1f6b45", accentInk: "#ffffff", border: "#d9ddd3" },
+        hero: { alt: "Bottle", title: "Feel steady", body: "Pick a routine." },
+      },
+      market: { country: "US", currency: "USD", locale: "en", timezone: "America/New_York" },
+      products: [{
+        slug: "magnesium", sku: "MAG-60", name: "Magnesium", description: "Magnesium capsules.", details: "60 capsules.",
+        contents: "60 capsules", price: "29.00", subscribable: true, oneTime: false, stock: 120, netWeightG: 90,
+      }],
+      plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountPercent: "10" },
+      offer: { leadingMode: "subscription" },
+      shipping: { flat: "5.00", freeFrom: "50.00" },
+      tax: { mode: "us_exclusive_test_table" },
+      providers: { payments: "simulator", email: "capture", tax: "local-test-table", shipping: "manual" },
+      operator: { email: "owner@northleaf.example" },
+      target: { kind: "local" },
+    };
+
+    const invalidBriefPath = join(root, "invalid-brief.json");
+    writeFileSync(invalidBriefPath, JSON.stringify({ ...validBrief, providers: { ...validBrief.providers, tax: "acme-tax" } }));
+    const blockedTarget = join(root, "never-created");
+    const refused = await create([blockedTarget, "--release", "1.16.0", "--brief", invalidBriefPath], ["1.16.0"]);
+    expect(refused.result).toMatchObject({ state: "refused", exitCode: 1, briefPath: invalidBriefPath });
+    expect(refused.result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "brief_tax_invalid", location: expect.objectContaining({ pointer: "/providers/tax" }) }),
+    ]));
+    expect(refused.urls).toEqual([]);
+    expect(existsSync(blockedTarget)).toBe(false);
+
+    // End-to-end CLI check in --json mode emits one pure JSON document and leaves target untouched.
+    const cli = fileURLToPath(new URL("../../src/lifecycle/openlup.mjs", import.meta.url));
+    const cliRefused = spawnSync(process.execPath, [cli, "create", blockedTarget, "--brief", invalidBriefPath, "--json"], { encoding: "utf8" });
+    expect(cliRefused.status).toBe(1);
+    expect(cliRefused.stderr).toBe("");
+    expect(cliRefused.stdout).toMatch(/^\{[^\n]*\}\n$/u);
+    expect(JSON.parse(cliRefused.stdout)).toMatchObject({ formatVersion: 1, command: "create", state: "refused", exitCode: 1 });
+    expect(existsSync(blockedTarget)).toBe(false);
+
+    // Valid brief runs full create flow intact and points recommendedStart at the validated brief path without copying files into target.
+    const validBriefPath = join(root, "valid-brief.json");
+    writeFileSync(validBriefPath, JSON.stringify(validBrief));
+    const okTarget = join(root, "created-store");
+    const source = `${extractor}
+mkdirSync(target + "/installation");
+writeFileSync(target + "/installation/brief.ts", "");
+writeFileSync(target + "/installation/operator-roster.ts", "");`;
+    const ok = await create([okTarget, "--release", "1.16.0", "--brief", validBriefPath], ["1.16.0"], undefined, source);
+    expect(ok.result).toMatchObject({
+      state: "complete", exitCode: 0,
+      brief: {
+        path: validBriefPath,
+        storeId: "northleaf",
+        profile: "subscription_first",
+        leadingMode: "subscription",
+        taxMode: "us_exclusive_test_table",
+        start: `${ok.result.start} --brief ${validBriefPath}`,
+      },
+      recommendedStart: `${ok.result.start} --brief ${validBriefPath}`,
+    });
+    expect(existsSync(join(okTarget, "brief.json"))).toBe(false);
+    expect(ok.result.text).toContain("identifies the intended initial operator only");
   });
 
   it("refuses tampered manifest schema, package version, missing/extra packages, and registry mismatch before downloading the source archive", async () => {

@@ -510,13 +510,19 @@ function shellWord(value) {
   return /^[\w./@%+,:-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+function formatBriefFinding(finding) {
+  const { file, row, column, pointer } = finding.location;
+  const where = [file, row === null ? "" : `row ${row}`, column === null ? "" : `column ${column}`, pointer].filter(Boolean).join(", ");
+  return `${finding.code}${where ? ` (${where})` : ""}\nObserved: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`;
+}
+
 /** Downloads one release of the starter store and hands it to that release's own extractor. */
-export async function runCreate(args, { emit, refuse, renderFinding, cliFinding, setJson, fetchImpl = fetch, starterPins }) {
-  const usage = "openlup create <directory> [--release X.Y.Z] [--json]";
+export async function runCreate(args, { emit, refuse, renderFinding, cliFinding, setJson, fetchImpl = fetch, starterPins, checkBrief }) {
+  const usage = "openlup create <directory> [--release X.Y.Z] [--brief <file>] [--json]";
   let parsed;
   try {
     parsed = parseArgs({ args, allowPositionals: true, options: {
-      release: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean" },
+      release: { type: "string" }, brief: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean" },
     } });
   } catch {
     return refuse(64, "OPENLUP_E_CLI_INPUT", "create received an unknown option or an option with a wrong value.", `Run ${usage}`);
@@ -527,16 +533,34 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
   const installedPkg = JSON.parse(await fs.readFile(new URL("../../../package.json", import.meta.url), "utf8"));
   const installed = installedPkg.version;
   const release = values.release ?? installed;
-  if (positionals.length !== 1 || !RELEASE.test(release)) {
-    return refuse(64, "OPENLUP_E_CLI_INPUT", "create takes one directory and, if needed, one exact stable release.", `Run ${usage}`);
+  if (positionals.length !== 1 || !RELEASE.test(release) || values.brief === "") {
+    return refuse(64, "OPENLUP_E_CLI_INPUT", "create takes one directory, an optional exact stable release, and an optional brief path.", `Run ${usage}`);
   }
   const directory = positionals[0];
   const target = resolve(directory);
-  const command = version => `npx @openlup/platform create ${shellWord(directory)}${version ? ` --release ${version}` : ""}`;
+  const briefArg = values.brief !== undefined ? ` --brief ${shellWord(values.brief)}` : "";
+  const command = version => `npx @openlup/platform create ${shellWord(directory)}${version ? ` --release ${version}` : ""}${briefArg}`;
   const fail = (observed, cause, fix, recheck = command(values.release)) => {
     const finding = cliFinding("OPENLUP_E_CLI_FAILURE", observed, cause, fix, recheck);
     emit({ command: "create", state: "failed", exitCode: 74, findings: [finding] }, renderFinding(finding));
   };
+  let validatedBrief;
+  if (values.brief !== undefined) {
+    const briefPath = resolve(values.brief);
+    const briefRecheck = `openlup create ${shellWord(directory)}${values.release ? ` --release ${values.release}` : ""}${briefArg}${values.json ? " --json" : ""}`;
+    // eslint-disable-next-line openlup/import-boundaries -- tool entry, not a platform module: it loads the installed package's published entry by name, exactly as an adopter's process would; the module graph forbids this for modules, and the file lives in lifecycle only because src holds module directories only
+    const checkBriefImpl = checkBrief ?? (await import("@openlup/platform/lifecycle")).checkStoreBrief;
+    const report = await checkBriefImpl({ briefPath, recheck: briefRecheck });
+    if (report.status === "refused") {
+      const lines = [
+        "The brief was refused before creating the store. The target directory was left untouched.",
+        ...report.findings.map(formatBriefFinding),
+        ...(report.omittedFindings ? [`${report.omittedFindings} more findings are not shown.`] : []),
+      ];
+      return emit({ command: "create", state: "refused", exitCode: 1, briefPath, findings: report.findings, omittedFindings: report.omittedFindings }, lines.join("\n\n"));
+    }
+    validatedBrief = { path: briefPath, brief: report.brief };
+  }
   if (!await isFree(target)) {
     return fail(`${target} is not an empty directory.`, "create never writes over existing files.", "Name a new or empty directory.");
   }
@@ -583,12 +607,27 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
     ? { create: "./lifecycle operator <e-mail>", signInCode: "./lifecycle sign-in-code <e-mail>" } : undefined;
   // An older release has no start from a brief. `start` keeps its meaning for existing callers, so `recommendedStart` has the command to run.
   const fromBrief = await fs.access(join(target, "installation/brief.ts")).then(() => true, () => false);
-  const brief = fromBrief ? { start: `${start} --brief brief.json`,
-    guide: "node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md" } : undefined;
+  const brief = fromBrief ? {
+    start: `${start} --brief ${validatedBrief ? shellWord(validatedBrief.path) : "brief.json"}`,
+    guide: "node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md",
+    ...(validatedBrief ? {
+      path: validatedBrief.path,
+      storeId: validatedBrief.brief.store.id,
+      profile: validatedBrief.brief.offer.profile,
+      leadingMode: validatedBrief.brief.offer.leadingMode,
+      taxMode: validatedBrief.brief.tax.mode,
+    } : {}),
+  } : undefined;
   const addresses = { shop: `${origin}/`, customer: `${origin}/account`, operator: `${origin}/admin` };
   emit({ command: "create", state: "complete", exitCode: 0, release, directory: target, recommendedStart: brief?.start ?? start, ...(brief && { brief }), start, composeProject, addresses, ...(operator && { operator }) }, [
     `Created an OpenLup ${release} store in ${target}.`,
-    ...brief ? [
+    ...brief ? validatedBrief ? [
+      "Start it with your validated brief (needs Docker):",
+      `  ${brief.start}`,
+      `  Brief: ${validatedBrief.path} (${validatedBrief.brief.offer.profile}, tax: ${validatedBrief.brief.tax.mode}).`,
+      "  The example store, only to look at it. Your own store then needs another directory:",
+      `    ${start}`,
+    ] : [
       "Start it with one of these commands (needs Docker):",
       "  Your own store: describe your brand, products and prices in brief.json in its directory, then run",
       `    ${brief.start}`,
@@ -605,6 +644,9 @@ export async function runCreate(args, { emit, refuse, renderFinding, cliFinding,
       "While the store runs, in its directory:",
       `  ${operator.create} creates the first operator.`,
       `  ${operator.signInCode} shows the sign-in code that the operator or a customer requested.`,
+      ...(validatedBrief?.brief.operator ? [
+        "  The operator named in the brief identifies the intended initial operator only; run the operator command above to create it.",
+      ] : []),
     ] : [
       "Sign-in email is captured locally. The operator panel first needs an administrator:",
       "  see bootstrapFirstAdministrator in node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md.",

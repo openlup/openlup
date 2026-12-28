@@ -114,6 +114,25 @@ function isHttpsOrigin(value: string): boolean {
   catch { return false; }
 }
 
+const EMAIL_PATTERN = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/u;
+const email = (cause: string, example: string) => field(
+  z.string().max(254).regex(EMAIL_PATTERN),
+  "brief_email_invalid", "an e-mail address", cause, `Write one address such as ${example}`,
+);
+const bool = (cause = "This field is true or false.") =>
+  field(z.boolean(), "brief_value_invalid", "true or false", cause, "Write true or false");
+const purchaseMode = field(
+  z.enum(["one_time", "subscription"]), "brief_value_invalid", "a purchase mode",
+  "A purchase mode is one_time or subscription.",
+  quote => `Write ${quote}one_time${quote} or ${quote}subscription${quote}`,
+);
+const returnReason = z.strictObject({
+  code: pattern(/^[a-z][a-z0-9_]{1,63}$/u, "brief_returns_invalid", "a return reason code",
+    "A return reason code is 2 to 64 lower-case letters, digits or underscores and starts with a letter.",
+    "Write a code such as changed_mind"),
+  label: text(120),
+});
+
 const product = z.strictObject({
   slug: pattern(/^[a-z0-9-]{1,80}$/u, "brief_slug_invalid", "a slug", "A slug is 1 to 80 lower-case letters, digits or hyphens.", "Write a slug such as daily-magnesium"),
   sku: pattern(/^[A-Z0-9-]{1,80}$/u, "brief_sku_invalid", "a SKU", "A SKU is 1 to 80 capital letters, digits or hyphens.", "Write a SKU such as MAG-60"),
@@ -122,7 +141,8 @@ const product = z.strictObject({
   details: text(2000),
   contents: text(120),
   price: amount("a price", "brief_price_invalid", 1, MAX_MINOR, `A price is above zero and at most ${MAX_AMOUNT}.`, "29.00"),
-  subscribable: field(z.boolean(), "brief_value_invalid", "true or false", "This field is true or false.", "Write true or false"),
+  subscribable: bool(),
+  oneTime: bool("Whether customers can buy this product once without a subscription. Defaults to true when omitted.").default(true),
   stock: whole("a stock quantity", 0, MAX_MINOR),
   netWeightG: whole("a net weight in grams", 1, MAX_MINOR),
   gtin: field(z.string().refine(isValidGtin), "brief_gtin_invalid", "a valid GTIN",
@@ -131,7 +151,16 @@ const product = z.strictObject({
   image: imagePath(),
   imageAlt: text(250).optional(),
   warning: text(500).optional(),
-}).transform(({ price, ...rest }) => ({ ...rest, priceMinor: hundredths(price) }));
+}).transform(({ price, oneTime, subscribable, ...rest }) => ({
+  ...rest,
+  priceMinor: hundredths(price),
+  subscribable,
+  oneTime,
+  permittedPurchaseModes: [
+    ...(oneTime ? ["one_time" as const] : []),
+    ...(subscribable ? ["subscription" as const] : []),
+  ],
+}));
 
 export const productFile = z.strictObject({ file: path("products.csv") });
 export const productList = field(z.array(product).min(1).max(MAX_PRODUCTS), "brief_products_invalid", "an accepted product list",
@@ -150,8 +179,7 @@ export const briefSchema = z.strictObject({
     name: text(80),
     strapline: text(160),
     description: text(500),
-    supportEmail: field(z.string().max(254).regex(/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/u),
-      "brief_email_invalid", "an e-mail address", "This is one plain e-mail address.", "Write one address such as help@store.example"),
+    supportEmail: email("This is one plain e-mail address.", "help@store.example"),
     colors: z.strictObject({ ink: color, paper: color, accent: color, accentInk: color, border: color }),
     hero: z.strictObject({ image: imagePath(), alt: text(250), title: text(120), body: text(500) }),
   }),
@@ -168,12 +196,25 @@ export const briefSchema = z.strictObject({
     defaultCadenceDays: cadence(),
     discountPercent: amount("a discount", "brief_plan_invalid", 0, 9_999, "A discount is a percentage from 0 to 99.99.", "10", "a percentage"),
   }).transform(({ discountPercent, ...rest }) => ({ ...rest, discountBps: hundredths(discountPercent) })).optional(),
+  offer: z.strictObject({ leadingMode: purchaseMode }).optional(),
   shipping: z.strictObject({
     flat: amount("a shipping price", "brief_price_invalid", 0, MAX_MINOR, `A shipping price is from zero to ${MAX_AMOUNT}.`, "5.00"),
     freeFrom: amount("an order value", "brief_price_invalid", 0, MAX_MINOR, `This order value is from zero to ${MAX_AMOUNT}.`, "50.00").optional(),
   }).transform(({ flat, freeFrom }) => ({ flatMinor: hundredths(flat), ...(freeFrom === undefined ? {} : { freeFromMinor: hundredths(freeFrom) }) })),
-  tax: z.strictObject({ mode: only(["not_calculated_test_only"], "a supported tax mode", /^[a-z][a-z_]+$/u) }),
+  returns: z.strictObject({
+    days: whole("a return window in days", 0, 365, "brief_returns_invalid").optional(),
+    reasons: field(z.array(returnReason).min(1).max(64), "brief_returns_invalid", "a list of return reasons",
+      "Return reasons are a list of 1 to 64 items with unique codes and plain-text labels.",
+      "Give 1 to 64 return reasons").optional(),
+  }).optional(),
+  tax: z.strictObject({ mode: only(["not_calculated_test_only", "us_exclusive_test_table"], "a supported tax mode", /^[a-z][a-z_]+$/u) }),
   providers: z.strictObject({ payments: providerName, email: providerName, tax: providerName, shipping: providerName }),
+  operator: z.strictObject({
+    email: email(
+      "This is one plain e-mail address for the intended initial operator. Naming an operator in a brief identifies the intended initial operator only and never grants access on its own.",
+      "owner@store.example",
+    ),
+  }).optional(),
   target: z.strictObject({
     kind: field(z.enum(["local", "server"]), "brief_value_invalid", "a target", "A store runs locally or on a server.", quote => `Write ${quote}local${quote} or ${quote}server${quote}`),
     publicOrigin: field(z.string().refine(isHttpsOrigin), "brief_origin_invalid", "a public HTTPS origin",
@@ -183,5 +224,6 @@ export const briefSchema = z.strictObject({
 
 /** Product columns of a CSV file, in snake case, with whether each is required. */
 export const productColumns = Object.entries(product.in.shape).map(([key, schema]) => ({
-  key, name: key.replace(/[A-Z]/gu, letter => `_${letter.toLowerCase()}`), required: !(schema instanceof z.ZodOptional),
+  key, name: key.replace(/[A-Z]/gu, letter => `_${letter.toLowerCase()}`),
+  required: !(schema instanceof z.ZodOptional || schema instanceof z.ZodDefault),
 }));

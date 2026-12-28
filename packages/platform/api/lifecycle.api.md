@@ -232,6 +232,15 @@ export type StoreBriefFinding = {
     fix: string;
     recheck: string;
 };
+/** One purchase mode permitted by a checked brief. @experimental */
+export type StoreBriefPurchaseMode = "one_time" | "subscription";
+/** Commercial profile derived from a checked brief's plans, offer and product purchase modes. @experimental */
+export type StoreBriefCommercialProfile = "one_time_only" | "one_time_with_subscriptions" | "subscription_first";
+/** One return reason of a checked brief. @experimental */
+export type StoreBriefReturnReason = {
+    code: string;
+    label: string;
+};
 /** One product of a checked brief. An absent `gtin` means that the product has none. @experimental */
 export type StoreBriefProduct = {
     slug: string;
@@ -242,6 +251,8 @@ export type StoreBriefProduct = {
     contents: string;
     priceMinor: number;
     subscribable: boolean;
+    oneTime: boolean;
+    permittedPurchaseModes: StoreBriefPurchaseMode[];
     stock: number;
     netWeightG: number;
     gtin?: string | undefined;
@@ -287,12 +298,21 @@ export type StoreBrief = {
         defaultCadenceDays: number;
         discountBps: number;
     } | undefined;
+    offer: {
+        profile: StoreBriefCommercialProfile;
+        leadingMode: StoreBriefPurchaseMode;
+        permittedPurchaseModes: StoreBriefPurchaseMode[];
+    };
     shipping: {
         flatMinor: number;
         freeFromMinor?: number | undefined;
     };
+    returns?: {
+        days?: number | undefined;
+        reasons?: StoreBriefReturnReason[] | undefined;
+    } | undefined;
     tax: {
-        mode: "not_calculated_test_only";
+        mode: "not_calculated_test_only" | "us_exclusive_test_table";
     };
     providers: {
         payments: string;
@@ -300,6 +320,10 @@ export type StoreBrief = {
         tax: string;
         shipping: string;
     };
+    /** Intended initial operator identity only; naming an operator in a brief never grants access on its own. */
+    operator?: {
+        email: string;
+    } | undefined;
     target: {
         kind: "local" | "server";
         publicOrigin?: string | undefined;
