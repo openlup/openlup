@@ -223,8 +223,13 @@ test('extract.mjs --skeleton creates a thin skeleton with 9 owned files, _manage
   // Managed header parity, ownership tracking, and skeleton package.json scripts.
   const hostServerHead = (await readFile(join(target, '_managed/host/server.ts'), 'utf8')).split('\n')[0] ?? '';
   assert.match(hostServerHead, /^\/\/ Managed by OpenLup\./u);
-  const skeletonOwnership = JSON.parse(await readFile(join(target, 'ownership.json'), 'utf8')) as { managed: string[];
+  const skeletonOwnership = JSON.parse(await readFile(join(target, 'ownership.json'), 'utf8')) as { owned: string[]; managed: string[];
     providerSeams: { host: string } & Record<'called' | 'refused', { symbol: string; file: string; host?: string }[]> };
+  assert.ok(skeletonOwnership.owned.includes('.mcp.json'), 'skeleton ownership.json includes .mcp.json');
+  const skeletonMcp = JSON.parse(await readFile(join(target, '.mcp.json'), 'utf8')) as {
+    mcpServers: Record<string, { command: string; args: string[] }>;
+  };
+  assert.deepEqual(Object.keys(skeletonMcp.mcpServers).sort(), ['openlup-context', 'openlup-recipe', 'openlup-settings']);
   // The recipe commands read this record, so each seam names the skeleton file that exports it.
   const { host, called, refused } = skeletonOwnership.providerSeams;
   for (const path of [host, ...called.map(seam => seam.host ?? '')]) assert.equal(existsSync(join(target, path)) && path !== '', true, path);
@@ -291,6 +296,67 @@ test('extract.mjs --skeleton creates a thin skeleton with 9 owned files, _manage
   assert.match(badLint.stdout + badLint.stderr, /openlup-storefront\/no-direct-action-fetch/u);
   assert.match(badLint.stdout + badLint.stderr, /openlup-storefront\/no-minor-unit-math/u);
   await rm(planted, { force: true });
+});
+
+test('projectToSkeletonSnapshot upgrades pre-1.24.0 4-bullet AGENTS.md and preserves future AGENTS.md updates', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-skeleton-agents-upgrade-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const target = join(scratch, 'store');
+  const standard = join(scratch, 'standard');
+  const extractOut = execFileSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), target, '--skeleton'], { encoding: 'utf8', stdio: 'pipe' });
+  assert.equal(extractOut.split('\n')[0], `Created thin storefront skeleton: ${target}`);
+  execFileSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), standard], { stdio: 'pipe' });
+
+  const ownership = JSON.parse(await readFile(join(starterRoot, 'ownership.json'), 'utf8')) as { managed: string[] };
+  const currentFiles: Record<string, string> = {};
+  for (const rel of ownership.managed) currentFiles[rel] = await readFile(resolve(standard, rel), 'utf8');
+
+  const rulesRe = /^<!-- BEGIN:openlup-agent-rules -->$[\s\S]*?^<!-- END:openlup-agent-rules -->$/mu;
+  const legacyBlock = [
+    '<!-- BEGIN:openlup-agent-rules -->',
+    '## OpenLup rules',
+    '',
+    '- **Read the installed guide first.** Read `node_modules/@openlup/core/docs/guide/README.md` (installed after `npm ci` / `npm install`) and `node_modules/@openlup/platform/AGENTS.md` before guessing any import or contract.',
+    '- **Discover installed seams cleanly.** Run `./node_modules/.bin/openlup-context search "<concise English task or symbol>"` from the application root.',
+    '- **Keep the engine in `@openlup/*`.** Never edit `node_modules/@openlup/` or `_managed/` — engine upgrades overwrite `_managed/` cleanly only when left untouched.',
+    '- **Two-layer security model.** `eslint.config.mjs` (`createStorefrontEslintConfig`) is a fast-feedback DX guardrail for `owned/client/src/`. The hard security boundary for untrusted storefronts is the external `--target-url` publish gate run from a pristine runner.',
+    '<!-- END:openlup-agent-rules -->',
+  ].join('\n');
+  const unifiedBlock = rulesRe.exec(await readFile(join(starterRoot, 'AGENTS.template.md'), 'utf8'))?.[0];
+  assert.ok(unifiedBlock);
+  const futureBlock = [
+    '<!-- BEGIN:openlup-agent-rules -->',
+    '## OpenLup rules',
+    '',
+    '- **Updated rule in 1.25.0.**',
+    '<!-- END:openlup-agent-rules -->',
+  ].join('\n');
+
+  const legacyRaw = { ...currentFiles, 'skeleton-extract.mjs': 'function skeletonAgentRulesBlock() { return ""; }\n' };
+  const legacySnap = projectToSkeletonSnapshot({ version: '1.23.0', files: legacyRaw, regions: { 'AGENTS.md': 'ignored-legacy-region' } });
+  const unifiedSnap = projectToSkeletonSnapshot({ version: '1.24.0', files: currentFiles, regions: { 'AGENTS.md': unifiedBlock } });
+  const futureSnap = projectToSkeletonSnapshot({ version: '1.25.0', files: currentFiles, regions: { 'AGENTS.md': futureBlock } });
+
+  assert.equal(legacySnap.regions?.['AGENTS.md'], legacyBlock);
+  assert.equal(unifiedSnap.regions?.['AGENTS.md'], unifiedBlock);
+  assert.equal(futureSnap.regions?.['AGENTS.md'], futureBlock);
+
+  // (a) Upgrade pre-1.24.0 skeleton (4-bullet AGENTS.md on disk) -> 1.24.0 with zero conflicts
+  const { realpath } = await import('node:fs/promises');
+  const canonicalTarget = await realpath(target);
+  const schema = { min: 0, max: 0 };
+  await writeFile(join(canonicalTarget, 'AGENTS.md'), (await readFile(join(canonicalTarget, 'AGENTS.md'), 'utf8')).replace(rulesRe, legacyBlock));
+  await writeFile(join(canonicalTarget, '_managed/skeleton-extract.mjs'), legacySnap.files['_managed/skeleton-extract.mjs']!);
+  const plan1 = await planAppUpgrade({ root: canonicalTarget, from: { ...legacySnap, schema }, to: { ...unifiedSnap, schema }, schemaVersion: 0 });
+  assert.deepEqual(plan1.conflicts, []);
+  await applyAppUpgrade({ root: canonicalTarget, from: { ...legacySnap, schema }, to: { ...unifiedSnap, schema }, schemaVersion: 0 });
+  assert.equal(rulesRe.exec(await readFile(join(canonicalTarget, 'AGENTS.md'), 'utf8'))?.[0], unifiedBlock);
+
+  // (b) Upgrade 1.24.0 skeleton -> 1.25.0 with updated AGENTS.md region applied verbatim
+  const plan2 = await planAppUpgrade({ root: canonicalTarget, from: { ...unifiedSnap, schema }, to: { ...futureSnap, schema }, schemaVersion: 0 });
+  assert.deepEqual(plan2.conflicts, []);
+  await applyAppUpgrade({ root: canonicalTarget, from: { ...unifiedSnap, schema }, to: { ...futureSnap, schema }, schemaVersion: 0 });
+  assert.equal(rulesRe.exec(await readFile(join(canonicalTarget, 'AGENTS.md'), 'utf8'))?.[0], futureBlock);
 });
 
 test('projectToSkeletonSnapshot upgrades _managed/ files with zero conflicts while preserving owned files and package.json', async t => {

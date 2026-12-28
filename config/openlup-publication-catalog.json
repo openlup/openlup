@@ -1690,6 +1690,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/.mcp.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/.npmrc",
       "class": "public-output"
     },
@@ -4263,6 +4267,10 @@
     },
     {
       "path": "packages/core/scripts/repository-policy-contract.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/skills/openlup-configure-store/SKILL.md",
       "class": "public-output"
     },
     {

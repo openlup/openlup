@@ -509,6 +509,18 @@ for (const layout of ['full', 'skeleton']) test(`shipping change CLI stages only
   assert.equal(git('status', '--porcelain'), '');
 });
 
+test('extract prints an absolute path when target is outside cwd and keeps relative paths inside cwd', async t => {
+  const outside = await mkdtemp(resolve(tmpdir(), 'openlup-extract-outside-'));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const target = resolve(outside, 'store');
+  const stdout = execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
+  const firstLine = stdout.split('\n')[0]!;
+  assert.equal(firstLine, `Created independent application: ${target}`);
+  assert.equal(firstLine.includes('..'), false);
+  const ownership = JSON.parse(await readFile(resolve(target, 'ownership.json'), 'utf8')) as { owned: string[] };
+  assert.ok(ownership.owned.includes('.mcp.json'));
+});
+
 test('extract creates an independent repository and refuses to overwrite an existing one', async () => {
   const { mkdir } = await import('node:fs/promises');
   await mkdir(dirname(scratch), { recursive: true });
@@ -517,6 +529,17 @@ test('extract creates an independent repository and refuses to overwrite an exis
     const stdout = execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
     assert.equal(stdout, `Created independent application: ${relative(root, target)}\n`
       + 'Read README.md before installing. Local candidates are not published releases.\n');
+    const mcpConfig = JSON.parse(await readFile(resolve(target, '.mcp.json'), 'utf8')) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    assert.deepEqual(Object.keys(mcpConfig.mcpServers).sort(), [
+      'openlup-context',
+      'openlup-recipe',
+      'openlup-settings',
+    ]);
+    assert.deepEqual(mcpConfig.mcpServers['openlup-context'], { command: 'npx', args: ['--no', '--', 'openlup-context', 'mcp'] });
+    assert.deepEqual(mcpConfig.mcpServers['openlup-settings'], { command: 'npm', args: ['--silent', 'run', 'settings', '--', 'mcp'] });
+    assert.deepEqual(mcpConfig.mcpServers['openlup-recipe'], { command: 'npx', args: ['--no', '--', 'openlup', 'recipe', 'mcp'] });
     const gitRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: target, encoding: 'utf8' }).trim();
     assert.equal(gitRoot, target);
     const manifest = JSON.parse(await readFile(resolve(target, 'package.json'), 'utf8'));

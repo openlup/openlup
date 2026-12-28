@@ -177,6 +177,6 @@ export function assertAgentsFileSize(root: string, file: string, violations: str
 }
 
 export function scriptsForPage(label: string, scripts?: Record<string, string>, starterScripts?: Record<string, string>): Record<string, string> | undefined {
-  return /^docs\/guide\/how-to\/(?:build\/(?:customize-the-starter|own-the-client)|extend\/catalogue-extension)\.md$/.test(label)
+  return /^(?:docs\/guide\/(?:how-to\/(?:build\/(?:customize-the-starter|own-the-client)|extend\/catalogue-extension)|start\/goal-to-command-map)|skills\/openlup-configure-store\/SKILL)\.md$/.test(label)
     ? starterScripts : scripts;
 }

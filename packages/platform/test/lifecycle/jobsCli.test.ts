@@ -354,6 +354,36 @@ describe("openlup jobs CLI (read-only list|show|explain|doctor)", () => {
     expect(errBody.state).toBe("failed");
     expect(errBody.exitCode).toBe(74);
     expect(errBody.findings[0]?.code).toBe("OPENLUP_E_CLI_FAILURE");
+
+    const unmountedApp = join(dir, "unmounted-jobs.mjs");
+    await fs.writeFile(
+      unmountedApp,
+      "export async function createJobsInput() { throw new Error('starter_store_jobs_not_mounted'); }\n",
+    );
+    const unmountedRes = await runCli(["jobs", "doctor", "--app", unmountedApp, "--json"]);
+    expect(unmountedRes.exitCode).toBe(0);
+    const unmountedBody = JSON.parse(unmountedRes.stdout) as {
+      command: string;
+      state: string;
+      reason: string;
+      exitCode: number;
+      findings: Array<{ code: string }>;
+    };
+    expect(unmountedBody.command).toBe("jobs doctor");
+    expect(unmountedBody.state).toBe("skipped");
+    expect(unmountedBody.reason).toBe("not_configured");
+    expect(unmountedBody.exitCode).toBe(0);
+    expect(unmountedBody.findings[0]?.code).toBe("OPENLUP_JOBS_NOT_MOUNTED");
+
+    const unmountedList = await runCli(["jobs", "list", "--app", unmountedApp, "--json"]);
+    expect(unmountedList.exitCode).toBe(74);
+
+    const unmountedBadMode = await runCli(["jobs", "doctor", "--app", unmountedApp, "--runner-mode", "bogus", "--json"]);
+    expect(unmountedBadMode.exitCode).toBe(64);
+
+    const explainUnmounted = await runCli(["jobs", "explain", "OPENLUP_JOBS_NOT_MOUNTED", "--json"]);
+    expect(explainUnmounted.exitCode).toBe(0);
+    expect(JSON.parse(explainUnmounted.stdout).explanation.code).toBe("OPENLUP_JOBS_NOT_MOUNTED");
   });
 
   it("validates diff/apply/receipt CLI guards, approval digests, critical locks, and SQL export", async () => {

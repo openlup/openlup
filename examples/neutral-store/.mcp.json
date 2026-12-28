@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "openlup-context": {
+      "command": "npx",
+      "args": ["--no", "--", "openlup-context", "mcp"]
+    },
+    "openlup-settings": {
+      "command": "npm",
+      "args": ["--silent", "run", "settings", "--", "mcp"]
+    },
+    "openlup-recipe": {
+      "command": "npx",
+      "args": ["--no", "--", "openlup", "recipe", "mcp"]
+    }
+  }
+}

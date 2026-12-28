@@ -382,6 +382,14 @@ const DIAGNOSTIC_EXPLANATIONS = new Map([
     fix: "Keep the tier loop within a finite non-negative budget and measure heavier sandbox tiers separately.",
     recheck: "Rerun timed verification for the tier.",
   }],
+  ["OPENLUP_JOBS_NOT_MOUNTED", {
+    code: "OPENLUP_JOBS_NOT_MOUNTED",
+    severity: "warning",
+    summary: "The application does not mount storeJobs in owned/host-mount.ts (starter_store_jobs_not_mounted).",
+    cause: "Background jobs are optional and disabled by default on freshly extracted stores.",
+    fix: "Export storeJobs from owned/host-mount.ts to enable /api/cron/* routes and background job checks.",
+    recheck: "Run `openlup jobs doctor --app ./host/store-jobs.ts --json`.",
+  }],
   ["OPENLUP_E_JOBS_APP_UNKNOWN", {
     code: "OPENLUP_E_JOBS_APP_UNKNOWN",
     severity: "warning",
@@ -466,7 +474,10 @@ async function loadAppJobsInput(appPath) {
   let raw;
   try {
     raw = await mod.createJobsInput();
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === "starter_store_jobs_not_mounted") {
+      return { ok: false, reason: "not_mounted" };
+    }
     return { ok: false, reason: "exec_failed" };
   }
   const normalized = raw && typeof raw === "object" && "projection" in raw && "jobs" in raw
@@ -651,6 +662,7 @@ export async function runJobsCommand(args) {
   }
 
   let loadedApp = null;
+  let appNotMounted = false;
   if (values.app !== undefined) {
     if (!values.app.trim()) {
       const finding = makeFinding(
@@ -669,28 +681,34 @@ export async function runJobsCommand(args) {
     }
     const appResult = await loadAppJobsInput(values.app);
     if (!appResult.ok) {
-      const messages = {
-        import_failed: ["The --app module could not be loaded; raw application errors are withheld.", "Verify the --app file exists and evaluates without top-level errors."],
-        missing_export: ["The loaded --app module does not export createJobsInput().", "Export createJobsInput() returning a StoreJobsComposition or { composition, ... }."],
-        exec_failed: ["Executing createJobsInput() in --app threw an error; raw details are withheld.", "Ensure createJobsInput() stays read-only and does not require a running server."],
-        invalid_shape: ["createJobsInput() returned an invalid shape.", "Return a composeStoreJobs() result directly or { composition } with projection.jobs."],
-      };
-      const [observed, fix] = messages[appResult.reason];
-      const finding = makeFinding(
-        "OPENLUP_E_CLI_FAILURE",
-        observed,
-        "Trusted application inspection failed cleanly without executing side effects.",
-        fix,
-        `openlup jobs ${subcommand} --app ${values.app}${json ? " --json" : ""}`,
-      );
-      return emitResult(json, {
-        command: `jobs ${subcommand}`,
-        state: "failed",
-        exitCode: 74,
-        findings: [finding],
-      }, `${finding.code}: ${finding.observed}`);
+      if (appResult.reason === "not_mounted" && subcommand === "doctor") {
+        appNotMounted = true;
+      } else {
+        const messages = {
+          import_failed: ["The --app module could not be loaded; raw application errors are withheld.", "Verify the --app file exists and evaluates without top-level errors."],
+          missing_export: ["The loaded --app module does not export createJobsInput().", "Export createJobsInput() returning a StoreJobsComposition or { composition, ... }."],
+          not_mounted: ["The application does not mount storeJobs (starter_store_jobs_not_mounted).", "Export storeJobs from owned/host-mount.ts before running job inspection or control commands."],
+          exec_failed: ["Executing createJobsInput() in --app threw an error; raw details are withheld.", "Ensure createJobsInput() stays read-only and does not require a running server."],
+          invalid_shape: ["createJobsInput() returned an invalid shape.", "Return a composeStoreJobs() result directly or { composition } with projection.jobs."],
+        };
+        const [observed, fix] = messages[appResult.reason];
+        const finding = makeFinding(
+          "OPENLUP_E_CLI_FAILURE",
+          observed,
+          "Trusted application inspection failed cleanly without executing side effects.",
+          fix,
+          `openlup jobs ${subcommand} --app ${values.app}${json ? " --json" : ""}`,
+        );
+        return emitResult(json, {
+          command: `jobs ${subcommand}`,
+          state: "failed",
+          exitCode: 74,
+          findings: [finding],
+        }, `${finding.code}: ${finding.observed}`);
+      }
+    } else {
+      loadedApp = appResult.input;
     }
-    loadedApp = appResult.input;
   }
 
   if (subcommand === "diff" || subcommand === "apply" || subcommand === "receipt") {
@@ -881,6 +899,24 @@ export async function runJobsCommand(args) {
     if (values["as-of"] !== undefined && !Number.isFinite(Date.parse(values["as-of"]))) {
       const finding = makeFinding("OPENLUP_E_CLI_INPUT", `Invalid --as-of timestamp "${values["as-of"]}".`, "asOf must be a valid ISO-8601 date-time string.", "Pass e.g. `--as-of 2099-01-01T00:00:00.000Z` or omit it.", "openlup jobs --help");
       return emitResult(json, { command: "jobs doctor", state: "refused", exitCode: 64, findings: [finding] }, `${finding.code}: ${finding.observed}`);
+    }
+
+    if (appNotMounted) {
+      const info = DIAGNOSTIC_EXPLANATIONS.get("OPENLUP_JOBS_NOT_MOUNTED");
+      const finding = makeFinding(
+        "OPENLUP_JOBS_NOT_MOUNTED",
+        info.summary,
+        info.cause,
+        info.fix,
+        `openlup jobs doctor --app ${values.app}${json ? " --json" : ""}`,
+      );
+      return emitResult(json, {
+        command: "jobs doctor",
+        state: "skipped",
+        reason: "not_configured",
+        exitCode: 0,
+        findings: [finding],
+      }, `jobs doctor: skipped (not_configured)\n${finding.observed}\nFix: ${finding.fix}`);
     }
 
     if (!loadedApp) {

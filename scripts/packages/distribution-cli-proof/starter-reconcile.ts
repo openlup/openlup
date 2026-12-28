@@ -54,6 +54,8 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
   "owned/host-policy.json",
   "owned/host-mount.ts",
   "owned/operation-types.ts",
+  // Optional read-only MCP client configuration; CLI operation does not require it.
+  ".mcp.json",
 ]);
 
 /** The new `owned/store.config.ts`, `owned/market.config.ts` and `owned/copy.ts` import these files, so they move with them. */
