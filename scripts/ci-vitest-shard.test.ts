@@ -852,6 +852,7 @@ describe("Git-fixture suite census", () => {
     "scripts/packages/registry-tutorial-workflow.test.ts": "one clone of a small synthetic origin; about 5 s",
     "scripts/packages/release-workflow-authenticity.test.ts": "checkout clones of small synthetic origins; about 8 s",
     "scripts/preflight.test.ts": "landing helpers on small synthetic repositories; about 30 s",
+    "scripts/public-ci-reuse.test.ts": "one local clone of a tiny synthetic repository; about 2 s",
   };
 
   it("lists every landing or Git-fixture test file as a suite or a reasoned exemption, and nothing else", () => {
