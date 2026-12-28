@@ -1,6 +1,6 @@
 # Goal-to-command map
 
-Requires starter 1.24.0 or later; check `.starter-origin.json`.
+Requires starter 1.18.0 or later; check `.starter-origin.json`.
 
 Find the right command, MCP server, owned file, and guide page for common store-building and maintenance tasks. Every command below runs from the application root after installing dependencies, and works offline without an MCP client.
 
@@ -24,7 +24,7 @@ Find the right command, MCP server, owned file, and guide page for common store-
 
 ## Read-only MCP servers
 
-Starter extraction writes a `.mcp.json` at the application root for three read-only stdio MCP servers. All three are optional helpers; every underlying capability is available directly through the CLI commands above.
+Starter extraction writes a root MCP configuration file (added in starter 1.24.0; earlier starters can add the same server entries manually) for three read-only stdio MCP servers. All three are optional helpers; every underlying capability is available directly through the CLI commands above.
 
 | Server key | Command | Purpose |
 | --- | --- | --- |
