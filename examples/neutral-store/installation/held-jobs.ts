@@ -4,10 +4,12 @@ import { createNativeRenewalCodec, createPostgresRenewalStore } from '@openlup/p
 import pg from 'pg';
 import { jobsHoldKey, otherStores, otherStoreSubscriptions, readJobsHold, upkeepJobs, type JobsHold } from '../host/job-admission.ts';
 import { subjects } from '../host/post-purchase-mail.ts';
+import { sandboxRetryMethod } from '../host/renewal-review.ts';
 import { postPendingSales } from '../host/tax-transactions.ts';
 import { checkoutWavePolicy } from '../owned/acquisition-policy.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { jobsHeldGuidance, jobsReleaseGuidance } from '../shared/refusals.ts';
+import { retryMaxAgeHours } from '../shared/renewal-config.ts';
 
 /** The installer login of the local store. The runtime login can neither delete a setting nor open a previous database. */
 export async function connectInstaller(database: string, address: pg.ClientConfig = { host: '/var/run/postgresql', user: 'starter_install', database }) {
@@ -167,8 +169,19 @@ async function compareWithPrevious(db: Db, hold: JobsHold, connect: typeof conne
   return compared;
 }
 
+type RenewalAmount = { amountMinor: number | null; currency: string | null; withoutTax?: true };
+
+/** The frozen amount of a declined renewal, read from its saved cycle snapshot without touching live pricing. */
+function frozenAmount(snapshot: unknown): RenewalAmount {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return { amountMinor: null, currency: null };
+  try {
+    const { pricingSnapshot: price } = createNativeRenewalCodec().decode(snapshot as Record<string, unknown>);
+    return { amountMinor: price.totalAmountMinor, currency: price.currency, ...(price.pricingMode === 'net_fixed' && price.taxAmountMinor === undefined ? { withoutTax: true } : {}) };
+  } catch { return { amountMinor: null, currency: null }; }
+}
+
 /** The amount that the renewal job would freeze now. The job's own reader can write, so its transaction never commits. */
-async function amountOf(db: Db, subscriptionId: string, scheduledAt: string) {
+async function amountOf(db: Db, subscriptionId: string, scheduledAt: string): Promise<RenewalAmount> {
   await db.query('BEGIN');
   try {
     const { pricingSnapshot: price } = await createPostgresRenewalStore(db, createNativeRenewalCodec(), work => work(db)).buildCycleSnapshots({ subscriptionId, scheduledAt, scheduledInstant: Date.parse(scheduledAt) });
@@ -181,11 +194,40 @@ async function amountOf(db: Db, subscriptionId: string, scheduledAt: string) {
  * An `unconfirmed` one has tax on top and is never charged again, so it stops nothing. */
 async function openPayments(db: Db, config: StoreConfig, hold: JobsHold) {
   const { rows } = await db.query(`SELECT d.subscription_id AS subscription,c.email AS customer,${iso('d.since')} AS "sentAt",${iso('d.asked')} AS "askedAt",d.answer,
-      CASE WHEN d.asked>=$1::timestamptz AND d.answer<>'not_recorded' THEN d.answer NOT IN ('unreachable','unclear','unconfirmed') ELSE $1::timestamptz>now()-interval '1 day' END AS "stopsRelease"
+      CASE WHEN d.asked>=$1::timestamptz AND d.answer<>'not_recorded' THEN d.answer NOT IN ('unreachable','unclear','unconfirmed') ELSE $1::timestamptz>now()-interval '1 day' END AS "stopsRelease",
+      decision->>'reconcileReason' AS "reconcileReason",
+      CASE WHEN decision->>'escalatedAt' IS NOT NULL THEN ${iso("(decision->>'escalatedAt')::timestamptz")} END AS "escalatedAt",
+      decision->>'escalationReason' AS "escalationReason"
     FROM public.subscription_renewal_payments_due(now(),NULL,2147483647,'infinity') d JOIN public.subscriptions s ON s.id=d.subscription_id
-      JOIN public.clients c ON c.id=s.client_id WHERE d.phase='open' ORDER BY d.since,1`, [hold.heldAt]);
+      JOIN public.clients c ON c.id=s.client_id
+      LEFT JOIN public.subscription_retry_obligations r ON r.renewal_operation_id=d.operation_id AND r.state='prepared'
+      LEFT JOIN LATERAL public.subscription_retry_decision(r.id,now()) decision ON r.id IS NOT NULL
+    WHERE d.phase='open'
+    UNION ALL
+    SELECT r.subscription_id AS subscription,c.email AS customer,${iso('r.updated_at')} AS "sentAt",NULL::text AS "askedAt",NULL::text AS answer,
+      false AS "stopsRelease",
+      decision->>'reconcileReason' AS "reconcileReason",
+      CASE WHEN decision->>'escalatedAt' IS NOT NULL THEN ${iso("(decision->>'escalatedAt')::timestamptz")} END AS "escalatedAt",
+      decision->>'escalationReason' AS "escalationReason"
+    FROM public.subscription_retry_obligations r
+    JOIN public.subscription_renewal_operations op ON op.id=r.renewal_operation_id AND op.cycle_snapshot->>'settlementChannelKey'='sandbox'
+    JOIN public.commerce_settlement_intents i ON i.id=r.settlement_intent_id AND i.status NOT IN ('settled','cancelled')
+    JOIN public.commerce_orders o ON o.id=r.order_id AND o.status NOT IN ('cancelled','expired')
+    JOIN public.subscriptions s ON s.id=r.subscription_id
+    JOIN public.clients c ON c.id=s.client_id
+    CROSS JOIN LATERAL public.subscription_retry_decision(r.id,now()) decision
+    WHERE r.state='prepared'
+    ORDER BY 3,1`, [hold.heldAt]);
   const other = await otherStoreSubscriptions(db, config), own: Row[] = [];
-  for (const row of rows) if (!await other?.(String(row.subscription))) own.push(row);
+  for (const { reconcileReason, escalatedAt, escalationReason, ...row } of rows) {
+    if (await other?.(String(row.subscription))) continue;
+    own.push({
+      ...row,
+      ...(reconcileReason ? { reconcileReason } : {}),
+      ...(escalatedAt ? { escalatedAt } : {}),
+      ...(escalationReason ? { escalationReason } : {}),
+    });
+  }
   return own;
 }
 
@@ -195,23 +237,71 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
   if (!hold) return { held: false as const, observed: 'Nothing is held.' };
   if (hold === 'unreadable') return { held: true as const, ...jobsHeldGuidance(hold) };
   const list = async (text: string, values: unknown[] = []): Promise<Row[]> => (await db.query(text, values)).rows;
-  // The same choice as the renewal job, and the declined renewals whose next attempt is due. One that waits for the result
-  // of its payment is only read back. One that waits for stock is charged if the stock is back.
+  // The same choice as the renewal job, and the declined renewals whose next attempt is due and eligible for automatic retry.
+  // One that waits for the result of its payment is only read back. One that waits for stock is charged if the stock is back.
+  const maxAgeHours = retryMaxAgeHours(config.renewal);
   const due = await list(`SELECT s.id AS subscription,c.email AS customer,${iso('coalesce(r.scheduled_at,s.next_cycle_at)')} AS date,
       r.id IS NOT NULL AS "retryOfDeclined",r.id IS NULL AND EXISTS (SELECT 1 FROM public.subscription_renewal_operations o
         WHERE o.subscription_id=s.id AND o.scheduled_at=s.next_cycle_at AND o.state='refused') AS "waitsForStock",EXISTS (SELECT 1 FROM public.subscription_reminder_ledger n JOIN public.transactional_delivery_receipts d
         ON d.idempotency_key='subscription-notice:reminder:'||n.id AND d.state='accepted'
-        WHERE n.subscription_id=s.id AND n.reminder_kind='renewal_due_soon' AND n.renewal_at=coalesce(r.scheduled_at,s.next_cycle_at)) AS "noticeSent"
+        WHERE n.subscription_id=s.id AND n.reminder_kind='renewal_due_soon' AND n.renewal_at=coalesce(r.scheduled_at,s.next_cycle_at)) AS "noticeSent",
+      r.cycle_snapshot AS "cycleSnapshot"
     FROM public.subscriptions s JOIN public.clients c ON c.id=s.client_id
-    LEFT JOIN public.subscription_retry_obligations r ON r.subscription_id=s.id AND r.state='waiting' AND r.next_retry_at<=now()
-      AND EXISTS (SELECT 1 FROM public.subscription_cycles y WHERE y.id=r.cycle_id AND y.status='payment_pending')
+    LEFT JOIN LATERAL (
+      SELECT r.id,r.scheduled_at,r.cycle_snapshot
+      FROM public.subscription_retry_obligations r
+      JOIN public.subscription_renewal_operations op ON op.id=r.renewal_operation_id
+      JOIN public.subscription_cycles y ON y.id=r.cycle_id AND y.status='payment_pending'
+      JOIN public.commerce_settlement_intents i ON i.id=r.settlement_intent_id AND i.status='failed'
+      LEFT JOIN public.subscription_renewal_terms terms ON terms.subscription_id=s.id
+        AND terms.settlement_channel_key=op.cycle_snapshot->>'settlementChannelKey'
+      LEFT JOIN LATERAL public.subscription_method_health_read(s.id) method ON true
+      LEFT JOIN LATERAL public.subscription_retry_decision(r.id,now()) decision ON true
+      LEFT JOIN LATERAL public.commerce_checkout_payment_guidance_snapshot(r.order_id,i.id,NULL::uuid) history
+        ON op.cycle_snapshot->>'settlementChannelKey'<>'sandbox'
+      WHERE r.subscription_id=s.id AND r.state='waiting' AND r.next_retry_at<=now()
+        AND coalesce(r.renewal_quarantined_until<=now(),true)
+        AND coalesce(op.cycle_snapshot#>>'{pricingSnapshot,pricingMode}','gross_fixed')<>'net_fixed'
+        AND coalesce(r.cycle_snapshot#>>'{pricingSnapshot,pricingMode}','gross_fixed')<>'net_fixed'
+        AND (CASE decision->>'route'
+          WHEN 'retry' THEN r.failure_class IN ('soft_retryable','soft_retry_delayed') AND r.retry_attempt BETWEEN 1 AND 3
+          WHEN 'authorized' THEN coalesce(r.failure_class,'') NOT IN ('sca_required','fix_and_retry_customer_action')
+          ELSE false END)
+        AND CASE
+          WHEN op.cycle_snapshot->>'settlementChannelKey'='sandbox' THEN EXISTS (${sandboxRetryMethod('op')})
+          ELSE r.next_retry_at>=now()-make_interval(hours=>$1::integer)
+            AND (decision->>'route'='authorized' OR NOT EXISTS (SELECT 1 FROM public.subscription_retry_receipts f
+              WHERE f.obligation_id=r.id AND f.kind='failure' AND f.created_at>$2::timestamptz))
+            AND coalesce(terms.authorization_ref=op.cycle_snapshot->>'authorizationRef'
+              AND isfinite(terms.unattended_charge_authorized_at),false)
+            AND public.subscription_method_has_recorded_ref(s.id)
+            AND public.subscription_method_chargeable_unattended(s.id,now())
+            AND method->>'provider_kind'=op.cycle_snapshot->>'settlementChannelKey'
+            AND nullif(btrim(method->>'provider_method_ref'),'') IS NOT NULL
+            AND history->>'historyComplete'='true' AND history->>'observedSuccess'='false'
+            AND (SELECT count(*)>r.attempt_sequence AND bool_and(
+                a.provider=op.cycle_snapshot->>'settlementChannelKey'
+                AND nullif(btrim(a.request_payload#>>'{providerAccount,accountRef}'),'') IS NOT NULL
+                AND a.request_payload#>>'{providerAccount,mode}' IN ('test','live')
+                AND (nullif(btrim(coalesce(a.provider_attempt_id,
+                  CASE WHEN a.response_payload->>'providerDeclined'='true' THEN a.response_payload->>'providerAttemptId' END)),'') IS NOT NULL
+                  OR nullif(btrim(a.request_payload->>'customerRef'),'') IS NOT NULL))
+              FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=i.id)
+        END
+    ) r ON true
     WHERE s.status='active' AND (r.id IS NOT NULL OR s.next_cycle_at<=now() AND NOT EXISTS (SELECT 1 FROM public.subscription_renewal_operations o
       WHERE o.subscription_id=s.id AND o.scheduled_at=s.next_cycle_at AND (o.state IN ('succeeded','attempt_prepared')
-        OR o.state='refused' AND coalesce(o.terminal_reason,'') NOT IN ('inventory_unavailable','reservation_expired')))) ORDER BY 3,1`);
-  const dueRenewals: (Row & Awaited<ReturnType<typeof amountOf>>)[] = [];
+        OR o.state='refused' AND coalesce(o.terminal_reason,'') NOT IN ('inventory_unavailable','reservation_expired')))) ORDER BY 3,1`, [maxAgeHours, hold.backupAt]);
+  const dueRenewals: (Row & RenewalAmount)[] = [];
   const other = await otherStoreSubscriptions(db, config);
   let ofOtherStore = 0;
-  for (const row of due) if (await other?.(String(row.subscription))) ofOtherStore++; else if (config.renewal.enabled) dueRenewals.push({ ...row, ...await amountOf(db, String(row.subscription), String(row.date)) });
+  for (const { cycleSnapshot, ...row } of due) {
+    if (await other?.(String(row.subscription))) ofOtherStore++;
+    else if (config.renewal.enabled) {
+      const amount = row.retryOfDeclined ? frozenAmount(cycleSnapshot) : await amountOf(db, String(row.subscription), String(row.date));
+      dueRenewals.push({ ...row, ...amount });
+    }
+  }
   const totals: Record<string, number> = {};
   for (const { currency, amountMinor } of dueRenewals) if (currency) totals[currency] = (totals[currency] ?? 0) + amountMinor!;
   const openOrders = await list(`SELECT o.id AS "order",c.email AS customer,o.status,${iso('o.created_at')} AS "createdAt",o.total_amount_minor AS "amountMinor",

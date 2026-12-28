@@ -8,10 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { Pool, type Client } from 'pg';
+import { Pool, type Client, type PoolClient } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import { createNativeRenewalCodec } from '@openlup/platform/subscriptions';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../../examples/neutral-store/installation/install.ts';
 import { connectInstaller, holdStoreJobs, putBackStoreJobs, readHeldJobs, releaseStoreJobs } from '../../examples/neutral-store/installation/held-jobs.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from '../../examples/neutral-store/host/catalogue-readiness-jobs.ts';
@@ -668,4 +669,203 @@ describe('the release compares with the databases that a restore put aside', () 
     await say(`CREATE DATABASE ${third}`); expect(await cases()).toEqual({ [third]: ['unreadable'] });
     await say(`ALTER DATABASE ${third} RENAME TO ${third}_unread`); expect(await release()).toMatchObject({ released: true });
   });
+});
+
+describe('held-jobs retry eligibility, frozen amounts, and prepared escalations', () => {
+  const retryableAdapter: PaymentAdapter = {
+    ...adapter,
+    capabilities: { ...adapter.capabilities, close: 'supported' },
+    readbackPort: {
+      ...adapter.readbackPort,
+      async close({ identity, expectedMoney, purpose }) {
+        const payment = identity.providerPaymentRef ? await provider.client.read(identity.providerPaymentRef) : null;
+        if (!payment || payment.status === 'paid') return { identity, expectedMoney, purpose, kind: 'unknown', reason: 'indeterminate' };
+        payment.status = 'failed';
+        return { identity, expectedMoney, purpose, kind: 'failed',
+          observedMoney: { amountMinor: payment.amountMinor, currency: payment.currency },
+          providerOccurredAt: payment.paidAt ?? new Date().toISOString() };
+      },
+    },
+  };
+  const runWithRetryable = async (now?: string) => {
+    const before = new Set(provider.payments.keys());
+    const result = await runScheduledRenewal(address(name, 'starter_runtime'), config, {
+      publicOrigin, capture: capture(), paymentAdapter: retryableAdapter, paymentRailMode: 'test', ...(now ? { now: () => now } : {}),
+    });
+    return { result, charged: [...provider.payments.values()].filter(payment => !before.has(payment.id)) };
+  };
+  let shop: Host;
+  const created: string[] = [];
+
+  beforeAll(async () => { shop = await host(); });
+  afterAll(async () => {
+    await shop?.close();
+    if (created.length) {
+      await owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE id=ANY($1::uuid[])", [created]);
+    }
+    await owner.query("DELETE FROM public.commerce_settings WHERE key='starter_jobs_hold'; UPDATE public.platform_job_controls SET paused_until=NULL");
+  });
+
+  it('excludes ineligible retries, reports frozen amounts after live price changes, surfaces prepared escalations, and matches the runner after release', async () => {
+    const codec = createNativeRenewalCodec();
+    const buy = async () => {
+      const { orderRef, payment } = await shop.buy('subscription');
+      expect(await shop.event(provider.settle(payment))).toBe(200);
+      const id = await subscriptionOf(orderRef);
+      created.push(id);
+      return id;
+    };
+    const eligible = await buy();
+    const netFixed = await buy();
+    const customerRouted = await buy();
+    const overdue = await buy();
+    const quarantined = await buy();
+    const noAccount = await buy();
+    const noMethod = await buy();
+    const escalated = await buy();
+    const allSubs = [eligible, netFixed, customerRouted, overdue, quarantined, noAccount, noMethod, escalated];
+
+    // Trigger initial renewal attempts and decline every one of them.
+    await owner.query('UPDATE public.subscriptions SET next_cycle_at=now() WHERE id=ANY($1::uuid[])', [allSubs]);
+    const initial = await runWithRetryable();
+    expect(initial.charged, JSON.stringify(initial.result)).toHaveLength(allSubs.length);
+    for (const payment of initial.charged) {
+      expect(await shop.event(provider.settle(payment.id, 'failed'))).toBe(200);
+    }
+
+    const obligationOf = async (subId: string) => (await owner.query(
+      `SELECT o.id, o.renewal_operation_id AS operation_id, o.settlement_intent_id AS intent_id, o.cycle_snapshot,
+              i.amount_minor::int AS amount_minor, i.currency_code AS currency
+         FROM public.subscription_retry_obligations o
+         JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id
+        WHERE o.subscription_id=$1`, [subId],
+    )).rows[0] as { id: string; operation_id: string; intent_id: string; cycle_snapshot: Record<string, unknown>; amount_minor: number; currency: string };
+
+    const asReplica = async (work: (db: PoolClient) => Promise<void>) => {
+      const db = await owner.connect();
+      try {
+        await db.query('BEGIN');
+        await db.query('SET LOCAL session_replication_role=replica');
+        await work(db);
+        await db.query('COMMIT');
+      } catch (error) {
+        await db.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally { db.release(); }
+    };
+
+    // Backdate failure receipts & next_retry_at so all waiting obligations are due now (within maxAgeHours except overdue).
+    const makeDueAt = async (subId: string, hoursAgo: number) => {
+      const failedHoursAgo = hoursAgo + 24;
+      await asReplica(async db => {
+        await db.query(`UPDATE public.subscription_retry_obligations
+           SET failed_at=now()-make_interval(hours=>$2), next_retry_at=now()-make_interval(hours=>$3)
+         WHERE subscription_id=$1`, [subId, failedHoursAgo, hoursAgo]);
+        await db.query(`UPDATE public.subscription_retry_receipts r
+           SET result=jsonb_set(r.result, '{next_retry_at}', to_jsonb(to_char((now()-make_interval(hours=>$2)) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
+          FROM public.subscription_retry_obligations o
+         WHERE r.obligation_id=o.id AND r.kind='failure' AND o.subscription_id=$1`, [subId, hoursAgo]);
+      });
+    };
+
+    for (const subId of [eligible, netFixed, customerRouted, quarantined, noAccount, noMethod]) {
+      await makeDueAt(subId, 2);
+    }
+    // Overdue beyond retryMaxAgeHours (default 72h).
+    await makeDueAt(overdue, 80);
+
+    // 1. Eligible control: mutate live term-line unit price AFTER the cycle was frozen.
+    const eligibleOb = await obligationOf(eligible);
+    const frozenAmount = eligibleOb.amount_minor;
+    const frozenCurrency = eligibleOb.currency;
+    await owner.query('UPDATE public.subscription_renewal_term_lines SET unit_amount_minor=unit_amount_minor+1500 WHERE subscription_id=$1', [eligible]);
+
+    // 2. net_fixed declined obligation -> subscription_retry_decision routes 'manual'.
+    const netFixedOb = await obligationOf(netFixed);
+    const netDecoded = codec.decode(netFixedOb.cycle_snapshot);
+    const netSnapshot = { ...netDecoded, pricingSnapshot: { ...netDecoded.pricingSnapshot, pricingMode: 'net_fixed' as const } };
+    netSnapshot.frozenFingerprint = codec.fingerprint(netSnapshot);
+    const netEncoded = JSON.stringify(codec.encode(netSnapshot));
+    await asReplica(async db => {
+      await db.query('UPDATE public.subscription_renewal_operations SET cycle_snapshot=$2::jsonb WHERE id=$1', [netFixedOb.operation_id, netEncoded]);
+      await db.query('UPDATE public.subscription_retry_obligations SET cycle_snapshot=$2::jsonb WHERE renewal_operation_id=$1', [netFixedOb.operation_id, netEncoded]);
+    });
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [netFixedOb.id])).rows[0].d)
+      .toMatchObject({ route: 'manual' });
+
+    // 3. Non-retryable obligation (customer-routed failure_reason with due next_retry_at).
+    const customerOb = await obligationOf(customerRouted);
+    await owner.query("UPDATE public.subscription_retry_obligations SET failure_reason='payment_method_revoked' WHERE id=$1", [customerOb.id]);
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [customerOb.id])).rows[0].d)
+      .toMatchObject({ route: 'customer' });
+
+    // 4. Quarantined obligation (renewal_quarantined_until > now()).
+    await owner.query("UPDATE public.subscription_retry_obligations SET renewal_quarantined_until=now()+interval '6 hours' WHERE subscription_id=$1", [quarantined]);
+
+    // 5. Pre-1.18.0 decline without a saved providerAccount on the attempt.
+    await owner.query(`UPDATE public.payment_provider_attempts a SET request_payload=a.request_payload-'providerAccount'
+      FROM public.subscription_retry_obligations o WHERE o.settlement_intent_id=a.settlement_intent_id AND o.subscription_id=$1`, [noAccount]);
+
+    // 6. Unchargeable saved payment method (revoked).
+    await owner.query("UPDATE public.payment_method_refs SET active=false, status='revoked' WHERE subscription_id=$1", [noMethod]);
+
+    // 7. Prepared & timed-out escalated retry obligation -> surfaced in paymentsWithoutResult, excluded from dueRenewals.
+    const escalatedOb = await obligationOf(escalated);
+    await asReplica(async db => {
+      await db.query("UPDATE public.subscription_retry_obligations SET state='prepared', attempt_sequence=1, next_retry_at=NULL, updated_at=now()-interval '30 minutes' WHERE id=$1", [escalatedOb.id]);
+    });
+    const escalatedAt = (await owner.query(
+      "SELECT public.subscription_retry_job_escalate_prepared($1, 1, now(), 'provider_pending') AS at", [escalatedOb.id],
+    )).rows[0].at;
+    expect(escalatedAt).toBeTruthy();
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [escalatedOb.id])).rows[0].d)
+      .toMatchObject({ route: 'reconcile', reconcileReason: 'prepared_timeout_escalated', escalationReason: 'provider_pending' });
+
+    // Place store under restore hold AFTER the pre-backup declines were recorded.
+    await hold('restored', new Date().toISOString());
+
+    const shown = await readHeldJobs(client, config, connect);
+    if (!('release' in shown)) throw new Error('not held');
+
+    // Only the eligible control should be reported, at its FROZEN amount (not the +1500 mutated live price).
+    expect(shown.dueRenewals).toEqual([expect.objectContaining({
+      subscription: eligible,
+      retryOfDeclined: true,
+      amountMinor: frozenAmount,
+      currency: frozenCurrency,
+    })]);
+    expect(shown.dueRenewals[0]).not.toHaveProperty('cycleSnapshot');
+    expect(shown.release).toMatchObject({
+      renewalsChargedAtOnce: 1,
+      totalMinor: { [frozenCurrency]: frozenAmount },
+    });
+
+    // Prepared escalated retry must be surfaced truthfully in paymentsWithoutResult and block release until checked.
+    expect(shown.paymentsWithoutResult).toContainEqual(expect.objectContaining({
+      subscription: escalated,
+      reconcileReason: 'prepared_timeout_escalated',
+      escalationReason: 'provider_pending',
+      escalatedAt: expect.any(String),
+      stopsRelease: true,
+    }));
+    expect(await release()).toMatchObject({ released: false, kind: 'refused', code: 'starter_jobs_release_payments_open' });
+
+    // Record provider unreachable answer for the escalated row so authorized test release can proceed
+    // while keeping the escalated obligation in prepared state (confirming the runner does not charge it either).
+    await owner.query(`INSERT INTO public.payment_provider_reconciliation_runs
+      (payment_intent_id, provider, local_status, provider_status, idempotency_key, payload, checked_at)
+      VALUES ($1, 'card-form', 'failed', 'unreachable', $2, '{"source":"renewal_payment_settle"}'::jsonb, now()+interval '1 second')`,
+    [escalatedOb.intent_id, `fixture-escalated:${escalatedOb.intent_id}`]);
+    expect(await release()).toMatchObject({ released: true });
+
+    // Run the actual retry runner and verify exact 1-for-1 match with readHeldJobs.
+    const after = await runWithRetryable();
+    expect(after.charged, JSON.stringify(after.result)).toHaveLength(1);
+    const charged = after.charged[0]!;
+    expect(charged.key).toContain(eligible);
+    expect(charged.amountMinor).toBe(frozenAmount);
+    expect(charged.currency).toBe(frozenCurrency);
+    expect(shown.release.renewalsChargedAtOnce).toBe(after.charged.length);
+    expect(shown.release.totalMinor).toEqual({ [charged.currency]: charged.amountMinor });
+  }, 120_000);
 });
