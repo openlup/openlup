@@ -135,25 +135,21 @@ async function verifyWebPageWithRetry(
   sleep: (ms: number) => Promise<void>,
 ): Promise<"ok" | "unverifiable-bot-gate"> {
   const deadline = Date.now() + Math.max(0, timeoutSeconds) * 1000;
-  let lastState: "missing-readme" | "retry" = "retry";
-  let lastStatus = 0;
   let delayMs = 2000;
   for (let attempt = 0; ; attempt += 1) {
     const response = await fetcher(webUrl, { headers: { Accept: "text/html,application/xhtml+xml", "Cache-Control": "no-cache" } });
-    lastStatus = response.status;
     const html = await response.text();
     const verdict = classifyNpmWebReadmeHtml(name, version, response.status, html, description);
     if (verdict === "ok" || verdict === "unverifiable-bot-gate") return verdict;
-    lastState = verdict;
-    if (Date.now() >= deadline) break;
+    if (Date.now() >= deadline || attempt > 30) {
+      if (verdict === "missing-readme") {
+        throw new Error(`${name}@${version}: ${webUrl} still displays "${MISSING_README_MARKER}"`);
+      }
+      throw new Error(`${name}@${version}: ${webUrl} did not render expected package presentation (HTTP ${response.status})`);
+    }
     await sleep(Math.min(delayMs, Math.max(0, deadline - Date.now())));
     delayMs = Math.min(15_000, delayMs + 3000);
-    if (attempt > 30) break;
   }
-  if (lastState === "missing-readme") {
-    throw new Error(`${name}@${version}: ${webUrl} still displays "${MISSING_README_MARKER}"`);
-  }
-  throw new Error(`${name}@${version}: ${webUrl} did not render expected package presentation (HTTP ${lastStatus})`);
 }
 
 export async function verifyPublishedSetPresentation(
