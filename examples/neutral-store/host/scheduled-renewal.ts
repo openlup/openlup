@@ -24,7 +24,7 @@ import type { RenewalDynamicTaxPort, RenewalExecutionRequest, RenewalFrozenSnaps
 import type { RenewalFailureHandoffPort } from '@openlup/platform/subscriptions/contracts';
 import { createPostgresRenewalReservationPort } from '@openlup/platform/inventory';
 import type { StoreConfig } from '../shared/config.ts';
-import { starterDiagnosticCode } from '../shared/refusals.ts';
+import { starterDiagnosticCode, unboundProviderRefusal } from '../shared/refusals.ts';
 import { assertRenewalConfig, assertSubscriptionCare, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
 import { createProviderRetry } from './provider-retry.ts';
@@ -34,12 +34,12 @@ import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createStoreEmailDelivery, testEmailTransport, type StoreEmailOptions } from './email-delivery.ts';
 import { createPaidMailHost } from './paid-mail.ts';
 import {
-  assertNoMountedPayment, createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition,
+  assertNoMountedPayment, createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition, resolveProviderBindingStatus,
 } from './native-composition.ts';
 import { assertStoreDatabase } from './demonstration-marker.ts';
 import { storeMailSigns } from '../shared/store-sign.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
-import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
+import { referenceCardProvider, createUsRenewalDynamicTaxPort, createUsTaxLifecycleBridge, matchesMixedPaymentScope, mixedPaymentScope, usesExplicitLocalTestTaxTable, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { postPendingSales } from './tax-transactions.ts';
 import { admitStoreJobs, otherStores, otherStoreSubscriptions, readJobsHold, refusedJob, refusedMail } from './job-admission.ts';
 
@@ -145,17 +145,51 @@ async function assertRuntimeRole(pool: pg.Pool) {
 
 const loadSlot = async () => (await (await import('./store-operations.ts')).loadStoreMount()).providerBindings;
 
-/** The store's own tax connection: from its mount, or else from its owned module. */
+/** The store's own tax connection: from its mount, its owned module, or the explicit US local test table. */
 async function ownedTaxLifecycle(config: StoreConfig, slot: Awaited<ReturnType<typeof loadSlot>>) {
   if (config.purchase.taxBasis !== 'tax_exclusive' || !config.purchase.taxExclusive) return undefined;
   const adapter = (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>) ?? await loadOwnedTaxQuoteAdapter();
-  return adapter ? createUsTaxLifecycleBridge({ config, adapter }) : undefined;
+  if (adapter) return createUsTaxLifecycleBridge({ config, adapter });
+  return usesExplicitLocalTestTaxTable(config) ? createUsTaxLifecycleBridge({ config }) : undefined;
+}
+
+/** Zero-I/O refusal when a brief-configured external payment or tax provider has no bound adapter. */
+async function scheduledProviderRefusal(
+  config: StoreConfig,
+  options: Pick<ScheduledRenewalOptions, 'paymentAdapter' | 'stripeRail' | 'composeProviderRail' | 'taxLifecycle' | 'dynamicTax'>,
+  scope: 'tax' | 'renewal',
+) {
+  if (!config.briefProviders) return undefined;
+  const slot = await loadSlot();
+  const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
+    ...(options.paymentAdapter
+      ? { paymentAdapter: options.paymentAdapter }
+      : slot?.paymentAdapter ? { paymentAdapter: slot.paymentAdapter as NonNullable<typeof options.paymentAdapter> } : {}),
+  });
+  const ownedTax = options.taxLifecycle || options.dynamicTax ? undefined
+    : (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>) ?? await loadOwnedTaxQuoteAdapter();
+  const paymentKind = configuredPaymentAdapter?.capabilities.providerKind
+    ?? (options.stripeRail || options.composeProviderRail ? config.briefProviders.payments : null);
+  const taxAdapterKind = ownedTax?.capabilities().scope.adapter
+    ?? (options.taxLifecycle || options.dynamicTax ? config.briefProviders.tax : null);
+  const status = resolveProviderBindingStatus(config, { paymentKind, taxAdapterKind });
+  if (!status.tax.bound) {
+    const { code, fix } = unboundProviderRefusal('tax', status.tax.requested);
+    return { kind: 'refused' as const, code, fix };
+  }
+  if (scope === 'renewal' && !status.payments.bound) {
+    const { code, fix } = unboundProviderRefusal('payments', status.payments.requested);
+    return { kind: 'refused' as const, code, fix };
+  }
+  return undefined;
 }
 
 /** The tax step of a renewal pass on its own. A tax provider that never answers takes 30 seconds for each order, so the
  * worker repeats it beside the renewal pass, where it holds back no order mail and no renewal. Each posting holds the
  * lock of its order and reads it again, so this pass, the command and the webhook never post one sale twice. */
 export async function runScheduledTaxPosting(connectionString: string, config: StoreConfig) {
+  const unbound = await scheduledProviderRefusal(config, {}, 'tax');
+  if (unbound) return unbound;
   const pool = new pg.Pool({ connectionString, max: 4 });
   try {
     await assertStoreDatabase(pool, config);
@@ -182,18 +216,26 @@ export async function runScheduledRenewal(
  */
 export async function recordRenewalPayment(connectionString: string, config: StoreConfig, payment: RecordInput, options: ScheduledRenewalOptions = {}) {
   let answer!: RecordAnswer;
-  await runRenewalHost(connectionString, config, options, async (record, blocked) => {
+  const result = await runRenewalHost(connectionString, config, options, async (record, blocked) => {
     const reason = await blocked(payment.operationId) ?? (record ? undefined : 'payment_rail_unavailable');
     answer = reason ? { kind: 'refused', reason } : await record!(payment);
   });
+  if (!answer && result && 'kind' in result && result.kind === 'refused') {
+    return { kind: 'refused' as const, code: result.code, fix: 'fix' in result ? result.fix : undefined };
+  }
   if (!('reason' in answer)) return answer;
-  const { reason, ...result } = answer;
-  return { ...result, code: reason, fix: recordFix[reason] };
+  const { reason, ...rest } = answer;
+  return { ...rest, code: reason, fix: recordFix[reason] };
 }
 
 async function runRenewalHost(connectionString: string, config: StoreConfig, options: ScheduledRenewalOptions,
   recordPayment?: (record: ScheduledRenewalProviderRail['recordProviderPayment'], blocked: (operationId: string) => Promise<'other_store_renewal' | 'payment_scope_mismatch' | undefined>) => Promise<void>) {
   assertRenewalConfig(config.renewal, config.market.locales);
+  const unbound = await scheduledProviderRefusal(config, options, 'renewal');
+  if (unbound) {
+    return { ...unbound, paidMail: refusedMail(unbound.code), taxPosting: undefined,
+      ...(options.diagnostics ? { diagnostics: { state: 'refused' as const } } : {}) };
+  }
   const pool = new pg.Pool({ connectionString, max: 4 });
   const receipts = createPostgresTransactionalDeliveryStore({ connectionString });
   let postTaxAfterFailure: (() => Promise<unknown>) | undefined;

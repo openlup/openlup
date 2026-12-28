@@ -11,8 +11,11 @@ import { fileURLToPath } from 'node:url';
 import { createGuardedEmailTransport, createInMemoryEmailTransport } from '@openlup/platform/communications';
 import { createCheckoutRecoveryDelivery } from '../host/checkout-recovery.ts';
 import { createStoreEmailDelivery } from '../host/email-delivery.ts';
+import { resolveProviderBindingStatus } from '../host/native-composition.ts';
 import { identityMail } from '../host/order-mail.ts';
-import type { StoreConfig } from '../shared/config.ts';
+import { referenceCardProvider, usesExplicitLocalTestTaxTable } from '../host/us-exclusive-tax.ts';
+import { buildShippedProofFromConfigurations } from '../browser/storefront-proof-kit.ts';
+import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -130,7 +133,7 @@ test('one command writes the store of a brief, repeats without a change and refu
   const first = await up(connected, '--json');
   assert.equal(first.status, 0, first.stderr);
   assert.equal(JSON.parse(first.stdout).configuration, 'northleaf');
-  assert.match(first.stderr, /not connected by this command: payments example-pay \(uses simulator\)/u);
+  assert.match(first.stderr, /not connected by this command: payments example-pay \(unbound; refuses until bound\)/u);
   const { ids, config, copy } = await selected();
   assert.deepEqual(ids, ['northleaf']);
   assert.equal(config.mode, 'test_store');
@@ -162,7 +165,7 @@ test('one command writes the store of a brief, repeats without a change and refu
   assert.deepEqual([config.offer.shippingMinor, config.offer.freeShippingFromMinor, config.offer.subscriptionDiscountBps], [500, 5000, 1000]);
   assert.deepEqual([config.offer.cadenceDays, config.offer.defaultCadenceDays], [[30, 60], 30]);
   assert.deepEqual(readFileSync(join(app, 'public', config.media.hero)), png(4));
-  assert.doesNotMatch(JSON.stringify(config), /Aster|fictional/iu);
+  assert.doesNotMatch(JSON.stringify(config), /Aster|ASTER-|fictional|demo-acquisition|captured-demo/iu);
   assert.doesNotMatch(String(copy.en.termsBody), /fictional/iu);
   // The settings commands show stored values. In a store from a brief their guidance must give the text that the brief takes.
   // An upgrade keeps the store's own settings file, which may be older than this guidance.
@@ -195,7 +198,9 @@ test('one command writes the store of a brief, repeats without a change and refu
   const fixed: [string, (value: ReturnType<typeof draft>) => void][] = [
     ['store.id', value => { value.store.id = 'other'; }], ['store.mode', value => { value.store.mode = 'demo'; }],
     ['products.MAGNESIUM.price', value => { value.products[0]!.price = '30.00'; }], ['products.SHAKER.subscribable', value => { value.products[1]!.subscribable = true; }],
+    ['products.MAGNESIUM.oneTime', value => { value.products[0]!.oneTime = false; }],
     ['products \\(order or number\\)', value => { value.products.reverse(); }], ['plans', value => { value.plans.discountPercent = '11'; }],
+    ['tax\\.mode', value => { value.tax.mode = 'us_exclusive_test_table'; value.providers.tax = 'local-test-table'; }],
     ['market', value => { value.market.timezone = 'UTC'; }],
   ];
   for (const [field, change] of fixed) {
@@ -273,32 +278,136 @@ test('one command writes the store of a brief, repeats without a change and refu
   assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
     { one_time: '/cart?mode=one_time&line=SHAKER%3A1' });
 
-  // When an offered mode has no sellable product, nothing is written (including uncopied images) and the refusal guides the fix.
+  // An all-zero-stock brief is valid configuration and boots cleanly, while storefront proof still fails closed until stock is replenished.
   rmSync(join(app, 'volume'));
-  const beforeOutOfStock = owned();
   const allEmpty = structuredClone(next);
-  writeFileSync(join(app, 'uncopied.png'), png(8));
-  allEmpty.brand.hero.image = 'uncopied.png';
   for (const product of allEmpty.products) product.stock = 0;
-  const emptyRefused = await up(allEmpty);
-  assert.equal(emptyRefused.status, 2, emptyRefused.stderr);
-  assert.match(emptyRefused.stderr, /^starter_brief_stock_unavailable\nObserved: No sellable product \(stock above 0\) is available for one_time, subscription\.\nCause: .+\nFix: .+stock above 0.+\nRecheck: Run `\.\/lifecycle up --brief <file>`\.$/mu);
-  assert.deepEqual(owned(), beforeOutOfStock);
-  const emptyJson = JSON.parse((await up(allEmpty, '--json')).stdout);
-  assert.equal(emptyJson.state, 'violated');
-  assert.equal(emptyJson.findings[0].code, 'starter_brief_stock_unavailable');
+  const emptyBoot = await up(allEmpty);
+  assert.equal(emptyBoot.status, 0, emptyBoot.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
+    { one_time: '/cart?mode=one_time&line=MAG-60%3A1', subscription: '/cart?mode=subscription&line=MAG-60%3A1' });
+  const emptyConfig = (await selected()).config;
+  assert.deepEqual(emptyConfig.purchase.stock.quantities, { 'MAG-60': 0, SHAKER: 0 });
+  await assert.rejects(
+    buildShippedProofFromConfigurations({ [emptyConfig.id]: emptyConfig }),
+    (error: { code?: string }) => error.code === 'starter_storefront_selection_unsellable',
+  );
+  const proofCheck = await children.run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e',
+    "import { readStorefrontProof } from './browser/storefront-proof-kit.ts'; try { await readStorefrontProof('.'); process.stdout.write('ok'); } catch (error) { process.stdout.write(String(error.code ?? error.message)); }"],
+  { cwd: app });
+  assert.equal(proofCheck.stdout, 'starter_storefront_selection_unsellable');
 
+  rmSync(join(app, 'volume'));
   const subscriptionEmpty = structuredClone(next);
   subscriptionEmpty.products[0]!.stock = 0;
-  const subRefused = await up(subscriptionEmpty);
-  assert.equal(subRefused.status, 2, subRefused.stderr);
-  assert.match(subRefused.stderr, /^starter_brief_stock_unavailable\nObserved: No sellable product \(stock above 0\) is available for subscription\.\n/mu);
-  assert.deepEqual(owned(), beforeOutOfStock);
+  const subEmptyBoot = await up(subscriptionEmpty);
+  assert.equal(subEmptyBoot.status, 0, subEmptyBoot.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
+    { one_time: '/cart?mode=one_time&line=SHAKER%3A1', subscription: '/cart?mode=subscription&line=MAG-60%3A1' });
 
-  // Replenishing stock restores a valid selection entry on the next apply.
+  // Replenishing stock restores positive-stock selection and passes storefront proof validation.
+  rmSync(join(app, 'volume'));
   subscriptionEmpty.products[0]!.stock = 12;
   const replenished = await up(subscriptionEmpty);
   assert.equal(replenished.status, 0, replenished.stderr);
   assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
     { one_time: '/cart?mode=one_time&line=MAG-60%3A1', subscription: '/cart?mode=subscription&line=MAG-60%3A1' });
+});
+
+test('brief projection handles all three commercial profiles, returns, US test tax table, operator metadata, and unbound provider status', { skip }, async () => {
+  const { configurationFromBrief } = await import('../owned/store.config.ts') as unknown as {
+    configurationFromBrief: (value: import('@openlup/platform/lifecycle').StoreBrief, key: string) => StoreConfig;
+  };
+  const briefIdentity = '0000000000000001';
+  const baseProduct = {
+    slug: 'magnesium', sku: 'MAG-60', name: 'Magnesium', description: 'Daily capsules.',
+    details: 'Details.', contents: '60 capsules', priceMinor: 2900, stock: 10, netWeightG: 90, gtin: '0000000000017',
+  };
+  const baseBrief = {
+    format: 'openlup.brief/v1' as const,
+    store: { id: 'northleaf', mode: 'test_store' as const },
+    brand: {
+      name: 'Northleaf', strapline: 'Daily goods', description: 'A small team.', supportEmail: 'help@northleaf.example',
+      colors: { ink: '#14231b', paper: '#fbfaf6', accent: '#1f6b45', accentInk: '#ffffff', border: '#d9ddd3' },
+      hero: { alt: 'Bottles', title: 'Steady', body: 'Pick a routine.' },
+    },
+    market: { country: 'US' as const, currency: 'USD' as const, locale: 'en' as const, timezone: 'America/New_York' },
+    shipping: { flatMinor: 500, freeFromMinor: 5000 },
+    tax: { mode: 'not_calculated_test_only' as const },
+    providers: { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' },
+    target: { kind: 'local' as const },
+  };
+
+  // 1. One-time only: subscriptions excluded, zero demo/supplements residue, custom returns and operator metadata preserved.
+  const oneTimeConfig = configurationFromBrief({
+    ...baseBrief,
+    products: [{ ...baseProduct, subscribable: false, oneTime: true, permittedPurchaseModes: ['one_time'] }],
+    offer: { profile: 'one_time_only', leadingMode: 'one_time', permittedPurchaseModes: ['one_time'] },
+    returns: { days: 30, reasons: [{ code: 'wrong_size', label: 'Wrong size' }] },
+    operator: { email: 'owner@northleaf.example' },
+  }, briefIdentity);
+  assertConfig(oneTimeConfig);
+  assert.equal(oneTimeConfig.offer.commercialProfile, 'one_time_only');
+  assert.equal(oneTimeConfig.offer.leadingMode, 'one_time');
+  assert.deepEqual(oneTimeConfig.offer.permittedPurchaseModes, ['one_time']);
+  assert.deepEqual(oneTimeConfig.subscriptionOffers.classic.bySku, {});
+  assert.equal(oneTimeConfig.legal.returnsDays, 30);
+  assert.deepEqual(oneTimeConfig.returns.reasons.map(r => [r.code, r.label.en]), [['wrong_size', 'Wrong size']]);
+  assert.equal(oneTimeConfig.intendedOperatorEmail, 'owner@northleaf.example');
+  assert.doesNotMatch(JSON.stringify(oneTimeConfig), /Aster|fictional|supplements|demo-acquisition|captured-demo/iu);
+
+  // 2. Subscription-first (subscription-only SKU with oneTime: false) and US local test tax table.
+  const subOnlyConfig = configurationFromBrief({
+    ...baseBrief,
+    products: [{ ...baseProduct, subscribable: true, oneTime: false, permittedPurchaseModes: ['subscription'] }],
+    plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountBps: 1000 },
+    offer: { profile: 'subscription_first', leadingMode: 'subscription', permittedPurchaseModes: ['subscription'] },
+    tax: { mode: 'us_exclusive_test_table' },
+    providers: { payments: 'simulator', email: 'capture', tax: 'local-test-table', shipping: 'manual' },
+  }, briefIdentity);
+  assertConfig(subOnlyConfig);
+  assert.equal(subOnlyConfig.offer.commercialProfile, 'subscription_first');
+  assert.equal(subOnlyConfig.offer.leadingMode, 'subscription');
+  assert.deepEqual(subOnlyConfig.offer.products[0]!.permittedPurchaseModes, ['subscription']);
+  assert.equal(subOnlyConfig.purchase.taxBasis, 'tax_exclusive');
+  assert.equal(usesExplicitLocalTestTaxTable(subOnlyConfig), true);
+  assert.equal(resolveProviderBindingStatus(subOnlyConfig).tax.bound, true);
+
+  // 3. Backward compatibility with legacy v1 brief omitting offer, oneTime, returns, and operator.
+  const legacyV1 = {
+    ...baseBrief,
+    products: [{ ...baseProduct, subscribable: true }],
+    plans: { cadencesDays: [30], defaultCadenceDays: 30, discountBps: 500 },
+  } as unknown as Parameters<typeof configurationFromBrief>[0];
+  const legacyConfig = configurationFromBrief(legacyV1, briefIdentity);
+  assertConfig(legacyConfig);
+  assert.equal(legacyConfig.offer.commercialProfile, 'one_time_with_subscriptions');
+  assert.equal(legacyConfig.offer.leadingMode, 'one_time');
+  assert.deepEqual(legacyConfig.offer.products[0]!.permittedPurchaseModes, ['one_time', 'subscription']);
+  assert.equal(legacyConfig.legal.returnsDays, 14);
+
+  // 4. legal.returnsDays bounds (0..365) enforced by assertConfig.
+  assertConfig({ ...oneTimeConfig, legal: { ...oneTimeConfig.legal, returnsDays: 0 } });
+  assertConfig({ ...oneTimeConfig, legal: { ...oneTimeConfig.legal, returnsDays: 365 } });
+  for (const invalid of [-1, 366, 14.5]) {
+    assert.throws(() => assertConfig({ ...oneTimeConfig, legal: { ...oneTimeConfig.legal, returnsDays: invalid } }), /starter_configuration_invalid/);
+  }
+
+  // 5. Unbound external payment and tax providers never appear bound and never opt into local test tax table.
+  const externalTaxProvider = `${referenceCardProvider}-tax`;
+  const unboundExternal = configurationFromBrief({
+    ...baseBrief,
+    products: [{ ...baseProduct, subscribable: false, oneTime: true, permittedPurchaseModes: ['one_time'] }],
+    offer: { profile: 'one_time_only', leadingMode: 'one_time', permittedPurchaseModes: ['one_time'] },
+    providers: { payments: referenceCardProvider, email: 'capture', tax: externalTaxProvider, shipping: 'manual' },
+  }, briefIdentity);
+  assert.equal(usesExplicitLocalTestTaxTable(unboundExternal), false);
+  const unboundStatus = resolveProviderBindingStatus(unboundExternal);
+  assert.equal(unboundStatus.payments.bound, false);
+  assert.equal(unboundStatus.payments.localDefault, false);
+  assert.equal(unboundStatus.tax.bound, false);
+  assert.equal(unboundStatus.tax.localDefault, false);
+  const boundStatus = resolveProviderBindingStatus(unboundExternal, { paymentKind: referenceCardProvider, taxAdapterKind: `${referenceCardProvider}Tax` });
+  assert.equal(boundStatus.payments.bound, true);
+  assert.equal(boundStatus.tax.bound, true);
 });

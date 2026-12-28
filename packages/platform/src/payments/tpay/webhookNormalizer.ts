@@ -294,6 +294,10 @@ function parsePayload(rawBody: string): Record<string, string> {
     return flattenJson(parsed);
   }
   const params = new URLSearchParams(rawBody);
+  for (const key of ["tr_id", "tr_status", "tr_amount", "tr_paid", "tr_currency", "tr_crc", "test_mode", "id", "md5sum",
+    "paidAmount", "amountPaid", "paidAmountMinor", "tr_paid_minor", "payments[amountPaid]", "payments[paidAmount]"]) {
+    if (params.getAll(key).length > 1) throw new Error("tpay_webhook_ambiguous_transaction");
+  }
   return Object.fromEntries(Array.from(params.entries()));
 }
 

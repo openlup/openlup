@@ -22,6 +22,8 @@ export interface StripeIntentLike {
     decline_code?: string | null;
     advice_code?: string | null;
   } | null;
+  /** The mapper verified the original fields before reducing the provider object. */
+  uncollectedInvalidRequestVerified?: true;
   /** Verified evidence for the same payment and charge. */
   diagnosticFailureEvidence?: PaymentFailureEvidence;
 }
@@ -136,4 +138,23 @@ export function stripeWebhookPayload(input: {
     ...(input.eventType === "payment_intent.payment_failed"
       ? failureEvidencePayload(stripeFailureEvidence(object, { source: "webhook", confirmedFailureEvent: true })) : {}),
   };
+}
+
+/** Only a current, uncollected PaymentIntent can establish this non-issuer failure. */
+export function uncollectedInvalidRequest(input: unknown): boolean {
+  const intent = evidenceRecord(input);
+  const error = evidenceRecord(intent.last_payment_error);
+  const diagnostic = evidenceRecord(intent.diagnosticFailureEvidence);
+  return error.type === "invalid_request_error" && intent.status === "requires_payment_method"
+    && intent.amount_received === 0 && intent.payment_method === null
+    && (intent.amount_capturable == null || intent.amount_capturable === 0)
+    && intent.latest_charge == null && intent.charges == null && intent.next_action == null && intent.processing == null
+    && error.payment_intent == null && error.charge == null && error.decline_code == null && error.advice_code == null
+    && error.network_decline_code == null && error.network_advice_code == null
+    && (error.code == null || error.code === "payment_intent_authentication_failure"
+      || error.code === "payment_method_provider_timeout" || error.code === "processing_error")
+    && (intent.diagnosticFailureEvidence === undefined || (intent.uncollectedInvalidRequestVerified === true
+      && diagnostic.source === "readback" && diagnostic.disposition === "present" && diagnostic.refusalVerified === false
+      && diagnostic.providerPaymentId === intent.id && diagnostic.providerChargeId === null
+      && diagnostic.declineCode === null && diagnostic.adviceCode === null && diagnostic.code === (error.code ?? null)));
 }

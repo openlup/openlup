@@ -1,4 +1,4 @@
-import { stripeFailureEvidence } from "./stripeFailureEvidence.js";
+import { stripeFailureEvidence, uncollectedInvalidRequest } from "./stripeFailureEvidence.js";
 import { stripePaymentProviderProfile } from "./providerProfile.js";
 import { createHash } from "node:crypto";
 import { classifyPaymentFailure, isPaymentRetryAdviceCode, type PaymentMethodLifecycleEvent } from "@openlup/core/payment";
@@ -23,6 +23,8 @@ export interface StripeWebhookVerifyPortConfig {
   mode?: "live" | "test";
   toleranceSeconds?: number;
   clock?: () => number;
+  /** Report a verified uncollected invalid request as failed without retry advice. */
+  acceptUncollectedInvalidRequest?: boolean;
   ownAccountRef?: string;
 }
 
@@ -75,6 +77,8 @@ export interface StripePaymentAdapterConfig {
   supportedCurrencies: readonly string[];
   toleranceSeconds?: number;
   clock?: () => number;
+  /** Report a verified uncollected invalid request as failed without retry advice. */
+  acceptUncollectedInvalidRequest?: boolean;
 }
 
 /** Observed protocol capabilities; account activation remains host-owned. */
@@ -138,7 +142,7 @@ export function createStripeWebhookVerifyPort(config: StripeWebhookVerifyPortCon
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) return refusal("malformed");
         const event = raw as Record<string, unknown>;
         if (config.mode !== undefined && typeof event.livemode === "boolean" && event.livemode !== (config.mode === "live")) return refusal("unsupported-event");
-        return mapVerifiedStripeEvent(event, config.ownAccountRef);
+        return mapVerifiedStripeEvent(event, config.ownAccountRef, config.acceptUncollectedInvalidRequest);
       } catch { return refusal("malformed"); }
     },
   };
@@ -159,6 +163,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     mode: config.mode,
     toleranceSeconds: config.toleranceSeconds,
     clock: config.clock,
+    acceptUncollectedInvalidRequest: config.acceptUncollectedInvalidRequest,
     ownAccountRef,
   });
   const client = {
@@ -213,9 +218,10 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       if (intent.amount !== input.expectedMoney.amountMinor || intent.currency?.toUpperCase() !== input.expectedMoney.currency.toUpperCase()) {
         return { answer: unknownReadback(base, input.includeDiagnostic && "money_mismatch") };
       }
-      const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose);
+      const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose, config.acceptUncollectedInvalidRequest);
       if (rawStatus.status === "unknown") return { answer: unknownReadback(base) };
       const activeClientAction = input.purpose === "active_checkout"
+        && !(config.acceptUncollectedInvalidRequest === true && intent.last_payment_error?.type === "invalid_request_error")
         && (noIssuerWasAsked(intent) || declinedAwaitingAnotherMethod(intent)
           || intent.status === "requires_action" || intent.status === "requires_confirmation");
       const status = activeClientAction && (intent.status === "requires_action" || intent.status === "requires_confirmation")
@@ -475,7 +481,7 @@ function mapStripeOutcome(eventType: string): VerifiedPaymentEvidence["outcome"]
   }
 }
 
-function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: string): VerificationResult {
+function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: string, acceptUncollectedInvalidRequest?: boolean): VerificationResult {
   let normalized: ReturnType<typeof normalizeStripeWebhookEvent>;
   try { normalized = normalizeStripeWebhookEvent(raw, ownAccountRef); }
   catch (error) {
@@ -513,7 +519,12 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
     const snapshot = normalized.rawPayload.stripeRefundSnapshot as { chargeId: string; amountRefundedMinor: number } | undefined;
     if (outcome === "refunded" && (!snapshot || !money)) return refusal("malformed");
     // Cancellation retains an earlier decline but supplies no new refusal.
-    const failure = outcome === "failed" && raw.type !== "payment_intent.canceled" && object.last_payment_error
+    const invalidRequest = acceptUncollectedInvalidRequest === true && raw.type === "payment_intent.payment_failed"
+      && uncollectedInvalidRequest(object);
+    if (invalidRequest) {
+      normalized.rawPayload.failureEvidence = stripeFailureEvidence(object, { source: "webhook" });
+    }
+    const failure = !invalidRequest && outcome === "failed" && raw.type !== "payment_intent.canceled" && object.last_payment_error
       ? stripeFailureEvidence(object, { source: "webhook", confirmedFailureEvent: true }) : null;
     if (failure?.disposition === "unreadable") return refusal("malformed");
     result = { ...identity, ...(normalized.reusableMethod ? { reusableMethod: registrationFacts(normalized.reusableMethod) } : {}), kind: "money", providerPaymentRef: normalized.providerPaymentId, intentRef, attemptRef: null, outcome, money,

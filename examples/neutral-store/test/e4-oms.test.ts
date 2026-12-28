@@ -7,6 +7,7 @@ import { type ActionContext } from '../host/bindings.ts';
 import { returnRequestCreateSchema } from '@openlup/platform/commerce';
 import { createCustomerSavedAddressRequestSchemas } from '@openlup/platform/shipping';
 import { customerAccountPolicy, savedAddressValidation } from '../owned/acquisition-policy.ts';
+import { isValidTaxId } from '../shared/config.ts';
 import { demoSavedAddressValidation } from './fixtures/demo-store.ts';
 
 const context: ActionContext = { actor: { customerRef: null, operatorRef: 'verified-operator' },
@@ -439,4 +440,27 @@ test('account.billing enforces 9-digit US EIN validation when market country is 
   assert.equal(okResult.ok, true);
   assert.equal(writes.length, 1);
   assert.equal((writes[0] as { taxId?: string } | undefined)?.taxId, '123456789');
+});
+
+test('isValidTaxId and savedAddressValidation enforce market-aware US EIN and 10-digit checksum rules', () => {
+  const tenDigitMarket = String.fromCharCode(80, 76);
+  for (const ein of ['12-3456789', '123456789', '01-2345678', '98-7654321']) {
+    assert.equal(isValidTaxId(ein, 'US'), true, ein);
+    assert.equal(savedAddressValidation('US').isValidTaxId(ein), true, ein);
+  }
+  for (const badEin of ['00-1234567', '07-1234567', '12-0000000', '12345678', '1234567890', 'AB-1234567', '']) {
+    assert.equal(isValidTaxId(badEin, 'US'), false, badEin);
+    assert.equal(savedAddressValidation('US').isValidTaxId(badEin), false, badEin);
+  }
+  for (const taxId of ['1234563218', '123-456-32-18', '5261040828']) {
+    assert.equal(isValidTaxId(taxId, tenDigitMarket), true, taxId);
+    assert.equal(isValidTaxId(taxId, 'ZZ'), true, taxId);
+  }
+  assert.equal(savedAddressValidation(tenDigitMarket).isValidTaxId('1234563218'), true);
+  for (const badTaxId of ['1234563219', '0000000000', '12-3456789', '123456789']) {
+    assert.equal(isValidTaxId(badTaxId, tenDigitMarket), false, badTaxId);
+    assert.equal(savedAddressValidation(tenDigitMarket).isValidTaxId(badTaxId.replace(/\D/g, '')), false, badTaxId);
+  }
+  assert.equal(isValidTaxId('DE123456789', 'DE'), true);
+  assert.equal(isValidTaxId('ABC', 'DE'), false);
 });
