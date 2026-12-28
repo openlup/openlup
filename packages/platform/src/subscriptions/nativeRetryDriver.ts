@@ -145,11 +145,15 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       $1::uuid,$2::integer,$3::timestamptz)::text AS deadline`, [obligationId, attemptSequence, now]);
     return typeof claimed.rows[0]?.deadline === "string" ? claimed.rows[0].deadline : null;
   }
-  async function ownsReadback(prepared: NativeRetryPreparation, deadline: string) {
+  async function ownsReadback(prepared: NativeRetryPreparation, deadline: string, saleHandoff = false) {
     // A slow dispatcher can outlive its lease. The deadline identifies its
     // claim because the next claimant must use a later as-of time.
+    // A terminal transition can leave the same deadline in place.
+    const live = saleHandoff ? ` AND clock_timestamp() < $3::timestamptz
+      AND EXISTS (SELECT FROM public.subscription_retry_obligations
+        WHERE id=$1::uuid AND attempt_sequence=$2::integer AND state='prepared')` : "";
     return (await options.executor.query(`SELECT public.subscription_retry_job_current_deadline(
-      $1::uuid,$2::integer)=$3::timestamptz AS owned`, [prepared.obligationId, prepared.attemptSequence, deadline])).rows[0]?.owned === true;
+      $1::uuid,$2::integer)=$3::timestamptz${live} AS owned`, [prepared.obligationId, prepared.attemptSequence, deadline])).rows[0]?.owned === true;
   }
   const configured = options.saleRetry;
   const profile = configured && options.freshOperationIds && typeof configured.execute === "function"
@@ -391,6 +395,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
             }
             if (net) {
               if (!profile || !admission.deadline || prepared.replayed !== false) continue;
+              if (!await ownsReadback(prepared, admission.deadline, true)) continue;
               await profile.execute(input, admission.deadline);
             } else await options.payments.execute(input);
           }

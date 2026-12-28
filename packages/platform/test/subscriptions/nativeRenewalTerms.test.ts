@@ -393,7 +393,7 @@ describe("retained renewal pricing characterization", () => {
     expect(readOutcome).toHaveBeenCalledOnce();
   });
 
-  it.each(["winner", "lost", "replay"])("refills a blocked slot with a fresh sale and passes only the committed lease (%s)", async state => {
+  it.each(["winner", "lost", "replay", "expired", "replaced", "terminal"])("refills a blocked slot with a fresh sale and passes only the committed lease (%s)", async state => {
     const codec = createNativeRenewalCodec(), digest = "a".repeat(64);
     const snapshot = codec.freeze(row(), { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) });
     const key = "sale-retry:" + sub, deadline = "2040-03-01T10:00:00.123456Z";
@@ -402,6 +402,7 @@ describe("retained renewal pricing characterization", () => {
       failure_propagation_pending: false, next_retry_at: at, cycle_snapshot: codec.encode(snapshot),
       failure_class: "soft_retryable", operation_fingerprint: "fingerprint" };
     const order: string[] = [];
+    let lastMandateRead = false;
     const executor = { query: vi.fn(async (sql: string, args?: unknown[]) => {
       if (sql.includes("to_regprocedure")) return { rows: [{ installed: true, decision_installed: true, sale_installed: true }] };
       if (sql.includes("subscription_retry_job_candidates(")) return { rows: [{ ...sale, id: client, renewal_operation_id: client }] };
@@ -415,7 +416,13 @@ describe("retained renewal pricing characterization", () => {
           attemptSequence: 1, settlementIntentId: client } }] };
       }
       if (sql.includes("subscription_retry_job_claim_readback(") && sql.includes("clock_timestamp()")) return { rows: [{ deadline }] };
-      if (sql.includes("subscription_retry_job_current_deadline(") && args?.[2] === deadline) return { rows: [{ owned: state !== "lost" }] };
+      if (sql.includes("subscription_retry_job_current_deadline(") && args?.[2] === deadline) {
+        expect(args.slice(0, 2)).toEqual([sub, 1]);
+        const expired = state === "expired" && sql.includes("clock_timestamp() < $3::timestamptz");
+        const terminal = state === "terminal" && sql.includes("state='prepared'") && sql.includes("attempt_sequence=$2");
+        const superseded = lastMandateRead && (state === "replaced" || expired || terminal);
+        return { rows: [{ owned: state !== "lost" && !superseded }] };
+      }
       throw new Error("unexpected command");
     }) };
     const input = { paymentIntentId: client, orderRef: sub, orderId: sub, paymentMethodRef: "pm", clientId: client,
@@ -432,12 +439,16 @@ describe("retained renewal pricing characterization", () => {
       return result;
     }, freshOperationIds: new Set([sub]), saleRetry: { digest, execute: send },
       decode: () => ({ ...snapshot, pricingSnapshot: { ...snapshot.pricingSnapshot, pricingMode: "net_fixed" } }),
-      readFrozenMandate: async () => ({ authorized: true, authorizationRef: snapshot.authorizationRef, paymentMethodRef: "pm" }),
+      readFrozenMandate: async () => {
+        lastMandateRead = order.includes("commit");
+        return { authorized: true, authorizationRef: snapshot.authorizationRef, paymentMethodRef: "pm" };
+      },
       retryInput: () => input, validateInput: vi.fn(), classifyFailure: vi.fn(),
       payments: { execute, readOutcome: vi.fn().mockResolvedValue({ status: "pending", disposition: "ambiguous" }) },
       failureTemplate: "failure", recoveredTemplate: "recovery", recoveryPath: null,
     });
-    await driver.run(at, 1);
+    const results = await driver.run(at, 1);
+    expect(results).not.toContainEqual(expect.objectContaining({ status: "error" }));
     expect(order).toEqual(state === "winner" ? ["prepare", "commit", "sent"] : ["prepare", "commit"]);
     expect(send.mock.calls).toEqual(state === "winner" ? [[input, deadline]] : []);
     expect(execute).not.toHaveBeenCalled();
