@@ -293,10 +293,15 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       let attemptSeqForEscalation = Number(raw.attempt_sequence);
       try {
         const selectedPrepared = queued && raw.state === "prepared";
-        const preDecoded = options.decode(raw.cycle_snapshot as Record<string, unknown>);
-        const net = preDecoded.pricingSnapshot.pricingMode === "net_fixed";
-        if (net && (!profile || !saleInstalled || !fresh || raw.failure_propagation_pending !== false)) continue;
+        const wire = raw.cycle_snapshot as Record<string, unknown>;
+        const admittedSale = profile && saleInstalled && fresh && raw.failure_propagation_pending === false;
+        // The queue uses the stored mode. Do not lease a manual net row.
+        // Rotate a prepared row even when its frozen fingerprint cannot decode.
+        if (!admittedSale && (wire?.pricingSnapshot as { pricingMode?: unknown } | undefined)?.pricingMode === "net_fixed") continue;
         if (selectedPrepared && !await claimReadback(options.executor, String(raw.id), Number(raw.attempt_sequence), now)) continue;
+        const snapshot = options.decode(wire);
+        const net = snapshot.pricingSnapshot.pricingMode === "net_fixed";
+        if (net && !admittedSale) continue;
         if (raw.failure_propagation_pending !== false && raw.failure_key && raw.failure_input) {
           await propagateFailure(operationId, String(raw.failure_key), raw.failure_input as NativeRetryFailure);
         }
@@ -307,7 +312,6 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
         inPrepared = row.state === "prepared";
         attemptSeqForEscalation = row.externalAttemptSequence;
         if (inPrepared && !preparedSince) preparedSince = retryRowUpdatedAt(row);
-        const snapshot = preDecoded;
         if (snapshot.cycle.status !== "correlated" || snapshot.cycle.logicalCycleNumber !== row.logicalCycleNumber
           || snapshot.cycle.nativeRenewalCounter !== row.nativeRenewalCounter) throw new Error("subscription_renewal_cycle_correlation_required");
         let prepared: NativeRetryPreparation;
