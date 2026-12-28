@@ -32610,6 +32610,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/helpers/neutralStoreOwnedAdaptersHarness.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/helpers/neutralStoreScenario.mjs",
       "class": "public-output"
     },
@@ -33991,6 +33995,14 @@
     },
     {
       "path": "tests/postgres/neutralStoreOwnedAdapters.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreOwnedCardGroups.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/neutralStoreOwnedTaxIndependence.test.ts",
       "class": "public-output"
     },
     {
