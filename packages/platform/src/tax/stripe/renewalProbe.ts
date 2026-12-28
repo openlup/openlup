@@ -36,11 +36,14 @@ export function verifyRenewalTaxProbe(
   const { input, inputDigest } = checked.fresh;
   const { evidence, evidenceDigest, money } = checked.result;
   const previous = checked.prior.evidence;
-  if (input.scope.adapter !== "stripeTax" || input.scope.adapterVersion !== "1" || input.scope.mode !== "test"
+  const priorLines = new Set(previous.providerLines?.map(row => row.providerLineRef));
+  if (input.market !== "US" || input.scope.adapter !== "stripeTax" || input.scope.adapterVersion !== "1" || input.scope.mode !== "test"
     || input.destination.address.countryCode !== "US" || input.currency !== "USD" || money.payableMinor <= 0
+    || input.delivery.some(row => row.cost.currency !== input.currency)
     || !input.lines.length || input.lines.some(row => row.mode !== "subscription")
     || !input.taxDate.endsWith(".000Z") || evidence.calculationRef === previous.calculationRef
     || !previous.providerLines || !evidence.providerLines || evidence.positions.fees.length || money.fees.length
+    || evidence.providerLines.some(row => priorLines.has(row.providerLineRef))
     || !isDeepStrictEqual(checked.prior.money, money)) return { kind: "held", reason: "profile" };
 
   const cells = evidence.coverage.vector;
@@ -58,6 +61,8 @@ export function verifyRenewalTaxProbe(
   const claim = owner.data;
   if (!isDeepStrictEqual(claim.scope, input.scope) || claim.calculationRef !== evidence.calculationRef
     || claim.inputDigest !== inputDigest || claim.evidenceDigest !== evidenceDigest || claim.fiscalDigest !== evidence.fiscalDigest
+    || previous.calculatedAt < previous.taxDate || previous.calculatedAt > input.taxDate
+    || input.coverage.declarations.some(row => row.recordedAt > claim.observedAt)
     || claim.from > input.taxDate || input.taxDate > evidence.calculatedAt
     || evidence.calculatedAt > claim.observedAt || claim.observedAt > now) return { kind: "held", reason: "validity" };
 

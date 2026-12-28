@@ -427,13 +427,16 @@ describe("US renewal tax evidence", () => {
   const taxDate = "2030-01-02T00:00:00.000Z";
   const until = "2030-01-02T00:01:00.000Z";
 
-  async function quotes(change: "same" | "registration" | "rate" | "sameCalculation" | "registrationExpires") {
+  async function quotes(change: "same" | "registration" | "rate" | "sameCalculation" | "registrationExpires"
+    | "futureBinding" | "futureDeclaration" | "reusedLine" | "foreignMarket") {
     const f = lifecycleFixture();
     const { input, marketPack, client } = f;
-    Object.assign(input, { currency: "USD", lines: input.lines.map(line => ({ ...line, mode: "subscription" })),
+    const market = change === "foreignMarket" ? "other" : "US";
+    if (change === "futureDeclaration") Object.assign(input.coverage.declarations[0], { recordedAt: later });
+    Object.assign(input, { market, currency: "USD", lines: input.lines.map(line => ({ ...line, mode: "subscription" })),
       delivery: input.delivery.map(row => ({ ...row, cost: { ...row.cost, currency: "USD" } })) });
     Object.assign(input.destination.address, { countryCode: "US", subdivisionCode: "US-CA" });
-    Object.assign(marketPack, { currency: "USD", subdivisions: { US: { "US-CA": "CA" } },
+    Object.assign(marketPack, { market, currency: "USD", subdivisions: { US: { "US-CA": "CA" } },
       origins: { [input.shipFromRef]: input.destination.address },
       registrations: marketPack.registrations.map(row => ({ ...row, country: "US", state: "CA" })),
       jurisdictions: marketPack.jurisdictions.map(row => ({ ...row, provider: { ...row.provider, country: "US", state: "CA" } })) });
@@ -449,18 +452,21 @@ describe("US renewal tax evidence", () => {
         return { ...d, jurisdiction: { ...d.jurisdiction, country: "US", state: "CA" },
           tax_rate_details: { ...d.tax_rate_details, percentage_decimal: fresh && change === "rate" ? "10.01" : "10.0000" } };
       };
-      return { ...snapshot(params, fresh && change !== "sameCalculation" ? 1 : 0, {
+      const calculation = snapshot(params, fresh && change !== "sameCalculation" ? 1 : 0, {
         lineDetails: line => [row(line.amount, line.reference === "ol-m-1" ? "district-a" : "district-b")],
         shippingDetails: [row(params.shipping_cost!.amount)],
-      }), expires_at: Date.parse(fresh ? later : "2030-01-01T01:00:00.000Z") / 1000 };
+      });
+      if (fresh && change === "reusedLine") Object.assign(calculation.line_items.data[0], { id: "item_0_0" });
+      return { ...calculation, expires_at: Date.parse(fresh || change === "futureBinding" ? later : "2030-01-01T01:00:00.000Z") / 1000 };
     });
     const port = f.open(), original = f.request(), probe = f.probeRequest(taxDate);
+    if (change === "futureBinding") f.setTime("2030-01-03T00:00:00.000Z");
     const bound = await port.quote(original);
     fresh = true;
     f.setTime(taxDate);
     const result = await port.quote(probe);
     expect([bound, result].map(q => q.kind === "final" ? q.money.payableMinor : q)).toEqual([242, 242]);
-    if (result.kind !== "final") throw new Error("Missing fresh quote");
+    if (result.kind !== "final" || bound.kind !== "final") throw new Error("Missing fresh quote");
     const proof = { scope: result.evidence.scope, inputDigest: probe.inputDigest,
       calculationRef: result.evidence.calculationRef, evidenceDigest: result.evidenceDigest,
       fiscalDigest: result.evidence.fiscalDigest, observedAt: taxDate, from: taxDate, until };
@@ -478,7 +484,7 @@ describe("US renewal tax evidence", () => {
     expect(check(proof, { ...limits, postingMs: remaining - 20000 })).toEqual({
       kind: "verified", captureBefore: "2030-01-02T00:00:20.000Z", postBefore: later,
     });
-    for (const invalid of [null, { ...proof, inputDigest: original.inputDigest }, { ...proof, observedAt: date },
+    for (const invalid of [null, { ...proof, evidenceDigest: bound.evidenceDigest }, { ...proof, inputDigest: original.inputDigest }, { ...proof, observedAt: date },
       { ...proof, observedAt: until }, { ...proof, until: "invalid" }, { ...proof, fiscalDigest: "a".repeat(64) },
       { ...proof, scope: { ...proof.scope, accountRef: "other" } }, { ...proof, calculationRef: "other" }]) {
       expect(check(invalid).kind).toBe("held");
@@ -494,12 +500,29 @@ describe("US renewal tax evidence", () => {
     expect(verifyRenewalTaxProbe(original, bound, probe, missing, { ...proof, evidenceDigest }, limits).kind).toBe("held");
   });
 
-  it.each(["registration", "rate", "sameCalculation", "registrationExpires"] as const)(
+  it("holds non-USD shipping even when both digests match", async () => {
+    const { original, bound, probe, result, proof, limits } = await quotes("same");
+    function changeCurrency(request: typeof original, reply: typeof bound) {
+      const delivery = request.input.delivery.map(row => ({ ...row, cost: { ...row.cost, currency: "EUR" } }));
+      const updated = makeTaxQuoteRequest(request.key, { ...request.input, delivery });
+      const evidence = { ...reply.evidence, inputDigest: updated.inputDigest };
+      return { request: updated, result: { ...reply, evidence, evidenceDigest: taxDigest("evidence", evidence) } };
+    }
+    const a = changeCurrency(original, bound), b = changeCurrency(probe, result);
+    expect(compareTaxRecalculationProbe(a.request, a.result, b.request, b.result)).toEqual({ kind: "equal" });
+    expect(verifyRenewalTaxProbe(a.request, a.result, b.request, b.result,
+      { ...proof, inputDigest: b.request.inputDigest, evidenceDigest: b.result.evidenceDigest }, limits))
+      .toEqual({ kind: "held", reason: "profile" });
+  });
+
+  it.each(["registration", "rate", "sameCalculation", "registrationExpires",
+    "futureBinding", "futureDeclaration", "reusedLine", "foreignMarket"] as const)(
     "holds an equal payable with %s", async change => {
       const { original, bound, probe, result, proof, limits } = await quotes(change);
       if (change === "registration") expect(compareTaxRecalculationProbe(original, bound, probe, result)).toEqual({ kind: "equal" });
       expect(verifyRenewalTaxProbe(original, bound, probe, result, proof, limits)).toEqual({
-        kind: "held", reason: { registration: "coverage", rate: "quote", sameCalculation: "profile", registrationExpires: "window" }[change],
+        kind: "held", reason: { registration: "coverage", rate: "quote", sameCalculation: "profile", registrationExpires: "window",
+          futureBinding: "validity", futureDeclaration: "validity", reusedLine: "profile", foreignMarket: "profile" }[change],
       });
     });
 });
