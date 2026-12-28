@@ -2926,6 +2926,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.22.0/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.22.0/package-lock.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/release-inputs/openlup-core-v1.22.0/snapshot.json",
       "class": "public-output"
     },

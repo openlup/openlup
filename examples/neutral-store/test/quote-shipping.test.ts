@@ -274,3 +274,56 @@ test('cart and consent separate each renewal, including bundle components and sh
   assert.throws(() => buildRoscaDisclosure({ quote: result, locale: demoProfiles[0]!.market.defaultLocale,
     legalRevision: 'test', money: String, cancelPath: '/account' }), /subscription_disclosure_mismatch/);
 });
+
+test('omitted free delivery threshold never grants free shipping at MAX_MINOR across quote shipping, renewal schedules and operator price previews', async () => {
+  const { neverFreeFromMinor } = await import('../shared/offer-estimate.ts');
+  const { comparePrice } = await import('../host/operator-composition.ts');
+  assert.equal(neverFreeFromMinor, 2_147_483_647);
+  const config = structuredClone(demoProfiles[0]!);
+  config.offer.shippingMinor = 500;
+  const runQuote = async (amount: number, threshold: number, shippingMinor = 500, quantity = 1) => {
+    const owned = { ...config, offer: { ...config.offer, shippingMinor, freeShippingFromMinor: threshold } };
+    const req = { ...request('one_time'), lines: [{ sku: 'ITEM', quantity }] };
+    return quote(owned, dependencies(owned, []), amount).createServerAuthoritativeQuote(req, { pricingPolicy });
+  };
+  assert.equal((await runQuote(neverFreeFromMinor - 1, neverFreeFromMinor)).quote.shippingGross?.amountMinor, 500);
+  await assert.rejects(runQuote(neverFreeFromMinor, neverFreeFromMinor), /starter_quote_unavailable/u);
+  await assert.rejects(runQuote(1_073_741_824, neverFreeFromMinor, 500, 2), /starter_quote_unavailable/u);
+  // Explicit threshold at equality and above still grants free delivery.
+  assert.equal((await runQuote(neverFreeFromMinor - 1, neverFreeFromMinor - 1)).quote.shippingGross?.amountMinor ?? 0, 0);
+  assert.equal((await runQuote(neverFreeFromMinor, neverFreeFromMinor - 1)).quote.shippingGross?.amountMinor ?? 0, 0);
+  // Zero flat shipping has no fee to waive.
+  assert.equal((await runQuote(neverFreeFromMinor, neverFreeFromMinor, 0)).quote.shippingGross?.amountMinor ?? 0, 0);
+
+  const neverTerms = { version: 'shipping-threshold.v1' as const, currency: config.market.currency, flatMinor: 500, freeThresholdMinor: neverFreeFromMinor };
+  assert.throws(() => makeRenewalSchedule({
+    currency: config.market.currency, taxIncluded: true, taxMinor: 0, shippingMinor: 500, totalMinor: neverFreeFromMinor,
+    shipping: neverTerms, nextProductMinor: neverFreeFromMinor, cadenceDays: 28, regularCadenceDays: 28,
+    lines: [{ sku: 'A', quantity: 1, unitMinor: neverFreeFromMinor }],
+  }), /starter_quote_unavailable/u);
+  assert.equal(makeRenewalSchedule({
+    currency: config.market.currency, taxIncluded: true, taxMinor: 0, shippingMinor: 500, totalMinor: neverFreeFromMinor - 1,
+    shipping: neverTerms, nextProductMinor: neverFreeFromMinor - 1, cadenceDays: 28, regularCadenceDays: 28,
+    lines: [{ sku: 'A', quantity: 1, unitMinor: neverFreeFromMinor - 1 }],
+  }).nextShippingMinor, 500);
+
+  const policy = {
+    revisionId: '00000000-0000-4000-8000-000000000001', revisionNo: 1,
+    priceListId: '00000000-0000-4000-8000-000000000002', regionCode: config.market.country,
+    currency: config.market.currency, channel: 'D2C', digest: 'a'.repeat(64),
+    discountBps: 0, roundingQuantumMinor: 1, roundingRule: 'FLOOR_TO_QUANTUM' as const,
+    effectiveFrom: atTime, effectiveTo: null, closedFromOpen: false,
+  };
+  const ctx = (threshold: number, shippingMinor = 500) => ({
+    config: { ...config, offer: { ...config.offer, shippingMinor, freeShippingFromMinor: threshold } },
+    actor: { customerRef: null, operatorRef: null }, commandKey: 'test',
+  });
+  assert.deepEqual(comparePrice(neverFreeFromMinor, policy, ctx(neverFreeFromMinor)),
+    { base: neverFreeFromMinor, recurring: neverFreeFromMinor, shipping28: 500, shipping56: 500 });
+  assert.deepEqual(comparePrice(1_500_000_000, policy, ctx(neverFreeFromMinor)),
+    { base: 1_500_000_000, recurring: 1_500_000_000, shipping28: 500, shipping56: 500 });
+  assert.deepEqual(comparePrice(neverFreeFromMinor - 1, policy, ctx(neverFreeFromMinor - 1)),
+    { base: neverFreeFromMinor - 1, recurring: neverFreeFromMinor - 1, shipping28: 0, shipping56: 0 });
+  assert.deepEqual(comparePrice(neverFreeFromMinor - 2, policy, ctx(neverFreeFromMinor - 1)),
+    { base: neverFreeFromMinor - 2, recurring: neverFreeFromMinor - 2, shipping28: 500, shipping56: 0 });
+});

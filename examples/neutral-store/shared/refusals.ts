@@ -80,6 +80,11 @@ export const briefGuidance = {
   starter_brief_dependencies_missing: {
     cause: 'The check of the brief is part of the installed @openlup packages.', fix: 'Run `npm ci` in the starter directory.', recheck: briefUp,
   },
+  starter_brief_stock_unavailable: {
+    cause: 'The storefront proof needs a product with positive stock for each offered purchase mode.',
+    fix: 'Set stock above 0 for at least one product in each offered purchase mode in the brief, or replenish stock before applying the brief.',
+    recheck: briefUp,
+  },
 };
 
 /** A restored database does not know what happened after its backup, so its jobs wait for the operator. */

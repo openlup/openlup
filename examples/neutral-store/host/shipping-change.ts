@@ -10,6 +10,7 @@ import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { selectConfiguration } from '../owned/store.config.ts';
 import * as composition from '../owned/quote-shipping.ts';
 import type { StoreConfig } from '../shared/config.ts';
+import { neverFreeFromMinor } from '../shared/offer-estimate.ts';
 
 const file = 'owned/store.config.ts';
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -48,9 +49,11 @@ export function previewShippingChange({ config, source, base, target, owner }: R
   const candidate = source.slice(0, value.getStart()) + String(target) + source.slice(value.end);
   const { currency } = config.market;
   const flatMinor = config.offer.shippingMinor;
-  const price = (freeThresholdMinor: number, subtotal: number) => resolveThresholdShipping({
-    version: 'shipping-threshold.v1', currency, flatMinor, freeThresholdMinor,
-  }, subtotal).grossMinor;
+  const price = (freeThresholdMinor: number, subtotal: number) => freeThresholdMinor === neverFreeFromMinor
+    ? flatMinor
+    : resolveThresholdShipping({
+      version: 'shipping-threshold.v1', currency, flatMinor, freeThresholdMinor,
+    }, subtotal).grossMinor;
   const points = [current, target].flatMap(n => [n - 1, n, n + 1]).filter(n => n >= 0 && n <= 2147483647);
   const samples = [...new Set(points)].sort((a, b) => a - b).map(n => [n, price(current, n), price(target, n)]);
   const evidence = { base, profile: config.id, currency, owner, file, key: 'offer.freeShippingFromMinor',

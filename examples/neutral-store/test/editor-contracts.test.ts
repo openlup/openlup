@@ -40,7 +40,7 @@ test('classic edits require the current template and the issued variant, even in
     head: { publicationId: productId, revision: 1, documentDigest: digest },
     document: { id: productId, productId, revisionNo: 1, schemaId: 'test:doc', documentRef: 'test:doc', sourceRef: 'test:source', digest },
     skuRevision: { skuId, revisionId: skuId, revision: 1, digest } };
-  let template = [member];
+  let template = [member], installed = [{ id: demoIdentifier(config,'sku',seed), sku: seed }];
   const db = { async query(sql: string, values?: unknown[]) {
     assert.match(sql.trim(), /^SELECT /u);
     if (sql.includes('catalog_offer_memberships_page')) {
@@ -48,6 +48,8 @@ test('classic edits require the current template and the issued variant, even in
       return { rows: [{ result: { kind: 'page', value: { protocol: 'governed', headDigest: digest, items, nextCursor: null } } }] };
     }
     if (sql.includes('min_order_qty')) return { rows: [{ id: skuId, sku, min_order_qty: 2 }] };
+    // A listed product that was published earlier keeps the ID of its publication.
+    if (sql.includes('FROM public.catalog_skus')) return { rows: installed };
     assert.match(sql, /subscription_minimum_base_units/u);
     return { rows: [{ value_text: '6' }] };
   } };
@@ -55,6 +57,13 @@ test('classic edits require the current template and the issued variant, even in
   const issued = { sku, variantId: skuId, qty: 2 }, seeded = { sku: seed, variantId: demoIdentifier(config,'sku',seed), qty: 6 };
   const terms = { subscriptionId: 'fixture', nominalPlanDays: 28, cadenceDays: 28, base: [seeded, issued], addons: [] };
   await admit(terms);
+  const kept = '00000000-0000-4000-8000-000000000003', calculated = installed;
+  installed = [{ id: kept, sku: seed }];
+  await admit({ ...terms, base: [{ ...seeded, variantId: kept }, issued] });
+  await assert.rejects(async () => admit(terms), /subscription_reprice_terms_not_admitted/u);
+  installed = [];
+  await assert.rejects(async () => admit(terms), /subscription_reprice_terms_not_admitted/u, 'a listed product without a row is not offered');
+  installed = calculated;
   const refused = /subscription_reprice_terms_not_admitted/u;
   for (const invalid of [{ ...issued, variantId: demoIdentifier(config,'sku',sku) }, { ...issued, qty: 1 }])
     await assert.rejects(async () => admit({ ...terms, base: [seeded, invalid] }), refused);

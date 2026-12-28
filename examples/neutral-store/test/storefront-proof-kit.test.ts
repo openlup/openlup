@@ -5,7 +5,7 @@ import { afterEach, test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1591,6 +1591,132 @@ test('K11: a store that sells one purchase mode gets a link for that mode only',
   }
 });
 
+test('selection entries skip out-of-stock SKUs, refuse when none are sellable, and recover after replenishment', async t => {
+  const { profile } = useDemoConfiguration(t);
+  const [first, second] = profile.offer.products;
+  assert.ok(first && second);
+  profile.offer.products = [first, second];
+  profile.subscriptionOffers.classic.bySku = {
+    [first.sku]: profile.subscriptionOffers.classic.bySku[first.sku] ?? [],
+    [second.sku]: profile.subscriptionOffers.classic.bySku[second.sku] ?? [],
+  };
+
+  // Leading product out of stock: shipped proof picks the next sellable SKU for each offered mode.
+  profile.purchase.stock.quantities = { [first.sku]: 0, [second.sku]: 5 };
+  const skipped = await buildShippedProofFromConfigurations({ [profile.id]: profile });
+  assert.match(skipped.routes!.selectionEntry!.one_time!, new RegExp(`line=${encodeURIComponent(`${second.sku}:`)}`, 'u'));
+  assert.match(skipped.routes!.selectionEntry!.subscription!, new RegExp(`line=${encodeURIComponent(`${second.sku}:`)}`, 'u'));
+
+  // An existing proof file pointing at a zero-stock SKU is refused with four-part guidance.
+  const staleProof = JSON.stringify({
+    ...demoStorefrontProof,
+    configurations: [profile.id],
+    routes: {
+      ...demoStorefrontProof.routes,
+      selectionEntry: {
+        one_time: `/cart?mode=one_time&line=${encodeURIComponent(`${first.sku}:1`)}`,
+        subscription: `/cart?mode=subscription&line=${encodeURIComponent(`${first.sku}:1`)}`,
+      },
+    },
+  });
+  const staleError = await refusalOf(async () => readStorefrontProof(await application({ 'owned/storefront-proof.json': staleProof })));
+  assertFourParts(staleError, 'starter_storefront_selection_unsellable');
+  assert.match(staleError.observed, new RegExp(first.sku, 'u'));
+  assert.match(staleError.fix, /stock above 0|replenish/u);
+
+  // Repeated zero-stock SKUs in per_line entries are deduplicated in the refusal text.
+  const perLineProof = JSON.stringify({
+    ...demoStorefrontProof,
+    configurations: [profile.id],
+    routes: {
+      ...demoStorefrontProof.routes,
+      selectionEntry: {
+        one_time: `/cart?mode=one_time&line=${encodeURIComponent(`${second.sku}:1`)}`,
+        subscription: `/cart?mode=per_line&line=${encodeURIComponent(`a:subscription:${first.sku}:1`)}&line=${encodeURIComponent(`b:one_time:${first.sku}:1`)}`,
+      },
+    },
+  });
+  profile.purchase.stock.quantities = { [first.sku]: 0, [second.sku]: 5 };
+  const perLineError = await refusalOf(async () => readStorefrontProof(await application({ 'owned/storefront-proof.json': perLineProof })));
+  assertFourParts(perLineError, 'starter_storefront_selection_unsellable');
+  assert.match(perLineError.observed, new RegExp(`out-of-stock SKU: ${first.sku}\\.$`, 'u'));
+
+  // All products for an offered mode out of stock: refuse rather than emit an unsellable SKU, using the tier's recheck.
+  profile.purchase.stock.quantities = { [first.sku]: 0, [second.sku]: 0 };
+  const emptyError = await refusalOf(() => buildShippedProofFromConfigurations({ [profile.id]: profile }, 'fixture_preview'));
+  assertFourParts(emptyError, 'starter_storefront_selection_unsellable');
+  assert.match(emptyError.fix, /stock above 0|replenish/u);
+  assert.equal(emptyError.recheck, 'Run `npm run proof:fixture` again.');
+
+  // Absent proof file (ENOENT) re-evaluates live configurations with the requested tier rather than a stale snapshot.
+  const defaultConfig = configurations[firstConfiguration]!;
+  const originalDefaultStock = structuredClone(defaultConfig.purchase.stock.quantities);
+  try {
+    defaultConfig.purchase.stock.quantities = Object.fromEntries(defaultConfig.offer.products.map(({ sku }) => [sku, 0]));
+    const absentError = await refusalOf(async () => readStorefrontProof(await application(), 'fixture_preview'));
+    assertFourParts(absentError, 'starter_storefront_selection_unsellable');
+    assert.equal(absentError.recheck, 'Run `npm run proof:fixture` again.');
+  } finally {
+    defaultConfig.purchase.stock.quantities = originalDefaultStock;
+  }
+
+  // Replenishing stock restores both shipped proof generation and reading the existing proof file.
+  profile.purchase.stock.quantities = { [first.sku]: 10, [second.sku]: 5 };
+  const recovered = await buildShippedProofFromConfigurations({ [profile.id]: profile });
+  assert.match(recovered.routes!.selectionEntry!.one_time!, new RegExp(`line=${encodeURIComponent(`${first.sku}:`)}`, 'u'));
+  const loaded = await readStorefrontProof(await application({ 'owned/storefront-proof.json': staleProof }));
+  assert.equal(loaded.source, 'file');
+});
+
+test('multi-configuration proof succeeds for a sellable non-first configuration and module import never crashes on zero stock', async t => {
+  const firstId = firstConfiguration;
+  const firstConfig = configurations[firstId]!;
+  const secondId = Object.hasOwn(configurations, 'sellable-alt') ? 'sellable-alt-2' : 'sellable-alt';
+  const secondConfig = structuredClone(selectDemoConfiguration());
+  secondConfig.id = secondId;
+  const originalStock = structuredClone(firstConfig.purchase.stock.quantities);
+  configurations[secondId] = secondConfig;
+  t.after(() => {
+    firstConfig.purchase.stock.quantities = originalStock;
+    delete configurations[secondId];
+  });
+  firstConfig.purchase.stock.quantities = Object.fromEntries(firstConfig.offer.products.map(({ sku }) => [sku, 0]));
+  assert.ok(secondConfig.offer.products.every(({ sku }) => (secondConfig.purchase.stock.quantities[sku] ?? 0) > 0));
+
+  const secondProof = await buildShippedProofFromConfigurations({ [secondId]: secondConfig });
+  const proof = await readStorefrontProof(await application({ 'owned/storefront-proof.json': JSON.stringify(secondProof) }));
+  assert.equal(proof.source, 'file');
+  assert.equal(proof.configuration, secondId);
+
+  const fixtureError = await refusalOf(() => buildShippedProofFromConfigurations({ [firstId]: firstConfig, [secondId]: secondConfig }, 'fixture_preview'));
+  assertFourParts(fixtureError, 'starter_storefront_selection_unsellable');
+  assert.equal(fixtureError.recheck, 'Run `npm run proof:fixture` again.');
+
+  // Importing the proof kit in a fresh process with zero stock on every local configuration must not throw at module load.
+  await mkdir(join(root, '.context'), { recursive: true });
+  const scratch = await mkdtemp(join(root, '.context/proof-zero-stock-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await writeFile(join(scratch, 'package.json'), '{"type":"module"}');
+  for (const path of ['client-unit.mjs', 'host', 'shared', 'owned', 'installation', 'browser/storefront-proof-kit.ts', 'browser/external-gate-guard.ts']) {
+    await cp(join(root, path), join(scratch, path), { recursive: true });
+  }
+  const storeConfigPath = join(scratch, 'owned/store.config.ts');
+  await writeFile(join(scratch, 'owned/store.config.base.ts'), await readFile(storeConfigPath, 'utf8'));
+  await writeFile(storeConfigPath, [
+    "import * as base from './store.config.base.ts';",
+    "export * from './store.config.base.ts';",
+    'export const configurations = Object.fromEntries(Object.entries(base.configurations).map(([id, config]) => [',
+    '  id,',
+    '  { ...config, purchase: { ...config.purchase, stock: { ...config.purchase.stock, quantities: Object.fromEntries(config.offer.products.map(({ sku }) => [sku, 0])) } } },',
+    ']));',
+  ].join('\n'));
+  const imported = spawnSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e',
+    "const kit = await import('./browser/storefront-proof-kit.ts'); process.stdout.write(JSON.stringify({ hasSelection: Boolean(kit.shippedStorefrontProof.routes?.selectionEntry) }));"],
+  { cwd: scratch, encoding: 'utf8' });
+  assert.equal(imported.status, 0, imported.stderr);
+  assert.deepEqual(JSON.parse(imported.stdout), { hasSelection: false });
+});
+
 test('K11: a minimum above the line limit gets a link with several products that checkout accepts', async () => {
   const config = structuredClone(selectDemoConfiguration());
   Object.assign(config.offer, { minUnits: 120, maxUnits: 150 });
@@ -2013,6 +2139,16 @@ test('the mixed purchase link takes products that sell in the modes it needs', a
   assert.ok(third);
   assert.equal(await skus([['subscription']]), 'unchanged');
   assert.equal(await skus([['one_time']]), 'unchanged');
+
+  // Out-of-stock leading products are skipped, and when no sellable combination exists it refuses with four parts.
+  store.offer.products.forEach(product => Object.assign(product, { permittedPurchaseModes: ['one_time', 'subscription'] }));
+  store.purchase.stock.quantities = { [first!]: 0, [second!]: 5, [third!]: 7 };
+  const skippedMixed = await checkoutProofFile(file, store);
+  assert.deepEqual(new URLSearchParams(skippedMixed.routes!.selectionEntry!.subscription!.split('?')[1]).getAll('line').map(line => line.split(':')[2]),
+    [second, second, third]);
+  store.purchase.stock.quantities = { [first!]: 0, [second!]: 0, [third!]: 0 };
+  const unsellableMixed = await refusalOf(() => checkoutProofFile(file, store));
+  assertFourParts(unsellableMixed, 'starter_storefront_selection_unsellable');
 });
 
 test('P11 T5 rows 4 and 5: a Playwright failure or one red scenario exits 1 and still reports every verdict', async () => {

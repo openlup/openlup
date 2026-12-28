@@ -29,6 +29,12 @@ test('preview identifies the affected profile and reprices after-discount bounda
     [6499, 0, 500], [6500, 0, 0], [6501, 0, 0],
   ]);
   assert.equal(previewShippingChange({ ...request, target: 0 }).report.samples[0]?.[0], 0);
+  assert.deepEqual(previewShippingChange({ ...request, target: 2_147_483_647 }).report.samples.slice(-2), [
+    [2_147_483_646, 0, 500], [2_147_483_647, 0, 500],
+  ]);
+  assert.deepEqual(previewShippingChange({ ...request, target: 2_147_483_646 }).report.samples.slice(-3), [
+    [2_147_483_645, 0, 500], [2_147_483_646, 0, 0], [2_147_483_647, 0, 0],
+  ]);
   for (const owner of ['custom', 'database', 'unknown', '']) {
     assert.throws(() => previewShippingChange({ ...request, owner }), /owner/);
   }

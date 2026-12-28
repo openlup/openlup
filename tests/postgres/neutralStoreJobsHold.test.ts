@@ -8,10 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { Pool, type Client } from 'pg';
+import { Pool, type Client, type PoolClient } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import { createNativeRenewalCodec } from '@openlup/platform/subscriptions';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../../examples/neutral-store/installation/install.ts';
 import { connectInstaller, holdStoreJobs, putBackStoreJobs, readHeldJobs, releaseStoreJobs } from '../../examples/neutral-store/installation/held-jobs.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from '../../examples/neutral-store/host/catalogue-readiness-jobs.ts';
@@ -668,4 +669,470 @@ describe('the release compares with the databases that a restore put aside', () 
     await say(`CREATE DATABASE ${third}`); expect(await cases()).toEqual({ [third]: ['unreadable'] });
     await say(`ALTER DATABASE ${third} RENAME TO ${third}_unread`); expect(await release()).toMatchObject({ released: true });
   });
+});
+
+describe('held-jobs retry eligibility, frozen amounts, and prepared escalations', () => {
+  const retryableAdapter: PaymentAdapter = {
+    ...adapter,
+    capabilities: { ...adapter.capabilities, close: 'supported' },
+    readbackPort: {
+      ...adapter.readbackPort,
+      async close({ identity, expectedMoney, purpose }) {
+        const payment = identity.providerPaymentRef ? await provider.client.read(identity.providerPaymentRef) : null;
+        if (!payment || payment.status === 'paid') return { identity, expectedMoney, purpose, kind: 'unknown', reason: 'indeterminate' };
+        payment.status = 'failed';
+        return { identity, expectedMoney, purpose, kind: 'failed',
+          observedMoney: { amountMinor: payment.amountMinor, currency: payment.currency },
+          providerOccurredAt: payment.paidAt ?? new Date().toISOString() };
+      },
+    },
+  };
+  const runWithRetryable = async (now?: string) => {
+    const before = new Set(provider.payments.keys());
+    const result = await runScheduledRenewal(address(name, 'starter_runtime'), config, {
+      publicOrigin, capture: capture(), paymentAdapter: retryableAdapter, paymentRailMode: 'test', ...(now ? { now: () => now } : {}),
+    });
+    return { result, charged: [...provider.payments.values()].filter(payment => !before.has(payment.id)) };
+  };
+  let shop: Host;
+  const created: string[] = [];
+  let sandboxHost: Host;
+
+  beforeAll(async () => { shop = await host(); sandboxHost = await host({ sandbox: true }); });
+  afterEach(async () => {
+    if (created.length) {
+      await owner.query(`UPDATE public.commerce_orders SET status='cancelled'
+        WHERE id IN (SELECT order_id FROM public.subscription_retry_obligations WHERE subscription_id=ANY($1::uuid[]))`, [created]);
+      await owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE id=ANY($1::uuid[])", [created]);
+      created.length = 0;
+    }
+    await owner.query("DELETE FROM public.commerce_settings WHERE key='starter_jobs_hold'; UPDATE public.platform_job_controls SET paused_until=NULL");
+  });
+  afterAll(async () => {
+    await shop?.close();
+    await sandboxHost?.close();
+  });
+
+  it('excludes ineligible retries, reports frozen amounts after live price changes, surfaces prepared escalations, and matches the runner after release', async () => {
+    const codec = createNativeRenewalCodec();
+    const buy = async () => {
+      const { orderRef, payment } = await shop.buy('subscription');
+      expect(await shop.event(provider.settle(payment))).toBe(200);
+      const id = await subscriptionOf(orderRef);
+      created.push(id);
+      return id;
+    };
+    const eligible = await buy();
+    const netFixed = await buy();
+    const customerRouted = await buy();
+    const overdue = await buy();
+    const quarantined = await buy();
+    const noAccount = await buy();
+    const noMethod = await buy();
+    const escalated = await buy();
+    const allSubs = [eligible, netFixed, customerRouted, overdue, quarantined, noAccount, noMethod, escalated];
+
+    // Trigger initial renewal attempts and decline every one of them.
+    await owner.query('UPDATE public.subscriptions SET next_cycle_at=now() WHERE id=ANY($1::uuid[])', [allSubs]);
+    const initial = await runWithRetryable();
+    expect(initial.charged, JSON.stringify(initial.result)).toHaveLength(allSubs.length);
+    for (const payment of initial.charged) {
+      expect(await shop.event(provider.settle(payment.id, 'failed'))).toBe(200);
+    }
+
+    const obligationOf = async (subId: string) => (await owner.query(
+      `SELECT o.id, o.renewal_operation_id AS operation_id, o.settlement_intent_id AS intent_id, o.cycle_snapshot,
+              i.amount_minor::int AS amount_minor, i.currency_code AS currency
+         FROM public.subscription_retry_obligations o
+         JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id
+        WHERE o.subscription_id=$1`, [subId],
+    )).rows[0] as { id: string; operation_id: string; intent_id: string; cycle_snapshot: Record<string, unknown>; amount_minor: number; currency: string };
+
+    const asReplica = async (work: (db: PoolClient) => Promise<void>) => {
+      const db = await owner.connect();
+      try {
+        await db.query('BEGIN');
+        await db.query('SET LOCAL session_replication_role=replica');
+        await work(db);
+        await db.query('COMMIT');
+      } catch (error) {
+        await db.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally { db.release(); }
+    };
+
+    // Backdate failure receipts & next_retry_at so all waiting obligations are due now (within maxAgeHours except overdue).
+    const makeDueAt = async (subId: string, hoursAgo: number) => {
+      const failedHoursAgo = hoursAgo + 24;
+      await asReplica(async db => {
+        await db.query(`UPDATE public.subscription_retry_obligations
+           SET failed_at=now()-make_interval(hours=>$2), next_retry_at=now()-make_interval(hours=>$3)
+         WHERE subscription_id=$1`, [subId, failedHoursAgo, hoursAgo]);
+        await db.query(`UPDATE public.subscription_retry_receipts r
+           SET result=jsonb_set(r.result, '{next_retry_at}', to_jsonb(to_char((now()-make_interval(hours=>$2)) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
+          FROM public.subscription_retry_obligations o
+         WHERE r.obligation_id=o.id AND r.kind='failure' AND o.subscription_id=$1`, [subId, hoursAgo]);
+      });
+    };
+
+    for (const subId of [eligible, netFixed, customerRouted, quarantined, noAccount, noMethod]) {
+      await makeDueAt(subId, 2);
+    }
+    // Overdue beyond retryMaxAgeHours (default 72h).
+    await makeDueAt(overdue, 80);
+
+    // 1. Eligible control: mutate live term-line unit price AFTER the cycle was frozen.
+    const eligibleOb = await obligationOf(eligible);
+    const frozenAmount = eligibleOb.amount_minor;
+    const frozenCurrency = eligibleOb.currency;
+    await owner.query('UPDATE public.subscription_renewal_term_lines SET unit_amount_minor=unit_amount_minor+1500 WHERE subscription_id=$1', [eligible]);
+
+    // 2. net_fixed declined obligation -> subscription_retry_decision routes 'manual'.
+    const netFixedOb = await obligationOf(netFixed);
+    const netDecoded = codec.decode(netFixedOb.cycle_snapshot);
+    const netSnapshot = { ...netDecoded, pricingSnapshot: { ...netDecoded.pricingSnapshot, pricingMode: 'net_fixed' as const } };
+    netSnapshot.frozenFingerprint = codec.fingerprint(netSnapshot);
+    const netEncoded = JSON.stringify(codec.encode(netSnapshot));
+    await asReplica(async db => {
+      await db.query('UPDATE public.subscription_renewal_operations SET cycle_snapshot=$2::jsonb WHERE id=$1', [netFixedOb.operation_id, netEncoded]);
+      await db.query('UPDATE public.subscription_retry_obligations SET cycle_snapshot=$2::jsonb WHERE renewal_operation_id=$1', [netFixedOb.operation_id, netEncoded]);
+    });
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [netFixedOb.id])).rows[0].d)
+      .toMatchObject({ route: 'manual' });
+
+    // 3. Non-retryable obligation (customer-routed failure_reason with due next_retry_at).
+    const customerOb = await obligationOf(customerRouted);
+    await owner.query("UPDATE public.subscription_retry_obligations SET failure_reason='payment_method_revoked' WHERE id=$1", [customerOb.id]);
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [customerOb.id])).rows[0].d)
+      .toMatchObject({ route: 'customer' });
+
+    // 4. Quarantined obligation (renewal_quarantined_until > now()).
+    await owner.query("UPDATE public.subscription_retry_obligations SET renewal_quarantined_until=now()+interval '6 hours' WHERE subscription_id=$1", [quarantined]);
+
+    // 5. Pre-1.18.0 decline without a saved providerAccount on the attempt.
+    await owner.query(`UPDATE public.payment_provider_attempts a SET request_payload=a.request_payload-'providerAccount'
+      FROM public.subscription_retry_obligations o WHERE o.settlement_intent_id=a.settlement_intent_id AND o.subscription_id=$1`, [noAccount]);
+
+    // 6. Unchargeable saved payment method (revoked).
+    await owner.query("UPDATE public.payment_method_refs SET active=false, status='revoked' WHERE subscription_id=$1", [noMethod]);
+
+    // 7. Prepared & timed-out escalated retry obligation -> surfaced in paymentsWithoutResult, excluded from dueRenewals.
+    const escalatedOb = await obligationOf(escalated);
+    await asReplica(async db => {
+      await db.query("UPDATE public.subscription_retry_obligations SET state='prepared', attempt_sequence=1, next_retry_at=NULL, updated_at=now()-interval '30 minutes' WHERE id=$1", [escalatedOb.id]);
+    });
+    const escalatedAt = (await owner.query(
+      "SELECT public.subscription_retry_job_escalate_prepared($1, 1, now(), 'provider_pending') AS at", [escalatedOb.id],
+    )).rows[0].at;
+    expect(escalatedAt).toBeTruthy();
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [escalatedOb.id])).rows[0].d)
+      .toMatchObject({ route: 'reconcile', reconcileReason: 'prepared_timeout_escalated', escalationReason: 'provider_pending' });
+
+    // Place store under restore hold AFTER the pre-backup declines were recorded.
+    await hold('restored', new Date().toISOString());
+
+    const shown = await readHeldJobs(client, config, connect);
+    if (!('release' in shown)) throw new Error('not held');
+
+    // Only the eligible control should be reported, at its FROZEN amount (not the +1500 mutated live price).
+    expect(shown.dueRenewals).toEqual([expect.objectContaining({
+      subscription: eligible,
+      retryOfDeclined: true,
+      amountMinor: frozenAmount,
+      currency: frozenCurrency,
+    })]);
+    expect(shown.dueRenewals[0]).not.toHaveProperty('cycleSnapshot');
+    expect(shown.release).toMatchObject({
+      renewalsChargedAtOnce: 1,
+      totalMinor: { [frozenCurrency]: frozenAmount },
+    });
+
+    // Prepared escalated retry must be surfaced truthfully in paymentsWithoutResult and block release until checked.
+    expect(shown.paymentsWithoutResult).toContainEqual(expect.objectContaining({
+      subscription: escalated,
+      reconcileReason: 'prepared_timeout_escalated',
+      escalationReason: 'provider_pending',
+      escalatedAt: expect.any(String),
+      stopsRelease: true,
+    }));
+    expect(await release()).toMatchObject({ released: false, kind: 'refused', code: 'starter_jobs_release_payments_open' });
+
+    // Record provider unreachable answer for the escalated row so authorized test release can proceed
+    // while keeping the escalated obligation in prepared state (confirming the runner does not charge it either).
+    await owner.query(`INSERT INTO public.payment_provider_reconciliation_runs
+      (payment_intent_id, provider, local_status, provider_status, idempotency_key, payload, checked_at)
+      VALUES ($1, 'card-form', 'failed', 'unreachable', $2, '{"source":"renewal_payment_settle"}'::jsonb, now()+interval '1 second')`,
+    [escalatedOb.intent_id, `fixture-escalated:${escalatedOb.intent_id}`]);
+    expect(await release()).toMatchObject({ released: true });
+
+    // Run the actual retry runner and verify exact 1-for-1 match with readHeldJobs.
+    const after = await runWithRetryable();
+    expect(after.charged, JSON.stringify(after.result)).toHaveLength(1);
+    const charged = after.charged[0]!;
+    expect(charged.key).toContain(eligible);
+    expect(charged.amountMinor).toBe(frozenAmount);
+    expect(charged.currency).toBe(frozenCurrency);
+    expect(shown.release.renewalsChargedAtOnce).toBe(after.charged.length);
+    expect(shown.release.totalMinor).toEqual({ [charged.currency]: charged.amountMinor });
+  }, 120_000);
+
+  it('handles post-backup confirmations, null account modes, incomplete attempt histories, unconfirmed customer retries, consent drift, and sandbox retries', async () => {
+    const buyProvider = async () => {
+      const { orderRef, payment } = await shop.buy('subscription');
+      expect(await shop.event(provider.settle(payment))).toBe(200);
+      const id = await subscriptionOf(orderRef);
+      created.push(id);
+      return id;
+    };
+    const buySandbox = async () => {
+      const { orderRef, token } = await sandboxHost.buy('subscription');
+      expect(await sandboxHost.act('payment.simulate', { orderRef, token, outcome: 'captured' })).toMatchObject({ ok: true });
+      const id = await subscriptionOf(orderRef);
+      created.push(id);
+      return id;
+    };
+
+    const asReplica = async (work: (db: PoolClient) => Promise<void>) => {
+      const db = await owner.connect();
+      try {
+        await db.query('BEGIN');
+        await db.query('SET LOCAL session_replication_role=replica');
+        await work(db);
+        await db.query('COMMIT');
+      } catch (error) {
+        await db.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally { db.release(); }
+    };
+
+    const obligationOf = async (subId: string) => (await owner.query(
+      `SELECT o.id, s.client_id, o.cycle_id, o.case_id, o.order_id, o.retry_attempt,
+              o.renewal_operation_id AS operation_id, o.settlement_intent_id AS intent_id,
+              i.amount_minor::int AS amount_minor, i.currency_code AS currency,
+              (SELECT a.id FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=o.settlement_intent_id ORDER BY a.created_at DESC LIMIT 1) AS attempt_id
+         FROM public.subscription_retry_obligations o
+         JOIN public.subscriptions s ON s.id=o.subscription_id
+         JOIN public.commerce_settlement_intents i ON i.id=o.settlement_intent_id
+        WHERE o.subscription_id=$1`, [subId],
+    )).rows[0] as {
+      id: string; client_id: string; cycle_id: string; case_id: string; order_id: string; retry_attempt: number;
+      operation_id: string; intent_id: string; amount_minor: number; currency: string; attempt_id: string | null;
+    };
+
+    const makeDueAt = async (subId: string, hoursAgo: number, receiptMinutesAgo?: number) => {
+      const failedHoursAgo = hoursAgo + 24;
+      await asReplica(async db => {
+        await db.query(`UPDATE public.subscription_retry_obligations
+           SET failed_at=now()-make_interval(hours=>$2), next_retry_at=now()-make_interval(hours=>$3)
+         WHERE subscription_id=$1`, [subId, failedHoursAgo, hoursAgo]);
+        await db.query(`UPDATE public.subscription_retry_receipts r
+           SET result=jsonb_set(r.result, '{next_retry_at}', to_jsonb(to_char((now()-make_interval(hours=>$2)) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
+             ${receiptMinutesAgo === undefined ? '' : ', created_at=now()-make_interval(mins=>$3)'}
+          FROM public.subscription_retry_obligations o
+         WHERE r.obligation_id=o.id AND r.kind='failure' AND o.subscription_id=$1`,
+        receiptMinutesAgo === undefined ? [subId, hoursAgo] : [subId, hoursAgo, receiptMinutesAgo]);
+      });
+    };
+
+    const bindRecoveryAuthority = async (subId: string) => {
+      const ob = await obligationOf(subId);
+      const { rows: [method] } = await owner.query(
+        'SELECT id, provider_method_ref FROM public.payment_method_refs WHERE id=public.subscription_active_method_id($1)', [subId],
+      );
+      await owner.query('UPDATE public.commerce_checkout_recovery_tokens SET revoked_at=now() WHERE order_id=$1 AND revoked_at IS NULL', [ob.order_id]);
+      const { rows: [{ id: tokenId }] } = await owner.query(
+        `INSERT INTO public.commerce_checkout_recovery_tokens (order_id, client_id, token_hash, expires_at)
+         VALUES ($1, $2, $3, now()+interval '7 days') RETURNING id`,
+        [ob.order_id, ob.client_id, randomBytes(32).toString('hex')],
+      );
+      const { rows: [{ id: authorityId }] } = await owner.query(
+        `INSERT INTO public.payment_method_recovery_authorities
+         (token_id, client_id, subscription_id, cycle_id, case_id, order_id, used_at, retry_attempt, method_id, method_ref, scheduled_at)
+         VALUES ($1, $2, $3, $4, $5, $6, now(), $7, $8, $9, now()-interval '1 hour') RETURNING id`,
+        [tokenId, ob.client_id, subId, ob.cycle_id, ob.case_id, ob.order_id, ob.retry_attempt, method.id, method.provider_method_ref],
+      );
+      await owner.query('UPDATE public.subscription_retry_obligations SET method_recovery_authority_id=$2 WHERE id=$1', [ob.id, authorityId]);
+    };
+
+    // Provider subjects
+    const postBackupUnconfirmed = await buyProvider();
+    const postBackupConfirmed = await buyProvider();
+    const missingAccountMode = await buyProvider();
+    const attemptCountShort = await buyProvider();
+    const historyIncomplete = await buyProvider();
+    const observedSuccess = await buyProvider();
+    const missingAttemptRefs = await buyProvider();
+    const unconfirmedConfirmed = await buyProvider();
+    const mismatchedTerms = await buyProvider();
+    const providerSubs = [
+      postBackupUnconfirmed, postBackupConfirmed, missingAccountMode, attemptCountShort,
+      historyIncomplete, observedSuccess, missingAttemptRefs, unconfirmedConfirmed, mismatchedTerms,
+    ];
+
+    await owner.query('UPDATE public.subscriptions SET next_cycle_at=now() WHERE id=ANY($1::uuid[])', [providerSubs]);
+    const initialProvider = await runWithRetryable();
+    expect(initialProvider.charged, JSON.stringify(initialProvider.result)).toHaveLength(providerSubs.length);
+    for (const payment of initialProvider.charged) {
+      expect(await shop.event(provider.settle(payment.id, 'failed'))).toBe(200);
+    }
+
+    // Sandbox subjects
+    const sandboxEligible = await buySandbox();
+    const sandboxUnhealthy = await buySandbox();
+    await owner.query('UPDATE public.subscriptions SET next_cycle_at=now() WHERE id=ANY($1::uuid[])', [[sandboxEligible, sandboxUnhealthy]]);
+    const sandboxDeclineConfig = structuredClone(config);
+    sandboxDeclineConfig.renewal.sandbox = { initial: 'declined', retry: 'succeeded' };
+    await runScheduledRenewal(address(name, 'starter_runtime'), sandboxDeclineConfig, { publicOrigin, capture: capture() });
+
+    // Pre-backup declines have receipt created_at 10 minutes before hold.backupAt (which is 5 minutes ago).
+    for (const subId of [missingAccountMode, attemptCountShort, historyIncomplete, observedSuccess, missingAttemptRefs, unconfirmedConfirmed, mismatchedTerms, sandboxEligible, sandboxUnhealthy]) {
+      await makeDueAt(subId, 2, 10);
+    }
+    // Post-backup declines keep created_at = now() (> hold.backupAt).
+    for (const subId of [postBackupUnconfirmed, postBackupConfirmed]) {
+      await makeDueAt(subId, 2);
+    }
+
+    // (a) Post-backup confirmed soft retry: bind valid recovery authority while held.
+    await bindRecoveryAuthority(postBackupConfirmed);
+    const postBackupConfirmedOb = await obligationOf(postBackupConfirmed);
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [postBackupConfirmedOb.id])).rows[0].d)
+      .toMatchObject({ route: 'retry' });
+
+    // (b) Multi-attempt intent where one attempt has providerAccount.accountRef without mode (bool_and(TRUE, NULL) bug).
+    const missingModeOb = await obligationOf(missingAccountMode);
+    await owner.query(
+      `INSERT INTO public.payment_provider_attempts
+       (settlement_intent_id, payment_id, provider, idempotency_key, status, amount_minor, currency, provider_attempt_id, request_payload, response_payload)
+       SELECT settlement_intent_id, payment_id, provider, idempotency_key||':null-mode', 'failed', amount_minor, currency, 'payment_null_mode',
+              jsonb_build_object('providerAccount', jsonb_build_object('accountRef', 'account-one')), '{"status":"failed"}'::jsonb
+         FROM public.payment_provider_attempts WHERE id=$1`,
+      [missingModeOb.attempt_id],
+    );
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [missingModeOb.id])).rows[0].d)
+      .toMatchObject({ route: 'retry' });
+
+    // (c1) Incomplete attempt history: count(*) <= attempt_sequence (1 attempt row, attempt_sequence = 1) while decision stays 'retry'.
+    const shortOb = await obligationOf(attemptCountShort);
+    await asReplica(async db => {
+      const { rows: [att] } = await db.query('SELECT idempotency_key, request_payload->>\'paymentMethodRef\' AS method_ref FROM public.payment_provider_attempts WHERE id=$1', [shortOb.attempt_id]);
+      const { rows: [fail0] } = await db.query("SELECT input, result FROM public.subscription_retry_receipts WHERE obligation_id=$1 AND kind='failure' AND attempt_sequence=0", [shortOb.id]);
+      await db.query(
+        `INSERT INTO public.subscription_retry_receipts (obligation_id, receipt_key, kind, attempt_sequence, input, result, created_at)
+         VALUES ($1, $2, 'prepare', 1, $3::jsonb, '{}'::jsonb, now()-interval '10 minutes')`,
+        [shortOb.id, `fixture-prep:${shortOb.id}`, JSON.stringify({ idempotencyKey: att.idempotency_key, paymentMethodRef: att.method_ref })],
+      );
+      await db.query(
+        `INSERT INTO public.subscription_retry_receipts (obligation_id, receipt_key, kind, attempt_sequence, input, result, created_at)
+         VALUES ($1, $2, 'failure', 1, $3::jsonb, $4::jsonb, now()-interval '10 minutes')`,
+        [shortOb.id, `fixture-fail1:${shortOb.id}`, JSON.stringify(fail0.input), JSON.stringify(fail0.result)],
+      );
+      await db.query('UPDATE public.subscription_retry_obligations SET attempt_sequence=1, retry_attempt=2 WHERE id=$1', [shortOb.id]);
+    });
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [shortOb.id])).rows[0].d)
+      .toMatchObject({ route: 'retry' });
+
+    // (c2) Incomplete attempt history: historyComplete = false (>8192 byte evidence row) while decision stays 'retry'.
+    const incompleteOb = await obligationOf(historyIncomplete);
+    await owner.query(
+      `INSERT INTO public.payment_provider_attempt_evidence
+       (settlement_intent_id, payment_attempt_id, provider, provider_event_id, event_type, event_fingerprint, signature_verified, processing_status, payload)
+       VALUES ($1, $2, 'card-form', $3, 'payment.created', $4, false, 'ignored', jsonb_build_object('pad', repeat('x', 9000)))`,
+      [incompleteOb.intent_id, incompleteOb.attempt_id, `evt_big_${incompleteOb.attempt_id}`, randomBytes(32).toString('hex')],
+    );
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [incompleteOb.id])).rows[0].d)
+      .toMatchObject({ route: 'retry' });
+    expect((await owner.query('SELECT public.commerce_checkout_payment_guidance_snapshot($1,$2,NULL) AS h', [incompleteOb.order_id, incompleteOb.intent_id])).rows[0].h)
+      .toMatchObject({ historyComplete: false });
+
+    // (c3) Incomplete attempt history: observedSuccess = true on attempt evidence.
+    const successOb = await obligationOf(observedSuccess);
+    await owner.query(
+      `INSERT INTO public.payment_provider_attempt_evidence
+       (settlement_intent_id, payment_attempt_id, provider, provider_event_id, provider_payment_id, event_type, event_fingerprint, signature_verified, processing_status, payload)
+       SELECT settlement_intent_id, id, provider, $2, provider_attempt_id, 'payment.succeeded', $3, true, 'processed', '{}'::jsonb
+         FROM public.payment_provider_attempts WHERE id=$1`,
+      [successOb.attempt_id, `evt_ok_${successOb.attempt_id}`, randomBytes(32).toString('hex')],
+    );
+
+    // (c4) Missing both providerAttemptId and customerRef on a non-unconfirmed attempt while decision stays 'retry'.
+    const missingRefsOb = await obligationOf(missingAttemptRefs);
+    await asReplica(async db => {
+      await db.query("UPDATE public.payment_provider_attempts SET provider_attempt_id=NULL, request_payload=request_payload-'customerRef', response_payload='{}'::jsonb WHERE id=$1", [missingRefsOb.attempt_id]);
+      await db.query(`UPDATE public.subscription_retry_receipts SET input=jsonb_set(input, '{reason}', '"provider_declined"')
+        WHERE obligation_id=$1 AND kind='failure'`, [missingRefsOb.id]);
+    });
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [missingRefsOb.id])).rows[0].d)
+      .toMatchObject({ route: 'retry' });
+
+    // (d) Customer-confirmed provider_payment_unconfirmed retry without providerAttemptId, customerRef, or providerAccount.
+    const unconfirmedOb = await obligationOf(unconfirmedConfirmed);
+    await asReplica(async db => {
+      await db.query('DELETE FROM public.payment_provider_attempt_evidence WHERE payment_attempt_id=$1', [unconfirmedOb.attempt_id]);
+      await db.query("UPDATE public.payment_provider_attempts SET provider_attempt_id=NULL, failure_class='indeterminate', request_payload=request_payload-'customerRef'-'providerAccount', response_payload='{}'::jsonb WHERE id=$1", [unconfirmedOb.attempt_id]);
+      await db.query("UPDATE public.subscription_retry_obligations SET failure_class='indeterminate', failure_reason='provider_payment_unconfirmed' WHERE id=$1", [unconfirmedOb.id]);
+      await db.query(`UPDATE public.subscription_retry_receipts
+         SET input=jsonb_set(jsonb_set(input, '{reason}', '"provider_payment_unconfirmed"'), '{failureClass}', '"indeterminate"')
+       WHERE obligation_id=$1 AND kind='failure'`, [unconfirmedOb.id]);
+    });
+    await bindRecoveryAuthority(unconfirmedConfirmed);
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [unconfirmedOb.id])).rows[0].d)
+      .toMatchObject({ route: 'authorized' });
+
+    // (e1) Mismatched subscription_renewal_terms.authorization_ref while decision stays 'retry'.
+    const mismatchedOb = await obligationOf(mismatchedTerms);
+    await owner.query("UPDATE public.subscription_renewal_terms SET authorization_ref='revoked-auth-ref' WHERE subscription_id=$1", [mismatchedTerms]);
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [mismatchedOb.id])).rows[0].d)
+      .toMatchObject({ route: 'retry' });
+
+    // (e2) Sandbox unhealthy branch: mismatched authorization_ref fails sandboxRetryMethod('op').
+    await owner.query("UPDATE public.subscription_renewal_terms SET authorization_ref='sandbox:changed' WHERE subscription_id=$1", [sandboxUnhealthy]);
+
+    // Hold store with backupAt 5 minutes ago: pre-backup receipts are < backupAt, post-backup receipts are > backupAt.
+    const backupAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    await hold('restored', backupAt);
+    const preBackupSubs = [missingAccountMode, attemptCountShort, historyIncomplete, observedSuccess, missingAttemptRefs, unconfirmedConfirmed, mismatchedTerms, sandboxEligible, sandboxUnhealthy];
+    expect((await owner.query(
+      `SELECT o.subscription_id FROM public.subscription_retry_receipts f
+         JOIN public.subscription_retry_obligations o ON o.id=f.obligation_id
+        WHERE o.subscription_id=ANY($1::uuid[]) AND f.kind='failure' AND f.created_at>$2::timestamptz`,
+      [preBackupSubs, backupAt],
+    )).rows).toEqual([]);
+
+    const shown = await readHeldJobs(client, config, connect);
+    if (!('release' in shown)) throw new Error('not held');
+
+    const sandboxOb = await obligationOf(sandboxEligible);
+    const expectedIds = [postBackupConfirmed, unconfirmedConfirmed, sandboxEligible].sort();
+    expect(shown.dueRenewals.map(row => String(row.subscription)).sort()).toEqual(expectedIds);
+    expect(shown.release).toMatchObject({
+      renewalsChargedAtOnce: 3,
+      totalMinor: { [postBackupConfirmedOb.currency]: postBackupConfirmedOb.amount_minor + unconfirmedOb.amount_minor + sandboxOb.amount_minor },
+    });
+
+    // Release inserts renewal-payment-held ONLY for post-backup declines; pre-backup route='retry' exclusions stay 'retry'.
+    expect(await release()).toMatchObject({ released: true });
+    const postBackupUnconfirmedOb = await obligationOf(postBackupUnconfirmed);
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [postBackupUnconfirmedOb.id])).rows[0].d)
+      .toMatchObject({ route: 'customer' });
+    expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [postBackupConfirmedOb.id])).rows[0].d)
+      .toMatchObject({ route: 'authorized' });
+    for (const ob of [missingModeOb, shortOb, incompleteOb, missingRefsOb, mismatchedOb]) {
+      expect((await owner.query('SELECT public.subscription_retry_decision($1,now()) AS d', [ob.id])).rows[0].d)
+        .toMatchObject({ route: 'retry' });
+    }
+
+    // Run actual renewal runner: charges ONLY postBackupConfirmed + unconfirmedConfirmed on provider rail,
+    // and recovers ONLY sandboxEligible on sandbox rail (exact 1-for-1 match with readHeldJobs).
+    const after = await runWithRetryable();
+    expect(after.charged.map(payment => [postBackupConfirmed, unconfirmedConfirmed].find(id => payment.key.includes(id))).sort(), JSON.stringify(after.result))
+      .toEqual([postBackupConfirmed, unconfirmedConfirmed].sort());
+    expect((await owner.query(
+      'SELECT subscription_id, state FROM public.subscription_retry_obligations WHERE subscription_id=ANY($1::uuid[]) ORDER BY subscription_id',
+      [[sandboxEligible, sandboxUnhealthy]],
+    )).rows).toEqual(expect.arrayContaining([
+      { subscription_id: sandboxEligible, state: 'recovered' },
+      { subscription_id: sandboxUnhealthy, state: 'waiting' },
+    ]));
+  }, 120_000);
 });
