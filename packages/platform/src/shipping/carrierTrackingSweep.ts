@@ -221,6 +221,7 @@ function latestCheckpointMessage(snapshot: CarrierTrackingSnapshot): string | nu
 }
 
 interface PreparedCandidate {
+  readonly sourceIndex: number;
   readonly candidate: CarrierTrackingSweepCandidate;
   readonly fulfillmentId: string;
   readonly trackingNumber: string;
@@ -356,7 +357,7 @@ export async function runCarrierTrackingSweep(
     }
   };
 
-  for (const candidate of candidates) {
+  for (const [sourceIndex, candidate] of candidates.entries()) {
     if (candidate.deliveredAt != null) {
       skippedDelivered += 1;
       continue;
@@ -393,6 +394,7 @@ export async function runCarrierTrackingSweep(
 
     const parsedCheckedMs = candidate.lastCheckedAtIso ? Date.parse(candidate.lastCheckedAtIso) : Number.NaN;
     eligible.push({
+      sourceIndex,
       candidate,
       fulfillmentId,
       trackingNumber,
@@ -403,9 +405,10 @@ export async function runCarrierTrackingSweep(
     });
   }
 
-  eligible.sort(compareStalestOldestFirst);
+  if (input.offset === undefined) eligible.sort(compareStalestOldestFirst);
   const batch = eligible.slice(0, window.limit);
 
+  let consumed = 0;
   let examined = 0;
   let deliveredRecorded = 0;
   let returnToSenderObserved = 0;
@@ -415,6 +418,7 @@ export async function runCarrierTrackingSweep(
 
   for (const item of batch) {
     if (stop()) break;
+    consumed = item.sourceIndex + 1;
     examined += 1;
     lastExamined = {
       fulfillmentId: item.fulfillmentId,
@@ -574,7 +578,7 @@ export async function runCarrierTrackingSweep(
   if (consecutiveErrors) stop();
   return {
     ...(stoppedBy ? { stoppedBy } : {}),
-    ...(input.offset === undefined ? {} : { nextOffset: stoppedBy ? input.offset + examined
+    ...(input.offset === undefined ? {} : { nextOffset: stoppedBy ? input.offset + consumed
       : candidates.length < window.limit ? 0 : input.offset + window.limit }),
     examined,
     deliveredRecorded,

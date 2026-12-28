@@ -491,6 +491,24 @@ describe("optional sweep controls", () => {
     expect(recordDelivery).toHaveBeenCalledTimes(2);
   });
 
+  it("advances in page order across skipped rows and repeated outages", async () => {
+    const recordDelivery = vi.fn();
+    const rows = ["B", "A", "skip", "C"].map(fulfillmentId =>
+      ({ ...candidate, fulfillmentId, trackingNumber: fulfillmentId, superseded: fulfillmentId === "skip" }));
+    const sweep = (offset: number) => runCarrierTrackingSweep({ now: NOW_ISO, recordDelivery,
+      offset, limit: 2, maxConsecutiveErrors: 1, listCandidates: async () => rows.slice(offset, offset + 2),
+      trackingPort: createStubTrackingPort(number => {
+        if (number !== "B") throw Error("offline");
+        return { ok: true, snapshot: makeSnapshot(number, "delivered", { deliveredAtIso: "2024-06-19T10:00:00Z" }) };
+      }) });
+    const first = await sweep(0);
+    expect(first).toMatchObject({ nextOffset: 2, deliveredRecorded: 1 });
+    const second = await sweep(first.nextOffset!);
+    expect(second).toMatchObject({ nextOffset: 4, examined: 1 });
+    expect((await sweep(second.nextOffset!)).nextOffset).toBe(0);
+    expect(recordDelivery).toHaveBeenCalledTimes(1);
+  });
+
   it("rotates after consecutive provider errors and reports silence without a delivery", async () => {
     const recordDelivery = vi.fn(), onSilent = vi.fn();
     const listCandidates = vi.fn(async () => ["A","B","C","D","E"].map(fulfillmentId =>
