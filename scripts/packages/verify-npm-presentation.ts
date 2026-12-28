@@ -11,6 +11,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PACKAGES_CONFIG_PATH, parsePackageReleaseTag, parsePackagesConfig, RELEASE_VERSION } from "./package-manifest-policy.ts";
+import { SYSTEM_GIT } from "./system-git.ts";
+
+const SYSTEM_TAR = process.platform === "win32" ? "C:\\Windows\\System32\\tar.exe" : "/usr/bin/tar";
 
 export type PresentationFetch = (url: string, init?: { headers?: Record<string, string> }) => Promise<Response>;
 export type PresentationOptions = {
@@ -40,7 +43,7 @@ const sleepMs = (ms: number): Promise<void> => new Promise((resolvePromise) => {
 function expectedReadmeText(root: string, directory: string, options: PresentationOptions): string {
   const path = `${directory}/README.md`;
   if (!options.localReadme && options.releaseTag) {
-    return execFileSync("git", ["show", `refs/tags/${options.releaseTag}:${path}`], { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    return execFileSync(SYSTEM_GIT, ["show", `refs/tags/${options.releaseTag}:${path}`], { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
   }
   return readFileSync(join(root, path), "utf8");
 }
@@ -50,7 +53,7 @@ function readTarballReadme(archiveBytes: Buffer): string {
   try {
     const archivePath = join(scratch, "package.tgz");
     writeFileSync(archivePath, archiveBytes);
-    return execFileSync("tar", ["-xOzf", archivePath, "package/README.md"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    return execFileSync(SYSTEM_TAR, ["-xOzf", archivePath, "package/README.md"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
