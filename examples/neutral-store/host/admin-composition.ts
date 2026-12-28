@@ -18,11 +18,13 @@ import {
   OMS_CSV_EXPORT_MAX_ROWS,
   formatOmsOrdersCsv,
   OmsExportRowLimitExceededError,
+  readCommerceReturnReasonsPolicy,
 } from '@openlup/platform/commerce/server';
 import {
   createPostgresCommerceOmsControlPlane,
   createPostgresCommerceOmsPort,
 } from '@openlup/platform/commerce/server/postgres';
+import { resolvePolicyAuthority } from '../shared/config.ts';
 import type { OperationValue } from '../shared/api.ts';
 import { admitCareCommand, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { careTransaction } from './account-renewal.ts';
@@ -989,13 +991,24 @@ export function composeAdminPortalActions(input: {
     'operator.settingsRead': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.settingsReadInput.safeParse(payload).success) return refused('starter_input_invalid');
+      let returnReasonCodes: readonly string[];
+      if (resolvePolicyAuthority(context.config) === 'database') {
+        try {
+          returnReasonCodes = (await readCommerceReturnReasonsPolicy(pool)).reasons;
+        } catch {
+          return refused('starter_return_unavailable');
+        }
+        if (!returnReasonCodes.length) return refused('starter_return_unavailable');
+      } else {
+        returnReasonCodes = context.config.returns.reasons.map(r => r.code);
+      }
       return success({
         configurationId: context.config.id,
         marketCountry: context.config.market.country,
         currency: context.config.market.currency,
         locales: [...context.config.market.locales],
         holdReasons: context.config.orderControls.holdReasons.map(r => ({ code: r.code })),
-        returnReasons: context.config.returns.reasons.map(r => ({ code: r.code })),
+        returnReasons: returnReasonCodes.map(code => ({ code })),
         defaultCadenceDays: context.config.offer.defaultCadenceDays,
       });
     },

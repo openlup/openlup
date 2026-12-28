@@ -1,5 +1,5 @@
 import { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
-import { assertConfig, type StoreConfig } from '../shared/config.ts';
+import { assertConfig, starterPolicyRevision, type StoreConfig } from '../shared/config.ts';
 import { demoPriceValidFrom } from '../shared/quote-config.ts';
 import { demoIdentifier, editorDocuments, editorProducts } from '../host/editor-catalogue.ts';
 
@@ -30,14 +30,15 @@ export function buildDemoSeed(config: StoreConfig) {
       mode, min_qty: 1, unit_price_minor: amount,
       amount_kind: 'gross', active: true, valid_from: demoPriceValidFrom };
   }));
+  const returnReasons = config.returns.reasons.map(reason => reason.code);
   const settings = [
     { key: 'subscription_minimum_base_units', value: String(config.subscriptionOffers.classic.minimumBaseUnits) },
     { key: 'subscription_sized_intro_phase', value: JSON.stringify({ fixedThroughCycle: config.subscriptionEditing.sized.fixedThroughCycle,
       graduationCycle: config.subscriptionEditing.sized.graduationCycle }) },
     { key: `starter_sized_subject:${config.id}`, value: JSON.stringify(config.subscriptionEditing.subject) },
-    { key: 'subscription_reschedule_timezone', value: JSON.stringify({ revision: 'starter-1', timeZone: config.market.timezone }) },
-    { key: 'subscription_retry_schedule', value: JSON.stringify({ revision: 'starter-1', backoffHours: config.renewal.retryBackoffHours }) },
-    { key: 'commerce_return_reasons', value: JSON.stringify({ revision: 'starter-1', reasons: config.returns.reasons.map(reason => reason.code) }) },
+    { key: 'subscription_reschedule_timezone', value: JSON.stringify({ revision: starterPolicyRevision({ timeZone: config.market.timezone }), timeZone: config.market.timezone }) },
+    { key: 'subscription_retry_schedule', value: JSON.stringify({ revision: starterPolicyRevision({ backoffHours: config.renewal.retryBackoffHours }), backoffHours: config.renewal.retryBackoffHours }) },
+    { key: 'commerce_return_reasons', value: JSON.stringify({ revision: starterPolicyRevision({ reasons: returnReasons }), reasons: returnReasons }) },
   ];
   return { products, skus, priceLists, prices, documents, settings };
 }

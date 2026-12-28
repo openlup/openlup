@@ -3,7 +3,7 @@ import { CheckoutRecoveryScheduleChangeBlockedError, installCheckoutRecoveryRemi
 import { FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
 import { manualFulfillmentPort } from '../shared/fulfillment-port.ts';
 import { installRenewalStockProtectionPolicy, readRenewalStockProtectionOverride } from '@openlup/platform/inventory';
-import { assertConfig, storeMode, type StoreConfig } from '../shared/config.ts';
+import { assertConfig, resolvePolicyAuthority, storeMode, type StoreConfig } from '../shared/config.ts';
 import { acquisitionAddresses } from '../owned/acquisition-addresses.ts';
 import type { FulfillmentStockSyncPort } from '@openlup/platform/fulfillment/contracts';
 import * as ownedCatalogue from '../owned/catalogue.ts';
@@ -456,7 +456,7 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
         sellable_standalone=EXCLUDED.sellable_standalone, sellable_in_subscription=EXCLUDED.sellable_in_subscription,net_weight_g=EXCLUDED.net_weight_g`,
     [row.id, row.product_id, row.sku, row.title, row.status, row.min_order_qty,
       row.is_addon, row.sellable_standalone, row.sellable_in_subscription,row.net_weight_g]);
-    const databasePolicyAuthority = config.policyAuthority === 'database';
+    const databasePolicyAuthority = resolvePolicyAuthority(config) === 'database';
     if (!databasePolicyAuthority || (await readRenewalStockProtectionOverride(connection)) === undefined) {
       await installRenewalStockProtectionPolicy(connection, config.inventory.renewalProtection);
     }
@@ -474,8 +474,15 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
     const settlement = seed.priceLists[0]!;
     const settings = [...seed.settings, { key: 'settlement_region', value: settlement.region_code },
       { key: 'settlement_currency', value: settlement.currency }];
+    const databaseManagedSettings = new Set([
+      'subscription_minimum_base_units',
+      'subscription_sized_intro_phase',
+      'subscription_reschedule_timezone',
+      'subscription_retry_schedule',
+      'commerce_return_reasons',
+    ]);
     for (const row of settings) await connection.query(`INSERT INTO public.commerce_settings(key,value_text)
-      VALUES($1,$2) ON CONFLICT(key) DO ${databasePolicyAuthority && row.key === 'subscription_retry_schedule' ? 'NOTHING' : 'UPDATE SET value_text=EXCLUDED.value_text'}`, [row.key,row.value]);
+      VALUES($1,$2) ON CONFLICT(key) DO ${databasePolicyAuthority && databaseManagedSettings.has(row.key) ? 'NOTHING' : 'UPDATE SET value_text=EXCLUDED.value_text'}`, [row.key,row.value]);
     const explicit = usesExplicitBundlePrices(config);
     const seedPrices = !explicit || await installExplicitPriceList(connection, settlement);
     if (!explicit) for (const row of seed.priceLists) await connection.query(`INSERT INTO public.price_lists

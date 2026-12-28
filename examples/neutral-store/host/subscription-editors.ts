@@ -15,7 +15,7 @@ import type { EditorCandidate, EditorSubscription } from '../shared/subscription
 import type { ActionContext, ApplicationBindings, VerifiedActor } from './bindings.ts';
 import { isRecord } from '../shared/offer.ts';
 import { editorProducts } from './editor-catalogue.ts';
-import { editorOffer, editorQuotePorts, sizedHostPorts } from './editor-ports.ts';
+import { editorOffer, editorQuotePorts, resolveSizedPolicy, sizedHostPorts } from './editor-ports.ts';
 
 const success = (value: unknown) => ({ ok: true as const,value });
 const refused = (code: string, status: 400 | 403 | 409 | 503 = 409) => ({ ok: false as const,code,status });
@@ -122,7 +122,16 @@ export function composeSubscriptionEditors(pool: Pool, keyring?: PromotionAccept
     const classic = createPostgresPackageEditor({ ...ports,withTransaction: editorTransaction(true),now,
       limits: { maximumPlanDays: Math.max(...choices(config.subscriptionOffers.classic.days)),maximumBaseLines: values.maximumBaseLines,
         maximumAddonLines: values.maximumAddonLines,maximumQuantity: values.maximumQuantity } });
-    const sized = createPostgresSizedEditor({ ...sizedHostPorts(config,now,db),quotePort: ports.quotePort,policy: values.sized,withTransaction: editorTransaction(false),now });
+    // Load DB sized policy lazily on sized operations only so classic paths and completed-receipt replays stay isolated.
+    let sizedPromise: Promise<ReturnType<typeof createPostgresSizedEditor>> | undefined;
+    const loadSized = () => (sizedPromise ??= resolveSizedPolicy(db, config).then(sizedPolicy =>
+      createPostgresSizedEditor({ ...sizedHostPorts(config, now, db), quotePort: ports.quotePort, policy: sizedPolicy, withTransaction: editorTransaction(false), now }),
+    ));
+    const sized: ReturnType<typeof createPostgresSizedEditor> = {
+      candidates: async (...args) => (await loadSized()).candidates(...args),
+      preview: async (actor, request) => (await loadSized()).preview(actor, request),
+      apply: async (actor, key, request) => (await loadSized()).apply(actor, key, request),
+    };
     // The chosen editor parses after offer binding, ownership and the apply acceptance fence.
     const checkedRequest = <Request>(request: Request): Request => {
       const parsed = accountSchemas.editorRequest.safeParse(request);

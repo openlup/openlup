@@ -861,6 +861,38 @@ async function applySettings({ database, app, configuration, dryRun, exportSql, 
     return { schemaVersion: 1, mode: "export-sql", configuration: configuration ?? null, rail: exportSql.rail, dryRun: false, results, sql: script };
   }
 
+  if (app) {
+    const { createSettingsBindings } = await import(pathToFileURL(resolve(app)).href);
+    const preloaded = await createSettingsBindings({ db: undefined, configuration });
+    if (preloaded && !("configurationIds" in preloaded)) {
+      const authority = preloaded.policyAuthority;
+      if (authority === "repo") {
+        return makeRefusal("commerce_setting_apply_unsupported", {
+          path: ["policyAuthority"],
+          rule: "Direct database settings apply is refused while policyAuthority is 'repo' (repository configuration owns policy).",
+          hint: "Observed: application uses policyAuthority: 'repo'. Cause: direct database settings apply is refused while repository configuration owns policy. Fix: edit your application configuration (or set policyAuthority: 'database' explicitly if database-managed settings are intended) and re-run installation.",
+          remediation: {
+            retry: false,
+            action: "Edit your application configuration and re-run installation (or switch policyAuthority to 'database'), then re-run openlup settings diff / apply.",
+            command: "npm --silent run settings -- diff --app <module> --database-url <read-capable-url> --json",
+          },
+        });
+      }
+      if (authority !== undefined && authority !== "database") {
+        return makeRefusal("commerce_setting_apply_unsupported", {
+          path: ["policyAuthority"],
+          rule: "Application settings binding policyAuthority must be 'repo', 'database', or omitted.",
+          hint: `Observed: application binding returned unsupported policyAuthority ${JSON.stringify(authority)}. Cause: live database settings apply refuses unrecognized policyAuthority values fail-closed. Fix: return 'repo', 'database', or omit policyAuthority from createSettingsBindings().`,
+          remediation: {
+            retry: false,
+            action: "Correct policyAuthority in your application settings binding to 'repo' or 'database' (or omit it), then re-run openlup settings apply.",
+            command: "npm --silent run settings -- check --app <module> --json",
+          },
+        });
+      }
+    }
+  }
+
   const pool = await createPool(database);
   let client;
   try {
