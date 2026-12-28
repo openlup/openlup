@@ -14,6 +14,7 @@ import { buildTaxPostingSnapshot, createUsTaxLifecycleBridge, referenceCardProvi
 import {
   createTaxPosting,
   createTaxTransactionWebhookProcessor,
+  postPendingSales,
   reconcileStripeOrderRefund,
   recordPendingTaxTransaction,
   type TaxTransactionRecord,
@@ -1256,4 +1257,370 @@ test('host payment webhook route writes plain text when result.responseBody is d
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+function createTaxBacklogHarness() {
+  const scope = {
+    adapter: 'stripe_tax',
+    adapterVersion: '1',
+    accountRef: 'acct_test_fairness',
+    mode: 'test' as const,
+  };
+  const salesOrder: string[] = [];
+  const correctionsOrder: string[] = [];
+  const committed = new Set<string>();
+  const reversed = new Set<string>();
+  const failingSales = new Set<string>();
+  const failingCorrections = new Set<string>();
+  const slowSalesMs = new Map<string, number>();
+  const slowCorrectionsMs = new Map<string, number>();
+  const events: Array<{ kind: 'sale' | 'correction'; orderId: string; ok: boolean; atMs: number }> = [];
+  let clockMs = 0;
+
+  const snapshotFor = (orderId: string) => ({
+    scope,
+    calculationRef: `calc_${orderId}`,
+    evidenceDigest: 'e'.repeat(64),
+    taxDate: '2026-01-01T00:00:00.000Z',
+    calculatedAt: '2026-01-01T00:00:00.000Z',
+    expiresAt: '2030-01-01T00:00:00.000Z',
+    currency: 'USD',
+    payableMinor: 1100,
+    reportable: true,
+    lines: [{ lineKey: 'line-1', originalPositionRef: `pos_${orderId}`, taxClass: 'standard', netMinor: 1000, taxMinor: 100 }],
+    shipping: null,
+  });
+
+  const orderRow = (orderId: string) => ({
+    id: orderId,
+    status: 'paid',
+    currency_code: 'USD',
+    total_amount_minor: 1100,
+    tax_calculation_id: orderId,
+    subscription_cycle_id: null,
+    metadata: {
+      quoteSnapshot: {
+        quote: {
+          taxTotal: { currency: 'USD', amountMinor: 100 },
+          context: {
+            taxCalculationId: orderId,
+            taxPostingSnapshot: snapshotFor(orderId),
+          },
+        },
+      },
+    },
+  });
+
+  const query = async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('pg_try_advisory_lock')) return { rows: [{ held: true }] };
+    if (sql.includes('pg_advisory_unlock')) return { rows: [] };
+    if (sql.includes('FROM public.commerce_orders o') && sql.includes('LEFT JOIN LATERAL')) {
+      const filterId = typeof params[0] === 'string' ? params[0] : null;
+      const open = salesOrder.filter(id => !committed.has(id) && (!filterId || id === filterId));
+      return {
+        rows: open.map(id => ({
+          id,
+          status: 'paid',
+          metadata: orderRow(id).metadata,
+          source_event_id: `evt_${id}`,
+          occurred_at: new Date('2026-01-02T00:00:00.000Z'),
+        })),
+      };
+    }
+    if (sql.includes('payment_order_refund_corrections')) {
+      const filterId = typeof params[0] === 'string' ? params[0] : null;
+      const open = correctionsOrder.filter(id => !reversed.has(id) && (!filterId || id === filterId));
+      return {
+        rows: open.map(id => ({
+          due: {
+            orderId: id,
+            mode: 'full',
+            id: `rev_${id}`,
+            currency: 'USD',
+            fromMinor: 0,
+            amountMinor: 1100,
+            positions: [],
+            evidenceId: `ev_${id}`,
+            operationId: `op_${id}`,
+            occurredAt: '2026-01-03T00:00:00.000Z',
+          },
+        })),
+      };
+    }
+    if (sql.includes("o.status='refunded'")) return { rows: [] };
+    if (sql.includes('FROM public.commerce_orders') && sql.includes('WHERE id =')) {
+      const id = String(params[0]);
+      return { rows: [orderRow(id)] };
+    }
+    if (sql.includes('public.tax_transaction_read')) {
+      const id = String(params[0]);
+      if (correctionsOrder.includes(id)) {
+        return {
+          rows: [{
+            row: {
+              id,
+              orderId: id,
+              taxCalculationId: id,
+              status: reversed.has(id) ? 'reversed' : 'committed',
+              providerTransactionRef: `tx_${id}`,
+              providerReversalRef: reversed.has(id) ? `rev_${id}` : null,
+              committedAt: '2026-01-02T00:00:00.000Z',
+              reversedAt: reversed.has(id) ? '2026-01-03T00:00:00.000Z' : null,
+            },
+          }],
+        };
+      }
+      return {
+        rows: [{
+          row: {
+            id,
+            orderId: id,
+            taxCalculationId: id,
+            status: committed.has(id) ? 'committed' : 'pending',
+            providerTransactionRef: committed.has(id) ? `tx_${id}` : null,
+            providerReversalRef: null,
+            committedAt: committed.has(id) ? '2026-01-02T00:00:00.000Z' : null,
+            reversedAt: null,
+          },
+        }],
+      };
+    }
+    if (sql.includes('UPDATE public.commerce_orders')) return { rows: [] };
+    if (sql.includes('public.tax_transaction_commit')) {
+      const id = String(params[0]);
+      committed.add(id);
+      return { rows: [{ row: { id, orderId: id, status: 'committed' } }] };
+    }
+    if (sql.includes('public.tax_transaction_reverse')) {
+      const id = String(params[0]);
+      reversed.add(id);
+      return { rows: [{ row: { id, orderId: id, status: 'reversed' } }] };
+    }
+    throw new Error(`Unhandled SQL in tax backlog harness: ${sql}`);
+  };
+
+  const pool = {
+    query,
+    connect: async () => ({ query, release() {} }),
+  };
+
+  const taxLifecycle = {
+    offline: false,
+    marketPack: { taxCodes: { standard: 'txcd_99999999' } },
+    getPostingSnapshot: () => undefined,
+    hydratePostingSnapshot() {},
+    reserveCommit() {},
+    recordCommitted() {},
+    getCommitted: () => undefined,
+    hydrateCommittedOriginal() {},
+    reserveReverse() {},
+    taxAdapter: {
+      capabilities: () => ({ scope, posting: 'provider', reversals: ['full', 'lines'], recovery: ['commit', 'reverse'] }),
+      async commit(request: { transactionRef: string }) {
+        const orderId = request.transactionRef.replace(/^sale:/u, '');
+        const fail = failingSales.has(orderId);
+        clockMs += slowSalesMs.get(orderId) ?? (fail ? 40 : 2);
+        events.push({ kind: 'sale', orderId, ok: !fail, atMs: clockMs });
+        if (fail) return { kind: 'unavailable', code: 'tax_adapter_unavailable', effect: 'unknown' };
+        return {
+          kind: 'committed',
+          providerTransactionRef: `tx_${orderId}`,
+          positions: [{ originalPositionRef: `pos_${orderId}`, postedPositionRef: `posted_${orderId}` }],
+        };
+      },
+      async reverse(request: { originalRef: string; positions: unknown[] }) {
+        const orderId = request.originalRef.replace(/^tx_/u, '');
+        const fail = failingCorrections.has(orderId);
+        clockMs += slowCorrectionsMs.get(orderId) ?? (fail ? 40 : 2);
+        events.push({ kind: 'correction', orderId, ok: !fail, atMs: clockMs });
+        if (fail) return { kind: 'unavailable', code: 'tax_adapter_unavailable', effect: 'unknown' };
+        return {
+          kind: 'reversed',
+          providerReversalRef: `rev_${orderId}`,
+          positions: request.positions,
+        };
+      },
+    },
+  };
+
+  return {
+    pool,
+    taxLifecycle,
+    events,
+    nowMs: () => clockMs,
+    addSale(orderId: string, opts: { fail?: boolean; durationMs?: number } = {}) {
+      salesOrder.push(orderId);
+      if (opts.fail) failingSales.add(orderId);
+      if (opts.durationMs !== undefined) slowSalesMs.set(orderId, opts.durationMs);
+      return orderId;
+    },
+    addCorrection(orderId: string, opts: { fail?: boolean; durationMs?: number } = {}) {
+      correctionsOrder.push(orderId);
+      if (opts.fail) failingCorrections.add(orderId);
+      if (opts.durationMs !== undefined) slowCorrectionsMs.set(orderId, opts.durationMs);
+      return orderId;
+    },
+    failingSales,
+    failingCorrections,
+    committed,
+    reversed,
+  };
+}
+
+test('postUnposted bounds slow failing sales, runs corrections in the same pass, and rotates fairly across passes', async () => {
+  const h = createTaxBacklogHarness();
+  const failSales = Array.from({ length: 5 }, () => h.addSale(randomUUID(), { fail: true, durationMs: 40 }));
+  const freshSales = [h.addSale(randomUUID()), h.addSale(randomUUID())];
+  const corrections = [h.addCorrection(randomUUID()), h.addCorrection(randomUUID())];
+
+  const posting = createTaxPosting({
+    pool: h.pool as never,
+    taxLifecycle: h.taxLifecycle as never,
+    includeSubscriptions: true,
+    passLimits: {
+      maxSalesPerPass: 4,
+      salesBudgetMs: 60,
+      maxCorrectionsPerPass: 4,
+      correctionsBudgetMs: 60,
+      nowMs: h.nowMs,
+    },
+  });
+
+  // Pass 1: oldest failing sale trips fresh-tail selection so both fresh sales post and both corrections run in the same pass.
+  const pass1 = await posting.postUnposted();
+  assert.equal(pass1.posted, 2);
+  assert.equal(pass1.corrected, 2);
+  assert.deepEqual(pass1.uncorrected, []);
+  assert.deepEqual(pass1.unreversed, []);
+  assert.deepEqual([...h.committed].sort(), [...freshSales].sort());
+  assert.deepEqual([...h.reversed].sort(), [...corrections].sort());
+  assert.equal(pass1.unposted.length, failSales.length);
+  const deferred1 = pass1.unposted.filter(row => row.reason === 'tax_posting_deferred');
+  const failed1 = pass1.unposted.filter(row => row.reason === 'tax_transaction_commit_failed:tax_adapter_unavailable');
+  assert.equal(failed1.length, 2);
+  assert.equal(deferred1.length, 3);
+  assert.deepEqual(
+    h.events.map(event => `${event.kind}:${event.ok ? 'ok' : 'fail'}`),
+    ['sale:fail', 'sale:ok', 'sale:ok', 'sale:fail', 'correction:ok', 'correction:ok'],
+  );
+
+  // Pass 2 & Pass 3: remaining unattempted failing sales rotate into service, and a newly arrived fresh sale jumps ahead of retries.
+  const pass2Start = h.events.length;
+  const pass2 = await posting.postUnposted();
+  assert.equal(pass2.posted, 0);
+  const pass2Ids = h.events.slice(pass2Start).map(event => event.orderId);
+  assert.equal(pass2Ids.length, 2);
+  assert.ok(!pass2Ids.includes(failSales[0]!), 'previously attempted head failure must not starve remaining backlog items');
+
+  const lateFresh = h.addSale(randomUUID());
+  const pass3Start = h.events.length;
+  const pass3 = await posting.postUnposted();
+  assert.equal(pass3.posted, 1);
+  assert.ok(h.committed.has(lateFresh));
+  const pass3Ids = h.events.slice(pass3Start).map(event => event.orderId);
+  assert.ok(pass3Ids.includes(lateFresh));
+
+  // Once every failing sale has been attempted, subsequent passes rotate round-robin so a recovered item succeeds without starvation.
+  const pass4 = await posting.postUnposted();
+  assert.equal(pass4.unposted.length, failSales.length);
+  const allTried = new Set(h.events.filter(event => event.kind === 'sale').map(event => event.orderId));
+  for (const id of failSales) assert.ok(allTried.has(id), `expected backlog sale ${id} to receive a turn across passes`);
+
+  // A single slow sale that exceeds salesBudgetMs stops the sales loop immediately, lets corrections run, and flips the next pass to fresh sales.
+  const slowHarness = createTaxBacklogHarness();
+  const slowBacklog = [
+    slowHarness.addSale(randomUUID(), { fail: true, durationMs: 50 }),
+    slowHarness.addSale(randomUUID(), { fail: true, durationMs: 50 }),
+  ];
+  const waitingFresh = slowHarness.addSale(randomUUID(), { durationMs: 2 });
+  const waitingCorr = slowHarness.addCorrection(randomUUID(), { durationMs: 2 });
+  const budgeted = createTaxPosting({
+    pool: slowHarness.pool as never,
+    taxLifecycle: slowHarness.taxLifecycle as never,
+    includeSubscriptions: true,
+    passLimits: {
+      maxSalesPerPass: 10,
+      salesBudgetMs: 25,
+      maxCorrectionsPerPass: 10,
+      correctionsBudgetMs: 25,
+      nowMs: slowHarness.nowMs,
+    },
+  });
+  const first = await budgeted.postUnposted();
+  assert.equal(first.posted, 0);
+  assert.equal(first.corrected, 1);
+  assert.ok(slowHarness.reversed.has(waitingCorr));
+  assert.deepEqual(slowHarness.events.map(event => event.orderId), [slowBacklog[0], waitingCorr]);
+  const second = await budgeted.postUnposted();
+  assert.equal(second.posted, 1);
+  assert.ok(slowHarness.committed.has(waitingFresh));
+  assert.equal(slowHarness.events[2]?.orderId, waitingFresh);
+});
+
+test('postUnposted bounds and rotates failing store corrections so fresh corrections make progress', async () => {
+  const h = createTaxBacklogHarness();
+  const failing = [
+    h.addCorrection(randomUUID(), { fail: true, durationMs: 10 }),
+    h.addCorrection(randomUUID(), { fail: true, durationMs: 10 }),
+    h.addCorrection(randomUUID(), { fail: true, durationMs: 10 }),
+  ];
+  const fresh = h.addCorrection(randomUUID(), { durationMs: 2 });
+  const posting = createTaxPosting({
+    pool: h.pool as never,
+    taxLifecycle: h.taxLifecycle as never,
+    includeSubscriptions: true,
+    passLimits: { maxCorrectionsPerPass: 2, correctionsBudgetMs: 1000, nowMs: h.nowMs },
+  });
+
+  const p1 = await posting.postUnposted();
+  assert.equal(p1.corrected, 1);
+  assert.ok(h.reversed.has(fresh));
+  assert.deepEqual(
+    p1.uncorrected.map(row => row.orderRef).sort(),
+    [...failing].sort(),
+  );
+  assert.ok(p1.uncorrected.every(row => row.reason === 'tax_correction_pending'));
+
+  // Recover the middle failing correction; bounded rotation visits every failing correction and completes it.
+  h.failingCorrections.delete(failing[1]!);
+  const p2 = await posting.postUnposted();
+  assert.equal(p2.corrected, 1);
+  assert.ok(h.reversed.has(failing[1]!));
+  assert.equal(p2.uncorrected.length, 2);
+});
+
+test('postPendingSales rotates across repeated passes and lists all pending items when adapter is unavailable', async () => {
+  const h = createTaxBacklogHarness();
+  const sales = [
+    h.addSale(randomUUID(), { fail: true, durationMs: 5 }),
+    h.addSale(randomUUID(), { fail: true, durationMs: 5 }),
+    h.addSale(randomUUID(), { fail: true, durationMs: 5 }),
+  ];
+  const corrections = [
+    h.addCorrection(randomUUID(), { fail: true, durationMs: 5 }),
+    h.addCorrection(randomUUID(), { fail: true, durationMs: 5 }),
+  ];
+  const limits = { maxSalesPerPass: 1, maxCorrectionsPerPass: 1, salesBudgetMs: 1000, correctionsBudgetMs: 1000, nowMs: h.nowMs };
+
+  // When the adapter is absent (e.g. held-jobs inspection), every pending sale and correction is listed unboundedly.
+  const withoutAdapter = await postPendingSales(h.pool as never, async () => undefined, [], limits);
+  assert.equal(withoutAdapter.posted, 0);
+  assert.equal(withoutAdapter.corrected, 0);
+  assert.deepEqual(withoutAdapter.unposted.map(row => row.orderRef), sales);
+  assert.ok(withoutAdapter.unposted.every(row => row.reason === 'tax_adapter_unavailable'));
+  assert.deepEqual(withoutAdapter.uncorrected.map(row => row.orderRef), corrections);
+  assert.ok(withoutAdapter.uncorrected.every(row => row.reason === 'tax_adapter_unavailable'));
+
+  // Repeated postPendingSales calls (fresh createTaxPosting per worker tick) rotate fairly across all pending sales.
+  const visited: string[] = [];
+  for (let pass = 0; pass < 4; pass += 1) {
+    const start = h.events.length;
+    const result = await postPendingSales(h.pool as never, async () => h.taxLifecycle as never, [], limits);
+    assert.equal(result.unposted.length, sales.length);
+    const saleEvent = h.events.slice(start).find(event => event.kind === 'sale');
+    assert.ok(saleEvent);
+    visited.push(saleEvent.orderId);
+  }
+  assert.equal(new Set(visited.slice(0, 3)).size, 3, 'first three single-item passes must visit all three distinct sales');
+  assert.equal(visited[3], visited[0], 'fourth pass must wrap around to the least-recently-attempted sale');
 });
