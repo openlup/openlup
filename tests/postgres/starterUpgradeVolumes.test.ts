@@ -9,13 +9,39 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSy
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { env as processEnv } from "node:process";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 
 const starter = resolve("examples/neutral-store");
 const released = JSON.parse(readFileSync(join(starter, "release-inputs/openlup-core-v1.16.0/snapshot.json"), "utf8")).files as Record<string, string>;
 const question = "Recreate (data will be lost)";
 const report = JSON.stringify({ formatVersion: 1, state: "satisfied", exitCode: 0, configuration: "supplements", packs: [], findings: [] });
 const databaseImage = /image: (postgres:\S+)/u.exec(released["compose.yaml"]!)![1]!;
+const baseImage = `openlup-upgrade-volumes-base-${process.pid}-${randomUUID().slice(0, 8)}`;
+const fakeNodeScript = `#!/bin/sh
+case "$*" in
+  *'lifecycle.mjs install'*)
+    if [ "$OPENLUP_STARTER_MARKED_REPORT" = 1 ]; then printf 'openlup-install-report:'; fi
+    printf '%s\\n' '${report}' ;;
+  *'lifecycle.mjs serve-demo'*) exec sleep 600 ;;
+esac
+`;
+
+beforeAll(() => {
+  const buildDir = mkdtempSync(join(realpathSync(tmpdir()), "upgrade-volumes-base-"));
+  try {
+    writeFileSync(join(buildDir, "node"), fakeNodeScript);
+    chmodSync(join(buildDir, "node"), 0o755);
+    writeFileSync(join(buildDir, ".dockerignore"), "*\n!node\n");
+    writeFileSync(join(buildDir, "Dockerfile"), `FROM ${databaseImage} AS source\nCOPY node /usr/local/bin/node\n# The real image declares no volume of its own.\nFROM scratch\nCOPY --from=source / /\n`);
+    execFileSync("docker", ["build", "-q", "-t", baseImage, buildDir], { stdio: "pipe" });
+  } finally {
+    rmSync(buildDir, { recursive: true, force: true });
+  }
+}, 120_000);
+
+afterAll(() => {
+  try { execFileSync("docker", ["image", "rm", "-f", baseImage], { stdio: "pipe" }); } catch { /* ignore if absent */ }
+}, 60_000);
 
 let scratch: string, store: string, project: string, port: string, env: NodeJS.ProcessEnv;
 
@@ -58,16 +84,9 @@ function writeStore(read: (path: string) => string) {
     "package.json": '{"type":"module"}',
     "owned/store.config.ts": 'export const selectConfiguration = (id = "supplements") => ({ id, renewal: { enabled: false } });',
     "shared/config.ts": `export const assertConfig = () => {}, assertConfigurationId = () => {}, isConfigurationId = () => true, parseStarterPort = () => ${port};`,
-    "Dockerfile": `FROM ${databaseImage} AS source\nCOPY node /usr/local/bin/node\n# The real image declares no volume of its own.\nFROM scratch\nCOPY --from=source / /\n`,
+    "Dockerfile": `FROM ${baseImage}\n`,
     ".dockerignore": "*\n!node\n",
-    "node": `#!/bin/sh
-case "$*" in
-  *'lifecycle.mjs install'*)
-    if [ "$OPENLUP_STARTER_MARKED_REPORT" = 1 ]; then printf 'openlup-install-report:'; fi
-    printf '%s\\n' '${report}' ;;
-  *'lifecycle.mjs serve-demo'*) exec sleep 600 ;;
-esac
-` })) {
+    "node": fakeNodeScript })) {
     mkdirSync(dirname(join(store, path)), { recursive: true });
     writeFileSync(join(store, path), contents);
   }
