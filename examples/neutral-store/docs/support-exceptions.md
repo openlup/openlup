@@ -78,7 +78,11 @@ source target. The queue groups activation gaps per order and failures per docum
 The source target for each document runs from its earliest current failure. The queue
 uses the submission timestamp for a rejection (falling back to the document
 update), and the request or delivery row's update for a failed request or
-a failed, abandoned or unresolved delivery.
+a failed, abandoned or unresolved delivery. If no current fault has a date
+that fits both the displayed timestamp and the four-hour target, the queue
+uses the document creation time. If that is also unusable, 1 January 1970
+UTC marks an unknown date. These approximations keep the case visible in a
+stable order. Neither establishes when delivery failed or succeeded.
 
 Apply `20261227140011_support_document_delivery.sql` before updating the
 starter. Earlier hosts can miss new cases. After upgrading, run the usual

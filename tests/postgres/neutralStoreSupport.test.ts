@@ -319,6 +319,15 @@ it('assigns a partial return to finance from receipt time and reads back the sta
   }
 });
 
+async function seedAccountingStaff(lead: string, supervisor: string) {
+  const { owner } = db;
+  for (const id of [lead, supervisor]) {
+    await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [id, id + '@example.invalid']);
+    await owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES ($1,'admin','active','legacy',now())`, [id]);
+  }
+}
+
 it('keeps accounting responsible until every channel has matching delivery evidence', async () => {
   const { owner, runtime } = db;
   const order = randomUUID(), lead = randomUUID(), supervisor = randomUUID();
@@ -347,11 +356,7 @@ it('keeps accounting responsible until every channel has matching delivery evide
     'SELECT public.invoicing_settle_delivery($1,$2,$3,$4,$5,$6) AS result',
     [c.delivery_id, c.claim_token, c.generation, kind, kind === 'sent' ? 'transport:' + c.delivery_id : null, { retryable: true }])).rows[0].result;
 
-  for (const id of [lead, supervisor]) {
-    await owner.query('INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,$2)', [id, id + '@example.invalid']);
-    await owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
-      VALUES ($1,'admin','active','legacy',now())`, [id]);
-  }
+  await seedAccountingStaff(lead, supervisor);
   await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [config.id,lead,supervisor]);
   const left = await runtime.connect(), right = await runtime.connect();
   const pid = async (tx: PoolClient) => (await tx.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
@@ -489,6 +494,63 @@ it('keeps accounting responsible until every channel has matching delivery evide
     right.release();
     await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
   }
+});
+
+it('pages legacy document faults even when the source date cannot be displayed', async () => {
+  const { owner, runtime } = db;
+  const lead = randomUUID(), supervisor = randomUUID(), storeId = config.id;
+  const scope = { kind: 'customer' as const, id: (await seedCustomer()).actor.customerRef };
+  const page = async (after?: { reference: string; dueAt: string }, dueThrough?: string) =>
+    exceptionsResult.parse(await readExceptions(runtime, { scope, limit: 1, after, dueThrough }, storeId, lead));
+  const documents: string[] = [];
+  for (const [index, time] of ['infinity', '-infinity', '10000-01-01 00:00Z'].entries()) {
+    const order = randomUUID();
+    await paidOrder(owner, order, scope.id, null);
+    await owner.query('UPDATE public.commerce_orders SET paid_at=now() WHERE id=$1', [order]);
+    const doc = await createPostgresInvoiceStore(runtime).requestLocalDocument({
+      requestKey: randomUUID(), orderId: order, providerRef: 'local-provider',
+    });
+    if (doc.kind !== 'requested') throw Error('Expected local document');
+    const id = doc.documentId;
+    documents.push(id);
+    await owner.query("SELECT public.accounting_document_advance($1,$2,'issued',$3,'{}')", [randomUUID(),id,randomUUID()]);
+    await owner.query('UPDATE public.accounting_documents SET created_at=$2 WHERE id=$1',
+      [id, ['2001-01-01 00:00Z','2002-01-01 00:00Z','infinity'][index]]);
+    await owner.query(`INSERT INTO public.accounting_document_deliveries(document_id,channel,recipient_reference)
+      VALUES($1,'legacy','recipient:opaque')`, [id]);
+    const claim = (at: string) => runtime.query('SELECT public.accounting_document_delivery_claim(1,300,false,$1,$2)', [id,at]);
+    if (index === 2) {
+      // A far-future first lease is live. A second attempt is a retry.
+      await claim(time);
+      expect((await owner.query('SELECT FROM public.support_document_faults($1,clock_timestamp())', [id])).rowCount).toBe(0);
+      await claim('10000-01-01 00:10Z');
+    } else await claim(time);
+  }
+  const [positive, negative, oversized] = documents;
+  const first = await page();
+  expect(first.items).toMatchObject([{ reference: 'document:' + oversized, evidenceAt: '1970-01-01T00:00:00.000Z' }]);
+  const second = await page(first.next!);
+  expect(second.items).toMatchObject([{ reference: 'document:' + positive, evidenceAt: '2001-01-01T00:00:00.000Z',
+    dueAt: '2001-01-01T04:00:00.000Z' }]);
+  expect((await page(second.next!)).items).toMatchObject([{ reference: 'document:' + negative, evidenceAt: '2002-01-01T00:00:00.000Z' }]);
+  await owner.query(`INSERT INTO public.accounting_document_deliveries(document_id,channel,recipient_reference,status,updated_at)
+    VALUES($1,'sibling','recipient:opaque','failed','1998-06-05 01:02:03.456Z')`, [negative]);
+  expect((await page(first.next!)).items).toMatchObject([{ reference: 'document:' + negative,
+    evidenceAt: '1998-06-05T01:02:03.456Z', dueAt: '1998-06-05T05:02:03.456Z' }]);
+  await seedAccountingStaff(lead, supervisor);
+  await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [storeId,lead,supervisor]);
+  try {
+    const read = async () => exceptionsResult.parse(await readExceptions(runtime, { scope }, storeId, lead)).items;
+    expect((await read()).map(row => row.assignment?.status)).toEqual(['unknown','unknown','unknown']);
+    const seen = Date.now(), dueAt = new Date(seen + 14400000).toISOString();
+    await reconcileSupportAssignments(runtime, storeId, new Date(seen).toISOString());
+    const rows = await read();
+    expect(rows.map(row => row.reference)).toEqual(documents.map(id => 'document:' + id).sort());
+    for (const row of rows) expect(row).toMatchObject({ dueAt,
+      assignment: { ownerId: lead, originalDueAt: dueAt, ageUnknown: true } });
+    expect((await page(undefined, new Date(seen).toISOString())).items).toEqual([]);
+    expect((await page(undefined, dueAt)).items[0]?.reference).toBe(rows[0]!.reference);
+  } finally { await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [storeId]); }
 });
 
 it('opens and pages a long support list while ownership is unknown, and says so on every case', async () => {

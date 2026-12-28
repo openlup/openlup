@@ -123,8 +123,8 @@ const followUp = {
   hold: ['Check the hold reason and shipment status before release.', 'Przed zwolnieniem sprawdź przyczynę blokady i stan przesyłki.'],
   refund: ['Compare the refund receipt with the remaining balance.', 'Porównaj potwierdzenie zwrotu z pozostałym saldem.'],
   document: [
-    'Check issuance, submission and delivery separately. Check the original transport receipt. If delivery is uncertain, keep the case assigned and do not send the document again.',
-    'Sprawdź osobno wystawienie, zgłoszenie i doręczenie dokumentu. Sprawdź pierwotne potwierdzenie nadania. W razie wątpliwości zachowaj przypisanie sprawy i nie wysyłaj ponownie.',
+    'Check issuance, submission and delivery separately. The source date may be approximate. Check the original transport receipt. If delivery is uncertain, keep the case assigned and do not send the document again.',
+    'Sprawdź osobno wystawienie, zgłoszenie i doręczenie dokumentu. Data źródłowa może być przybliżona. Sprawdź pierwotne potwierdzenie nadania. W razie wątpliwości zachowaj przypisanie sprawy i nie wysyłaj ponownie.',
   ],
 };
 
