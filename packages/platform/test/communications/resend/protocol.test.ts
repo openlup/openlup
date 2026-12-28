@@ -234,3 +234,27 @@ it("R16 polling enforces default 15s timeout across fetch and stalled body, redi
   }));
   expect(await oversized.run()).toMatchObject({ checked: 1, failures: 1, failureBreakdown: { network: 1 } });
 });
+
+it("audits signed ignored events without creating a send port or retrying failed telemetry", async () => {
+  const { port } = hook();
+  const createPort = vi.fn(async () => port);
+  const recordAttempt = vi.fn(async () => { throw Error("offline"); });
+  const handle = createResendWebhookHandler({ createPort, recordAttempt, webhookSecret: secret,
+    environmentTagName: "host_env", now: () => instant });
+  expect((await handle({ rawBody: "{}", headers: {} })).status).toBe(401);
+  expect(recordAttempt).not.toHaveBeenCalled();
+  for (const [outcome, event] of [
+    ["unsupported_event", { ...payload, type: "email.unknown" }],
+    ["missing_email_id", { ...payload, data: {} }],
+    ["foreign_send_not_found", { ...payload, data: { ...data, tags: { host_env: "production" } } }],
+  ] as const) {
+    expect((await handle(signed(JSON.stringify(event)))).status).toBe(200);
+    expect(recordAttempt).toHaveBeenLastCalledWith({ outcome, webhookId: "hook-1" });
+  }
+  expect(recordAttempt).toHaveBeenCalledTimes(3);
+  expect(createPort).not.toHaveBeenCalled();
+  expect((await handle(signed())).body).toEqual({ success: true });
+  expect(createPort).toHaveBeenCalledTimes(1);
+  expect(port.applyObservation).toHaveBeenCalledTimes(1);
+  expect(port.recordAttempt).toHaveBeenCalledTimes(1);
+});

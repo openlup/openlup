@@ -203,3 +203,25 @@ it("E16 redacts bearer tokens, provider keys, webhook secrets and emails in erro
     "Upstream rejected Bearer [redacted] key [redacted] for [email]",
   );
 });
+
+it("sends list headers as message fields without changing the HTTP request headers", async () => {
+  const h = harness();
+  const headers = { "List-Unsubscribe": "<https://example.invalid/unsubscribe>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
+  expect((await h.send({ ...message, headers })).outcome.ok).toBe(true);
+  const init = h.fetcher.mock.calls[0][1]!;
+  expect(JSON.parse(String(init.body)).headers).toEqual(headers);
+  expect(init.headers).not.toHaveProperty("List-Unsubscribe");
+  for (const bad of [{ "Bad Name": "x" }, { "X-Test": "x\r\nBcc: other" }, { bCc: "other" },
+    { "X-Test": "a", "x-test": "b" }, { Authorization: "value" }]) {
+    expect((await h.send({ ...message, headers: bad })).outcome).toMatchObject({ ok: false, providerError: "invalid_email_headers" });
+  }
+  expect(h.fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("opts into a structured block code without dispatch", async () => {
+  const fetcher = vi.fn<typeof fetch>();
+  const transport = resend.createResendTransport({ policy: () => ({ mode: "blocked", reason: "host_blocked" }),
+    environmentTagName: "host_env", includeBlockedReason: true, fetch: fetcher });
+  expect((await transport.send(message)).outcome).toMatchObject({ ok: false, blockedReason: "host_blocked" });
+  expect(fetcher).not.toHaveBeenCalled();
+});
