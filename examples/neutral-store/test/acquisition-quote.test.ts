@@ -1267,6 +1267,7 @@ test('full-result admission covers exact/frozen unchanged base and add-ons, iden
   let minimum = String(configured.subscriptionOffers.classic.minimumBaseUnits),writes = 0;
   const db = { query: async (sql: string) => {
     if (!sql.trimStart().startsWith('SELECT')) writes++;
+    if (sql.includes('FROM public.catalog_skus')) return { rows: [sku, extra].map(sku => ({ id: demoIdentifier(configured,'sku',sku), sku })) };
     return { rows: [{ value_text: minimum }] };
   } } as unknown as Pool;
   const terms = { subscriptionId: 'fixture',nominalPlanDays: 28,cadenceDays: 28,base: [line(sku,6)],addons: [line(extra,2)] };

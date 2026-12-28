@@ -2008,7 +2008,7 @@ describe.sequential('installed quote proofs', () => {
         import { installedAcquisitionPredecessors } from './application/host/acquisition-predecessors.ts';
         import { composeCatalogueStorefront } from './application/host/catalogue-storefront.ts';
         import { dispatchAction, pendingBindings } from './application/host/bindings.ts';
-        import { editorQuotePorts } from './application/host/editor-ports.ts';
+        import { editorOffer, editorQuotePorts, sizedHostPorts } from './application/host/editor-ports.ts';
         import { createPostgresRoleFreeTransactionLane } from '@openlup/platform/data';
         import { bindScenarioServer } from ${JSON.stringify(scenarioHelper)};
         import { composeNativeBindings } from './application/host/native-composition.ts';
@@ -2171,6 +2171,16 @@ describe.sequential('installed quote proofs', () => {
             assert.deepEqual(buy.value.lines,[{sku,quantity:1,baseUnitMinor:2700,unitMinor:2700,lineMinor:2700}]);
           });
           classic.bySku = { ...classic.bySku,[sku]:[{ days:set(classic.defaultDays),quantities:set(1) }] };
+          // The classic editor finds a listed product by the ID of its publication, and the seeded ones by theirs.
+          const seeded = config.offer.products.find(item=>item.permittedPurchaseModes.includes('subscription')).sku;
+          const { products:editable } = await editorOffer(runtime,quoteConfig,'classic',[sku,seeded]);
+          assert.equal(editable.get(sku).variantId,release.payload.skus[0].id);
+          assert.notEqual(editable.get(sku).variantId,demoIdentifier(quoteConfig,'sku',sku));
+          assert.equal(editable.get(seeded).variantId,demoIdentifier(quoteConfig,'sku',seeded));
+          // The sized editor reads only seeded products with portion facts, so a classic-only publication is skipped safely.
+          const sizedFacts = await sizedHostPorts(quoteConfig,()=>at,runtime).readCatalog(runtime,{subscriptionId:randomUUID(),clientId:randomUUID()});
+          assert.ok(sizedFacts.some(fact=>fact.sku===seeded && fact.variantId===demoIdentifier(quoteConfig,'sku',seeded).toLowerCase()));
+          assert.ok(!sizedFacts.some(fact=>fact.sku===sku));
           await withMountedQuote(quoteConfig,async validate => {
             const subscribe = await validate(subscriptionRequest);
             assert.equal(subscribe.ok,true,JSON.stringify(subscribe));
