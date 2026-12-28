@@ -1,7 +1,7 @@
 /** `./lifecycle up` runs the demonstration seed again. It must keep what an operator changed and refuse what somebody altered by hand. */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -26,7 +26,7 @@ import type { createPrivateCapture } from '../../examples/neutral-store/host/pri
 import { retryHours } from '../../examples/neutral-store/host/renewal-review.ts';
 import { runScheduledCare, runScheduledRenewal, runScheduledTaxPosting } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createPostgresSessionStore } from '../../examples/neutral-store/host/sessions.ts';
-import { createApplication } from '../../examples/neutral-store/host/server.ts';
+import type { createApplication } from '../../examples/neutral-store/host/server.ts';
 import { referenceCardProvider, usesExplicitLocalTestTaxTable } from '../../examples/neutral-store/host/us-exclusive-tax.ts';
 import { storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
@@ -35,6 +35,7 @@ import { checkoutWavePolicy } from '../../examples/neutral-store/owned/acquisiti
 import { buildDemoSeed } from '../../examples/neutral-store/owned/demo-seed.ts';
 import { configurationFromBrief, selectConfiguration } from '../../examples/neutral-store/owned/store.config.ts';
 import { assertConfig, type StoreConfig } from '../../examples/neutral-store/shared/config.ts';
+import { createStarterStore } from '../helpers/createdStarterStore.js';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
@@ -1101,11 +1102,36 @@ it('enforces repo vs database policyAuthority across CLI settings apply, restart
         value: { returnReasons: [{ code: 'damaged' }, { code: 'wrong_item' }] },
       });
 
-      const appServer = createApplication(dbBindings, dbConfig, 0, { dataMode: 'database' });
-      await new Promise<void>(resolveListen => appServer.listen(0, '127.0.0.1', () => resolveListen()));
-      const address = appServer.address();
-      const port = typeof address === 'object' && address ? address.port : 0;
+      const ssrWorkBase = resolve('examples/neutral-store/.context');
+      mkdirSync(ssrWorkBase, { recursive: true });
+      const ssrStoreDir = realpathSync(mkdtempSync(join(ssrWorkBase, 'policy-ssr-')));
+      let appServer: ReturnType<typeof createApplication> | undefined;
+      let viteDevServer: ReturnType<typeof createApplication> | undefined;
       try {
+        await createStarterStore(ssrStoreDir);
+        const ssrServerMod = await import(pathToFileURL(join(ssrStoreDir, 'host/server.ts')).href) as {
+          createApplication: typeof createApplication;
+        };
+        appServer = ssrServerMod.createApplication(dbBindings, dbConfig, 0, { dataMode: 'database' });
+        viteDevServer = ssrServerMod.createApplication(dbBindings, dbConfig, 0, { dataMode: 'database' }, undefined, {
+          current: {
+            root: join(ssrStoreDir, 'owned/client'),
+            middlewares: (_req, _res, next) => next(),
+            transformIndexHtml: async (_url, html) => html,
+            ssrLoadModule: async () => ({
+              renderStorefrontPage: () => ({
+                status: 200, lang: 'en', title: 'Test', canonicalUrl: null, appHtml: '<p>ok</p>', jsonLd: null, stateJson: '{}',
+              }),
+            }),
+            close: async () => {},
+          },
+        });
+        await new Promise<void>(resolveListen => appServer!.listen(0, '127.0.0.1', () => resolveListen()));
+        await new Promise<void>(resolveListen => viteDevServer!.listen(0, '127.0.0.1', () => resolveListen()));
+        const address = appServer.address();
+        const port = typeof address === 'object' && address ? address.port : 0;
+        const viteAddress = viteDevServer.address();
+        const vitePort = typeof viteAddress === 'object' && viteAddress ? viteAddress.port : 0;
         const configRes = await fetch(`http://127.0.0.1:${port}/api/config`);
         expect(configRes.status).toBe(200);
         const configBody = await configRes.json() as { config: StoreConfig };
@@ -1119,6 +1145,30 @@ it('enforces repo vs database policyAuthority across CLI settings apply, restart
         expect(configBody.config.renewal.retryBackoffHours).toEqual([12, 36, 72]);
         expect(configBody.config.returns.reasons.map(r => r.code)).toEqual(['damaged', 'wrong_item']);
 
+        const healthySsrRes = await fetch(`http://127.0.0.1:${port}/`);
+        expect(healthySsrRes.status).toBe(200);
+        expect(await healthySsrRes.text()).toContain('data-openlup-ssr');
+
+        // Cross-field StoreConfig invariant violation (minimumBaseUnits 2000 > maximumUnits 1782) must fail closed with 503
+        // on GET /api/config, built owned-client SSR GET /, and Vite dev SSR GET /.
+        const savedMinUnits = stored.get('subscription_minimum_base_units')!;
+        await repoDb.owner.query("UPDATE public.commerce_settings SET value_text='2000' WHERE key='subscription_minimum_base_units'");
+        try {
+          const invalidMinConfigRes = await fetch(`http://127.0.0.1:${port}/api/config`);
+          expect(invalidMinConfigRes.status).toBe(503);
+          expect(await invalidMinConfigRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
+
+          const invalidMinSsrRes = await fetch(`http://127.0.0.1:${port}/`);
+          expect(invalidMinSsrRes.status).toBe(503);
+          expect(await invalidMinSsrRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
+
+          const invalidMinViteRes = await fetch(`http://127.0.0.1:${vitePort}/`);
+          expect(invalidMinViteRes.status).toBe(503);
+          expect(await invalidMinViteRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
+        } finally {
+          await repoDb.owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='subscription_minimum_base_units'", [savedMinUnits]);
+        }
+
         const savedReturnReasons = stored.get('commerce_return_reasons')!;
         await repoDb.owner.query("UPDATE public.commerce_settings SET value_text='{not-json' WHERE key='commerce_return_reasons'");
         try {
@@ -1126,11 +1176,18 @@ it('enforces repo vs database policyAuthority across CLI settings apply, restart
             .toMatchObject({ ok: false, code: 'starter_return_unavailable' });
           const brokenConfigRes = await fetch(`http://127.0.0.1:${port}/api/config`);
           expect(brokenConfigRes.status).toBe(503);
+          expect(await brokenConfigRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
+
+          const brokenSsrRes = await fetch(`http://127.0.0.1:${port}/`);
+          expect(brokenSsrRes.status).toBe(503);
+          expect(await brokenSsrRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
         } finally {
           await repoDb.owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='commerce_return_reasons'", [savedReturnReasons]);
         }
       } finally {
-        await new Promise<void>(resolveClose => appServer.close(() => resolveClose()));
+        if (appServer) await new Promise<void>(resolveClose => appServer!.close(() => resolveClose()));
+        if (viteDevServer) await new Promise<void>(resolveClose => viteDevServer!.close(() => resolveClose()));
+        rmSync(ssrStoreDir, { recursive: true, force: true });
       }
 
       // 9. Classic editor stays isolated from missing subscription_sized_intro_phase, and completed-receipt

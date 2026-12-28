@@ -9,7 +9,7 @@ import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } fro
 import type { CompositionRulesPort } from '@openlup/core/bundle';
 import { readSubscriptionRescheduleTimeZonePolicy, readSubscriptionRetrySchedulePolicy,
   type SizedCatalogFact, type SizedHostPorts, type SubscriptionQueryExecutor, type PackageEditConstraintMapper } from '@openlup/platform/subscriptions';
-import { resolvePolicyAuthority, type StoreConfig } from '../shared/config.ts';
+import { assertConfig, resolvePolicyAuthority, type StoreConfig } from '../shared/config.ts';
 import { bindRecurringVariants, isRecord, starterQuoteCatalogMaxItems } from '../shared/offer.ts';
 import type { EditorCandidate } from '../shared/subscription-edit.ts';
 import { databaseTime } from './bundle-cards.ts';
@@ -207,7 +207,7 @@ export async function resolveDatabasePolicyConfig(db: SubscriptionQueryExecutor,
     code,
     label: existingLabels.get(code) ?? fallbackReasonLabel(code, config.market.locales),
   }));
-  return {
+  const resolved: StoreConfig = {
     ...config,
     inventory: { ...config.inventory, renewalProtection },
     checkoutRecoveryReminders,
@@ -229,6 +229,8 @@ export async function resolveDatabasePolicyConfig(db: SubscriptionQueryExecutor,
       },
     },
   };
+  assertConfig(resolved);
+  return resolved;
 }
 
 /** A store can list a product that was already published, and that product keeps its own ID. Published variants are classic bases. */
