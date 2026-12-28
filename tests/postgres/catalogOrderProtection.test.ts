@@ -954,6 +954,16 @@ function returnShop(rail: "simulator" | "card", options: PurchaseOptions, work: 
 const closed = ["refunded", "settled"], undecided = ["return_refund_found", "review"];
 
 describe.each(["simulator", "card"] as const)("a received return on the %s rail", rail => {
+  it("counts settled units against return decisions without reserving the money twice", async () => {
+    await returnShop(rail, units(1, 0, { quantity: 1, unit: 1000 }), async ({ received, pay, paid }) => {
+      const first = await received({ 1: 1 }, 1000);
+      expect(await pay(refundLine, 1000, first)).toBe("paid");
+      await expect(received({ 1: 1 }, 1000, false)).rejects.toThrow("commerce_return_amount_exceeded");
+      await received({ 2: 1 }, 1000, false);
+      expect(await paid()).toBe(1000);
+    });
+  });
+
   it("serializes a correction against the actual payout and never pays a corrected mismatch", async () => {
     await returnShop(rail, units(1), async ({ received, pay, paid }) => {
       const id = await received({ 1: 1 }, 1000);

@@ -19601,17 +19601,17 @@
     },
     {
       "path": "db/platform/migrations/20261227140003_return_amounts.sql",
-      "sha256": "9692f33bcd7c55969c4d2211d33ec7d9037f11e20ae7ac0fc79156045c7bd74e",
+      "sha256": "f97c5fdbf01602ef3ba3acba51fb784c14e9a27c1c578cbae453a0619417553c",
       "functions": [
         {
           "signature": "public.commerce_return_approve(text,uuid,uuid,text,bigint,text)",
           "beforeSha256": "349bc5b75bc45c4e134201ff90b41e026d2ff4d5370f2ed354bf1c12ac75fe4a",
-          "afterSha256": "39fb1093d74e3fe63d68b6d3dee91fc204db83e20cd6e34a6b5193e43b26ffd7"
+          "afterSha256": "22c3da08db0e11af8a8cd150f3d1451a9a8cc5595d0c66645d58e21730656222"
         },
         {
           "signature": "public.commerce_validate_return_amount(uuid,bigint,boolean)",
           "beforeSha256": null,
-          "afterSha256": "a96011d7bef7f96584f79e28e84c87cf98992da7a2298b43adce58a90d97b260"
+          "afterSha256": "374a9df323cf2dcf5714c79efd32ad06211bfcd52ef021e6fe9549e226c666f1"
         },
         {
           "signature": "public.commerce_check_return_amount()",

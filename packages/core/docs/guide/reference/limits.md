@@ -620,7 +620,12 @@ their own paid or fulfilled order and keeps the returned reference. Full, partia
 and no-refund decisions record intent; partial requires an explicit nonnegative
 amount in minor units. A partial approval above the returned items’ paid share or
 the available order budget fails with `commerce_return_amount_exceeded`. Fix
-the input and resubmit. An earlier confirmed payment reversal may match this
+the input and resubmit. For tax-exclusive purchase selections, the limit
+includes the posted tax for those units, with the same cumulative rounding
+as the refund. Settled returns still consume their units. Their amounts
+no longer count as pending approvals.
+
+An earlier confirmed payment reversal may match this
 return. Link the existing refund before considering any further payment.
 A repeated decision retains its original note. Every decision and replay
 rechecks the Commerce operator after fresh membership admission. No decision

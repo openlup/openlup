@@ -59,25 +59,37 @@ BEGIN
     RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023';
   END IF;
 
-  -- Price the units of this return and reserve only outstanding sibling decisions.
+  -- Settled returns still consume units. Only release the monetary reservation.
   WITH claims AS (
-    SELECT r.id,r.refund_mode,r.refund_amount_minor AS amount,l.order_item_id,l.quantity,
-      i.unit_amount_minor AS unit_price,i.quantity AS units,
-      coalesce(sum(l.quantity) FILTER (WHERE r.id<>p_request) OVER (PARTITION BY l.order_item_id),0) AS prior
+    SELECT r.id,r.status,r.refund_mode,r.refund_amount_minor AS amount,l.order_item_id,
+      sum(l.quantity) AS quantity,i.line_ordinal AS ordinal,i.unit_amount_minor AS unit_price,i.quantity AS units,
+      (SELECT min(op.occurred_at) FROM public.commerce_return_operations op
+        WHERE op.return_request_id=r.id AND op.operation_type='approved') AS decided,
+      EXISTS (SELECT FROM public.commerce_return_receipts h WHERE h.return_request_id=r.id
+        AND (EXISTS (SELECT FROM public.payment_simulator_refunds s WHERE s.id=h.refund_id)
+          OR EXISTS (SELECT FROM public.payment_order_refund_requests x WHERE x.id=h.refund_id AND x.status='settled'))) AS settled
     FROM public.commerce_return_requests r JOIN public.commerce_return_lines l ON l.return_request_id=r.id
     LEFT JOIN public.commerce_order_items i ON i.id=l.order_item_id AND i.order_id=r.order_id
     WHERE r.order_id=purchase.id AND (r.id=p_request OR (r.status='approved' AND r.refund_mode<>'none'))
-      AND NOT EXISTS (SELECT FROM public.commerce_return_receipts h WHERE h.return_request_id=r.id
-        AND h.refund_id IS NOT NULL AND (EXISTS (SELECT FROM public.payment_simulator_refunds s WHERE s.id=h.refund_id)
-          OR EXISTS (SELECT FROM public.payment_order_refund_requests x WHERE x.id=h.refund_id AND x.status='settled')))
+    GROUP BY r.id,l.order_item_id,i.id
+  ), ordered AS (
+    SELECT *,coalesce(sum(quantity) OVER (PARTITION BY order_item_id
+      ORDER BY status='requested',decided NULLS FIRST,id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior
+    FROM claims
   ), shares AS (
-    SELECT id,refund_mode,amount,
-      bool_or(unit_price IS NULL OR units<=0 OR prior+CASE WHEN id=p_request THEN quantity ELSE 0 END>units) AS bad,
-      sum(unit_price::numeric*quantity) AS share
-    FROM claims GROUP BY id,refund_mode,amount
+    SELECT id,refund_mode,amount,settled,
+      sum(CASE WHEN unit_price IS NULL OR units<=0 OR prior+quantity>units THEN NULL
+        WHEN purchase.metadata#>'{quoteSnapshot,quote,taxIncluded}'='false'::jsonb
+          AND purchase.metadata#>>'{quoteSnapshot,quote,context,purchaseSelection,schemaVersion}'='2'
+        THEN (public.payment_order_refund_positions_after(purchase.id,
+          jsonb_build_object('kind','lines','lines',jsonb_build_array(jsonb_build_object('sourceOrdinal',ordinal,'quantity',quantity))),
+          jsonb_build_array(jsonb_build_object('sourceOrdinal',ordinal,'quantity',prior)))->0->>'amountMinor')::numeric
+        ELSE unit_price::numeric*quantity END) AS share,
+      bool_or(unit_price IS NULL OR units<=0 OR prior+quantity>units) AS bad
+    FROM ordered GROUP BY id,refund_mode,amount,settled
   )
   SELECT max(share) FILTER (WHERE id=p_request),
-    coalesce(sum(CASE WHEN refund_mode='full' THEN share ELSE amount END) FILTER (WHERE id<>p_request),0),
+    coalesce(sum(CASE WHEN refund_mode='full' THEN share ELSE amount END) FILTER (WHERE id<>p_request AND NOT settled),0),
     bool_or(bad) INTO ceiling_minor,reserved,invalid FROM shares;
   IF invalid OR ceiling_minor IS NULL OR p_amount IS NULL OR p_amount>ceiling_minor
     OR p_amount+reserved>available THEN
@@ -144,8 +156,8 @@ BEGIN
     refund_mode=p_refund_mode, refund_amount_minor=CASE WHEN p_refund_mode='partial' THEN p_refund_amount_cents ELSE refund_amount_minor END,
     admin_note=COALESCE(NULLIF(btrim(COALESCE(p_admin_note,'')),''),admin_note),decided_by=p_approved_by,updated_at=now()
     WHERE id=p_return_request_id;
-  INSERT INTO public.commerce_return_operations(return_request_id,operation_type,idempotency_key,command_fingerprint,actor_id)
-    VALUES(p_return_request_id,'approved',command_key,'canonical-v1:decision',p_approved_by);
+  INSERT INTO public.commerce_return_operations(return_request_id,operation_type,idempotency_key,command_fingerprint,actor_id,occurred_at)
+    VALUES(p_return_request_id,'approved',command_key,'canonical-v1:decision',p_approved_by,clock_timestamp());
   RETURN jsonb_build_object('returnRequestId',p_return_request_id,'status','approved','replayed',false);
 END;
 $$;

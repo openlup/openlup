@@ -775,6 +775,64 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     } finally { await db.query("ROLLBACK"); db.release(); }
   });
 
+  it.each(["approve", "correct", "prior", "split"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
+    const env = getEnv();
+    await taxedPurchase(env, {}, async ({ orderId, record, refunds, deliver, sends }) => {
+      await record();
+      const actor = randomUUID();
+      await env.owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Operator')", [actor]);
+      const request = async () => {
+        const id = randomUUID();
+        await env.owner.query(`INSERT INTO public.commerce_return_requests(id,order_id,requested_by,reason_code,status,refund_mode)
+          SELECT $1,id,client_id,'other','requested','full' FROM public.commerce_orders WHERE id=$2`, [id, orderId]);
+        await env.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
+          SELECT $1,id,$3,'quarantine','ignored' FROM public.commerce_order_items WHERE order_id=$2 AND line_ordinal=2`,
+        [id, orderId, mode === "split" ? 1 : 2]);
+        return id;
+      };
+      const id = await request();
+      const approve = (ref: string, amount: number) => env.runtime.query(
+        "SELECT public.commerce_return_approve($1,$2,$3,'partial',$4,NULL)", [ref, ref, actor, amount]);
+      const correct = (previous: number, amount: number) => env.runtime.query(
+        "SELECT public.commerce_return_correct_amount($1,$2,$3,$4,0,$5,'Include posted tax')", [id, id, actor, previous, amount]);
+      if (mode === "split") {
+        await approve(id, 500);
+        const second = await request();
+        await expect(approve(second, 537)).rejects.toThrow("commerce_return_amount_exceeded");
+        await approve(second, 536);
+        await correct(500, 537);
+        return;
+      }
+      const target = { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 2 }] } as const;
+      const pay = { orderId, target, confirmed: { amountMinor: 1073, refundedMinor: 0 }, commandKey: randomUUID() };
+      if (mode === "prior") {
+        expect(await refunds.refund(pay)).toMatchObject({ ok: true });
+        await deliver();
+        expect(await refundBalance(env, orderId)).toMatchObject({ status: "confirmed" });
+      }
+      if (mode === "correct") {
+        await approve(id, 1000);
+        await expect(correct(1000, 1074)).rejects.toThrow("commerce_return_amount_exceeded");
+        await correct(1000, 1073);
+      } else {
+        await expect(approve(id, 1074)).rejects.toThrow("commerce_return_amount_exceeded");
+        await approve(id, 1073);
+      }
+      await env.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
+        (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
+         FROM jsonb_array_elements(public.commerce_return_contents($1)->'lines') line),$3)`, [id, actor, randomUUID()]);
+      if (mode === "prior") {
+        const preview = await refunds.preview({ orderId, returnRef: id });
+        expect(preview).toMatchObject({ value: { blocked: "return_refund_found" } });
+        expect(await refunds.linkReturn({ returnRef: id, refundRef: preview.ok ? preview.value.found[0]!.refundId : "" })).toMatchObject({ ok: true });
+      } else {
+        expect(await refunds.refund({ ...pay, returnRef: id })).toMatchObject({ ok: true });
+        await deliver();
+      }
+      expect(sends).toHaveLength(1);
+    });
+  });
+
   it.each([false, true])("refunds USD by posted position across restart, including paid shipping %s", async paidShipping => {
     const env = getEnv();
     const { orderId, clientId, total, selection, taxPostingSnapshot: posted } = await makeUsMixedOrder(env, { paidShipping });
