@@ -1,5 +1,5 @@
 import type { PaymentReadbackIdentityMismatch } from "../contracts/reconciliation.js";
-import { stripeFailureEvidence } from "./stripeFailureEvidence.js";
+import { stripeFailureEvidence, uncollectedInvalidRequest } from "./stripeFailureEvidence.js";
 import { capturedAmountMinor } from "./intentMapper.js";
 import { failureEvidencePayload } from "./paymentFailureEvidence.js";
 import type {
@@ -45,6 +45,8 @@ export interface StripePaymentReconciliationProviderOptions {
    * `true` only for explicit caller opt-in.
    */
   readonly allowEventuallyConsistentAbsenceSearch?: boolean;
+  /** Report a verified uncollected invalid request as failed without retry advice. */
+  readonly acceptUncollectedInvalidRequest?: boolean;
 }
 
 export function createStripePaymentReconciliationProvider(
@@ -68,7 +70,7 @@ export function createStripePaymentReconciliationProvider(
         return { status: normalizeStripeIntent({ id: intent.id, status: "unknown" }), identityMatches: false,
           configuredMoneyMatches: stripeConfiguredMoneyMatches(intent, input.attempt), manualReviewRequired: false, clientAction: null };
       }
-      let status = bindAccount(normalizeStripeIntent(intent));
+      let status = bindAccount(normalizeStripeIntent(intent, options.acceptUncollectedInvalidRequest));
       let clientAction: ProviderRecoveryAction | null = null;
       if (status.status === "unknown" || intent.status === "processing" || intent.status === "requires_capture") {
         clientAction = null;
@@ -97,7 +99,7 @@ export function createStripePaymentReconciliationProvider(
     },
     async readPayment(input) {
       const intent = await client.retrievePaymentIntent(input.providerPaymentId);
-      return bindAccount(readStripeIntentStatus(intent, input.providerPaymentId, input.purpose));
+      return bindAccount(readStripeIntentStatus(intent, input.providerPaymentId, input.purpose, options.acceptUncollectedInvalidRequest));
     },
     ...(cancel
       ? {
@@ -125,13 +127,14 @@ export function readStripeIntentStatus(
   intent: StripeIntentLike,
   providerPaymentId: string,
   purpose?: string,
+  acceptUncollectedInvalidRequest?: boolean,
 ): ProviderReconciliationStatus {
   if (intent.id !== providerPaymentId) {
     throw Object.assign(new Error("stripe_readback_payment_identity_mismatch"), {
       code: "provider_payment_identity_mismatch",
     } satisfies PaymentReadbackIdentityMismatch);
   }
-  const status = normalizeStripeIntent(intent);
+  const status = normalizeStripeIntent(intent, acceptUncollectedInvalidRequest);
   // Same rule as the recovery read above, on the rail the buyer's own
   // "check it now" travels: an intent no issuer has been asked about is
   // unsettled, not refused. Only `active_checkout` gets this reading, so
@@ -142,8 +145,19 @@ export function readStripeIntentStatus(
     : status;
 }
 
-export function normalizeStripeIntent(intent: StripeIntentLike): ProviderReconciliationStatus {
+export function normalizeStripeIntent(intent: StripeIntentLike, acceptUncollectedInvalidRequest?: boolean): ProviderReconciliationStatus {
   const observed = normalizeStripeStatus(intent.status);
+  if (acceptUncollectedInvalidRequest === true && intent.last_payment_error?.type === "invalid_request_error"
+    && intent.status !== "succeeded" && intent.status !== "canceled") {
+    const verified = uncollectedInvalidRequest(intent);
+    return {
+      status: verified ? "failed" : "unknown", providerStatus: intent.status, occurredAt: null,
+      failureReason: verified ? "stripe_invalid_request_error" : null, amountMinor: readAmountMinor(intent),
+      currency: typeof intent.currency === "string" ? intent.currency.toUpperCase() : null,
+      rawPayload: { provider: "stripe", paymentIntentId: intent.id, status: intent.status,
+        lastPaymentErrorType: "invalid_request_error" },
+    };
+  }
   // Cancellation is a closure. A previous payment error is not its cause.
   // Action states supply their own authentication constraint, even if an old
   // error suggests that a background retry would be safe.

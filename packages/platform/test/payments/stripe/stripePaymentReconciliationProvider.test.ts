@@ -298,6 +298,21 @@ describe("reconciliation provider absence probe", () => {
     expect(classifyDeclineSpy).not.toHaveBeenCalled();
   });
 
+  it("keeps verified invalid requests out of issuer classification on both read paths", async () => {
+    const intent = { id: "pi_existing", status: "requires_payment_method", amount: 1299, currency: "eur", amount_received: 0,
+      payment_method: null, last_payment_error: { type: "invalid_request_error", code: "processing_error" } };
+    const options = { acceptUncollectedInvalidRequest: true };
+    const retrievePaymentIntent = vi.fn(async () => mapStripeIntent(intent, false, "readback", options));
+    const provider = createStripePaymentReconciliationProvider({ retrievePaymentIntent }, options);
+    const input = { providerPaymentId: intent.id, attempt };
+    const status = await provider.readPayment(input);
+    expect(status.status).toBe("failed");
+    expect(status.rawPayload).not.toHaveProperty("failureClass");
+    expect((await provider.readRecoveryPayment(input)).status).toEqual(status);
+    expect(retrievePaymentIntent).toHaveBeenCalledTimes(2);
+    expect(classifyDeclineSpy).not.toHaveBeenCalled();
+  });
+
   it("does not use a previous charge to verify an API error", () => {
     const intent = { id: "pi_api", status: "requires_payment_method", latest_charge: "ch_previous",
       last_payment_error: { type: "api_error", code: "processing_error", advice_code: "try_again_later" } };

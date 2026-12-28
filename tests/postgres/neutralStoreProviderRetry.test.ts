@@ -2531,3 +2531,34 @@ it('records a decline from after the backup while the store is held, and charges
     await owner.query(`DROP DATABASE IF EXISTS ${previous} WITH (FORCE)`);
   }
 }, 300_000);
+
+it.each(['webhook', 'readback'])('records an uncollected invalid request from %s without another automatic charge', async source => {
+  const provider = cardProvider();
+  const transport = await openTestProvider({ secretKey: ['sk', 'test', 'Synthetic'].join('_'), accountRef: account }, { http: provider.http as never });
+  // This host elects to pass the original intent through. The starter's card-only error filter stays unchanged.
+  const adapter = createStripePaymentAdapter({ mode: 'test', acceptUncollectedInvalidRequest: true,
+    supportedCurrencies: [config.market.currency], webhookSigningSecrets: [secret],
+    client: { ...createCardPaymentIntentClient(transport), async retrievePaymentIntentForRecovery(id: string) {
+      const intent = provider.intents.find(item => item.id === id)!;
+      return { intent, localIntentId: intent.metadata.paymentIntentId, chargedAt: null };
+    } } });
+  const store = await host(adapter);
+  try {
+    const subject = await subscribed(store, provider, adapter);
+    provider.state.renewal = 'processing';
+    await subject.run(0);
+    const row = subject.mine()[0]!;
+    Object.assign(row, { status: 'requires_payment_method', payment_method: null,
+      last_payment_error: { type: 'invalid_request_error', code: 'processing_error' } });
+    if (source === 'webhook') expect(await subject.event('payment_intent.payment_failed', row, 0)).toBe(200);
+    else await subject.run(1);
+    // Ingress omits a classification. Reconciliation records its neutral fallback. Neither authorizes a retry.
+    expect(await subject.facts()).toMatchObject({ state: 'waiting', failures: 1,
+      failure_class: source === 'webhook' ? null : 'indeterminate', decision: { route: 'customer' } });
+    expect(await subject.event('payment_intent.payment_failed', row, 1)).toBe(200);
+    await subject.run(26);
+    expect(provider.renewals()).toHaveLength(1);
+    expect(await subject.facts()).toMatchObject({ failures: 1, notices: 1 });
+    expect(await renewed(subject)).toMatchObject([{ subscription: 'active' }]);
+  } finally { await store.close(); }
+}, 120_000);

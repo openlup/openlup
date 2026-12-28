@@ -1,4 +1,4 @@
-import { stripeFailureEvidence, type StripeIntentLike } from "./stripeFailureEvidence.js";
+import { uncollectedInvalidRequest, stripeFailureEvidence, type StripeIntentLike } from "./stripeFailureEvidence.js";
 type Reference = string | { id: string } | null;
 interface StripeIntentShape {
  id: string; status: string; customer?: Reference; payment_method?: Reference; latest_charge?: Reference;
@@ -6,7 +6,8 @@ interface StripeIntentShape {
  amount?: number; amount_received?: number; currency?: string;
  last_payment_error?: { code?: string | null; message?: string | null; type?: string | null } | null;
 }
-export function mapStripeIntent(intent: StripeIntentShape, knownCardOnlyRequest = false, source: "execution" | "readback" = "readback"): StripeIntentLike {
+export function mapStripeIntent(intent: StripeIntentShape, knownCardOnlyRequest = false, source: "execution" | "readback" = "readback",
+  options?: { acceptUncollectedInvalidRequest?: boolean }): StripeIntentLike {
   const customer = typeof intent.customer === "string" ? intent.customer : intent.customer?.id ?? null;
   const paymentMethod =
     typeof intent.payment_method === "string"
@@ -34,6 +35,9 @@ export function mapStripeIntent(intent: StripeIntentShape, knownCardOnlyRequest 
       message: intent.last_payment_error.message ?? null,
       type: intent.last_payment_error.type ?? null,
     };
+  }
+  if (source === "readback" && options?.acceptUncollectedInvalidRequest === true && uncollectedInvalidRequest(intent)) {
+    mapped.uncollectedInvalidRequestVerified = true;
   }
   const evidence = stripeFailureEvidence(intent, { source, knownCardOnlyRequest });
   if (evidence) {
