@@ -775,7 +775,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
     } finally { await db.query("ROLLBACK"); db.release(); }
   });
 
-  it.each(["approve", "correct", "prior", "split", "physical"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
+  it.each(["approve", "correct", "prior", "split", "physical", "forward", "reverse"] as const)("bounds return decisions by posted US gross amounts (%s)", async mode => {
     const env = getEnv();
     await taxedPurchase(env, {}, async ({ orderId, record, refunds, deliver, sends }) => {
       await record();
@@ -787,7 +787,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
           SELECT $1,id,client_id,'other','requested','full' FROM public.commerce_orders WHERE id=$2`, [id, orderId]);
         await env.owner.query(`INSERT INTO public.commerce_return_lines(return_request_id,order_item_id,quantity,restock_disposition,sku)
           SELECT $1,id,$3,'quarantine','ignored' FROM public.commerce_order_items WHERE order_id=$2 AND line_ordinal=2`,
-        [id, orderId, mode === "split" || mode === "physical" ? 1 : 2]);
+        [id, orderId, ["approve", "correct", "prior"].includes(mode) ? 2 : 1]);
         return id;
       };
       const id = await request();
@@ -795,11 +795,37 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
         "SELECT public.commerce_return_approve($1,$2,$3,'partial',$4,NULL)", [ref, ref, actor, amount]);
       const correct = (previous: number, amount: number) => env.runtime.query(
         "SELECT public.commerce_return_correct_amount($1,$2,$3,$4,0,$5,'Include posted tax')", [id, id, actor, previous, amount]);
+      const receive = (ref: string) => env.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
+          (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
+           FROM jsonb_array_elements(public.commerce_return_contents($1)->'lines') line),$3)`, [ref, actor, randomUUID()]);
+      if (mode === "forward" || mode === "reverse") {
+        const target = { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] } as const;
+        for (const confirmed of [{ amountMinor: 537, refundedMinor: 0 }, { amountMinor: 536, refundedMinor: 537 }]) {
+          expect(await refunds.refund({ orderId, target, confirmed, commandKey: randomUUID() })).toMatchObject({ ok: true });
+          expect(await deliver()).toMatchObject({ status: 200 });
+        }
+        expect(await refundBalance(env, orderId)).toMatchObject({ status: "confirmed", taxCorrectionMinor: 73 });
+        const other = await request();
+        const amounts = mode === "forward" ? [537, 536] : [536, 537];
+        for (const [index, ref] of [id, other].entries()) {
+          const amount = amounts[index]!;
+          await expect(approve(ref, 538)).rejects.toThrow("commerce_return_amount_exceeded");
+          if (index === 1 && mode === "forward") await expect(approve(ref, 537)).rejects.toThrow("commerce_return_amount_exceeded");
+          await approve(ref, amount);
+          if (index === 0 && mode === "forward") await expect(approve(other, 537)).rejects.toThrow("commerce_return_amount_exceeded");
+          await receive(ref);
+          const preview = await refunds.preview({ orderId, returnRef: ref });
+          if (!preview.ok) throw new Error(preview.code);
+          const match = preview.value.found.find(row => row.amountMinor === amount);
+          expect(await refunds.linkReturn({ returnRef: ref, refundRef: match!.refundId })).toMatchObject({ ok: true });
+        }
+        await expect(approve(await request(), 536)).rejects.toThrow("commerce_return_amount_exceeded");
+        expect(sends).toHaveLength(2);
+        return;
+      }
       if (mode === "physical") {
         await env.runtime.query("SELECT public.commerce_return_approve($1,$2,$3,'none',NULL,NULL)", [id, id, actor]);
-        await env.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
-          (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
-           FROM jsonb_array_elements(public.commerce_return_contents($1)->'lines') line),$3)`, [id, actor, randomUUID()]);
+        await receive(id);
         await approve(await request(), 537);
         await expect(approve(await request(), 536)).rejects.toThrow("commerce_return_amount_exceeded");
         return;
@@ -827,9 +853,7 @@ export function installOrderRefundTests(getEnv: () => UsMixedInstallation, captu
         await expect(approve(id, 1074)).rejects.toThrow("commerce_return_amount_exceeded");
         await approve(id, 1073);
       }
-      await env.runtime.query(`SELECT public.commerce_return_receive($1,$2,'intact',
-        (SELECT jsonb_object_agg(line->>'orderItemId',line->'quantity')
-         FROM jsonb_array_elements(public.commerce_return_contents($1)->'lines') line),$3)`, [id, actor, randomUUID()]);
+      await receive(id);
       if (mode === "prior") {
         const preview = await refunds.preview({ orderId, returnRef: id });
         expect(preview).toMatchObject({ value: { blocked: "return_refund_found" } });

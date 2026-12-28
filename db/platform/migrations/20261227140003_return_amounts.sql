@@ -21,6 +21,8 @@ DECLARE
   reserved numeric;
   ceiling_minor numeric;
   invalid boolean;
+  matched boolean := false;
+  pending_overlap boolean;
   balance jsonb;
 BEGIN
   IF current_setting('transaction_isolation')<>'read committed' THEN
@@ -40,7 +42,7 @@ BEGIN
     -- A merchant can name an existing payout after it settled. Only credit
     -- an unlinked settlement with the exact paid amount and returned items.
     available := least(available,(balance->>'remainingMinor')::bigint);
-    IF EXISTS (
+    matched := EXISTS (
       SELECT FROM (
         SELECT id,intent_id,amount_minor,positions FROM public.payment_simulator_refunds
         UNION ALL
@@ -54,7 +56,8 @@ BEGIN
               FROM public.commerce_return_lines l JOIN public.commerce_order_items t ON t.id=l.order_item_id
               WHERE l.return_request_id=p_request GROUP BY 1
             ) items)
-    ) THEN available := least(purchase.total_amount_minor,available+p_amount); END IF;
+    );
+    IF matched THEN available := least(purchase.total_amount_minor,available+p_amount); END IF;
   ELSIF purchase.status='refunded' THEN
     RAISE EXCEPTION 'commerce_return_payment_review' USING ERRCODE='22023';
   END IF;
@@ -74,11 +77,12 @@ BEGIN
     GROUP BY r.id,l.order_item_id,i.id
   ), ordered AS (
     SELECT *,sum(quantity) OVER (PARTITION BY order_item_id) AS claimed,
+      bool_or(id<>p_request AND NOT settled) OVER (PARTITION BY order_item_id) AS other_pending,
       coalesce(sum(quantity) OVER (PARTITION BY order_item_id
       ORDER BY status='requested',decided NULLS FIRST,id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior
     FROM claims
   ), shares AS (
-    SELECT id,refund_mode,amount,settled,
+    SELECT id,refund_mode,amount,settled,bool_or(other_pending) AS overlapping,
       sum(CASE WHEN unit_price IS NULL OR units<=0 OR prior+quantity>units THEN NULL
         WHEN purchase.metadata#>'{quoteSnapshot,quote,taxIncluded}'='false'::jsonb
           AND purchase.metadata#>>'{quoteSnapshot,quote,context,purchaseSelection,schemaVersion}'='2'
@@ -95,7 +99,11 @@ BEGIN
   )
   SELECT max(share) FILTER (WHERE id=p_request),
     coalesce(sum(CASE WHEN refund_mode='full' THEN share ELSE amount END) FILTER (WHERE id<>p_request AND NOT settled),0),
-    bool_or(bad) INTO ceiling_minor,reserved,invalid FROM shares;
+    bool_or(bad),bool_or(overlapping) FILTER (WHERE id=p_request)
+    INTO ceiling_minor,reserved,invalid,pending_overlap FROM shares;
+  -- When linking in reverse order the actual settled tax cent outranks the projected one.
+  IF matched AND NOT pending_overlap AND purchase.metadata#>'{quoteSnapshot,quote,taxIncluded}'='false'::jsonb
+    AND ceiling_minor IS NOT NULL THEN ceiling_minor := greatest(ceiling_minor,p_amount); END IF;
   IF invalid OR ceiling_minor IS NULL OR p_amount IS NULL OR p_amount>ceiling_minor
     OR p_amount+reserved>available THEN
     RAISE EXCEPTION 'commerce_return_amount_exceeded' USING ERRCODE='22023';

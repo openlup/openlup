@@ -626,8 +626,11 @@ as the refund. Settled returns still consume their units. Their amounts
 no longer count as pending approvals. Receiving an item without a refund
 uses its physical quantity without using any of the tax allocation.
 
-An earlier confirmed payment reversal may match this
-return. Link the existing refund before considering any further payment.
+An earlier confirmed payment reversal may match this return. Link the
+existing refund before considering any further payment. When matching
+split tax refunds in a different order, link each exact settlement before
+approving the next return for that item. The confirmed amount can include
+a rounding cent assigned to that payout.
 A repeated decision retains its original note. Every decision and replay
 rechecks the Commerce operator after fresh membership admission. No decision
 changes a subscription.

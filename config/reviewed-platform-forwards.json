@@ -19601,7 +19601,7 @@
     },
     {
       "path": "db/platform/migrations/20261227140003_return_amounts.sql",
-      "sha256": "7351d541ce96d40508873a80458d25bf15cc9b4480f54a3860734a38fbe8e034",
+      "sha256": "820a773018c2ddc08fbbeba2bf953979268b2b1485bc01336e42178e228c4c08",
       "functions": [
         {
           "signature": "public.commerce_return_approve(text,uuid,uuid,text,bigint,text)",
@@ -19611,7 +19611,7 @@
         {
           "signature": "public.commerce_validate_return_amount(uuid,bigint,boolean)",
           "beforeSha256": null,
-          "afterSha256": "1846abd92cb8d0118cef2e0e16c172f7b7855a4b4c59bfe74fdf263386c7cd97"
+          "afterSha256": "d8392babad616cff4a88ca3a95c24e90efe8e3d74f25c2b88242b7213e3de042"
         },
         {
           "signature": "public.commerce_check_return_amount()",
