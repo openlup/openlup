@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compareTaxRecalculationProbe, makeTaxQuoteRequest, verifyTaxQuoteRequest, verifyTaxQuoteResult } from "../../../src/tax/index.js";
-import { taxDigest } from "../../../src/tax/digest.js";
+import { taxDigest, taxFiscalDigest } from "../../../src/tax/digest.js";
 import { makeStripeTaxRequestDigest, verifyRenewalTaxProbe } from "../../../src/tax/stripe/index.js";
 import type { TaxRefusal, TaxReverseRequestV1 } from "../../../src/tax/contracts/index.js";
 import { date, later } from "../fixtures.js";
@@ -500,20 +500,59 @@ describe("US renewal tax evidence", () => {
     expect(verifyRenewalTaxProbe(original, bound, probe, missing, { ...proof, evidenceDigest }, limits).kind).toBe("held");
   });
 
-  it("holds non-USD shipping even when both digests match", async () => {
+  it.each(["currency", "handling"])("holds unsupported shipment %s even when both digests match", async change => {
     const { original, bound, probe, result, proof, limits } = await quotes("same");
-    function changeCurrency(request: typeof original, reply: typeof bound) {
-      const delivery = request.input.delivery.map(row => ({ ...row, cost: { ...row.cost, currency: "EUR" } }));
-      const updated = makeTaxQuoteRequest(request.key, { ...request.input, delivery });
+    function changeShipment(request: typeof original, reply: typeof bound) {
+      const { money, delivery } = request.input;
+      const shipment = change === "currency"
+        ? { delivery: delivery.map(row => ({ ...row, cost: { ...row.cost, currency: "EUR" } })) }
+        : { money: { ...money, delivery: money.delivery.map(row => ({ ...row, deliveryKind: "handling" as const })) } };
+      const updated = makeTaxQuoteRequest(request.key, { ...request.input, ...shipment });
       const evidence = { ...reply.evidence, inputDigest: updated.inputDigest };
       return { request: updated, result: { ...reply, evidence, evidenceDigest: taxDigest("evidence", evidence) } };
     }
-    const a = changeCurrency(original, bound), b = changeCurrency(probe, result);
+    const a = changeShipment(original, bound), b = changeShipment(probe, result);
     expect(compareTaxRecalculationProbe(a.request, a.result, b.request, b.result)).toEqual({ kind: "equal" });
     expect(verifyRenewalTaxProbe(a.request, a.result, b.request, b.result,
       { ...proof, inputDigest: b.request.inputDigest, evidenceDigest: b.result.evidenceDigest }, limits))
       .toEqual({ kind: "held", reason: "profile" });
   });
+
+  it("preserves the planner's first refusal before checking shipment kind", async () => {
+    const f = lifecycleFixture();
+    Object.assign(f.input.money.delivery[0], { deliveryKind: "handling" });
+    const answer = await f.open().quote(f.probeRequest("2030-01-02T00:00:00.001Z"));
+    expect(answer).toMatchObject({ kind: "refused", field: "/input/taxDate", code: "tax_operation_unsupported" });
+    expect(f.client.calculations.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["source", "calculation", "line", "missingPosition", "deliveryPosition"] as const)(
+    "holds a re-sealed change to %s despite equal money", async change => {
+      const { original, bound, probe, result, proof, limits } = await quotes("same");
+      const evidence = structuredClone(result.evidence);
+      const positions = evidence.positions.tax;
+      const merchandise = positions.find(row => row.cell.target.kind === "line")!;
+      const delivery = positions.find(row => row.cell.target.kind === "delivery")!;
+      if (change === "source") {
+        const resolution = { ...merchandise.resolution, sourceRef: "other" };
+        Object.assign(merchandise, { resolution, resolutionDigest: taxDigest("resolution", resolution) });
+      } else if (change === "calculation") Object.assign(evidence, { calculationRef: " " });
+      else if (change === "line") {
+        const entry = evidence.providerLines!.find(row => row.providerLineRef === merchandise.providerLineRef)!;
+        const prior = entry.providerLineRef;
+        Object.assign(entry, { providerLineRef: " " });
+        for (const row of positions) if (row.providerLineRef === prior) Object.assign(row, { providerLineRef: " " });
+      } else if (change === "missingPosition") Reflect.deleteProperty(merchandise, "providerLineRef");
+      else Object.assign(delivery, { providerLineRef: "item_0_0" });
+      const fiscalDigest = taxFiscalDigest(evidence);
+      Object.assign(evidence, { fiscalDigest });
+      const updated = { ...result, evidence, evidenceDigest: taxDigest("evidence", evidence) };
+      expect(compareTaxRecalculationProbe(original, bound, probe, updated)).toEqual({ kind: "equal" });
+      const attested = { ...proof, calculationRef: evidence.calculationRef, fiscalDigest, evidenceDigest: updated.evidenceDigest };
+      expect(verifyRenewalTaxProbe(original, bound, probe, updated, attested, limits)).toEqual({
+        kind: "held", reason: change === "source" ? "coverage" : "profile",
+      });
+    });
 
   it.each(["registration", "rate", "sameCalculation", "registrationExpires",
     "futureBinding", "futureDeclaration", "reusedLine", "foreignMarket"] as const)(

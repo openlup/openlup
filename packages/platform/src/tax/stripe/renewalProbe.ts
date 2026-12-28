@@ -3,6 +3,18 @@ import { checkedProbe } from "../compareProbe.js";
 import { object, schema } from "../contracts/decode.js";
 import { instant, ref, scope, unsigned } from "../contracts/schemas.js";
 import type { TaxCalculationEvidenceV1, TaxQuoteRequestV1, TaxQuoteResultV1, TaxScopeV1 } from "../contracts/types.js";
+import { id } from "./client.js";
+import { supportsRestoredQuote } from "./plan.js";
+
+const providerId = schema(id);
+function providerShape(evidence: TaxCalculationEvidenceV1) {
+  // The generic verifier already matches each supplied line reference to its map.
+  return providerId.safeParse(evidence.calculationRef).success
+    && evidence.providerLines?.every(row => providerId.safeParse(row.providerLineRef).success)
+    && evidence.positions.tax.every(row => (row.cell.target.kind === "line") === (row.providerLineRef !== undefined))
+    && evidence.coverage.vector.every(row => providerId.safeParse(row.registration?.evidenceRef).success)
+    && evidence.expiresAt.endsWith(".000Z");
+}
 
 const attestation = schema(object({
   scope, inputDigest: ref, calculationRef: ref, evidenceDigest: ref, fiscalDigest: ref,
@@ -39,9 +51,9 @@ export function verifyRenewalTaxProbe(
   const priorLines = new Set(previous.providerLines?.map(row => row.providerLineRef));
   if (input.market !== "US" || input.scope.adapter !== "stripeTax" || input.scope.adapterVersion !== "1" || input.scope.mode !== "test"
     || input.destination.address.countryCode !== "US" || input.currency !== "USD" || money.payableMinor <= 0
-    || input.delivery.some(row => row.cost.currency !== input.currency)
+    || !supportsRestoredQuote(input, previous.taxDate)
     || !input.lines.length || input.lines.some(row => row.mode !== "subscription")
-    || !input.taxDate.endsWith(".000Z") || evidence.calculationRef === previous.calculationRef
+    || !providerShape(previous) || !providerShape(evidence) || evidence.calculationRef === previous.calculationRef
     || !previous.providerLines || !evidence.providerLines || evidence.positions.fees.length || money.fees.length
     || evidence.providerLines.some(row => priorLines.has(row.providerLineRef))
     || !isDeepStrictEqual(checked.prior.money, money)) return { kind: "held", reason: "profile" };
