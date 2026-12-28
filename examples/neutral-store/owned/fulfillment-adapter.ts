@@ -8,9 +8,12 @@ import type {
   FulfillmentProviderRegistry,
 } from '@openlup/platform/fulfillment/contracts';
 
+export type OwnedFulfillmentStockAuthority = 'manual' | 'provider';
+
 export interface OwnedFulfillmentComposition {
   readonly mode: 'sandbox' | 'provider';
   readonly registry: FulfillmentProviderRegistry | null;
+  readonly stockAuthority?: OwnedFulfillmentStockAuthority;
 }
 
 export interface OwnedFulfillmentOptions {
@@ -21,19 +24,23 @@ export interface OwnedFulfillmentOptions {
 /**
  * Application-owned fulfillment adapter composition seam.
  *
- * By default (no adapters supplied), the starter remains in zero-credential sandbox mode.
+ * By default (no adapters supplied), the starter remains in zero-credential sandbox mode
+ * and declares manual operator stock ownership (`stockAuthority: 'manual'`).
  * To mount external 3PL or carrier fulfillment recipes, register their adapters here.
+ * If an external stock sync owns inventory while fulfillment remains in sandbox mode,
+ * set `stockAuthority: 'provider'` so manual counts cannot reopen sales.
  */
 export function createOwnedFulfillmentRegistry(
   options: OwnedFulfillmentOptions = {},
 ): OwnedFulfillmentComposition {
   const adapters = options.adapters ?? [];
   if (adapters.length === 0) {
-    return { mode: 'sandbox', registry: null };
+    return { mode: 'sandbox', registry: null, stockAuthority: 'manual' };
   }
   return {
     mode: 'provider',
     registry: createFulfillmentProviderRegistry(adapters),
+    stockAuthority: 'provider',
   };
 }
 

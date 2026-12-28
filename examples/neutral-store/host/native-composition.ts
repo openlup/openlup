@@ -84,7 +84,7 @@ import { createCheckoutRecoveryStartHandler, createPostgresCustomerCheckoutRecov
 import { createCheckoutRecoveryDelivery } from './checkout-recovery.ts';
 import { composePurchaseCapabilities } from './purchase-composition.ts';
 import { staffBindings, type TrustedStaff } from './staff.ts';
-import { composeAdminPortalActions } from './admin-composition.ts';
+import { composeAdminPortalActions, type StockCountAuthority } from './admin-composition.ts';
 import { accountPolicyForMarket, portalResponder, composePortalCapabilities, composeE4Capabilities } from './e4-composition.ts';
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
@@ -363,6 +363,26 @@ export async function composeStoreEmail(connectionString: string, pool: pg.Pool,
     ...(createTransport ? { createTransport } : {}) });
 }
 
+/** Positively establishes manual stock count authority only when owned/fulfillment-adapter.ts declares it. */
+export function resolveOwnedStockCountAuthority(
+  composition: {
+    readonly mode?: unknown;
+    readonly registry?: unknown;
+    readonly stockAuthority?: unknown;
+  } | undefined,
+  fulfillmentAdapters?: readonly FulfillmentProviderAdapter[],
+): StockCountAuthority {
+  if (fulfillmentAdapters?.length) return { kind: 'provider_owned' };
+  if (!isRecord(composition)) return { kind: 'unavailable' };
+  if (composition.mode === 'provider' || composition.stockAuthority === 'provider' || composition.registry != null) {
+    return { kind: 'provider_owned' };
+  }
+  if (composition.mode === 'sandbox' && composition.registry === null && composition.stockAuthority === 'manual') {
+    return { kind: 'manual' };
+  }
+  return { kind: 'unmarked' };
+}
+
 /** Local demonstration only. Publication uses a private credential on the same database. */
 export async function composeNativeBindings(connectionString: string, origin: OriginPolicy, config: StoreConfig, quoteAcceptanceKeyring?: PromotionAcceptanceKeyring,
   publicationPassword?: string, options?: {
@@ -411,9 +431,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       createOwnedFulfillmentRegistry?: (input?: { adapters?: readonly FulfillmentProviderAdapter[] }) => {
         mode: 'sandbox' | 'provider';
         registry: FulfillmentProviderRegistry | null;
+        stockAuthority?: 'manual' | 'provider';
       };
     }).createOwnedFulfillmentRegistry?.(options?.fulfillmentAdapters ? { adapters: options.fulfillmentAdapters } : {})
     : undefined;
+  const stockCountAuthority = resolveOwnedStockCountAuthority(ownedFulfillmentComposition, options?.fulfillmentAdapters);
   const ownedEmailComposition = (await loadOwnedEmailModule())?.createOwnedEmailTransport?.(
     options?.emailTransport ? { transport: options.emailTransport } : {});
   const ownedInvoice = new URL('../owned/invoice-provider.ts', import.meta.url);
@@ -796,6 +818,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     pool,
     resolveCatalogue: storefront.resolveCatalogue,
     sessions,
+    stockCountAuthority,
     authorizeOperator: async context => {
       const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
       return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();

@@ -54,11 +54,54 @@ const subscriptionInputs = {
 
 export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.workspaceMetadata'>['storeAdminActions'][number]>;
 
+export type StockCountAuthority =
+  | { readonly kind: 'manual' }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'unmarked' }
+  | { readonly kind: 'provider_owned' };
+
+function stockCountAuthorityRefusal(authority: StockCountAuthority) {
+  if (authority.kind === 'manual') return undefined;
+  const path = 'owned/fulfillment-adapter.ts';
+  const details = authority.kind === 'unavailable'
+    ? {
+      reason: 'fulfillment_adapter_unavailable',
+      observed: 'owned/fulfillment-adapter.ts is absent or does not export createOwnedFulfillmentRegistry().',
+      cause: 'The host allows operator.stockCount to confirm counts and reopen sales only when manual stock ownership is positively declared.',
+      fix: 'Restore createOwnedFulfillmentRegistry() in owned/fulfillment-adapter.ts returning { mode: "sandbox", registry: null, stockAuthority: "manual" } for manual stock, or confirm counts through your warehouse sync.',
+      recheck: 'Restart the host and retry operator.stockCount.',
+    }
+    : authority.kind === 'provider_owned'
+      ? {
+        reason: 'provider_owned_stock',
+        observed: 'Stock ownership is declared as provider-owned rather than manual starter counts.',
+        cause: 'Confirming a manual operator count would override warehouse or fulfillment provider stock authority and reopen sales unsafely.',
+        fix: 'Confirm warehouse counts through the stock sync adapter that owns this source, or return { mode: "sandbox", registry: null, stockAuthority: "manual" } from owned/fulfillment-adapter.ts only when no external sync owns stock.',
+        recheck: 'Confirm stock from the authoritative stock owner and recheck availability.',
+      }
+      : {
+        reason: 'stock_owner_unmarked',
+        observed: 'Stock ownership is not explicitly declared as manual in owned/fulfillment-adapter.ts.',
+        cause: 'Upgraded or customized fulfillment seams must positively declare stockAuthority: "manual" before operator.stockCount may reopen sales.',
+        fix: 'Return { mode: "sandbox", registry: null, stockAuthority: "manual" } from createOwnedFulfillmentRegistry() in owned/fulfillment-adapter.ts if operators own stock counts, or return stockAuthority: "provider" and confirm counts through your warehouse sync.',
+        recheck: 'Restart the host and retry operator.stockCount.',
+      };
+  return {
+    ok: false as const,
+    code: 'operator_stock_count_authority_required',
+    reason: details.reason,
+    path,
+    fix: details.fix,
+    message: `Observed: ${details.observed}\nCause: ${details.cause}\nFix: ${details.fix}\nRecheck: ${details.recheck}`,
+  };
+}
+
 export function composeAdminPortalActions(input: {
   pool: Pool;
   mail?: MailTools;
   sessions: SessionStore;
   authorizeOperator: (context: ActionContext) => Promise<boolean>;
+  stockCountAuthority?: StockCountAuthority;
   resolveCatalogue?: ApplicationBindings['resolveCatalogue'];
   readStoreAdminActions?: () => readonly StoreAdminActionDescriptor[];
   inviteOperator?: (input: { actorPrincipalId: string; email: string; role: 'admin' | 'distributor' }) =>
@@ -84,6 +127,7 @@ export function composeAdminPortalActions(input: {
   };
 }): ApplicationBindings['actions'] {
   const { pool, sessions, authorizeOperator } = input;
+  const stockCountAuthority: StockCountAuthority = input.stockCountAuthority ?? { kind: 'unmarked' };
   const oms = createPostgresCommerceOmsPort(pool);
   const controlPlane = createPostgresCommerceOmsControlPlane(pool);
 
@@ -1017,6 +1061,8 @@ export function composeAdminPortalActions(input: {
       if (!actorId) return refused('operator_required');
       const parsed = operatorSchemas.stockCountInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
+      const authorityRefusal = stockCountAuthorityRefusal(stockCountAuthority);
+      if (authorityRefusal) return authorityRefusal;
       const { sku, quantity, basis } = parsed.data, value = { sku, quantity };
       const requestKey = `operator-stock:${actorId}:${context.commandKey}`, sourceKey = `starter-demo:${context.config.id}`;
       const { providerRef, staleAfter } = context.config.purchase.stock;
@@ -1047,7 +1093,9 @@ export function composeAdminPortalActions(input: {
           await port.recordProviderStockCurrent({ requestKey, snapshot: { providerRef, collectedAt: countedAt, sourceRevision: null,
             revisionSource: 'collection', quantityKind: 'snapshot', skuRef: sku, totalQuantity: quantity, forSaleQuantity: quantity,
             reservedOrUnavailableQuantity: 0, syncRunId: `operator:${actorId}` }, inventoryClass, lastSyncedAt: countedAt, staleAfter });
-          if (movementId) await db.query('SELECT public.inventory_confirm_stock_count($1,$2,$3,$4)', [sourceKey, sku, requestKey, movementId]);
+          if (movementId && stockCountAuthority.kind === 'manual') {
+            await db.query('SELECT public.inventory_confirm_stock_count($1,$2,$3,$4)', [sourceKey, sku, requestKey, movementId]);
+          }
           return success(value);
         });
       } catch (error) {

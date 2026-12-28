@@ -7,7 +7,8 @@ import { callSettingsTool, settingsMcpTools } from "../../packages/platform/src/
 import { previewSetting } from "../../packages/platform/src/operations/server/settingsRead.js";
 import { installCheckoutRecoveryReminderSchedule } from "@openlup/platform/commerce/server";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { createPostgresStockAvailability, installRenewalStockProtectionPolicy, previewRenewalStockProtection, readRenewalStockProtectionPolicy, renewalStockProtectionPreviewResult, type RenewalStockProtectionPolicy } from "@openlup/platform/inventory";
@@ -919,3 +920,272 @@ it("the running starter editor sees the installer change from 14 to 21 via readI
     await demonstration.close();
   }
 });
+
+it("operator.stockCount refuses absent, unmarked, and provider-owned fulfillment seams and allows only declared manual stock authority", async () => {
+  const config = structuredClone(selectConfiguration()), principalId = randomUUID(), authSku = "OP-AUTH-COUNT";
+  const url = new URL(resource!.connectionString); url.username = "starter_runtime"; url.password = "synthetic-runtime";
+  const sourceKey = `starter-demo:${config.id}`;
+  await installRenewalStockProtectionPolicy(db, config.inventory.renewalProtection);
+  await installCheckoutRecoveryReminderSchedule(db, config.checkoutRecoveryReminders);
+  await db.query(`WITH product AS (INSERT INTO public.catalog_products(slug,name) VALUES ('op-auth-count','Authority item') RETURNING id)
+    INSERT INTO public.catalog_skus(product_id,sku,title) SELECT id,$1,$1 FROM product`, [authSku]);
+  await db.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,'authority@example.test')", [principalId]);
+  await db.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+    VALUES ($1,'admin','active','legacy',now())`, [principalId]);
+  const session = await createPostgresSessionStore(db, false).issuer("operator").issue({ principalId, email: "authority@example.test", role: "admin" });
+  const initialKey = `operator-stock:${principalId}:${randomUUID()}`;
+  await db.query(`INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,reserved_unavailable_quantity,
+    inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
+    VALUES ($1,$2,10,10,0,'sellable',now(),now()+interval '1 day',$3,$4,repeat('a',64))`, [sourceKey, authSku, `operator:${principalId}`, initialKey]);
+  const consumedId = randomUUID();
+  await db.query(`WITH orders AS (INSERT INTO public.commerce_orders(client_id,currency_code,total_amount_minor)
+      SELECT id,'XXX',0 FROM public.clients WHERE email='policy@example.invalid' RETURNING id)
+    INSERT INTO public.fulfillment_inventory_reservations(id,purchase_order_id,operation_fingerprint,source_key,status)
+    SELECT $1,id,repeat('a',64),$2,'committed' FROM orders`, [consumedId, sourceKey]);
+  await db.query(`INSERT INTO public.fulfillment_inventory_reservation_lines(reservation_id,operation_fingerprint,sku,quantity) VALUES($1,repeat('a',64),$2,10)`, [consumedId, authSku]);
+  await db.query("UPDATE public.fulfillment_inventory_reservations SET status='consumed',updated_at=now() WHERE id=$1", [consumedId]);
+  const stockState = async () => (await db.query<{ qty: number; ceiling: number | null; count_key: string }>(
+    `SELECT for_sale_quantity::int AS qty, sale_ceiling::int AS ceiling, idempotency_key AS count_key
+       FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2`, [sourceKey, authSku])).rows[0]!;
+  expect(await stockState()).toEqual({ qty: 10, ceiling: 0, count_key: initialKey });
+
+  const starterRoot = fileURLToPath(new URL("../../examples/neutral-store/", import.meta.url));
+  const scratchRoot = join(starterRoot, ".context");
+  mkdirSync(scratchRoot, { recursive: true });
+  const tempRoot = mkdtempSync(join(scratchRoot, "stock-authority-"));
+  try {
+    for (const dir of ["host", "shared", "owned", "installation"]) {
+      cpSync(join(starterRoot, dir), join(tempRoot, dir), { recursive: true });
+    }
+    const adapterPath = join(tempRoot, "owned/fulfillment-adapter.ts");
+    const runStockCount = () => {
+      const program = `
+        import { composeNativeBindings } from './host/native-composition.ts';
+        import { createOriginPolicy } from './host/origin-policy.ts';
+        const config = ${JSON.stringify(config)};
+        const bindings = await composeNativeBindings(${JSON.stringify(url.toString())}, createOriginPolicy(config, 4319), config);
+        try {
+          const result = await bindings.actions['operator.stockCount'](
+            { sku: ${JSON.stringify(authSku)}, quantity: 50, basis: { countKey: ${JSON.stringify(initialKey)}, movementId: ${JSON.stringify(consumedId)} } },
+            { config, commandKey: ${JSON.stringify(randomUUID())}, actor: { operatorRef: ${JSON.stringify(principalId)}, customerRef: null, sessionToken: ${JSON.stringify(session.accessToken)} } },
+          );
+          console.log(JSON.stringify(result));
+        } finally { await bindings.close(); }
+      `;
+      const run = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", program],
+        { cwd: tempRoot, encoding: "utf8" });
+      expect(run.status, run.stderr).toBe(0);
+      return JSON.parse(run.stdout.trim()) as Record<string, unknown>;
+    };
+
+    // (a) owned/fulfillment-adapter.ts absent
+    rmSync(adapterPath);
+    expect(runStockCount()).toMatchObject({
+      ok: false,
+      code: "operator_stock_count_authority_required",
+      reason: "fulfillment_adapter_unavailable",
+      path: "owned/fulfillment-adapter.ts",
+      fix: expect.any(String),
+      message: expect.stringMatching(/Observed:[\s\S]*Cause:[\s\S]*Fix:[\s\S]*Recheck:/u),
+    });
+    expect(await stockState()).toEqual({ qty: 10, ceiling: 0, count_key: initialKey });
+
+    // (b) unmarked / customized upgraded owned/fulfillment-adapter.ts (no stockAuthority declaration)
+    writeFileSync(adapterPath, `// Customized adopter fulfillment seam preserved across starter upgrade.\nexport function createOwnedFulfillmentRegistry() { return { mode: 'sandbox', registry: null }; }\n`);
+    expect(runStockCount()).toMatchObject({
+      ok: false,
+      code: "operator_stock_count_authority_required",
+      reason: "stock_owner_unmarked",
+      path: "owned/fulfillment-adapter.ts",
+      fix: expect.any(String),
+      message: expect.stringMatching(/Observed:[\s\S]*Cause:[\s\S]*Fix:[\s\S]*Recheck:/u),
+    });
+    expect(await stockState()).toEqual({ qty: 10, ceiling: 0, count_key: initialKey });
+
+    // (c) provider-owned stock source
+    writeFileSync(adapterPath, `export function createOwnedFulfillmentRegistry() { return { mode: 'sandbox', registry: null, stockAuthority: 'provider' }; }\n`);
+    expect(runStockCount()).toMatchObject({
+      ok: false,
+      code: "operator_stock_count_authority_required",
+      reason: "provider_owned_stock",
+      path: "owned/fulfillment-adapter.ts",
+      fix: expect.any(String),
+      message: expect.stringMatching(/Observed:[\s\S]*Cause:[\s\S]*Fix:[\s\S]*Recheck:/u),
+    });
+    expect(await stockState()).toEqual({ qty: 10, ceiling: 0, count_key: initialKey });
+
+    // Upgraded store explicitly opts in to manual stock ownership -> reopens sales cleanly
+    writeFileSync(adapterPath, `// Customized adopter fulfillment seam explicitly declaring manual stock ownership.\nexport function createOwnedFulfillmentRegistry() { return { mode: 'sandbox', registry: null, stockAuthority: 'manual' }; }\n`);
+    expect(runStockCount()).toEqual({ ok: true, value: { sku: authSku, quantity: 50 } });
+    expect(await stockState()).toMatchObject({ qty: 50, ceiling: 50 });
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+it("first checkout and manual zero count serialize per SKU in both write orders without overwriting a manual zero", async () => {
+  const raceResource = await runPostgresContainer({ name: `stock-race-${process.pid}`, password: "synthetic-race" });
+  if (!await waitForPostgresTcpReady(raceResource.connectionString)) throw new Error("race PostgreSQL unavailable");
+  const raceDb = new Pool({ connectionString: raceResource.connectionString, options: qualifiedPostgresStartupOptions(installation) });
+  const runtimeUrl = new URL(raceResource.connectionString);
+  runtimeUrl.username = "starter_runtime";
+  runtimeUrl.password = "synthetic-runtime";
+  const config = structuredClone(selectConfiguration()), principalId = randomUUID();
+  const [skuA, skuB, skuC] = config.offer.products.map(product => product.sku) as [string, string, string];
+  config.purchase.stock.quantities[skuA] = 25;
+  config.purchase.stock.quantities[skuB] = 25;
+  config.purchase.stock.quantities[skuC] = 25;
+  const sourceKey = `starter-demo:${config.id}`;
+  let bindings: Awaited<ReturnType<typeof composeNativeBindings>> | undefined;
+  try {
+    await raceDb.query(`CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'synthetic-runtime';
+      CREATE ROLE starter_restore LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS`);
+    await createPostgresMigrationRunner({ connectionString: raceResource.connectionString }, { installation, poolFactory: () => raceDb }).apply();
+    await raceDb.query("COMMENT ON DATABASE postgres IS 'openlup-neutral-store-demo-v1'");
+    const installer = await raceDb.connect();
+    const demonstration = {
+      connection: installer, installRole: "postgres", runtimeRole: "starter_runtime",
+      close: async () => installer.release(),
+    };
+    try {
+      await applyDemoSeed(config, demonstration);
+    } finally {
+      await demonstration.close();
+    }
+    await installRenewalStockProtectionPolicy(raceDb, config.inventory.renewalProtection);
+    await installCheckoutRecoveryReminderSchedule(raceDb, config.checkoutRecoveryReminders);
+    await raceDb.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES ($1,'race-op@example.test')", [principalId]);
+    await raceDb.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES ($1,'admin','active','legacy',now())`, [principalId]);
+    const session = await createPostgresSessionStore(raceDb, false).issuer("operator").issue({ principalId, email: "race-op@example.test", role: "admin" });
+    bindings = await composeNativeBindings(runtimeUrl.toString(), createOriginPolicy(config, 4319), config);
+    const clearStock = async (targetSku: string) => {
+      await raceDb.query("DELETE FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2", [sourceKey, targetSku]);
+      await raceDb.query("DELETE FROM public.fulfillment_stock_operations WHERE source_key=$1 AND sku=$2", [sourceKey, targetSku]);
+    };
+    const readStock = async (targetSku: string) => (await raceDb.query<{ qty: number; ceiling: number | null; count_key: string }>(
+      `SELECT for_sale_quantity::int AS qty, sale_ceiling::int AS ceiling, idempotency_key AS count_key
+         FROM public.fulfillment_stock_current WHERE source_key=$1 AND sku=$2`, [sourceKey, targetSku])).rows[0];
+    const blockedPid = async (holderPid: number) => {
+      const observer = await raceDb.connect();
+      try {
+        let pid: number | undefined;
+        await expect.poll(async () => {
+          const { rows } = await observer.query<{ pid: number }>(
+            "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) ORDER BY pid LIMIT 1", [holderPid]);
+          pid = rows[0]?.pid;
+          return pid ?? null;
+        }, { timeout: 10_000 }).not.toBeNull();
+        return pid!;
+      } finally { observer.release(); }
+    };
+    const waitRaceLock = async (holderPid: number, waiter: Promise<unknown>) => {
+      const observer = await raceDb.connect();
+      try {
+        await Promise.race([
+          expect.poll(async () => (await observer.query(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))", [holderPid])).rows[0].n,
+          { timeout: 10_000 }).toBeGreaterThanOrEqual(1),
+          waiter.then(result => { throw new Error(`Waiter settled before blocking on pid ${holderPid}: ${JSON.stringify(result)}`); }),
+        ]);
+      } finally { observer.release(); }
+    };
+    const prepareCheckout = async (targetSku: string) => {
+      const cart = { schemaVersion: 1, configuration: config.id, mode: "one_time", cadenceDays: null, lines: [{ sku: targetSku, quantity: config.offer.minUnits }] };
+      const input = {
+        cart,
+        locale: config.market.defaultLocale,
+        configuration: config.id,
+        country: config.market.country,
+        email: `race-${randomUUID()}@example.test`,
+        termsRevision: config.legal.revision,
+        termsAccepted: true,
+        firstName: "Race",
+        lastName: "Buyer",
+        phone: "00000",
+        line1: "1 Example Lane",
+        city: "Example",
+        postalCode: "00000",
+      };
+      const validated = await bindings!.actions["offer.validate"]!(input, { config, commandKey: randomUUID(), actor: { customerRef: null, operatorRef: null } });
+      if (!validated.ok) throw new Error(`offer.validate failed: ${validated.code}`);
+      const quote = validated.value as { expectedTotal?: unknown; quoteAcceptance?: string };
+      return {
+        ...input,
+        expectedTotal: quote.expectedTotal,
+        ...(quote.quoteAcceptance ? { quoteAcceptance: quote.quoteAcceptance } : {}),
+      };
+    };
+    const opActor = { operatorRef: principalId, customerRef: null, sessionToken: session.accessToken };
+    const buyerActor = { customerRef: null, operatorRef: null, requesterKey: "a".repeat(64) };
+
+    // Write order 1: Manual 0 acquires starter-stock:<sku> first while first checkout races it (sale_ceiling IS NULL).
+    await clearStock(skuA);
+    const checkoutPayloadA = await prepareCheckout(skuA);
+    const gateA = await raceDb.connect();
+    try {
+      await gateA.query("BEGIN");
+      await gateA.query("LOCK TABLE public.fulfillment_stock_operations IN SHARE MODE");
+      const gatePid = await postgresBackendPid(gateA);
+      const manualZero = bindings.actions["operator.stockCount"]!({ sku: skuA, quantity: 0 }, { config, commandKey: randomUUID(), actor: opActor });
+      const opPid = await blockedPid(gatePid);
+      const racingCheckout = bindings.actions["checkout.create"]!(checkoutPayloadA, { config, commandKey: randomUUID(), actor: buyerActor });
+      await waitRaceLock(opPid, racingCheckout);
+      await gateA.query("COMMIT");
+      expect(await manualZero).toEqual({ ok: true, value: { sku: skuA, quantity: 0 } });
+      expect(await racingCheckout).toMatchObject({ ok: false, code: "starter_purchase_unavailable" });
+    } finally {
+      await gateA.query("ROLLBACK").catch(() => {});
+      gateA.release();
+    }
+    expect(await readStock(skuA)).toMatchObject({ qty: 0, ceiling: null, count_key: expect.stringMatching(/^operator-stock:/u) });
+    expect((await raceDb.query("SELECT o.status FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id WHERE c.email=$1",
+      [checkoutPayloadA.email])).rows).toEqual([{ status: "cancelled" }]);
+
+    // Write order 2a: First checkout starts first and races manual 0 carrying basis { countKey: null, movementId: null }.
+    await clearStock(skuB);
+    const checkoutPayloadB = await prepareCheckout(skuB);
+    const gateB = await raceDb.connect();
+    try {
+      await gateB.query("BEGIN");
+      await gateB.query("LOCK TABLE public.fulfillment_stock_operations IN SHARE MODE");
+      const gatePid = await postgresBackendPid(gateB);
+      const firstCheckout = bindings.actions["checkout.create"]!(checkoutPayloadB, { config, commandKey: randomUUID(), actor: buyerActor });
+      const checkoutPid = await blockedPid(gatePid);
+      const racingManual = bindings.actions["operator.stockCount"]!({ sku: skuB, quantity: 0, basis: { countKey: null, movementId: null } },
+        { config, commandKey: randomUUID(), actor: opActor });
+      await waitRaceLock(checkoutPid, racingManual);
+      await gateB.query("COMMIT");
+      expect(await firstCheckout).toMatchObject({ ok: true });
+      expect(await racingManual).toEqual({ ok: false, code: "operator_stock_count_outdated" });
+    } finally {
+      await gateB.query("ROLLBACK").catch(() => {});
+      gateB.release();
+    }
+    expect(await readStock(skuB)).toEqual({ qty: 25, ceiling: null, count_key: `starter-stock:${skuB}` });
+
+    // Write order 2b: First checkout starts first while unconditional manual 0 races it; manual 0 commits strictly after seed and is never overwritten.
+    await clearStock(skuC);
+    const checkoutPayloadC = await prepareCheckout(skuC);
+    const gateC = await raceDb.connect();
+    try {
+      await gateC.query("BEGIN");
+      await gateC.query("LOCK TABLE public.fulfillment_stock_operations IN SHARE MODE");
+      const gatePid = await postgresBackendPid(gateC);
+      const firstCheckout = bindings.actions["checkout.create"]!(checkoutPayloadC, { config, commandKey: randomUUID(), actor: buyerActor });
+      const checkoutPid = await blockedPid(gatePid);
+      const racingManual = bindings.actions["operator.stockCount"]!({ sku: skuC, quantity: 0 }, { config, commandKey: randomUUID(), actor: opActor });
+      await waitRaceLock(checkoutPid, racingManual);
+      await gateC.query("COMMIT");
+      await firstCheckout;
+      expect(await racingManual).toEqual({ ok: true, value: { sku: skuC, quantity: 0 } });
+    } finally {
+      await gateC.query("ROLLBACK").catch(() => {});
+      gateC.release();
+    }
+    expect(await readStock(skuC)).toMatchObject({ qty: 0, ceiling: null, count_key: expect.stringMatching(/^operator-stock:/u) });
+  } finally {
+    await bindings?.close();
+    await closePostgres(raceResource, raceDb);
+  }
+}, postgresSetupTimeoutMs);

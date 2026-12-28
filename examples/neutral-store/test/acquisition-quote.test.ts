@@ -506,7 +506,9 @@ test('expired stamped checkout replays the saved pending and completed purchase'
     if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: true }] };
     if (sql.includes('FROM public.commerce_orders WHERE id=$1')) return { rows: [stored] };
     if (sql.includes('FROM public.commerce_order_items')) return { rows: [{ id: stored.id, sku_id: stored.id, quantity: 1 }] };
+    if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [] };
     if (sql.startsWith('SELECT sku FROM public.fulfillment_stock_current')) return { rows: stockRows };
+    if (sql.startsWith('SELECT 1 FROM public.fulfillment_stock_current')) return { rows: stockRows.filter(row => row.sku === args[1]) };
     const step = resumable.find(name => sql.includes(name));
     if (!step) { unexpected.push(sql); throw new Error('Live quote or unexpected effect'); }
     effects.push(step);
@@ -1215,6 +1217,8 @@ test('fresh checkout compensates a rejected stock write before reading or reserv
   const effects: string[] = [];
   const compensation: unknown[][] = [];
   const never: string[] = [];
+  const stockLocks: unknown[][] = [];
+  let inStockSeed = false;
   const driver = Object.assign(new Error('fulfillment_stock_current_idempotency_conflict'),
     { code: '23505', detail: 'openlup:stock_current:replay_conflict' });
   const { db, actor, clientId, orderId, validFrom } = freshQuoteFixture((sql, values) => {
@@ -1224,6 +1228,9 @@ test('fresh checkout compensates a rejected stock write before reading or reserv
     }] };
     if (sql.includes('commerce_register_order_destination')) { effects.push('destination'); return { rows: [{ result: {} }] }; }
     if (sql.startsWith('SELECT sku FROM public.fulfillment_stock_current')) return { rows: [] };
+    if (sql === 'BEGIN') { inStockSeed = true; effects.push('stock_begin'); return { rows: [] }; }
+    if (inStockSeed && sql.startsWith('SELECT 1 FROM public.fulfillment_stock_current')) { effects.push('stock_recheck'); return { rows: [] }; }
+    if (inStockSeed && sql === 'ROLLBACK') { inStockSeed = false; effects.push('stock_rollback'); return { rows: [] }; }
     if (sql.includes('fulfillment_record_stock_current')) { effects.push('stock'); throw driver; }
     if (sql.includes('commerce_cancel_abandoned_purchase_checkout')) {
       effects.push('compensation');
@@ -1233,22 +1240,42 @@ test('fresh checkout compensates a rejected stock write before reading or reserv
     never.push(sql);
     throw new Error('unexpected checkout query');
   });
+  const baseConnect = db.connect.bind(db);
+  const trackedDb = {
+    query: db.query.bind(db),
+    async connect() {
+      const client = await baseConnect();
+      const rawQuery = client.query.bind(client);
+      return {
+        ...client,
+        query: (sql: string, values?: unknown[]) => {
+          if (typeof sql === 'string' && sql.includes('pg_advisory_xact_lock')) {
+            effects.push('stock_lock');
+            stockLocks.push(values ?? []);
+          }
+          return rawQuery(sql as never, values as never);
+        },
+        release: client.release.bind(client),
+      };
+    },
+  } as unknown as Pool;
   const checkout: AcquisitionPredecessors['checkout'] = () => ({ async createOrderDraft({ idempotencyKey, quoteSnapshot }) {
     effects.push('create');
     return { contractVersion: quoteSnapshot.contractVersion, orderDraft: {
       orderId: `order_${orderId}`, status: 'draft', paymentStatus: 'not_started', idempotencyKey, quoteSnapshot, replayed: false,
     } };
   } });
-  const actions = composePurchaseCapabilities(db, {} as never, async () => ({ allowed: true }), {} as never,
+  const actions = composePurchaseCapabilities(trackedDb, {} as never, async () => ({ allowed: true }), {} as never,
     { predecessors: { ...unavailable, checkout } });
   const oneTimeCart = { ...cart, mode: 'one_time', cadenceDays: null };
   const input = { ...payload, cart: oneTimeCart };
-  const quote = await createNativeQuoteService(db, unavailable).quote(input, { ...context, actor });
+  const quote = await createNativeQuoteService(trackedDb, unavailable).quote(input, { ...context, actor });
   const result = await actions['checkout.create']!({ ...input, expectedTotal: quote.snapshot.quote.totalGross }, { ...context, actor });
   // Only the stock read before the draft, whose failure does not stop the checkout.
   assert.deepEqual(never, ["BEGIN READ ONLY; SET LOCAL statement_timeout = '1s'", 'ROLLBACK']);
   assert.deepEqual(result, { ok: false, code: 'starter_command_conflict' });
-  assert.deepEqual(effects, ['create', 'destination', 'stock', 'compensation']);
+  assert.deepEqual(stockLocks, [[`starter-stock:${oneTimeCart.lines[0]!.sku}`]]);
+  assert.deepEqual(effects, ['create', 'destination', 'stock_begin', 'stock_lock', 'stock_recheck', 'stock', 'stock_rollback', 'compensation']);
   assert.equal(compensation.length, 1);
   assert.deepEqual(compensation[0]?.slice(1, 3), [orderId, 'checkout_failed_before_dispatch']);
 });

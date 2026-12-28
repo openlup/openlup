@@ -90,6 +90,7 @@ export interface ApplicationBindings {
     readonly fulfillment?: {
       readonly mode: 'sandbox' | 'provider';
       readonly registry: FulfillmentProviderRegistry | null;
+      readonly stockAuthority?: 'manual' | 'provider';
     };
     readonly email?: {
       readonly mode: 'sandbox' | 'provider';
