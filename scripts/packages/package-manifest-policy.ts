@@ -165,11 +165,16 @@ function checkPublication(entry: PackageEntry, manifest: Json): Finding[] {
   if (!entry.publish) return manifest.private === true ? [] : [finding("publication-state", "a package that is not yet publishable declares private: true")];
   const findings: Finding[] = [];
   if (manifest.private !== undefined && manifest.private !== false) findings.push(finding("publication-state", "a publishable package is not private"));
+  if (typeof manifest.description !== "string" || manifest.description.trim().length < 20) findings.push(finding("description", "a publishable package declares a non-empty description (at least 20 characters)"));
+  if (typeof manifest.homepage !== "string" || !/^https:\/\/[^\s]+$/u.test(manifest.homepage)) findings.push(finding("homepage", "a publishable package declares an https:// homepage URL"));
+  if (!isObject(manifest.bugs) || typeof manifest.bugs.url !== "string" || !/^https:\/\/[^\s]+$/u.test(manifest.bugs.url)) findings.push(finding("bugs", "a publishable package declares an https:// bugs.url"));
+  if (!Array.isArray(manifest.keywords) || manifest.keywords.length === 0 || manifest.keywords.some((keyword) => typeof keyword !== "string" || keyword.trim().length === 0)) findings.push(finding("keywords", "a publishable package declares non-empty keywords"));
   if (manifest.license !== "Apache-2.0") findings.push(finding("license", "license is Apache-2.0"));
   if (!sameJson(manifest.publishConfig, PUBLISH_CONFIG)) findings.push(finding("publish-config", `publishConfig is exactly ${JSON.stringify(PUBLISH_CONFIG)}: public, provenance-backed, and latest only through the release workflow`));
   const repository = manifest.repository;
   if (!isObject(repository) || repository.type !== "git" || repository.url !== PUBLIC_REPOSITORY_URL || repository.directory !== entry.directory) findings.push(finding("repository", `repository is { type: "git", url: "${PUBLIC_REPOSITORY_URL}", directory: "${entry.directory}" }; provenance needs it`));
   if (!Array.isArray(manifest.files) || manifest.files.length === 0) findings.push(finding("files", "a publishable package lists its files"));
+  else if (!manifest.files.includes("README.md")) findings.push(finding("files", "a publishable package lists README.md in files"));
   return findings;
 }
 

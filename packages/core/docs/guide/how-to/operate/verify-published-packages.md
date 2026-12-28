@@ -115,14 +115,15 @@ to installed files or prove application behaviour.
 
 ## Check a newly published set
 
-When confirming a newly published set, also query `latest`. This command checks
+When confirming a newly published set, also query `latest` and confirm package presentation metadata. This command checks
 core; replace the package name for each package in the set:
 
 ```sh
 npm view @openlup/core dist-tags.latest --registry=https://registry.npmjs.org
+npm view @openlup/core readmeFilename --registry=https://registry.npmjs.org
 ```
 
-Require its result to equal the selected version for every package in that set.
+Require `dist-tags.latest` to equal the selected version and `readmeFilename` to equal `README.md` for every package in that set, and confirm each published tarball contains `package/README.md`.
 The publishing workflow moves `latest` forward; an older release can still be authentic after `latest` has
 advanced. Install the exact version you verified rather than selecting it
 through `latest`.

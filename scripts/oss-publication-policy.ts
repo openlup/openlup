@@ -74,6 +74,7 @@ export const PUBLIC_PACKAGE_COMMANDS: PublicPackageCommand[] = [
   publicCommand("packages:check", "node --experimental-strip-types scripts/packages/packages-check.ts"),
   publicCommand("release:bump", "node --experimental-strip-types scripts/packages/release-bump.ts"),
   publicCommand("release:docs-pass", "node --experimental-strip-types scripts/packages/release-docs-pass.ts"),
+  publicCommand("release:verify-presentation", "node --experimental-strip-types scripts/packages/verify-npm-presentation.ts"),
   publicCommand("safe:run", "node scripts/harness/safe-run.mjs"),
   publicCommand("sql:admit", "node --experimental-strip-types scripts/sql-admit.ts"),
   publicCommand("pretest", "node scripts/build-packages-incremental.mjs"),

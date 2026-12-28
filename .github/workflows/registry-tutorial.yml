@@ -122,6 +122,16 @@ jobs:
           echo "::warning title=Guide tutorial::Published set not visible on npm within $((visibility_seconds / 60)) minutes; registry tutorial deferred."
           echo '### Guide tutorial: deferred' >> "$GITHUB_STEP_SUMMARY"
           echo "The published set $version was not visible on npm within $((visibility_seconds / 60)) minutes." >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify published npm package presentation
+        if: steps.registry.outputs.ready == 'true'
+        timeout-minutes: 5
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.workflow_run.head_branch }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          flags=()
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then flags+=(--allow-historical); fi
+          node --experimental-strip-types scripts/packages/verify-npm-presentation.ts --release-tag "$RELEASE_TAG" --timeout-seconds 120 "${flags[@]}"
       - name: Start the pinned package-proof PostgreSQL service
         id: postgres
         if: steps.registry.outputs.ready == 'true'

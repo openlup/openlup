@@ -59,7 +59,7 @@ function snapshotFixture(root: string, write: (path: string, bytes: string) => v
 
 // --- A repository with two publishable packages and one private package that pins core. ---
 const build = "node -e \"require('node:fs').mkdirSync('dist',{recursive:true});require('node:fs').writeFileSync('dist/a.js','export const a = 1;\\n')\"";
-const publishable = (name: string, version: string, extra: Record<string, unknown> = {}) => ({ name: `@openlup/${name}`, version, license: "Apache-2.0", files: ["dist/**"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: policy.PUBLIC_REPOSITORY_URL, directory: `packages/${name}` }, exports: { ".": "./dist/a.js" }, scripts: { build }, ...extra });
+const publishable = (name: string, version: string, extra: Record<string, unknown> = {}) => ({ name: `@openlup/${name}`, version, description: "Neutral package fixture description meeting length gate.", keywords: ["openlup", "fixture"], homepage: "https://openlup.com", bugs: { url: "https://github.com/openlup/openlup/issues" }, license: "Apache-2.0", files: ["dist/**", "README.md"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: policy.PUBLIC_REPOSITORY_URL, directory: `packages/${name}` }, exports: { ".": "./dist/a.js" }, scripts: { build }, ...extra });
 const changelog = (version: string, name: string) => `# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- A fix.\n\n## [${version}]\n\n- Publishable on the npm \`latest\` dist-tag as \`${version}\`, from tag\n  \`openlup-${name}-v${version}\`.\n`;
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 type Fixture = { root: string; write: (path: string, contents: string) => void; read: (path: string) => string; commit: (message: string) => string };
@@ -80,6 +80,7 @@ function fixture({ kitPublishable = true } = {}): Fixture & { a: string } {
   write("packages/core/package-lock.json", json({ name: "@openlup/core", version: "0.4.0", lockfileVersion: 3, packages: { "": { name: "@openlup/core", version: "0.4.0" } } }));
   write("packages/kit/package-lock.json", json({ name: "@openlup/kit", version: "0.4.0", lockfileVersion: 3, packages: { "": { name: "@openlup/kit", version: "0.4.0", peerDependencies: { "@openlup/core": "0.4.0" } } } }));
   for (const name of ["core", "kit"]) {
+    write(`packages/${name}/README.md`, `# @openlup/${name}\n\n${"Neutral package documentation fixture line for packing gates. ".repeat(4)}\n`);
     write(`packages/${name}/CHANGELOG.md`, changelog("0.4.0", name));
     write(`packages/${name}/release-gates.json`, json({ pack: { code: { maxPackedBytes: 1000000, maxFiles: 1000 }, docs: { maxPackedBytes: 1000000, maxFiles: 1000 }, maxPackedBytes: 2000000, maxUnpackedBytes: 4000000, maxFiles: 2000, baseline: { version: "0.3.0", packedBytes: 1000000 }, browserEntries: {} } }));
     write(`packages/${name}/api/${name}.api.md`, `# ${name} API\n`);

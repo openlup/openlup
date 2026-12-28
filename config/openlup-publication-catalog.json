@@ -16234,6 +16234,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/verify-npm-presentation.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/verify-npm-presentation.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/partner-acquisition-schema.test.ts",
       "class": "public-output"
     },
@@ -34952,6 +34960,16 @@
       "seededFalsifier": "scripts/oss-published-tree-check.test.ts"
     },
     {
+      "name": "release:verify-presentation",
+      "command": "node --experimental-strip-types scripts/packages/verify-npm-presentation.ts",
+      "publicDocs": [
+        "CONTRIBUTING.md",
+        "README.md"
+      ],
+      "publicCiEntrypoint": ".github/workflows/published-tree-ci.yml",
+      "seededFalsifier": "scripts/oss-published-tree-check.test.ts"
+    },
+    {
       "name": "safe:run",
       "command": "node scripts/harness/safe-run.mjs",
       "publicDocs": [
@@ -35043,7 +35061,7 @@
     },
     {
       "path": "package.json",
-      "digest": "sha256-d8085d74b7e8a8f0c7b91e85733f56d8840eb67dd2ae7cdf63e6d4fe0a77177f"
+      "digest": "sha256-88dd567a07ead4c1c2c660b20357f37eec10cd74899c44c42835940f88dc125b"
     },
     {
       "path": "packages/core/package.json",

@@ -977,9 +977,13 @@ describe("reader guide contract", { timeout: 60_000 }, () => {
     const roots = guideFixture("# Guide\n");
     const outbox = join(roots.repository, "packages", "outbox");
     cpDir(join(roots.core, "package.json"), join(outbox, "package.json"));
+    cpDir(join(roots.core, "README.md"), join(outbox, "README.md"));
     writeFileSync(join(outbox, "release-gates.json"), '{"kind":"kernel","packageSurface":{"./subscription":{"role":"kernel","maturity":"candidate"}}}\n');
     writeFileSync(join(outbox, "AGENTS.md"), readFileSync(join(roots.core, "AGENTS.md"), "utf8").replace(/```ts\n[\s\S]*?```\n/, "Wire the kernel.\n"));
-    expect(() => assertPackageDocumentation(outbox, null, () => ["AGENTS.md", "package.json"])).toThrow("AGENTS.md: wiring example has no ts fence");
+    expect(() => assertPackageDocumentation(outbox, null, () => ["AGENTS.md", "README.md", "package.json"])).toThrow("AGENTS.md: wiring example has no ts fence");
+    expect(() => assertPackageDocumentation(outbox, null, () => ["AGENTS.md", "package.json"])).toThrow("README.md: must be included in npm pack output");
+    rmSync(join(outbox, "README.md"));
+    expect(() => assertPackageDocumentation(outbox, null, () => ["AGENTS.md", "README.md", "package.json"])).toThrow("README.md: missing package README.md");
   });
 });
 
