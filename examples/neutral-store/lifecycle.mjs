@@ -776,10 +776,12 @@ if (command === 'refusals') {
       'The preview command lists the fixture state catalogue as JSON.', 'Run `./lifecycle preview --states --json`.'));
     process.exitCode = 2;
   }
+} else if (command === 'proof' && args[0] === 'fixture') {
+  await storefrontProofFixture(args.slice(1));
+} else if (command === 'proof' && args[0] === 'postgres') {
+  await storefrontProofPostgres(args.slice(1));
 } else if (command === 'proof') {
-  if (args[0] === 'fixture') await storefrontProofFixture(args.slice(1));
-  else if (args[0] === 'postgres') await storefrontProofPostgres(args.slice(1));
-  else if (!args.length || args[0].startsWith('--')) await storefrontProofPostgres(args);
+  if (!args.length || args[0].startsWith('--')) await storefrontProofPostgres(args);
   else {
     await writeProofError(refusal('starter_argument_unknown', 'argv', 'The proof command received an unsupported subcommand.',
       'Use fixture or postgres, or pass postgres proof options directly.', `Use ./lifecycle proof fixture [...] or ${proofUsage}.`, 'Run the corrected command again.'),
