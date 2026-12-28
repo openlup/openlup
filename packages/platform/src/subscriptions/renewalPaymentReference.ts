@@ -26,6 +26,20 @@ export interface RenewalPaymentRow {
 const text = (value: unknown) => value == null || value === "" ? null : String(value);
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? { ...value } : {};
 
+/** No enrollment on older databases. Compare the rail to the original
+ * account before asking a provider about any payment of an enrolled sale. */
+export async function renewalSaleScope(db: SubscriptionQueryExecutor, intent: string, payments: ProviderRenewalPaymentPorts) {
+  if ((await db.query("SELECT to_regprocedure('public.renewal_sale_retry(uuid,text,jsonb)') IS NOT NULL AS installed")).rows[0]?.installed !== true) return null;
+  const sale = (await db.query("SELECT public.renewal_sale_retry($1,'read','{}')->'binding' AS binding", [intent])).rows[0]?.binding;
+  if (sale == null) return null;
+  const scope = record(record(sale).scope), adapter = payments.adapter.accountScope;
+  const matches = scope.providerKey === payments.provider && scope.channelKey === payments.provider
+    && scope.mode === "test" && payments.mode === "test" && adapter?.mode === "test"
+    && scope.currency === "USD" && scope.methodKey === "card"
+    && !!text(scope.accountRef) && scope.accountRef === adapter.accountRef;
+  return { scope, matches };
+}
+
 /** Every name of one saved attempt's payment, from `payment_provider_attempt_read`. */
 export function renewalPaymentNames(saved: Record<string, unknown>): string[] {
   const attempt = record(saved.paymentAttempt);

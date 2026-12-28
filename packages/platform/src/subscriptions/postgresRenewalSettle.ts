@@ -4,7 +4,7 @@ import { nativeInstant } from "./nativeInstant.js";
 import { renewalRefusal } from "./renewalRefusal.js";
 import type { ProviderRenewalPaymentRecorderOptions } from "./postgresProviderRenewalPayment.js";
 import type { SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
-import { askRenewalPayment, attachRenewalPayment, closePaidRenewal, describesRenewal, identifyRenewalPayment, readPaymentReturn, readRenewalPayment, recordReturnedPayment, reportSecondPayment, type RenewalPaymentAnswer, type RenewalPaymentRow } from "./renewalPaymentReference.js";
+import { renewalSaleScope, askRenewalPayment, attachRenewalPayment, closePaidRenewal, describesRenewal, identifyRenewalPayment, readPaymentReturn, readRenewalPayment, recordReturnedPayment, reportSecondPayment, type RenewalPaymentAnswer, type RenewalPaymentRow } from "./renewalPaymentReference.js";
 
 export interface ProviderRenewalSettleResult {
   /** Renewals that the provider was asked about in this call. */
@@ -175,6 +175,11 @@ export function createPostgresProviderRenewalSettle(input: ProviderRenewalPaymen
     }
     count.asked++;
     const { attempts } = row, own = attempts.find(attempt => attempt.own);
+    const sale = row.netFixed && await renewalSaleScope(db, row.intentId, payments);
+    if (sale && (!sale.matches || row.accountRef !== sale.scope.accountRef || row.currency !== sale.scope.currency)) {
+      if (open()) count.open++;
+      return recordQuestion(row, "unclear");
+    }
     const found = await find(row, events).catch(() => null);
     const answers: Payment[] = [];
     for (const reference of found?.references ?? []) if (!answers.some(answer => answer.names.includes(reference))) answers.push(await ask(row, events, reference));

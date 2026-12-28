@@ -30,10 +30,15 @@ function createFixture(
   enrolled = false,
 ) {
   const executedSql: string[] = [];
+  const scope = { providerKey: "provider_x", channelKey: "provider_x", accountRef: "acct_original",
+    mode: "test", methodKey: "card", currency: "USD" };
+  const account = { accountRef: scope.accountRef, mode: scope.mode };
+  let active = true;
+  const locked = vi.fn().mockResolvedValue({ replayed: false });
   const query = vi.fn<SubscriptionQueryExecutor["query"]>(async sql => {
     executedSql.push(sql);
     if (sql.includes("to_regprocedure")) return { rows: [{ installed: true }] };
-    if (sql.includes("renewal_sale_retry")) return { rows: [{ enrolled }] };
+    if (sql.includes("renewal_sale_retry")) return { rows: [{ binding: enrolled ? { scope } : null }] };
     if (sql.includes("FROM public.commerce_settlement_intents i")) {
       return {
         rows: [{
@@ -44,13 +49,14 @@ function createFixture(
           cycle_snapshot: enrolled ? { pricingSnapshot: { pricingMode: "net_fixed" } } : { correlated: true },
           order_id: orderId,
           amount_minor: 4900,
-          currency_code: "XXX",
+          currency_code: enrolled ? "USD" : "XXX",
           settlement_status: "pending",
           subscription_cycle_id: cycleId,
           client_id: clientId,
         }],
       };
     }
+    if (enrolled && sql.includes("public.payment_provider_attempt_read")) return { rows: [{ exact: active }] };
     if (sql.includes("FROM public.subscription_retry_obligations")) {
       return { rows: generationCurrent ? [{ id: prepared.obligationId }] : [] };
     }
@@ -89,8 +95,9 @@ function createFixture(
       orderId,
       settlementStatus: "failed",
       amountMinor: 4900,
-      currency: "XXX",
-      requestPayload: { providerIdempotencyKey: prepared.request.providerIdempotencyKey,
+      currency: enrolled ? "USD" : "XXX",
+      requestPayload: { ...(enrolled ? { paymentScope: scope, providerAccount: account, mode: "test" } : {}),
+        providerIdempotencyKey: prepared.request.providerIdempotencyKey,
         providerRequestFingerprint: prepared.request.providerRequestFingerprint },
       responsePayload: {},
       paymentAttempt: {
@@ -111,10 +118,10 @@ function createFixture(
       createIntent: vi.fn(),
       applyPaymentResult: vi.fn(),
     },
-    controlFor: vi.fn(),
+    controlFor: vi.fn(() => ({ applyPaymentResult: locked })),
     readAttempt,
     execute: vi.fn(),
-    adapter: { readbackPort: { readPayment: vi.fn() } },
+    adapter: { ...(enrolled ? { accountScope: { ...account } } : {}), readbackPort: { readPayment: vi.fn() } },
     reconciliation: {
       recordEvidence: vi.fn(),
       applyTerminalResult: vi.fn(),
@@ -124,7 +131,7 @@ function createFixture(
   const codec = {
     decode: vi.fn(() => ({
       cycle: { status: "correlated" },
-      settlementChannelKey: "provider_x_channel",
+      settlementChannelKey: enrolled ? "provider_x" : "provider_x_channel",
       scheduledAt: "2026-09-01T12:00:00.000Z",
     })),
     readback: vi.fn(),
@@ -132,7 +139,7 @@ function createFixture(
 
   const binding = createPostgresProviderRenewalBinding({
     enabled: true,
-    channelKey: "provider_x_channel",
+    channelKey: enrolled ? "provider_x" : "provider_x_channel",
     executor: { query },
     withTransaction: work => work({ query }),
     paymentRail,
@@ -151,20 +158,20 @@ function createFixture(
     now: () => "2026-09-01T12:05:00.000Z",
   });
 
-  return { binding, executedSql, readAttempt, paymentRail };
+  return { binding, executedSql, readAttempt, paymentRail, locked, supersede() { active = false; } };
 }
 
 describe("postgresProviderRenewalBinding read deduplication", () => {
   it.each([null, "2026-09-01T12:04:00.000Z"])("keeps an unfinished enrolled failure distinct at the same clock (%s)", async providerOccurredAt => {
-    const { binding, paymentRail } = createFixture("pending", undefined, true, true);
+    const { binding, paymentRail, locked } = createFixture("pending", undefined, true, true);
     const read = vi.mocked(paymentRail.adapter.readbackPort.readPayment);
     const record = vi.mocked(paymentRail.reconciliation.recordEvidence);
     record.mockResolvedValue({ reconciliationId: "read-1" });
-    const answer = { kind: "failed" as const, observedMoney: { amountMinor: 4900, currency: "XXX" },
+    const answer = { kind: "failed" as const, observedMoney: { amountMinor: 4900, currency: "USD" },
       providerOccurredAt, refusal: { code: "soft_retryable" as const, hints: ["transient"] } };
     read.mockResolvedValueOnce({ ...answer, unfinished: true }).mockResolvedValueOnce(answer);
     const observe = () => binding.rail.readOutcome({ operationId, subscriptionId, cycleId, orderId, settlementIntentId: intentId,
-      amountMinor: 4900, currency: "XXX", externalAttemptRef: "ext-attempt-1" });
+      amountMinor: 4900, currency: "USD", externalAttemptRef: "ext-attempt-1" });
     await expect(observe()).resolves.toMatchObject({ status: "pending", disposition: "ambiguous" });
     expect(paymentRail.control.applyPaymentResult).not.toHaveBeenCalled();
     await observe();
@@ -172,7 +179,33 @@ describe("postgresProviderRenewalBinding read deduplication", () => {
     expect(first).toMatchObject({ providerStatus: "pending", payload: { final: false } });
     expect(second).toMatchObject({ providerStatus: "failed", payload: { final: true, refusal: answer.refusal } });
     expect(first!.idempotencyKey).not.toBe(second!.idempotencyKey);
-    expect(paymentRail.control.applyPaymentResult).toHaveBeenCalledTimes(providerOccurredAt ? 1 : 0);
+    expect(locked).toHaveBeenCalledTimes(providerOccurredAt ? 1 : 0);
+  });
+
+  it.each(["adapter", "mode", "rail", "answer", "stale"])("rejects a conflicting enrolled read (%s)", async conflict => {
+    const { binding, paymentRail, locked, supersede, executedSql } = createFixture("pending", undefined, true, true);
+    if (conflict === "adapter") Object.assign(paymentRail.adapter.accountScope!, { accountRef: "acct_changed" });
+    if (conflict === "mode") Object.assign(paymentRail.adapter.accountScope!, { mode: "live" });
+    if (conflict === "rail") paymentRail.mode = "live";
+    const read = vi.mocked(paymentRail.adapter.readbackPort.readPayment);
+    read.mockResolvedValue({ kind: "failed", observedMoney: { amountMinor: 4900, currency: "USD" },
+      providerAccountRef: conflict === "answer" ? "acct_changed" : paymentRail.adapter.accountScope!.accountRef,
+      providerOccurredAt: "2026-09-01T12:04:00.000Z", refusal: { code: "soft_retryable" } });
+    const record = vi.mocked(paymentRail.reconciliation.recordEvidence);
+    record.mockImplementation(async () => {
+      if (conflict === "stale") supersede();
+      return { reconciliationId: "read-1" };
+    });
+    const result = await binding.rail.readOutcome({ operationId, subscriptionId, cycleId, orderId, settlementIntentId: intentId,
+      amountMinor: 4900, currency: "USD", externalAttemptRef: "ext-attempt-1" });
+    expect(result.disposition).toBe("ambiguous");
+    expect(read).toHaveBeenCalledTimes(["answer", "stale"].includes(conflict) ? 1 : 0);
+    expect(locked).not.toHaveBeenCalled();
+    expect(paymentRail.control.applyPaymentResult).not.toHaveBeenCalled();
+    if (conflict === "stale") {
+      expect(executedSql.slice(-2)).toEqual([expect.stringContaining("payment_provider_lock_aggregate"),
+        expect.stringContaining("payment_provider_attempt_read($1::uuid,NULL::uuid)")]);
+    } else expect(record.mock.calls[0]![0]).toMatchObject({ providerStatus: "pending", payload: { final: false } });
   });
 
   it("reuses prefetched operation row in rail.readOutcome and prefetched failure facts in handoff", async () => {
