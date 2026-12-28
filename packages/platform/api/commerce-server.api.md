@@ -8092,6 +8092,8 @@ export declare function runFulfillmentProductSyncWorker(input: {
     port: FulfillmentProductSyncPort;
     provider: FulfillmentProductSyncProvider;
     mode?: "push" | "pull" | "both";
+    /** Suppress SKU references and provider codes and reasons in failure diagnostics. Defaults to false. */
+    redactSkuRefs?: boolean;
     now?: () => Date;
     compatibility: {
         identity(now: Date): SyncIdentity;

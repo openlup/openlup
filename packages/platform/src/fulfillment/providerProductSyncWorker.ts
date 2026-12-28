@@ -60,6 +60,7 @@ function recordProductSyncFailure(
   sku: string,
   stage: ProductSyncFailureStage,
   error: unknown,
+  redactSkuRefs: boolean,
 ): void {
   result.ok = false;
   result.failures += 1;
@@ -70,12 +71,12 @@ function recordProductSyncFailure(
   const status = typeof fields?.status === "number" && Number.isInteger(fields.status) && fields.status >= 100 && fields.status <= 599
     ? fields.status
     : null;
-  const code = safeDiagnosticCode(fields?.code);
-  const reason = safeDiagnosticCode(fields?.reason) ?? "product_sync_operation_failed";
+  const code = redactSkuRefs ? null : safeDiagnosticCode(fields?.code);
+  const reason = (redactSkuRefs ? null : safeDiagnosticCode(fields?.reason)) ?? "product_sync_operation_failed";
   const retryable = fields?.retryable === true;
   (result.errors ??= []).push({
     mode,
-    skuRef: reference(sku),
+    skuRef: redactSkuRefs ? null : reference(sku),
     stage,
     status,
     code,
@@ -88,9 +89,12 @@ export async function runFulfillmentProductSyncWorker(input: {
   port: FulfillmentProductSyncPort;
   provider: FulfillmentProductSyncProvider;
   mode?: "push" | "pull" | "both";
+  /** Suppress SKU references and provider codes and reasons in failure diagnostics. Defaults to false. */
+  redactSkuRefs?: boolean;
   now?: () => Date;
   compatibility: { identity(now: Date): SyncIdentity; evidenceKey(sku: string, ean: string, kind: ReconciliationConflict): string };
 }): Promise<ProductSyncResult> {
+  const redactSkuRefs = input.redactSkuRefs === true;
   const now = input.now?.() ?? new Date();
   const mode = input.mode ?? "both";
   const identity = input.compatibility.identity(now);
@@ -109,8 +113,8 @@ export async function runFulfillmentProductSyncWorker(input: {
     syncRunId,
   };
 
-  if (mode === "push" || mode === "both") await runPush(input, result);
-  if (mode === "pull" || mode === "both") await runPull(input, result, identity);
+  if (mode === "push" || mode === "both") await runPush(input, result, redactSkuRefs);
+  if (mode === "pull" || mode === "both") await runPull(input, result, identity, redactSkuRefs);
 
   return result;
 }
@@ -118,6 +122,7 @@ export async function runFulfillmentProductSyncWorker(input: {
 async function runPush(
   input: { port: FulfillmentProductSyncPort; provider: FulfillmentProductSyncProvider },
   result: ProductSyncResult,
+  redactSkuRefs: boolean,
 ): Promise<void> {
   const localProducts = await input.port.listLocalProductPacks();
   for (const product of localProducts) {
@@ -145,7 +150,7 @@ async function runPush(
         result.pushedPacks += 1;
       }
     } catch (error) {
-      recordProductSyncFailure(result, "push", product.sku, stage, error);
+      recordProductSyncFailure(result, "push", product.sku, stage, error, redactSkuRefs);
     }
   }
 }
@@ -154,6 +159,7 @@ async function runPull(
   input: Pick<Parameters<typeof runFulfillmentProductSyncWorker>[0], "port" | "provider" | "compatibility">,
   result: ProductSyncResult,
   identity: SyncIdentity,
+  redactSkuRefs: boolean,
 ): Promise<void> {
   const syncRunId = identity.syncRunId;
   const skus = await input.provider.listStockedSkus();
@@ -201,7 +207,7 @@ async function runPull(
         syncRunId,
       });
     } catch (error) {
-      recordProductSyncFailure(result, "pull", sku, stage, error);
+      recordProductSyncFailure(result, "pull", sku, stage, error, redactSkuRefs);
     }
   }
 }
