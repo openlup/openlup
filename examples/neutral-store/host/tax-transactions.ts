@@ -735,10 +735,139 @@ function postingReason(error: unknown): string {
   return notTaken.has(code) || uncertain.has(code) ? code : 'tax_posting_failed';
 }
 
+const DEFAULT_MAX_SALES_PER_PASS = 25;
+const DEFAULT_MAX_CORRECTIONS_PER_PASS = 25;
+const DEFAULT_SALES_BUDGET_MS = 20_000;
+const DEFAULT_CORRECTIONS_BUDGET_MS = 20_000;
+const MAX_TRACKED_ATTEMPTS = 4096;
+
+export interface TaxPostingPassLimits {
+  /** Maximum unposted sales attempted in one worker pass. */
+  maxSalesPerPass?: number;
+  /** Maximum orders with pending refund corrections attempted in one worker pass. */
+  maxCorrectionsPerPass?: number;
+  /** Soft elapsed-time budget in milliseconds for unposted sales in one pass. */
+  salesBudgetMs?: number;
+  /** Soft elapsed-time budget in milliseconds for refund corrections in one pass. */
+  correctionsBudgetMs?: number;
+  /** Monotonic millisecond clock used for pass budgets. */
+  nowMs?: () => number;
+}
+
+interface FairnessBucket {
+  seq: number;
+  preferNewest: boolean;
+  lastAttempted: Map<string, number>;
+}
+
+interface TaxPostingFairnessState {
+  sales: FairnessBucket;
+  corrections: FairnessBucket;
+}
+
+function createFairnessState(): TaxPostingFairnessState {
+  return {
+    sales: { seq: 0, preferNewest: false, lastAttempted: new Map() },
+    corrections: { seq: 0, preferNewest: false, lastAttempted: new Map() },
+  };
+}
+
+const sharedPendingSalesFairness = createFairnessState();
+
+function positiveLimit(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
+}
+
+function nonNegativeBudget(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function recordAttempt(bucket: FairnessBucket, id: string): void {
+  bucket.seq += 1;
+  bucket.lastAttempted.delete(id);
+  bucket.lastAttempted.set(id, bucket.seq);
+  while (bucket.lastAttempted.size > MAX_TRACKED_ATTEMPTS) {
+    const oldest = bucket.lastAttempted.keys().next().value;
+    if (oldest === undefined) break;
+    bucket.lastAttempted.delete(oldest);
+  }
+}
+
+/**
+ * Run one bounded, fair pass over pending order IDs for a single work class (sales or corrections):
+ * - Unattempted items run before previously attempted ones so fresh arrivals do not starve behind a failing backlog.
+ * - A failure on an unattempted item flips fresh selection between oldest and newest so a cold failing prefix cannot stall fresh arrivals at the tail.
+ * - Previously attempted items rotate least-recently-attempted first across passes.
+ * - Stops once the item limit or time budget is reached, reporting remaining items with `deferredReason`.
+ */
+async function runBoundedClassPass(input: {
+  ids: readonly string[];
+  bucket: FairnessBucket;
+  maxItems: number;
+  budgetMs: number;
+  nowMs: () => number;
+  deferredReason: string;
+  attempt: (id: string) => Promise<number>;
+  failureReason: (error: unknown) => string;
+}): Promise<{ completed: number; remaining: { orderRef: string; reason: string }[] }> {
+  const { bucket, maxItems, budgetMs, nowMs, deferredReason, attempt, failureReason } = input;
+  const fresh: string[] = [];
+  const retry: string[] = [];
+  for (const id of input.ids) {
+    if (bucket.lastAttempted.has(id)) retry.push(id);
+    else fresh.push(id);
+  }
+  retry.sort((a, b) => (bucket.lastAttempted.get(a) ?? 0) - (bucket.lastAttempted.get(b) ?? 0));
+  if (retry.length === 0) bucket.preferNewest = false;
+
+  let completed = 0;
+  let attempted = 0;
+  const remaining: { orderRef: string; reason: string }[] = [];
+  const deadline = nowMs() + budgetMs;
+
+  while (attempted < maxItems && (attempted === 0 || nowMs() < deadline)) {
+    const fromFresh = fresh.length > 0;
+    const id = fromFresh
+      ? (bucket.preferNewest ? fresh.pop()! : fresh.shift()!)
+      : retry.shift();
+    if (id === undefined) break;
+    attempted += 1;
+    try {
+      completed += await attempt(id);
+      bucket.lastAttempted.delete(id);
+    } catch (error) {
+      recordAttempt(bucket, id);
+      if (fromFresh) bucket.preferNewest = !bucket.preferNewest;
+      remaining.push({ orderRef: id, reason: failureReason(error) });
+    }
+  }
+
+  for (const id of fresh) remaining.push({ orderRef: id, reason: deferredReason });
+  for (const id of retry) remaining.push({ orderRef: id, reason: deferredReason });
+  if (remaining.length === 0) bucket.preferNewest = false;
+  return { completed, remaining };
+}
+
 /** Post sales and reversals for one order at a time, across the webhook, redeliveries and every worker. */
-export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
-  pool: Pool; taxLifecycle: UsTaxLifecycleBridge; includeSubscriptions: boolean;
+export function createTaxPosting({
+  pool,
+  taxLifecycle,
+  includeSubscriptions,
+  passLimits,
+  fairnessState,
+}: {
+  pool: Pool;
+  taxLifecycle: UsTaxLifecycleBridge;
+  includeSubscriptions: boolean;
+  passLimits?: TaxPostingPassLimits;
+  fairnessState?: TaxPostingFairnessState;
 }) {
+  const fairness = fairnessState ?? createFairnessState();
+  const maxSalesPerPass = positiveLimit(passLimits?.maxSalesPerPass, DEFAULT_MAX_SALES_PER_PASS);
+  const maxCorrectionsPerPass = positiveLimit(passLimits?.maxCorrectionsPerPass, DEFAULT_MAX_CORRECTIONS_PER_PASS);
+  const salesBudgetMs = nonNegativeBudget(passLimits?.salesBudgetMs, DEFAULT_SALES_BUDGET_MS);
+  const correctionsBudgetMs = nonNegativeBudget(passLimits?.correctionsBudgetMs, DEFAULT_CORRECTIONS_BUDGET_MS);
+  const nowMs = passLimits?.nowMs ?? (() => performance.now());
   // A holder keeps one connection while the tax provider answers. Two at most leave the rest of the pool to the store.
   let free = 2;
   /** Never waits. A busy order, or a third order, fails here, and the repeated event or the next worker run does the work. */
@@ -818,19 +947,35 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
 
     /** One worker pass. It covers a refused posting, a payment settled by readback and an event that is never delivered again. */
     async postUnposted(others: readonly string[] = []) {
-      let posted = 0;
-      const unposted: { orderRef: string; reason: string }[] = [];
-      for (const { id } of await unpostedSales(pool, null, others)) {
-        try { posted += await post(id); }
-        catch (error) { unposted.push({ orderRef: id, reason: postingReason(error) }); }
-      }
-      let corrected = 0;
-      const uncorrected: { orderRef: string; reason: string }[] = [];
-      for (const orderId of new Set((await storeCorrections(pool, null, others)).map(due => due.orderId))) {
-        try { await correct(orderId); corrected += 1; }
-        catch { uncorrected.push({ orderRef: orderId, reason: 'tax_correction_pending' }); }
-      }
-      return { posted, unposted, corrected, uncorrected, unreversed: await unreversedRefunds(pool, others) };
+      const salesIds = Array.from(new Set((await unpostedSales(pool, null, others)).map(({ id }) => id)));
+      const sales = await runBoundedClassPass({
+        ids: salesIds,
+        bucket: fairness.sales,
+        maxItems: maxSalesPerPass,
+        budgetMs: salesBudgetMs,
+        nowMs,
+        deferredReason: 'tax_posting_deferred',
+        attempt: post,
+        failureReason: postingReason,
+      });
+      const correctionIds = Array.from(new Set((await storeCorrections(pool, null, others)).map(due => due.orderId)));
+      const corrections = await runBoundedClassPass({
+        ids: correctionIds,
+        bucket: fairness.corrections,
+        maxItems: maxCorrectionsPerPass,
+        budgetMs: correctionsBudgetMs,
+        nowMs,
+        deferredReason: 'tax_correction_pending',
+        attempt: async orderId => { await correct(orderId); return 1; },
+        failureReason: () => 'tax_correction_pending',
+      });
+      return {
+        posted: sales.completed,
+        unposted: sales.remaining,
+        corrected: corrections.completed,
+        uncorrected: corrections.remaining,
+        unreversed: await unreversedRefunds(pool, others),
+      };
     },
 
     /** Reverse the sale of a full refund that is already recorded. It throws while the order is busy, so the event comes again. */
@@ -843,12 +988,23 @@ export function createTaxPosting({ pool, taxLifecycle, includeSubscriptions }: {
 }
 
 /** One worker pass that composes the tax adapter only for a pending sale or correction, and lists it when the adapter is missing. */
-export async function postPendingSales(pool: Pool, composeTax: () => Promise<UsTaxLifecycleBridge | undefined>, others: readonly string[] = []) {
+export async function postPendingSales(
+  pool: Pool,
+  composeTax: () => Promise<UsTaxLifecycleBridge | undefined>,
+  others: readonly string[] = [],
+  passLimits?: TaxPostingPassLimits,
+) {
   const sales = await unpostedSales(pool, null, others), due = new Set((await storeCorrections(pool, null, others)).map(item => item.orderId));
   const taxLifecycle = sales.length || due.size ? await composeTax().catch(() => undefined) : undefined;
   const listed = (ids: Iterable<string>) => Array.from(ids, orderRef => ({ orderRef, reason: 'tax_adapter_unavailable' }));
   if (!taxLifecycle) return { posted: 0, unposted: listed(sales.map(({ id }) => id)), corrected: 0, uncorrected: listed(due), unreversed: await unreversedRefunds(pool, others) };
-  return createTaxPosting({ pool, taxLifecycle, includeSubscriptions: true }).postUnposted(others);
+  return createTaxPosting({
+    pool,
+    taxLifecycle,
+    includeSubscriptions: true,
+    ...(passLimits ? { passLimits } : {}),
+    fairnessState: sharedPendingSalesFairness,
+  }).postUnposted(others);
 }
 
 /** Wrap a payment rail's webhook control port so verified full refunds drive the tax reversal. Sales post after activation. */
