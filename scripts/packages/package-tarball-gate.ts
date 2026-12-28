@@ -22,6 +22,8 @@ const SOURCE_MAP_REFERENCE = /[#@]\s*sourceMappingURL=/;
 const DERIVED = /^dist\/(.+)\.(?:js|d\.ts(?:\.map)?)$/;
 const TEST_SOURCE = /\.(?:test|spec)$/;
 const SOURCE_EXTENSIONS = [".ts", ".tsx"];
+const README_MIN_BYTES = 200;
+const README_MAX_BYTES = 49_152;
 // Shipped TypeScript is intentional: core-source exports are part of the current artifact contract.
 const ALLOWED_CONTENT = /^(?:package\.json|release-gates\.json|LICENSE|[^/]+\.md|(?:docs|api)\/.+\.md|dist\/.+\.d\.ts\.map|(?:src|dist)\/.+\.(?:[cm]?js|tsx?|d\.[cm]?ts)|sql\/(?:.+\.sql|manifest\.json))$/u;
 const FORBIDDEN_CONTENT = /(?:^|\/)(?:__tests__|tests?|fixtures?|__fixtures__|coverage|\.vscode|\.idea)(?:\/|$)|(?:^|\/)\.env[^/]*$|(?:^|\/)\.DS_Store$|\.(?:test|spec)\.|(?:testFixtures|fixtures?)\.|\.(?:map|swp|tsbuildinfo|tgz)$|~$/iu;
@@ -35,6 +37,16 @@ export function checkTarballEntries(entry: PackageEntry, entries: readonly Tarba
   const declarationMaps: string[] = [];
   const referencedMaps = new Set<string>();
   if (!packedPaths.has("package.json")) finding("package.json", "manifest", "the tarball has no package.json");
+  if (entry.publish) {
+    const readmeEntry = entries.find(({ path }) => path === "README.md");
+    if (!readmeEntry) {
+      finding("README.md", "readme", "a publishable tarball must pack README.md at the package root");
+    } else if (readmeEntry.bytes.byteLength < README_MIN_BYTES || readmeEntry.bytes.byteLength > README_MAX_BYTES) {
+      finding("README.md", "readme", `README.md (${readmeEntry.bytes.byteLength} bytes) must be between ${README_MIN_BYTES} and ${README_MAX_BYTES} bytes`);
+    } else if (!new TextDecoder().decode(readmeEntry.bytes).includes(`# ${entry.name}`)) {
+      finding("README.md", "readme", `README.md must open with the "# ${entry.name}" package heading`);
+    }
+  }
   const manifestBytes = readTracked(`${entry.directory}/package.json`);
   if (manifestBytes) {
     // The manifest policy validated this tracked manifest before packing it.

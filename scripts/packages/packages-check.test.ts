@@ -29,11 +29,16 @@ function fixture(extra: Record<string, string> = {}): string {
   const root = mkdtempSync(join(tmpdir(), "packages-check-"));
   roots.push(root);
   const write = (path: string, contents: string) => { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), contents); };
+  const readmeBody = (pkg: string) => `# @openlup/${pkg}\n\n${"Neutral package documentation fixture line for packing gates. ".repeat(4)}\n`;
+  const meta = { description: "Neutral package fixture description meeting length gate.", keywords: ["openlup", "fixture"], homepage: "https://openlup.com", bugs: { url: "https://github.com/openlup/openlup/issues" } };
   write("config/openlup-packages.json", JSON.stringify({ schemaVersion: 2, packages: [{ name: "@openlup/demo", directory: "packages/demo", publish: false }, { name: "@openlup/pub", directory: "packages/pub", publish: true }], unreleased: [] }));
   write("packages/demo/package.json", JSON.stringify({ name: "@openlup/demo", version: "0.1.0", private: true, files: ["dist/**"], exports: { ".": "./dist/a.js" }, scripts: { build } }, null, 2));
-  write("packages/pub/package.json", JSON.stringify({ name: "@openlup/pub", version: "0.4.0", license: "Apache-2.0", files: ["dist/**"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: "packages/pub" }, exports: { ".": "./dist/a.js" }, scripts: { build } }, null, 2));
+  write("packages/pub/package.json", JSON.stringify({ name: "@openlup/pub", version: "0.4.0", ...meta, license: "Apache-2.0", files: ["dist/**", "README.md"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: "packages/pub" }, exports: { ".": "./dist/a.js" }, scripts: { build } }, null, 2));
   for (const name of ["demo", "pub"]) write(`packages/${name}/src/a.ts`, "export const a = 1;\n");
-  for (const name of ["pub", "kit"]) write(`packages/${name}/CHANGELOG.md`, "# Changelog\n\n## [Unreleased]\n\n## [0.4.0]\n\n- Initial fixture.\n");
+  for (const name of ["pub", "kit"]) {
+    write(`packages/${name}/CHANGELOG.md`, "# Changelog\n\n## [Unreleased]\n\n## [0.4.0]\n\n- Initial fixture.\n");
+    write(`packages/${name}/README.md`, readmeBody(name));
+  }
   write(".gitignore", "dist/\nout/\n");
   for (const name of ["demo", "pub", "kit"]) if (!extra[`packages/${name}/release-gates.json`]) write(`packages/${name}/release-gates.json`, JSON.stringify({ pack: { code: { maxPackedBytes: 1000000, maxFiles: 1000 }, docs: { maxPackedBytes: 1000000, maxFiles: 1000 }, maxPackedBytes: 2000000, maxUnpackedBytes: 4000000, maxFiles: 2000, baseline: { version: "0.3.0", packedBytes: 1000000 }, browserEntries: {} } }));
   for (const [path, contents] of Object.entries(extra)) write(path, contents);
@@ -49,7 +54,7 @@ function fixture(extra: Record<string, string> = {}): string {
 
 /** Two publishable peers in reverse catalogue order: kit's real build reads pub's declarations. */
 function peers(prerequisite = build): string {
-  const manifest = (name: string, scripts: Record<string, string>, extra = {}) => JSON.stringify({ name: `@openlup/${name}`, version: "0.4.0", license: "Apache-2.0", files: ["dist/**"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: `packages/${name}` }, exports: { ".": "./dist/a.js" }, scripts, ...extra });
+  const manifest = (name: string, scripts: Record<string, string>, extra = {}) => JSON.stringify({ name: `@openlup/${name}`, version: "0.4.0", description: "Neutral package fixture description meeting length gate.", keywords: ["openlup", "fixture"], homepage: "https://openlup.com", bugs: { url: "https://github.com/openlup/openlup/issues" }, license: "Apache-2.0", files: ["dist/**", "README.md"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: `packages/${name}` }, exports: { ".": "./dist/a.js" }, scripts, ...extra });
   return fixture({
     "config/openlup-packages.json": JSON.stringify({ schemaVersion: 2, packages: [{ name: "@openlup/kit", directory: "packages/kit", publish: true }, { name: "@openlup/pub", directory: "packages/pub", publish: true }, { name: "@openlup/demo", directory: "packages/demo", publish: false }], unreleased: [] }),
     "packages/pub/package.json": manifest("pub", { build: prerequisite }),
@@ -206,7 +211,7 @@ describe("packages:check", () => {
     const path = join(root, "packages/pub/package.json");
     const manifest = JSON.parse(readFileSync(path, "utf8"));
     manifest.exports = { ".": { "core-source": "./src/a.ts", types: "./dist/a.d.ts", default: "./dist/a.js" } };
-    manifest.files = ["dist/a.js", "dist/a.d.ts", "src/a.ts"].filter((target) => target !== missing);
+    manifest.files = ["README.md", "dist/a.js", "dist/a.d.ts", "src/a.ts"].filter((target) => target !== missing);
     manifest.scripts.build = "node -e \"const fs=require('node:fs');fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/a.js','export const a = 1;\\n');fs.writeFileSync('dist/a.d.ts','export declare const a = 1;\\n')\"";
     writeFileSync(path, JSON.stringify(manifest));
     git(root, "add", "--all");
@@ -273,7 +278,7 @@ describe("packages:check", () => {
     expect(() => runPackagesCheck(link, ["--cold", "--out", "out"])).toThrow(/is a symlink/);
     expect(lstatSync(join(link, "packages/pub/dist")).isSymbolicLink()).toBe(true);
     const layout = peers(), path = join(layout, "packages/pub/package.json");
-    const manifest = JSON.parse(readFileSync(path, "utf8")); manifest.files = ["lib/**"];
+    const manifest = JSON.parse(readFileSync(path, "utf8")); manifest.files = ["lib/**", "README.md"];
     writeFileSync(path, JSON.stringify(manifest)); git(layout, "add", "-A"); git(layout, "commit", "-qm", "unsupported layout");
     expect(() => runPackagesCheck(layout, ["--cold", "--out", "out"])).toThrow(/no declared dist/);
     expect(existsSync(join(layout, "out"))).toBe(false);
@@ -405,7 +410,8 @@ describe("API snapshot Migration blocks", () => {
   it("refuses mixed versions when both publishable packages and their lock carriers are otherwise valid", () => {
     const overrides = {
       "config/openlup-packages.json": JSON.stringify({ schemaVersion: 2, packages: ["demo", "pub"].map((name) => ({ name: `@openlup/${name}`, directory: `packages/${name}`, publish: true })), unreleased: [] }),
-      "packages/demo/package.json": JSON.stringify({ name: "@openlup/demo", version: "0.4.0", license: "Apache-2.0", files: ["dist/**"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: "packages/demo" }, exports: { ".": "./dist/a.js" }, scripts: { build } }, null, 2),
+      "packages/demo/package.json": JSON.stringify({ name: "@openlup/demo", version: "0.4.0", description: "Neutral package fixture description meeting length gate.", keywords: ["openlup", "fixture"], homepage: "https://openlup.com", bugs: { url: "https://github.com/openlup/openlup/issues" }, license: "Apache-2.0", files: ["dist/**", "README.md"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: "packages/demo" }, exports: { ".": "./dist/a.js" }, scripts: { build } }, null, 2),
+      "packages/demo/README.md": `# @openlup/demo\n\n${"Neutral package documentation fixture line for packing gates. ".repeat(4)}\n`,
       "package-lock.json": JSON.stringify({ packages: { "packages/pub": { version: "0.4.0" }, "packages/demo": { version: "0.4.0" } } }, null, 2),
     };
     const prepare = (write: (path: string, contents: string) => void, root: string) => { write(SNAPSHOT, removed); write("packages/pub/CHANGELOG.md", changelog(BLOCK)); bumpSet(root, "0.5.0"); };

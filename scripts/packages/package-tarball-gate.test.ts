@@ -33,9 +33,10 @@ describe("tarball gate", () => {
     expect(checkTarballEntries(entry, packed([[path, '{"schemaVersion":2}\n']]), read).map((f) => f.rule)).toEqual(["changed-file"]);
     expect(rules(packed([[path, '{"schemaVersion":1}\n']]))).toEqual(["unlisted-file"]);
     expect(rules(packed([["meta/other.json", "{}"]]))).toEqual(["package-content-allowlist"]);
+    const validReadme = `# @openlup/platform\n\n${"Platform runtime documentation fixture. ".repeat(6)}\n`;
     const platform = { name: "@openlup/platform", directory: "packages/platform", publish: true };
-    const readPlatform = (key: string) => key === "packages/platform/package.json" || key === `packages/platform/${path}` ? encode("{}") : undefined;
-    expect(checkTarballEntries(platform, [{ path: "package.json", bytes: encode("{}") }, { path, bytes: encode("{}") }], readPlatform).map((f) => f.rule)).toEqual(["package-content-allowlist"]);
+    const readPlatform = (key: string) => key === "packages/platform/package.json" || key === `packages/platform/${path}` ? encode("{}") : key === "packages/platform/README.md" ? encode(validReadme) : undefined;
+    expect(checkTarballEntries(platform, [{ path: "package.json", bytes: encode("{}") }, { path: "README.md", bytes: encode(validReadme) }, { path, bytes: encode("{}") }], readPlatform).map((f) => f.rule)).toEqual(["package-content-allowlist"]);
   });
   it("admits tracked skills/<slug>/SKILL.md only for @openlup/core and refuses non-skill files under skills/", () => {
     const path = "skills/openlup-upgrade/SKILL.md";
@@ -45,17 +46,19 @@ describe("tarball gate", () => {
     expect(rules(packed([[path, "---\nname: openlup-upgrade\n---\n"]]))).toEqual(["unlisted-file"]);
     expect(rules(packed([["skills/openlup-upgrade/helper.js", "export {};"]]))).toEqual(["package-content-allowlist"]);
     expect(rules(packed([["skills/UpperCase/SKILL.md", "# bad"]]))).toEqual(["package-content-allowlist"]);
+    const validReadme = `# @openlup/platform\n\n${"Platform runtime documentation fixture. ".repeat(6)}\n`;
     const platform = { name: "@openlup/platform", directory: "packages/platform", publish: true };
-    const readPlatform = (key: string) => key === "packages/platform/package.json" || key === `packages/platform/${path}` ? encode("{}") : undefined;
-    expect(checkTarballEntries(platform, [{ path: "package.json", bytes: encode("{}") }, { path, bytes: encode("{}") }], readPlatform).map((f) => f.rule)).toEqual(["package-content-allowlist"]);
+    const readPlatform = (key: string) => key === "packages/platform/package.json" || key === `packages/platform/${path}` ? encode("{}") : key === "packages/platform/README.md" ? encode(validReadme) : undefined;
+    expect(checkTarballEntries(platform, [{ path: "package.json", bytes: encode("{}") }, { path: "README.md", bytes: encode(validReadme) }, { path, bytes: encode("{}") }], readPlatform).map((f) => f.rule)).toEqual(["package-content-allowlist"]);
   });
   it("admits only the tracked Platform settings and jobs artefacts", () => {
     const platform = { name: "@openlup/platform", directory: "packages/platform", publish: true };
     const files = ["settings-catalog.json", "settings-refusals.json", "jobs-catalog.json"];
+    const validReadme = `# @openlup/platform\n\n${"Platform runtime documentation fixture. ".repeat(6)}\n`;
     const packedFile = (path: string, bytes = "{}") => ({ path, bytes: encode(bytes) });
-    const read = (path: string) => ["package.json", ...files].some(file => path === "packages/platform/" + file)
-      ? encode("{}") : undefined;
-    const check = (data: TarballEntry[]) => checkTarballEntries(platform, [packedFile("package.json"), ...data], read)
+    const read = (path: string) => ["package.json", "README.md", ...files].some(file => path === "packages/platform/" + file)
+      ? encode(path === "packages/platform/README.md" ? validReadme : "{}") : undefined;
+    const check = (data: TarballEntry[]) => checkTarballEntries(platform, [packedFile("package.json"), packedFile("README.md", validReadme), ...data], read)
       .map(({ rule }) => rule);
     expect(check(files.map(file => packedFile(file)))).toEqual([]);
     expect(check([packedFile(files[0]!, "{ }")])).toEqual(["changed-file"]);
@@ -67,15 +70,29 @@ describe("tarball gate", () => {
   it("admits tracked sql/portable-advisories.json only for @openlup/platform", () => {
     const platform = { name: "@openlup/platform", directory: "packages/platform", publish: true };
     const advisory = "sql/portable-advisories.json";
+    const validReadme = `# @openlup/platform\n\n${"Platform runtime documentation fixture. ".repeat(6)}\n`;
     const packedFile = (path: string, bytes = "{}") => ({ path, bytes: encode(bytes) });
-    const read = (path: string) => ["package.json", advisory].some(file => path === "packages/platform/" + file)
-      ? encode("{}") : undefined;
-    const check = (data: TarballEntry[]) => checkTarballEntries(platform, [packedFile("package.json"), ...data], read)
+    const read = (path: string) => ["package.json", "README.md", advisory].some(file => path === "packages/platform/" + file)
+      ? encode(path === "packages/platform/README.md" ? validReadme : "{}") : undefined;
+    const check = (data: TarballEntry[]) => checkTarballEntries(platform, [packedFile("package.json"), packedFile("README.md", validReadme), ...data], read)
       .map(({ rule }) => rule);
     expect(check([packedFile(advisory)])).toEqual([]);
     expect(check([packedFile(advisory, "{ }")])).toEqual(["changed-file"]);
     expect(check([packedFile("sql/other-advisories.json")])).toEqual(["package-content-allowlist"]);
     expect(rules(packed([[advisory, "{}"]]))).toEqual(["package-content-allowlist"]);
+  });
+  it("requires a non-empty tracked README.md with package heading for publishable tarballs", () => {
+    const platform = { name: "@openlup/platform", directory: "packages/platform", publish: true };
+    const validReadme = `# @openlup/platform\n\n${"Platform runtime documentation fixture. ".repeat(6)}\n`;
+    const readWith = (readmeText?: string) => (path: string) =>
+      path === "packages/platform/package.json" ? encode("{}") : readmeText !== undefined && path === "packages/platform/README.md" ? encode(readmeText) : undefined;
+    expect(checkTarballEntries(platform, [{ path: "package.json", bytes: encode("{}") }, { path: "README.md", bytes: encode(validReadme) }], readWith(validReadme))).toEqual([]);
+    expect(checkTarballEntries(platform, [{ path: "package.json", bytes: encode("{}") }], readWith(undefined)).map((f) => f.rule)).toEqual(["readme"]);
+    expect(checkTarballEntries(platform, [{ path: "package.json", bytes: encode("{}") }, { path: "README.md", bytes: encode("short") }], readWith("short")).map((f) => f.rule)).toEqual(["readme"]);
+    const noHeading = "Missing heading prose. ".repeat(10);
+    expect(checkTarballEntries(platform, [{ path: "package.json", bytes: encode("{}") }, { path: "README.md", bytes: encode(noHeading) }], readWith(noHeading)).map((f) => f.rule)).toEqual(["readme"]);
+    const tooLarge = `# @openlup/platform\n\n${"x".repeat(49_200)}`;
+    expect(checkTarballEntries(platform, [{ path: "package.json", bytes: encode("{}") }, { path: "README.md", bytes: encode(tooLarge) }], readWith(tooLarge)).map((f) => f.rule)).toEqual(["readme"]);
   });
   it("actual npm files lists exclude fragments for every admitted package; the tarball gate refuses a leak", () => {
     for (const name of ["core", "outbox", "platform"]) {

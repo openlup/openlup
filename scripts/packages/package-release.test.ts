@@ -142,7 +142,7 @@ describe("the release candidate at the target commit", () => {
   /** A manifest that passes the package policy: publishable, or private when it is not. */
   const manifest = (version: string, publish = true, patch: Record<string, unknown> = {}) => ({
     name: "@openlup/core", version, exports: { ".": "./dist/a.js" },
-    ...(publish ? { license: "Apache-2.0", files: ["dist/**"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: "packages/core" } } : { private: true }),
+    ...(publish ? { description: "Neutral package fixture description meeting length gate.", keywords: ["openlup", "fixture"], homepage: "https://openlup.com", bugs: { url: "https://github.com/openlup/openlup/issues" }, license: "Apache-2.0", files: ["dist/**", "README.md"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: "packages/core" } } : { private: true }),
     ...patch,
   });
   function repository(version = "0.11.0", publish = true) {

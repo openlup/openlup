@@ -29,6 +29,7 @@ const REGISTRY_READY = "        if: steps.registry.outputs.ready == 'true'";
 const REGISTRY_CLEANUP = "        if: always() && steps.postgres.outcome != 'skipped'";
 const REGISTRY_STEP = "Guide tutorial against the npm registry";
 const REGISTRY_WAIT = "Wait for the published set on npm";
+const PRESENTATION_STEP = "Verify published npm package presentation";
 const RELEASE_PAGE = "Read the release's tutorial page";
 
 describe("starter inputs after qualification", () => {
@@ -60,7 +61,7 @@ describe("the blocking registry tutorial after publication", () => {
     expect(workflow).toContain("  workflow_run:\n    workflows: [Publish Packages]\n    types: [completed]\n");
     expect(workflow).toContain("# workflow_run executes trusted default-branch workflow and runner code.");
     expect(workflow).toContain("concurrency:\n  group: registry-tutorial-${{ inputs.release_tag || github.event.workflow_run.head_branch }}\n  cancel-in-progress: false\n");
-    expect(conditions(tutorial)).toEqual([`    ${REGISTRY_GATE}`, REGISTRY_READY, REGISTRY_READY, REGISTRY_CLEANUP]);
+    expect(conditions(tutorial)).toEqual([`    ${REGISTRY_GATE}`, REGISTRY_READY, REGISTRY_READY, REGISTRY_READY, REGISTRY_CLEANUP]);
     expect(permissionBlocks(tutorial)).toEqual(["    permissions:\n      contents: read\n"]);
     expect(tutorial).not.toMatch(/secrets\.|github\.token|id-token|environment:|strategy:|needs:|continue-on-error|npm (?:ci|install)\b/u);
     expect([...workflow.split("\njobs:\n")[1]!.matchAll(/^ {2}([a-z][a-z-]*):$/gmu)].map(match => match[1])).toEqual(["registry-tutorial", "exact-set-qualification", "prepare-starter-inputs", "publish-qualified-image"]);
@@ -69,8 +70,9 @@ describe("the blocking registry tutorial after publication", () => {
     expect(stepTexts(tutorial)[2]).toBe(SETUP_NODE);
     expect(stepList(tutorial)).toEqual([
       "Validate the core release tag", CHECKOUT.split("\n")[0], SETUP_NODE.split("\n")[0], RELEASE_PAGE, REGISTRY_WAIT,
-      "Start the pinned package-proof PostgreSQL service", REGISTRY_STEP, "Remove the package-proof PostgreSQL service",
+      PRESENTATION_STEP, "Start the pinned package-proof PostgreSQL service", REGISTRY_STEP, "Remove the package-proof PostgreSQL service",
     ]);
+    expect(step(tutorial, PRESENTATION_STEP)).toContain("scripts/packages/verify-npm-presentation.ts --release-tag \"$RELEASE_TAG\"");
   });
 
   it("never checks out a fork or pull-request ref", () => {

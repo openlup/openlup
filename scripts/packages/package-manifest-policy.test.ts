@@ -10,7 +10,7 @@ const config: PackagesConfig = { schemaVersion: 2, packages: [{ name: "@openlup/
 const versions = new Map([["@openlup/core", "0.6.0"], ["@openlup/server", "1.2.0"], ["@openlup/db", "0.3.1"]]);
 const [core, server] = config.packages as [PackageEntry, PackageEntry, PackageEntry];
 const privateManifest = (patch: Record<string, unknown> = {}) => ({ name: "@openlup/core", version: "0.6.0", private: true, exports: { "./bundle": { "core-source": "./src/bundle.ts", types: "./dist/bundle.d.ts", default: "./dist/bundle.js" }, "./package.json": "./package.json" }, ...patch });
-const publishable = (patch: Record<string, unknown> = {}) => ({ name: "@openlup/server", version: "1.2.0", license: "Apache-2.0", files: ["dist/**"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: "packages/server" }, exports: { "./runtime": { types: "./dist/runtime.d.ts", default: "./dist/runtime.js" } }, dependencies: { "@openlup/db": "0.3.1", zod: "^4.4.3" }, ...patch });
+const publishable = (patch: Record<string, unknown> = {}) => ({ name: "@openlup/server", version: "1.2.0", description: "Server runtime package for neutral commerce stores and subscriptions.", keywords: ["openlup", "commerce"], homepage: "https://openlup.com", bugs: { url: "https://github.com/openlup/openlup/issues" }, license: "Apache-2.0", files: ["dist/**", "README.md"], publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: "packages/server" }, exports: { "./runtime": { types: "./dist/runtime.d.ts", default: "./dist/runtime.js" } }, dependencies: { "@openlup/db": "0.3.1", zod: "^4.4.3" }, ...patch });
 const rules = (findings: Array<{ rule: string }>) => findings.map(({ rule }) => rule);
 const text = (value: unknown) => JSON.stringify(value);
 const base = { schemaVersion: 2, packages: [{ name: "@openlup/core", directory: "packages/core", publish: false }], unreleased: [] };
@@ -89,6 +89,11 @@ describe("package manifest", () => {
     expect(rules(checkPackageManifest(server, publishable({ private: true }), config, versions))).toEqual(["publication-state"]);
     expect(rules(checkPackageManifest(server, publishable({ license: "MIT" }), config, versions))).toEqual(["license"]);
     expect(rules(checkPackageManifest(server, publishable({ files: [] }), config, versions))).toEqual(["files"]);
+    expect(rules(checkPackageManifest(server, publishable({ files: ["dist/**"] }), config, versions))).toEqual(["files"]);
+    expect(rules(checkPackageManifest(server, publishable({ description: "too short" }), config, versions))).toEqual(["description"]);
+    expect(rules(checkPackageManifest(server, publishable({ homepage: "http://openlup.com" }), config, versions))).toEqual(["homepage"]);
+    expect(rules(checkPackageManifest(server, publishable({ bugs: {} }), config, versions))).toEqual(["bugs"]);
+    expect(rules(checkPackageManifest(server, publishable({ keywords: [] }), config, versions))).toEqual(["keywords"]);
     expect(rules(checkPackageManifest(server, publishable({ publishConfig: { access: "public", tag: "latest" } }), config, versions))).toEqual(["publish-config"]);
     expect(rules(checkPackageManifest(server, publishable({ publishConfig: { access: "public", provenance: true, tag: "latest" } }), config, versions))).toEqual(["publish-config"]);
     expect(rules(checkPackageManifest(server, publishable({ publishConfig: { access: "public", provenance: true, tag: "preview", registry: "http://127.0.0.1:9" } }), config, versions))).toEqual(["publish-config"]);

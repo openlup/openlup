@@ -102,6 +102,19 @@ function assertPackageHygiene(packageRoot: string, violations: string[]): void {
   }
 }
 
+function checkRequiredReadme(packageRoot: string, packed: ReadonlySet<string>, violations: string[]): string {
+  if (!packed.has("README.md")) violations.push("README.md: must be included in npm pack output");
+  const readmePath = join(packageRoot, "README.md");
+  if (!existsSync(readmePath)) {
+    violations.push("README.md: missing package README.md");
+    return "";
+  }
+  const source = readFileSync(readmePath, "utf8");
+  if (source.trim().length === 0) violations.push("README.md: must not be empty");
+  assertPublishableReadmeContent("README.md", source, violations);
+  return source;
+}
+
 export function assertDocumentationContract(
   packageRoot = defaultPackageRoot,
   // The packed file list; by default a real `npm pack --dry-run`.
@@ -144,9 +157,7 @@ export function assertDocumentationContract(
   const exports = codeExports(manifest.exports);
   const surface = gates.packageSurface ?? {};
   assertSurfaceTable(packageRoot, "README.md", "Package Surface Maturity", true, exports, surface, violations);
-  const readmePath = join(packageRoot, "README.md");
-  const readmeSource = existsSync(readmePath) ? readFileSync(readmePath, "utf8") : "";
-  if (existsSync(readmePath)) assertPublishableReadmeContent("README.md", readmeSource, violations);
+  const readmeSource = checkRequiredReadme(packageRoot, packed, violations);
   // The README's opening import example is the smoke file that typecheck:smoke compiles.
   const readmeExample = readmeSource.match(/```ts\n(?<code>[\s\S]*?)```/)?.groups?.code;
   const readmeExampleFile = join(packageRoot, readmeExamplePath);
@@ -174,8 +185,7 @@ export function assertPackageDocumentation(packageRoot: string, exampleSource: s
   syncPackageRegions(packageRoot, detectRepositoryRoot(packageRoot), options.write === true, violations);
   assertAgentGuide(packageRoot, gates.kind, codeExports(manifest.exports), gates.packageSurface, packed, violations, exampleSource);
   assertAgentsFileSize(packageRoot, "AGENTS.md", violations);
-  const readmePath = join(packageRoot, "README.md");
-  if (existsSync(readmePath)) assertPublishableReadmeContent("README.md", readFileSync(readmePath, "utf8"), violations);
+  checkRequiredReadme(packageRoot, packed, violations);
   assertCompiledFences(packageRoot, [join(packageRoot, "README.md"), join(packageRoot, "AGENTS.md")], violations, exampleSource ? [exampleSource] : []);
   assert(violations.length === 0, `documentation contract violations:\n${violations.join("\n")}`);
   console.log(`package documentation contract ok (${relative(resolve(packageRoot, ".."), packageRoot) || packageRoot})`);
