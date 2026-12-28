@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { sameCell } from "../contracts/identity.js";
 import { checkedProbe } from "../compareProbe.js";
 import { object, schema } from "../contracts/decode.js";
 import { instant, ref, scope, unsigned } from "../contracts/schemas.js";
@@ -14,6 +15,26 @@ function providerShape(evidence: TaxCalculationEvidenceV1) {
     && evidence.positions.tax.every(row => (row.cell.target.kind === "line") === (row.providerLineRef !== undefined))
     && evidence.coverage.vector.every(row => providerId.safeParse(row.registration?.evidenceRef).success)
     && evidence.expiresAt.endsWith(".000Z");
+}
+
+// A zero-valued shipping component can lose its tax positions during
+// normalization. Equal empty arrays cannot establish an unchanged rate.
+function completeRates({ evidence, money }: { evidence: TaxCalculationEvidenceV1;
+  money: Extract<TaxQuoteResultV1, { kind: "final" }>["money"] }) {
+  const positions = new Map(evidence.positions.tax.map(row => [row.positionRef, row]));
+  return money.components.every(({ ref, initial, allocations, final }) => {
+    const cells = evidence.coverage.vector.filter(({ cell: { target } }) => ref.kind === "merchandise"
+      ? target.kind === "line" && target.key === ref.lineKey : target.kind === "delivery" && target.key === ref.bucketKey);
+    if (!cells.length) return false;
+    return [initial, ...allocations.map(row => row.after), final].every(state => cells.every(({ cell, decision }) => {
+      if (decision !== "in_scope_taxed") return true;
+      const matching = state.taxPositions.filter(row => {
+        const assessment = positions.get(row.positionRef);
+        return assessment && sameCell(assessment.cell, cell);
+      });
+      return matching.length > 0 && matching.every(row => row.rateDecimal !== undefined);
+    }));
+  });
 }
 
 const attestation = schema(object({
@@ -59,7 +80,8 @@ export function verifyRenewalTaxProbe(
     || !isDeepStrictEqual(checked.prior.money, money)) return { kind: "held", reason: "profile" };
 
   const cells = evidence.coverage.vector;
-  if (!cells.length || !isDeepStrictEqual(previous.coverage, evidence.coverage)
+  if (!cells.length || !completeRates(checked.prior) || !completeRates(checked.result)
+    || !isDeepStrictEqual(previous.coverage, evidence.coverage)
     || !isDeepStrictEqual(sources(previous), sources(evidence))
     || cells.some(row => row.cell.target.kind === "fee" || row.cell.sourcing !== "destination"
       || !["in_scope_taxed", "in_scope_exempt"].includes(row.decision)
@@ -86,9 +108,11 @@ export function verifyRenewalTaxProbe(
       if (interval.until && interval.until < captureBefore) captureBefore = interval.until;
     }
   }
+  // The provider requires postedAt >= capturedAt and a whole second strictly before expiry.
+  const cutoff = Date.parse(evidence.expiresAt) - Math.max(postingMs, 1000);
   const capture = Date.parse(now) + captureMs;
   if (!captureMs || !postingMs || capture >= Date.parse(captureBefore)
-    || capture + postingMs >= Date.parse(evidence.expiresAt)) return { kind: "held", reason: "window" };
-  const lastCapture = new Date(Date.parse(evidence.expiresAt) - postingMs).toISOString();
+    || capture >= cutoff) return { kind: "held", reason: "window" };
+  const lastCapture = new Date(cutoff).toISOString();
   return { kind: "verified", captureBefore: lastCapture < captureBefore ? lastCapture : captureBefore, postBefore: evidence.expiresAt };
 }

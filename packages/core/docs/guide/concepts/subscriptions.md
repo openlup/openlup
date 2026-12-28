@@ -431,7 +431,10 @@ A `verified` result supplies exclusive capture and posting deadlines for a
 fee-free USD test renewal. It grants no collection authority. Keep the
 obligation, current method, scheduling and sale checks in the worker. A
 `held` result requires review of the quote, profile, coverage, validity or
-time window. Never extend the interval from the provider expiry alone.
+time window. Each taxable component needs rate evidence through every discount
+step. Free shipping without a retained taxable rate stays on hold. Allow a full
+posting second before expiry even with smaller margins. Never extend the
+interval from the provider expiry alone.
 
 ### Recorded-method recovery
 

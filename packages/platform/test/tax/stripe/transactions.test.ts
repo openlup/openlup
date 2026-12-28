@@ -428,9 +428,10 @@ describe("US renewal tax evidence", () => {
   const until = "2030-01-02T00:01:00.000Z";
 
   async function quotes(change: "same" | "registration" | "rate" | "sameCalculation" | "registrationExpires"
-    | "futureBinding" | "futureDeclaration" | "reusedLine" | "foreignMarket") {
+    | "futureBinding" | "futureDeclaration" | "reusedLine" | "foreignMarket" | "freeShipping") {
     const f = lifecycleFixture();
     const { input, marketPack, client } = f;
+    if (change === "freeShipping") Object.assign(input.money.delivery[0], { amountMinor: 0 });
     const market = change === "foreignMarket" ? "other" : "US";
     if (change === "futureDeclaration") Object.assign(input.coverage.declarations[0], { recordedAt: later });
     Object.assign(input, { market, currency: "USD", lines: input.lines.map(line => ({ ...line, mode: "subscription" })),
@@ -450,7 +451,7 @@ describe("US renewal tax evidence", () => {
       const row = (amount: number, district?: string) => {
         const d = detail(amount / 10, amount, district);
         return { ...d, jurisdiction: { ...d.jurisdiction, country: "US", state: "CA" },
-          tax_rate_details: { ...d.tax_rate_details, percentage_decimal: fresh && change === "rate" ? "10.01" : "10.0000" } };
+          tax_rate_details: { ...d.tax_rate_details, percentage_decimal: fresh && (change === "rate" || (change === "freeShipping" && amount === 0)) ? "10.01" : "10.0000" } };
       };
       const calculation = snapshot(params, fresh && change !== "sameCalculation" ? 1 : 0, {
         lineDetails: line => [row(line.amount, line.reference === "ol-m-1" ? "district-a" : "district-b")],
@@ -465,7 +466,7 @@ describe("US renewal tax evidence", () => {
     fresh = true;
     f.setTime(taxDate);
     const result = await port.quote(probe);
-    expect([bound, result].map(q => q.kind === "final" ? q.money.payableMinor : q)).toEqual([242, 242]);
+    expect([bound, result].map(q => q.kind === "final" ? q.money.payableMinor : q)).toEqual(change === "freeShipping" ? [220, 220] : [242, 242]);
     if (result.kind !== "final" || bound.kind !== "final") throw new Error("Missing fresh quote");
     const proof = { scope: result.evidence.scope, inputDigest: probe.inputDigest,
       calculationRef: result.evidence.calculationRef, evidenceDigest: result.evidenceDigest,
@@ -498,6 +499,45 @@ describe("US renewal tax evidence", () => {
     const evidenceDigest = taxDigest("evidence", evidence);
     const missing = { ...result, evidence, evidenceDigest };
     expect(verifyRenewalTaxProbe(original, bound, probe, missing, { ...proof, evidenceDigest }, limits).kind).toBe("held");
+  });
+
+  it("holds an omitted taxable shipping assessment even if both applications cost zero", async () => {
+    const { original, bound, probe, result, limits, proof } = await quotes("freeShipping");
+    expect(compareTaxRecalculationProbe(original, bound, probe, result)).toEqual({ kind: "equal" });
+    expect(verifyRenewalTaxProbe(original, bound, probe, result, proof, limits)).toEqual({ kind: "held", reason: "coverage" });
+  });
+
+  it("holds missing taxable rates with both sets of money and evidence re-sealed", async () => {
+    const { original, bound, probe, result, limits, proof } = await quotes("same");
+    function omitRates(reply: typeof result) {
+      const { money, evidence } = structuredClone(reply);
+      for (const row of evidence.positions.tax) Reflect.deleteProperty(row, "ratePercent");
+      for (const row of money.components) {
+        for (const state of [row.initial, row.final]) {
+          for (const pos of state.taxPositions) Reflect.deleteProperty(pos, "rateDecimal");
+        }
+      }
+      Object.assign(evidence, { fiscalDigest: taxFiscalDigest(evidence) });
+      return { ...reply, money, evidence, evidenceDigest: taxDigest("evidence", evidence) };
+    }
+    const a = omitRates(bound), b = omitRates(result);
+    expect(compareTaxRecalculationProbe(original, a, probe, b)).toEqual({ kind: "equal" });
+    expect(verifyRenewalTaxProbe(original, a, probe, b, {
+      ...proof, evidenceDigest: b.evidenceDigest, fiscalDigest: b.evidence.fiscalDigest,
+    }, limits)).toEqual({ kind: "held", reason: "coverage" });
+  });
+
+  it("leaves a whole posting second even with sub-second margins", async () => {
+    const { original, bound, probe, result, proof } = await quotes("same");
+    const evidence = { ...result.evidence, expiresAt: until };
+    const evidenceDigest = taxDigest("evidence", evidence);
+    const check = (now: string) => verifyRenewalTaxProbe(original, bound, probe, { ...result, evidence, evidenceDigest },
+      { ...proof, evidenceDigest }, { now, captureMs: 100, postingMs: 100 });
+    expect(check("2030-01-02T00:00:58.899Z")).toEqual({
+      kind: "verified", captureBefore: "2030-01-02T00:00:59.000Z", postBefore: until,
+    });
+    expect(check("2030-01-02T00:00:58.900Z")).toEqual({ kind: "held", reason: "window" });
+    expect(check("2030-01-02T00:00:59.500Z")).toEqual({ kind: "held", reason: "window" });
   });
 
   it.each(["currency", "handling"])("holds unsupported shipment %s even when both digests match", async change => {
