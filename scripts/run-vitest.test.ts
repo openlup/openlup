@@ -357,6 +357,24 @@ it("partitions packages/platform/vitest.config.ts strictly across unit-pure, nod
   expect(projectUnion.length, "sum of platform project file counts must equal total listed files").toBe(allPlatformFiles.length);
   expect([...projectUnion].sort(compareCodeUnits)).toEqual([...allPlatformFiles].sort(compareCodeUnits));
   expect(projectLists["unit-pure"].length).toBeGreaterThan(500);
+  expect(projectLists["node-isolated"].length).toBeGreaterThan(0);
+  expect(projectLists["node-forks"].length).toBeGreaterThan(0);
+
+  const listRootPlatformProject = (project: (typeof projectNames)[number]) => {
+    const args = ["--no", "--", "vitest", "list", "--project", project, "--filesOnly", "--json"];
+    const out = execFileSync(npx, args, {
+      cwd: resolve("."), env, encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+    });
+    return (JSON.parse(out) as Array<{ file: string }>)
+      .map(({ file }) => relative(resolve("."), file).split("\\").join("/"))
+      .filter((file) => file.startsWith("packages/platform/"))
+      .map((file) => file.slice("packages/platform/".length));
+  };
+  for (const name of projectNames) {
+    expect([...projectLists[name]].sort(compareCodeUnits), `packages/platform ${name} must match root vitest.config.ts`).toEqual(
+      [...listRootPlatformProject(name)].sort(compareCodeUnits),
+    );
+  }
 }, 60_000);
 
 it("supports --unit fast-unit mode, clears inherited fast-unit env on normal runs, and refuses combining --unit with --config", () => {

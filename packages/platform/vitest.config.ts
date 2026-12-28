@@ -22,7 +22,7 @@ type UnitPureExcludeManifest = {
   patterns?: string[];
 };
 
-function readPlatformUnitPureExcludeFiles(packageRoot: string): string[] {
+function readPlatformUnitPureExcludeFiles(packageRoot: string, repositoryRoot: string): string[] {
   const raw = JSON.parse(
     readFileSync(new URL("../../config/vitest-unit-pure-exclude.json", import.meta.url), "utf8"),
   ) as unknown;
@@ -85,9 +85,11 @@ function readPlatformUnitPureExcludeFiles(packageRoot: string): string[] {
   }
 
   for (const pattern of manifest.patterns ?? []) {
-    const normalized = pattern.split("\\").join("/");
-    if (normalized.startsWith(PLATFORM_PREFIX)) {
-      addEntry(normalized.slice(PLATFORM_PREFIX.length));
+    for (const file of globSync(pattern, { cwd: repositoryRoot })) {
+      const normalized = file.split("\\").join("/");
+      if (normalized.startsWith(PLATFORM_PREFIX)) {
+        addEntry(normalized.slice(PLATFORM_PREFIX.length));
+      }
     }
   }
 
@@ -95,7 +97,8 @@ function readPlatformUnitPureExcludeFiles(packageRoot: string): string[] {
 }
 
 const packageRoot = fileURLToPath(new URL(".", import.meta.url));
-const unitPureIsolateFiles = readPlatformUnitPureExcludeFiles(packageRoot);
+const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
+const unitPureIsolateFiles = readPlatformUnitPureExcludeFiles(packageRoot, repositoryRoot);
 
 const rawWorkers = processEnvironment.VITEST_MAX_WORKERS?.trim();
 const isHostedCi = processEnvironment.CI === "true";
