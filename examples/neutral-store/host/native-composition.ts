@@ -355,6 +355,7 @@ function unboundProviderAction(kind: 'payments' | 'tax', requested: string): Act
   const answer = { ok: false as const, code, status: 503 as const, message: `Observed: ${observed} Cause: ${cause} Recheck: ${recheck}`, fix };
   const action: ActionBinding = async () => answer;
   action.readsCheckoutReceipt = true;
+  action.unboundProviderRefusal = true;
   return action;
 }
 
@@ -904,17 +905,6 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   }));
   Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { channelKey, sandboxWrites, ...(privateCapture ? { capture: privateCapture } : {}) }));
   Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { sandboxWrites, ...(privateCapture ? { capture: privateCapture } : {}) }));
-  if (taxUnbound) {
-    const refuseTax = unboundProviderAction('tax', providerStatus.tax.requested);
-    for (const operation of ['offer.validate', 'checkout.create'] as const) actions[operation] = refuseTax;
-  }
-  if (paymentUnbound) {
-    const refusePayment = unboundProviderAction('payments', providerStatus.payments.requested);
-    const guarded = taxUnbound
-      ? (['payment.simulate', 'checkout.inlineRetry', 'checkout.tokenPay'] as const)
-      : (['checkout.create', 'payment.simulate', 'checkout.inlineRetry', 'checkout.tokenPay'] as const);
-    for (const operation of guarded) actions[operation] = refusePayment;
-  }
   actions['checkout.recoveryStart'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');
     if (Object.keys(payload).some(key => !['orderRef', 'subscriptionRef', 'locale'].includes(key))) return refused('starter_input_invalid');
@@ -928,6 +918,27 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       return response.result;
     });
   };
+  if (taxUnbound) {
+    const refuseTax = unboundProviderAction('tax', providerStatus.tax.requested);
+    for (const operation of ['offer.validate', 'checkout.create'] as const) actions[operation] = refuseTax;
+  }
+  if (paymentUnbound) {
+    const refusePayment = unboundProviderAction('payments', providerStatus.payments.requested);
+    const guarded = [
+      ...(!taxUnbound ? (['checkout.create'] as const) : []),
+      'payment.simulate', 'checkout.inlineRetry', 'checkout.tokenPay', 'payment.recover',
+      'checkout.recoveryStart', 'checkout.recoverySimulate', 'checkout.payment', 'checkout.paymentSimulate',
+    ] as const;
+    for (const operation of guarded) actions[operation] = refusePayment;
+    const recoveryOp = 'checkout.recovery' as const;
+    const originalRecovery = actions[recoveryOp];
+    if (originalRecovery) {
+      actions[recoveryOp] = async (payload, context) =>
+        payload.action === 'pay' || payload.action === 'simulate'
+          ? refusePayment(payload, context)
+          : originalRecovery(payload, context);
+    }
+  }
   const email = (value: unknown, limit: number): value is string => typeof value === 'string' && value.trim().length <= limit
     && operationTypes['auth.request'].input.shape.email.safeParse(value, { jitless: true }).success;
   const pad = (started: number) => setTimeout(Math.max(0, 400 - (Date.now() - started)));

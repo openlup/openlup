@@ -85,12 +85,12 @@ export const briefGuidance = {
 export const unboundProviderGuidance = {
   starter_payment_provider_unbound: {
     cause: 'A provider name in the store brief does not bind a payment adapter, and the host never substitutes the local payment simulator.',
-    fix: 'Mount the matching payment adapter in owned/payment-rail.ts or owned/host-mount.ts, or set providers.payments to "simulator" for local test checkout.',
+    fix: 'Set providers.payments to "simulator" for a local test store, or mount the matching payment adapter in owned/payment-rail.ts or owned/host-mount.ts in a server/provider-qualified configuration.',
     recheck: up,
   },
   starter_tax_provider_unbound: {
     cause: 'A provider name in the store brief does not bind a tax adapter, and the host never substitutes the local test tax table.',
-    fix: 'Mount the matching tax adapter in owned/tax-adapter.ts or owned/host-mount.ts, or use tax.mode "us_exclusive_test_table" with providers.tax "local-test-table" for local US test rates.',
+    fix: 'Use tax.mode "us_exclusive_test_table" with providers.tax "local-test-table" for local US test rates, or mount the matching tax adapter in owned/tax-adapter.ts or owned/host-mount.ts in a server/provider-qualified configuration.',
     recheck: up,
   },
 } as const;

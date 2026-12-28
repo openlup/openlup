@@ -15,9 +15,9 @@ import { storeMarker } from '../../examples/neutral-store/host/demonstration-mar
 import { composeNativeBindings, resolveProviderBindingStatus } from '../../examples/neutral-store/host/native-composition.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import type { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
-import { runScheduledCare, runScheduledRenewal } from '../../examples/neutral-store/host/scheduled-renewal.ts';
+import { runScheduledCare, runScheduledRenewal, runScheduledTaxPosting } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createPostgresSessionStore } from '../../examples/neutral-store/host/sessions.ts';
-import { createUsTaxLifecycleBridge, referenceCardProvider, usesExplicitLocalTestTaxTable } from '../../examples/neutral-store/host/us-exclusive-tax.ts';
+import { referenceCardProvider, usesExplicitLocalTestTaxTable } from '../../examples/neutral-store/host/us-exclusive-tax.ts';
 import { storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { operatorRosterSql } from '../../examples/neutral-store/installation/operator-roster.ts';
@@ -403,11 +403,11 @@ it('calculates exact US tax-exclusive cents by shipping state on initial purchas
       [[nySub.subscription_id, orSub.subscription_id]],
     );
 
+    // Call runScheduledRenewal WITHOUT an explicit taxLifecycle override so it exercises the real worker/CLI ownedTaxLifecycle path.
     const capture = memoryCapture();
     const renewed = await runScheduledRenewal(db.runtimeUrl, config, {
       publicOrigin,
       capture: capture.port,
-      taxLifecycle: createUsTaxLifecycleBridge({ config }),
     });
     expect(renewed).toMatchObject({
       renewals: expect.arrayContaining([
@@ -650,21 +650,44 @@ it('refuses unbound external payment and tax providers with zero vendor calls an
       }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
       expect(await dispatchAction(payBindings, 'checkout.inlineRetry', {
         orderRef: randomUUID(),
-      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_sandbox_disabled' });
+      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
       expect(await dispatchAction(payBindings, 'checkout.tokenPay', {
         token: 'unused',
-      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_sandbox_disabled' });
-      expect(await payBindings.actions['checkout.inlineRetry']!({ orderRef: randomUUID() }, anonContext(externalPaymentConfig)))
+      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      expect(await dispatchAction(payBindings, 'payment.recover', {
+        token: 'rcv_' + 'a'.repeat(43),
+      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      expect(await dispatchAction(payBindings, 'checkout.recoveryStart', {
+        orderRef: randomUUID(),
+      }, {
+        config: externalPaymentConfig,
+        commandKey: randomUUID(),
+        actor: { customerRef: randomUUID(), principalRef: randomUUID(), operatorRef: null },
+      } as never)).toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      expect(await dispatchAction(payBindings, 'checkout.recoverySimulate', {
+        orderRef: randomUUID(), outcome: 'captured',
+      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      expect(await dispatchAction(payBindings, 'checkout.payment', {
+        orderRef: randomUUID(),
+      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      expect(await dispatchAction(payBindings, 'checkout.paymentSimulate', {
+        orderRef: randomUUID(), outcome: 'captured',
+      }, anonContext(externalPaymentConfig))).toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      expect(await payBindings.actions['checkout.recovery']!({ action: 'pay', token: 'unused' }, anonContext(externalPaymentConfig)))
         .toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
-      expect(await payBindings.actions['checkout.tokenPay']!({ token: 'unused' }, anonContext(externalPaymentConfig)))
-        .toMatchObject({ ok: false, code: 'starter_payment_provider_unbound', status: 503 });
+      // Scheduled renewal refuses with zero DB/network I/O (never falling back to sandbox.paymentRails).
+      const payRenewal = await runScheduledRenewal('postgresql://starter_runtime@127.0.0.1:1/unreachable', {
+        ...externalPaymentConfig,
+        renewal: { ...externalPaymentConfig.renewal, enabled: true },
+      }, { publicOrigin, capture: memoryCapture().port });
+      expect(payRenewal).toMatchObject({ kind: 'refused', code: 'starter_payment_provider_unbound' });
       expect((await payDb.owner.query('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0].n).toBe(0);
     } finally {
       await payBindings.close();
       await payDb.close();
     }
 
-    // 2. Unbound external tax provider: refuses with 503 and zero I/O, never substituting the local test tax table.
+    // 2. Unbound external tax provider: refuses with 503 and zero DB/vendor I/O, never substituting the local test tax table.
     const externalTaxConfig = await checkedConfig(baseBrief({
       store: { id: 'unbound-tax', mode: 'test_store' },
       market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
@@ -686,6 +709,8 @@ it('refuses unbound external payment and tax providers with zero vendor calls an
     const taxDb = await createStoreDatabase(externalTaxConfig);
     const taxBindings = await composeNativeBindings(taxDb.runtimeUrl, createOriginPolicy(externalTaxConfig, 4319), externalTaxConfig, acceptanceKey);
     try {
+      const resolveCatalogueSpy = vi.fn(() => { throw new Error('unexpected_catalogue_query'); });
+      const guardedTaxBindings: ApplicationBindings = { ...taxBindings, resolveCatalogue: resolveCatalogueSpy };
       const input = {
         locale: 'en',
         email: 'buyer@unbound-tax.example',
@@ -701,12 +726,20 @@ it('refuses unbound external payment and tax providers with zero vendor calls an
         city: 'New York',
         postalCode: '10001',
         acquisitionCapability: 'subscription-acquisition.v1',
-        cart: { schemaVersion: 1, configuration: externalTaxConfig.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: 'TAX-01', quantity: 1 }] },
+        cart: { schemaVersion: 1, configuration: externalTaxConfig.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: 'UNKNOWN-SKU', quantity: 1 }] },
       };
-      expect(await dispatchAction(taxBindings, 'offer.validate', input, anonContext(externalTaxConfig)))
+      expect(await dispatchAction(guardedTaxBindings, 'offer.validate', input, anonContext(externalTaxConfig)))
         .toMatchObject({ ok: false, code: 'starter_tax_provider_unbound', status: 503 });
-      expect(await dispatchAction(taxBindings, 'checkout.create', input, anonContext(externalTaxConfig)))
+      expect(await dispatchAction(guardedTaxBindings, 'checkout.create', input, anonContext(externalTaxConfig)))
         .toMatchObject({ ok: false, code: 'starter_tax_provider_unbound', status: 503 });
+      expect(resolveCatalogueSpy).not.toHaveBeenCalled();
+      // Scheduled renewal and scheduled tax posting refuse with zero DB/network I/O.
+      expect(await runScheduledRenewal('postgresql://starter_runtime@127.0.0.1:1/unreachable', {
+        ...externalTaxConfig,
+        renewal: { ...externalTaxConfig.renewal, enabled: true },
+      }, { publicOrigin, capture: memoryCapture().port })).toMatchObject({ kind: 'refused', code: 'starter_tax_provider_unbound' });
+      expect(await runScheduledTaxPosting('postgresql://starter_runtime@127.0.0.1:1/unreachable', externalTaxConfig))
+        .toMatchObject({ kind: 'refused', code: 'starter_tax_provider_unbound' });
       expect((await taxDb.owner.query('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0].n).toBe(0);
     } finally {
       await taxBindings.close();
@@ -857,6 +890,17 @@ it('never grants operator access from brief.operator alone and never restores a 
       .toEqual([{ membership_state: 'revoked' }]);
     expect((await db.owner.query('SELECT active FROM public.platform_communication_operators WHERE principal_id = $1', [principalId])).rows)
       .toEqual([{ active: false }]);
+
+    // Legitimate re-invitation of a previously revoked admin is admitted by operatorRosterSql (invited_at > membership_revoked_at).
+    const reissued = await invitations.issue({
+      actorPrincipalId: backupAdminId,
+      targetPrincipalId: principalId,
+      email: operatorEmail,
+      role: 'admin',
+      ttlSeconds: 300,
+    });
+    expect(reissued).toMatchObject({ code: 'INVITATION_REISSUED' });
+    expect((await db.owner.query(operatorRosterSql.replace(":'email'", '$1'), [operatorEmail])).rows[0].count).toBe('1');
   } finally {
     await bindings.close();
     await db.close();

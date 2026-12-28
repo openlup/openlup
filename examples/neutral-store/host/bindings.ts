@@ -60,6 +60,8 @@ export interface ActionContext {
 export type ActionBinding = ((input: ActionInput, context: ActionContext) => Promise<ActionResult>) & {
   /** Native create owns fresh admission after reading the receipt under the key lock. */
   readsCheckoutReceipt?: true;
+  /** Host-boundary refusal for an unbound brief-requested provider; short-circuits before DB prechecks. */
+  unboundProviderRefusal?: true;
 };
 
 export interface PaymentWebhookBinding {
@@ -387,6 +389,7 @@ export async function dispatchAction(
   const limit = operationLimits[operation];
   if (limit) return { ok: false, code: limit.code };
   const action = bindings.actions[operation];
+  if (action?.unboundProviderRefusal) return action(input, context);
   if (operation === 'offer.validate' || operation === 'checkout.create') {
     const preCheck = parseCheckoutCart(context.config.id, input.cart);
     if (!preCheck.ok) {
