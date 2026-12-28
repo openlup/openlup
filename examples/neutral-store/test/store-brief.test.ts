@@ -273,10 +273,12 @@ test('one command writes the store of a brief, repeats without a change and refu
   assert.deepEqual(JSON.parse(readFileSync(join(app, 'owned/storefront-proof.json'), 'utf8')).routes.selectionEntry,
     { one_time: '/cart?mode=one_time&line=SHAKER%3A1' });
 
-  // When an offered mode has no sellable product, nothing is written and the refusal guides the fix.
+  // When an offered mode has no sellable product, nothing is written (including uncopied images) and the refusal guides the fix.
   rmSync(join(app, 'volume'));
   const beforeOutOfStock = owned();
   const allEmpty = structuredClone(next);
+  writeFileSync(join(app, 'uncopied.png'), png(8));
+  allEmpty.brand.hero.image = 'uncopied.png';
   for (const product of allEmpty.products) product.stock = 0;
   const emptyRefused = await up(allEmpty);
   assert.equal(emptyRefused.status, 2, emptyRefused.stderr);

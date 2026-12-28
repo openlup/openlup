@@ -329,7 +329,10 @@ function selectionEntrySkus(entryPath: string): string[] {
   });
 }
 
-export async function buildShippedProofFromConfigurations(configurations: Record<string, StoreConfig>): Promise<StorefrontProofFile> {
+export async function buildShippedProofFromConfigurations(
+  configurations: Record<string, StoreConfig>,
+  tier: ProofTier = defaultTier,
+): Promise<StorefrontProofFile> {
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
   const locale = config.market.defaultLocale;
@@ -353,7 +356,7 @@ export async function buildShippedProofFromConfigurations(configurations: Record
         `No sellable product (stock above 0) is available for ${mode} in configuration ${JSON.stringify(id)}.`,
         'The storefront proof needs a product with positive stock for each offered purchase mode.',
         'Set stock above 0 for at least one product in each offered purchase mode, or replenish stock.',
-        proofRecheck);
+        tierRecheck(tier));
     }
     const { cadence, lines: [first, ...others] } = cart;
     return [buildSelectionEntryPath(locale, mode, first!.sku, first!.quantity),
@@ -382,10 +385,25 @@ export async function checkoutProofFile(file: StorefrontProofFile, config: Store
   const entries = file.routes?.selectionEntry;
   // A store that sells one mode has no mixed cart to prove, so its declared links stay.
   if (!entries?.per_line && soldModes(config).length < 2) return file;
-  const a = config.offer.products.find(product => product.permittedPurchaseModes.includes('one_time') && product.permittedPurchaseModes.includes('subscription'));
-  const b = config.offer.products.find(product => product !== a && product.permittedPurchaseModes.includes('one_time'));
+  const stockQuantities = stockOf(config);
+  const sellable = stockQuantities
+    ? config.offer.products.filter(product => !isOutOfStock(stockQuantities, product.sku))
+    : config.offer.products;
+  const a = sellable.find(product => product.permittedPurchaseModes.includes('one_time') && product.permittedPurchaseModes.includes('subscription'));
+  const b = sellable.find(product => product !== a && product.permittedPurchaseModes.includes('one_time'));
   const { selectionEntryPath } = await import('../shared/selection-entry.ts');
-  if (!entries?.per_line && (!a || !b)) throw new Error('Declare routes.selectionEntry.per_line for a custom mixed checkout proof.');
+  if (!entries?.per_line && (!a || !b)) {
+    const modeEligibleA = config.offer.products.find(product => product.permittedPurchaseModes.includes('one_time') && product.permittedPurchaseModes.includes('subscription'));
+    const modeEligibleB = config.offer.products.find(product => product !== modeEligibleA && product.permittedPurchaseModes.includes('one_time'));
+    if (modeEligibleA && modeEligibleB) {
+      throw refusal('starter_storefront_selection_unsellable', `${proofPath}#routes.selectionEntry.subscription`,
+        `No sellable product combination (stock above 0) is available for the mixed checkout proof in configuration ${JSON.stringify(config.id)}.`,
+        'The mixed checkout proof needs a sellable product available in both modes and a second sellable one-time product.',
+        'Set stock above 0 for those products (or replenish stock), or declare routes.selectionEntry.per_line.',
+        proofRecheck);
+    }
+    throw new Error('Declare routes.selectionEntry.per_line for a custom mixed checkout proof.');
+  }
   const subscription = entries?.per_line ?? selectionEntryPath(config.market.defaultLocale, {
     schemaVersion: 2, configuration: config.id,
     subscription: { offerVersion: 'classic', cadenceDays: config.offer.defaultCadenceDays },
@@ -410,7 +428,17 @@ export function proofFileWithState(file: StorefrontProofFile, config: StoreConfi
 }
 
 async function buildLocalShippedProof(): Promise<StorefrontProofFile> {
-  return await buildShippedProofFromConfigurations(await readLocalStoreConfigurations());
+  const configurations = await readLocalStoreConfigurations();
+  try {
+    return await buildShippedProofFromConfigurations(configurations);
+  } catch (error) {
+    // Keep module import non-throwing when a local configuration is out of stock; callers get the refusal from readStorefrontProof.
+    if (installationFinding(error)?.code === 'starter_storefront_selection_unsellable') {
+      const id = Object.keys(configurations)[0];
+      return id ? deepFreeze({ ...minimalShippedProof, configurations: [id] }) : minimalShippedProof;
+    }
+    throw error;
+  }
 }
 
 /**
@@ -584,7 +612,7 @@ export async function readStorefrontProof(
     // Only a path with no entry at all is absent; a dangling link or any other entry that cannot be read refuses.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !await lstat(path).then(() => true, () => false)) {
       const configurations = await loadProofConfigurations(root, targetUrl);
-      const proofFile = targetUrl ? await buildShippedProofFromConfigurations(configurations) : shippedStorefrontProof;
+      const proofFile = await buildShippedProofFromConfigurations(configurations, tier);
       return { source: 'shipped', proofFile, digest: null, configuration: proofFile.configurations[0]!, configurations };
     }
     throw refusal('starter_storefront_proof_file_unreadable', proofPath, `${proofPath} exists but cannot be read as a file (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
@@ -624,7 +652,7 @@ export async function readStorefrontProof(
   const stockQuantities = stockOf(configurations[configuration]);
   if (stockQuantities) {
     for (const [mode, entryPath] of Object.entries(proofFile.routes?.selectionEntry ?? {})) {
-      const empty = selectionEntrySkus(entryPath).filter(sku => isOutOfStock(stockQuantities, sku));
+      const empty = [...new Set(selectionEntrySkus(entryPath).filter(sku => isOutOfStock(stockQuantities, sku)))];
       if (empty.length > 0) {
         throw refusal('starter_storefront_selection_unsellable', `${proofPath}#routes.selectionEntry.${mode}`,
           `The ${mode} selection entry references out-of-stock SKU${empty.length === 1 ? '' : 's'}: ${empty.join(', ')}.`,
