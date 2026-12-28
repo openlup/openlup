@@ -425,7 +425,9 @@ in force. The subscription stays active.
 
 Only an unattended charge can authorize or use an automatic retry. A failed
 payer session requires reconciliation. An imported payer attempt cannot
-replace the active automatic attempt. For a
+replace the active automatic attempt. A provider-facing import then requires
+an explicit unattended flow. A blocked preflight keeps its receipt without
+changing the active attempt. For a
 customer repairing a method, use the separate setup flow described below.
 
 ### Check tax evidence before retrying a US renewal

@@ -883,6 +883,10 @@ it("does not promote a failed payer session into an unattended retry", async () 
   const retry = () => call(env.owner, "subscription_retry_prepare", [f.r.operation, prepare.idempotencyKey,
     { ...prepare, orderRef: f.order, amountMinor: f.r.snapshot.totalAmountMinor, currency: "XXX" }, due]);
   await expect(retry()).rejects.toThrow("subscription_retry_recovery_not_authorized");
+  // Finalization can merge provider fields over the original request.
+  await env.owner.query(`UPDATE public.payment_provider_attempts SET request_payload =
+    request_payload || '{"providerFlow":"off_session_payment"}'::jsonb WHERE id=$1`, [f.a.paymentAttemptId]);
+  await expect(retry()).rejects.toThrow("subscription_retry_recovery_not_authorized");
   expect((await env.owner.query("SELECT active_attempt_id FROM public.payment_provider_states WHERE id=$1", [f.intent])).rows)
     .toEqual([{ active_attempt_id: f.a.paymentAttemptId }]);
 });
@@ -907,9 +911,18 @@ it("keeps a promised renewal retry while another payer session is open and binds
   await env.owner.query("UPDATE public.payment_provider_attempts SET status='expired' WHERE id=$1", [payer]);
   expect(await retry()).toMatchObject({ execute: true });
   await expect(control().prepareProviderAttempt({ ...prepare, providerFlow: "one_time_payment" })).rejects.toThrow("subscription_retry_recovery_not_authorized");
-  await expect(control().recordAttempt({ idempotencyKey: prepare.idempotencyKey, paymentIntentId: f.intent,
-    provider: prepare.provider, providerAttemptId: randomUUID(), providerSessionId: null, attemptStatus: "requires_action",
-    nextActionKind: "redirect", requestPayload: { ...prepare, providerFlow: "one_time_payment" }, responsePayload: {} }))
-    .rejects.toThrow("subscription_retry_recovery_not_authorized");
+  const blocked = { idempotencyKey: randomUUID(), paymentIntentId: f.intent, provider: prepare.provider,
+    providerAttemptId: null, providerSessionId: null, attemptStatus: "blocked_preflight" as const, nextActionKind: null,
+    requestPayload: {}, responsePayload: { providerCall: false } };
+  const receipt = await control().recordAttempt(blocked);
+  expect(await control().recordAttempt(blocked)).toEqual({ ...receipt, replayed: true });
+  for (const requestPayload of [{ ...prepare, providerFlow: "one_time_payment" }, {}, { providerFlow: null }, { providerFlow: "unknown" }]) {
+    await expect(control().recordAttempt({ idempotencyKey: prepare.idempotencyKey, paymentIntentId: f.intent,
+      provider: prepare.provider, providerAttemptId: randomUUID(), providerSessionId: randomUUID(), attemptStatus: "requires_action",
+      nextActionKind: "redirect", requestPayload, responsePayload: {} }))
+      .rejects.toThrow("subscription_retry_recovery_not_authorized");
+  }
+  expect((await env.owner.query(`SELECT active_attempt_id,status,payment_status FROM public.payment_provider_states WHERE id=$1`,
+    [f.intent])).rows).toEqual([{ active_attempt_id: f.a.paymentAttemptId, status: "failed", payment_status: "failed" }]);
   expect(await control().prepareProviderAttempt(prepare)).toMatchObject({ replayed: false });
 });

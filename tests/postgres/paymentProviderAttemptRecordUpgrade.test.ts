@@ -311,14 +311,20 @@ const guard = `  IF EXISTS (
   END IF;
 
 `;
-const payerGuard = `  -- Imported attempts share the active pointer with prepared attempts.
-  -- A payer flow must not replace the predecessor of an automatic retry.
-  IF v_intent.target_kind='subscription_cycle'
-    AND p_request_payload->>'providerFlow' NOT IN ('off_session_payment','recurring_charge')
-    AND (EXISTS (SELECT FROM public.subscription_retry_obligations WHERE settlement_intent_id=v_intent.id)
-      OR EXISTS (SELECT FROM public.payment_provider_attempts WHERE id=v_intent.active_attempt_id
-        AND request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge'))) THEN
-    RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+const payerGuard = `  -- Protect the automatic predecessor even if an old no-call import
+  -- displaced the active pointer. Replay has already returned above.
+  IF v_intent.target_kind='subscription_cycle' AND (
+    EXISTS (SELECT FROM public.subscription_retry_obligations WHERE settlement_intent_id=v_intent.id)
+    OR EXISTS (SELECT FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=v_intent.id
+      AND a.request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge'))
+    OR EXISTS (SELECT FROM public.payment_provider_transitions t WHERE t.settlement_intent_id=v_intent.id
+      AND t.reason='provider_attempt_prepared' AND t.payload->>'providerFlow' IN ('off_session_payment','recurring_charge'))
+  ) THEN
+    IF p_attempt_status='blocked_preflight' THEN
+      v_keep_state := true;
+    ELSIF (p_request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge')) IS NOT TRUE THEN
+      RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+    END IF;
   END IF;
 
 `;
@@ -358,7 +364,10 @@ async function upgrade(store: AccountMutationsStore) {
   expect(installed).toEqual(attributes);
   const closed = before.replace(seam, inserted);
   expect(source.normalized).toContain(`$$${closed}$$;`);
-  expect(after).toBe(closed.replace(guard, guard + payerGuard));
+  expect(after).toBe(closed.replace(guard, guard + payerGuard)
+    .replace("  v_provider_call boolean;", "  v_provider_call boolean;\n  v_keep_state boolean := false;")
+    .replace("WHERE id = v_intent.id;", "WHERE id = v_intent.id AND NOT v_keep_state;")
+    .replace("WHERE payment_id = v_intent.payment_id;", "WHERE payment_id = v_intent.payment_id AND NOT v_keep_state;"));
   expect((await store.runner.apply()).applied).toEqual([]);
   console.info(`Recorder statement ${digest(source.before)} -> ${digest(source.normalized)}. Installed body ${digest(before)} -> ${digest(after)}. Added ${(guard + payerGuard).trimEnd().split("\n").length} lines at the first-write seam.`);
 }

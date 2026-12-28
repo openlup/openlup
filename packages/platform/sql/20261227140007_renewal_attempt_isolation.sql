@@ -100,6 +100,9 @@ BEGIN
         AND s.id::text=failure->>'paymentIntentId' AND a.provider=failure->>'provider'
         AND a.status='failed' AND s.status='failed'
         AND a.request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge')
+        AND NOT EXISTS (SELECT FROM public.payment_provider_transitions t
+          WHERE t.settlement_intent_id=s.id AND t.payment_attempt_id=a.id AND t.reason='provider_attempt_prepared'
+            AND (t.payload->>'providerFlow' IN ('off_session_payment','recurring_charge')) IS NOT TRUE)
         AND (rung.attempt_sequence<>last_failure OR a.id=s.active_attempt_id)
         AND (rung.attempt_sequence=0 OR (a.idempotency_key=rung.preparation->>'idempotencyKey'
           AND a.request_payload->>'paymentMethodRef'=rung.preparation->>'paymentMethodRef'));
@@ -736,6 +739,7 @@ DECLARE
   v_intent_status text;
   v_payment_status text;
   v_provider_call boolean;
+  v_keep_state boolean := false;
   v_response jsonb;
 BEGIN
   IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' OR length(p_idempotency_key) < 8
@@ -817,14 +821,20 @@ BEGIN
     RAISE EXCEPTION 'payment_control_attempt_intent_not_retryable' USING ERRCODE = '22023';
   END IF;
 
-  -- Imported attempts share the active pointer with prepared attempts.
-  -- A payer flow must not replace the predecessor of an automatic retry.
-  IF v_intent.target_kind='subscription_cycle'
-    AND p_request_payload->>'providerFlow' NOT IN ('off_session_payment','recurring_charge')
-    AND (EXISTS (SELECT FROM public.subscription_retry_obligations WHERE settlement_intent_id=v_intent.id)
-      OR EXISTS (SELECT FROM public.payment_provider_attempts WHERE id=v_intent.active_attempt_id
-        AND request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge'))) THEN
-    RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+  -- Protect the automatic predecessor even if an old no-call import
+  -- displaced the active pointer. Replay has already returned above.
+  IF v_intent.target_kind='subscription_cycle' AND (
+    EXISTS (SELECT FROM public.subscription_retry_obligations WHERE settlement_intent_id=v_intent.id)
+    OR EXISTS (SELECT FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=v_intent.id
+      AND a.request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge'))
+    OR EXISTS (SELECT FROM public.payment_provider_transitions t WHERE t.settlement_intent_id=v_intent.id
+      AND t.reason='provider_attempt_prepared' AND t.payload->>'providerFlow' IN ('off_session_payment','recurring_charge'))
+  ) THEN
+    IF p_attempt_status='blocked_preflight' THEN
+      v_keep_state := true;
+    ELSIF (p_request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge')) IS NOT TRUE THEN
+      RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+    END IF;
   END IF;
 
   INSERT INTO public.payment_provider_receipts (
@@ -879,7 +889,7 @@ BEGIN
      SET active_attempt_id = v_attempt.id,
          status = v_intent_status,
          updated_at = now()
-   WHERE id = v_intent.id;
+   WHERE id = v_intent.id AND NOT v_keep_state;
 
   UPDATE public.payment_provider_states
      SET payment_status = v_payment_status,
@@ -891,7 +901,7 @@ BEGIN
            'source', 'payment.control.v0'
          ),
          updated_at = now()
-   WHERE payment_id = v_intent.payment_id;
+   WHERE payment_id = v_intent.payment_id AND NOT v_keep_state;
 
   INSERT INTO public.outbox_events (
     aggregate_type,
