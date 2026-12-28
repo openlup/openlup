@@ -92,7 +92,13 @@ export function writePrTestedTree({
     return skip('HEAD is not a two-parent pull_request merge commit');
   }
   const [mergeCommitSha, parent1Sha, parent2Sha] = parents;
-  if (parent1Sha !== prBaseSha) return skip('HEAD first parent does not match pull request base SHA');
+  if (parent1Sha !== prBaseSha) {
+    try {
+      runGit(['merge-base', '--is-ancestor', prBaseSha, parent1Sha]);
+    } catch {
+      return skip('HEAD first parent does not descend from pull request base SHA');
+    }
+  }
   if (parent2Sha !== prHeadSha) return skip('HEAD second parent does not match pull request head SHA');
   if (!SHA.test(testedTreeSha)) return skip('invalid HEAD tree SHA');
   const record = {
@@ -565,10 +571,37 @@ export async function completedPullRequestLanesForMergeGroup({
       || payload.pr !== prNumber
       || payload.pr_head_sha !== prHeadSha
       || payload.parent2_sha !== prHeadSha
+      || !SHA.test(payload.pr_base_sha ?? '')
       || !SHA.test(payload.parent1_sha ?? '')
-      || payload.pr_base_sha !== payload.parent1_sha
       || !SHA.test(payload.tested_tree_sha ?? '')) {
       throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
+    }
+
+    if (payload.pr_base_sha !== payload.parent1_sha) {
+      // Main advanced between PR base SHA and pull_request checkout's parent1_sha.
+      // Prove pr_base_sha -> parent1_sha is a strict ancestor advance on non-CI paths
+      // disjoint from parent1_sha..tested_tree_sha so scope-gate saw a strict superset.
+      let driftDiffRaw;
+      let prTreeDiffRaw;
+      try {
+        proofGit(['merge-base', '--is-ancestor', payload.pr_base_sha, payload.parent1_sha]);
+        driftDiffRaw = proofGit(['diff', '--no-renames', '--name-status', '-z', payload.pr_base_sha, payload.parent1_sha, '--']);
+        prTreeDiffRaw = proofGit(['diff', '--no-renames', '--name-status', '-z', payload.parent1_sha, payload.tested_tree_sha, '--']);
+      } catch {
+        throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
+      }
+      const parsedDriftDiff = parseNameStatusDiff(driftDiffRaw);
+      const parsedPrTreeDiff = parseNameStatusDiff(prTreeDiffRaw);
+      if (!parsedDriftDiff || !parsedPrTreeDiff) {
+        throw new ReuseEvidenceError('unable to parse base-drift diff for pr-tested-tree verification', false);
+      }
+      const prTreePathSet = new Set(parsedPrTreeDiff.paths);
+      if (parsedDriftDiff.paths.some(path => prTreePathSet.has(path))) {
+        throw new ReuseEvidenceError('pr_base_sha..parent1_sha overlaps PR changes; cannot verify scope-gate coverage', false);
+      }
+      if (parsedDriftDiff.paths.length > 0 && hasSensitiveCiPath(parsedDriftDiff.paths)) {
+        throw new ReuseEvidenceError('main moved on CI/reuse files before pull_request checkout', false);
+      }
     }
 
     let decision;
