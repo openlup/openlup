@@ -245,40 +245,60 @@ async function timedRead<T>(request: Promise<T>, signal: AbortSignal): Promise<T
   }
 }
 
+// Date.parse normalizes timezone offsets but truncates fractions to milliseconds.
+function instant(ms: number, iso?: string) {
+  return { ms, tail: iso?.match(/\.(\d+)/u)?.[1].slice(3) ?? "" };
+}
+type ParcelInstant = ReturnType<typeof instant>;
+
+function compareInstant(left: ParcelInstant, right: ParcelInstant): number {
+  if (left.ms !== right.ms) return left.ms - right.ms;
+  const length = Math.max(left.tail.length, right.tail.length);
+  const a = left.tail.padEnd(length, "0"), b = right.tail.padEnd(length, "0");
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
 function completeDelivery(
   snapshots: readonly CarrierTrackingSnapshot[],
   replacements: Readonly<Record<string, string>>,
-  dispatched: number,
-  now: number,
+  dispatched: ParcelInstant,
+  now: ParcelInstant,
 ): CarrierTrackingSnapshot | null {
-  const arrivals = new Map<string, number>();
-  const returned = new Map<string, number>();
+  const withinWindow = (value: unknown) => {
+    const iso = parseTimezoneExplicitIsoTimestamp(value);
+    if (!iso) return null;
+    const time = instant(Date.parse(iso), iso);
+    return compareInstant(time, dispatched) >= 0 && compareInstant(time, now) <= 0 ? time : null;
+  };
+  const arrivals = new Map<string, ParcelInstant>();
+  const returned = new Map<string, ParcelInstant>();
+  let latest: CarrierTrackingSnapshot | null = null;
   for (const snapshot of snapshots) {
+    const number = snapshot.trackingNumber;
     if (snapshot.status === "delivered") {
-      const time = parseTimezoneExplicitIsoTimestamp(snapshot.deliveredAtIso);
-      if (!time || Date.parse(time) < dispatched || Date.parse(time) > now) return null;
-      arrivals.set(snapshot.trackingNumber, Date.parse(time));
+      const time = withinWindow(snapshot.deliveredAtIso);
+      if (!time) return null;
+      arrivals.set(number, time);
+      const order = latest ? compareInstant(time, arrivals.get(latest.trackingNumber)!) : 1;
+      if (!latest || order > 0 || (order === 0 && number < latest.trackingNumber)) latest = snapshot;
     } else if (snapshot.status === "return_to_sender") {
-      const times = snapshot.checkpoints.filter(point => point.status === "return_to_sender")
-        .map(point => Date.parse(parseTimezoneExplicitIsoTimestamp(point.occurredAtIso) ?? ""));
-      const time = Math.max(...times);
-      if (!Number.isFinite(time) || time < dispatched || time > now) return null;
-      returned.set(snapshot.trackingNumber, time);
+      for (const point of snapshot.checkpoints) {
+        if (point.status !== "return_to_sender") continue;
+        const time = withinWindow(point.occurredAtIso);
+        if (!time) return null;
+        const previous = returned.get(number);
+        if (!previous || compareInstant(time, previous) > 0) returned.set(number, time);
+      }
+      if (!returned.has(number)) return null;
     } else return null;
   }
   const covered = new Set<string>();
   if (Object.keys(replacements).length !== returned.size) return null;
   for (const [number, time] of returned) {
     const next = Object.hasOwn(replacements, number) ? replacements[number] : undefined;
-    if (!next || covered.has(next) || (arrivals.get(next) ?? 0) <= time) return null;
+    const arrival = next && arrivals.get(next);
+    if (!next || covered.has(next) || !arrival || compareInstant(arrival, time) <= 0) return null;
     covered.add(next);
-  }
-  let latest: CarrierTrackingSnapshot | null = null;
-  for (const snapshot of snapshots) {
-    if (snapshot.status !== "delivered") continue;
-    const time = arrivals.get(snapshot.trackingNumber)!;
-    const prior = latest && arrivals.get(latest.trackingNumber);
-    if (!latest || prior == null || time > prior || (time === prior && snapshot.trackingNumber < latest.trackingNumber)) latest = snapshot;
   }
   return latest;
 }
@@ -484,7 +504,8 @@ export async function runCarrierTrackingSweep(
     }
     if (snapshots.length !== numbers.length || ((deadline !== undefined || input.multiParcel) && stop())) continue;
     const snapshot = input.multiParcel
-      ? completeDelivery(snapshots, candidate.replacements ?? {}, item.dispatchedMs, nowMs)
+      ? completeDelivery(snapshots, candidate.replacements ?? {}, instant(item.dispatchedMs, item.dispatchedAtIso),
+        instant(nowMs, typeof input.now === "string" ? input.now : undefined))
       : snapshots[0];
     if (!snapshot) {
       const outstanding = snapshots.find(parcel => parcel.status !== "delivered");

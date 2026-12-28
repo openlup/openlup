@@ -491,6 +491,28 @@ describe("optional sweep controls", () => {
     expect(recordDelivery).toHaveBeenCalledTimes(2);
   });
 
+  it.each([["A", "B"], ["B", "A"]])("orders sub-millisecond deliveries and replacements starting with %s", async (a, b) => {
+    const recordDelivery = vi.fn();
+    const earlier = "2024-06-19T11:00:00.123100+01:00";
+    const later = "2024-06-19T10:00:00.123999Z";
+    const run = (returned: boolean, arrival: string) => runCarrierTrackingSweep({
+      now: NOW_ISO, multiParcel: true, recordDelivery,
+      listCandidates: async () => [{ ...candidate, trackingNumbers: [a, b], replacements: returned ? { A: "B" } : undefined }],
+      trackingPort: createStubTrackingPort(number => ({ ok: true, snapshot: returned && number === "A"
+        ? makeSnapshot(number, "return_to_sender", { checkpoints: [
+          { occurredAtIso: earlier, status: "return_to_sender", message: "returned" },
+        ] })
+        : makeSnapshot(number, "delivered", { deliveredAtIso: number === "A" ? earlier : arrival }) })),
+    });
+    expect((await run(true, "2024-06-19T10:00:00.1231Z")).deliveredRecorded).toBe(0);
+    for (const returned of [false, true]) {
+      expect((await run(returned, later)).deliveredRecorded).toBe(1);
+      expect(recordDelivery).toHaveBeenLastCalledWith(expect.objectContaining({
+        deliveredAtIso: later, idempotencyKey: "carrier-tracking-sweep:group:B:delivered",
+      }));
+    }
+  });
+
   it("advances in page order across skipped rows and repeated outages", async () => {
     const recordDelivery = vi.fn();
     const rows = ["B", "A", "skip", "C"].map(fulfillmentId =>
