@@ -11,15 +11,18 @@ import { preparePackages } from "./package-build.ts";
 import { SYSTEM_GIT } from "./system-git.ts";
 import { isolatedConsumerEnv, readCurrentPackManifest } from "./pack-manifest-input.ts";
 
-function resolvePackageGateVitestWorkers(raw = processEnvironment.VITEST_MAX_WORKERS): string {
+export function resolvePackageGateVitestWorkers(
+  raw = processEnvironment.VITEST_MAX_WORKERS,
+  cores = availableParallelism(),
+): string {
+  const normalizedCores = Math.max(1, cores);
   const trimmed = raw?.trim() ?? "";
   if (/^[1-9]\d*$/u.test(trimmed)) return trimmed;
-  const percent = /^(100|[1-9]\d?)(?:\.\d+)?%$/u.exec(trimmed);
+  const percent = /^(100|[1-9]\d?(?:\.\d+)?)%$/u.exec(trimmed);
   if (percent) {
-    const cores = Math.max(1, availableParallelism());
-    return String(Math.max(1, Math.min(cores, Math.round((Number(percent[1]) / 100) * cores))));
+    return String(Math.max(1, Math.min(normalizedCores, Math.round((Number(percent[1]) / 100) * normalizedCores))));
   }
-  return "2";
+  return String(Math.min(normalizedCores, 2));
 }
 
 const NPM_CLI = resolveNpmCli();
