@@ -680,9 +680,10 @@ for (const kind of ['malformed', 'unreadable']) test(`verification handles the $
     assert.equal(result.status, 74, result.stdout || result.stderr);
     return;
   }
-  assert.equal(result.status, 2, result.stdout || result.stderr);
+  assert.equal(result.status, 1, result.stdout || result.stderr);
   const report = JSON.parse(result.stdout);
-  assert.equal(report.state, 'unknown');
+  assert.equal(report.state, 'unsatisfied');
+  assert.equal(report.status, 'unsatisfied');
   const flow = report.storefront.flows[0];
   assert.equal(flow.proven.state, 'unmet');
   const refused = flow.proven.findings.find((finding: { file?: string }) => finding.file === path);
@@ -2404,7 +2405,7 @@ test('checkout verification selects one profile and reports the same missing evi
   assert.equal(Object.hasOwn(JSON.parse(verify().stdout).storefront, 'checkoutGoal'), false);
   await writeFile(join(app, 'goal.json'), JSON.stringify(mixed));
   const result = verify('--checkout', 'goal.json');
-  assert.equal(result.status, 2, result.stderr);
+  assert.equal(result.status, 1, result.stderr);
   const printed = JSON.parse(result.stdout).storefront.checkoutGoal;
   const recheck = "openlup verify --app './verify.mjs' --checkout 'goal.json' --json";
   assert.deepEqual(printed, { ...assessment, findings: assessment.findings.map(row =>
@@ -2737,6 +2738,97 @@ test('createVerificationInput reuses canonical provider binding truth, recurring
     backgroundStatus: { configuration: originCfg.id, project: 'demo', worker: true },
   });
   assert.equal(noObservedInput.storefront?.readinessMeta?.proofExpected?.origin, null);
+
+  // Isolated disabled renewal (all providers bound, worker running, target local) yields unsatisfied even when inventoryComplete is false.
+  const disabledRenewalOnly = structuredClone(base);
+  disabledRenewalOnly.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
+  disabledRenewalOnly.renewal.enabled = false;
+  const disabledRenewalReport = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+    configurations: { [disabledRenewalOnly.id]: disabledRenewalOnly },
+    backgroundStatus: { configuration: disabledRenewalOnly.id, project: 'demo', worker: true },
+  }));
+  assert.equal(disabledRenewalReport.status, 'unsatisfied');
+  assert.equal(disabledRenewalReport.state, 'unsatisfied');
+  assert.ok(disabledRenewalReport.items.some(i => i.id === 'schedule:renewals' && i.passed === false));
+
+  // Isolated proofFileRefusal (all providers bound, renewal enabled, worker running) yields unsatisfied even when inventoryComplete is false.
+  const badProofApp = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': '{',
+  });
+  const renewalOn = structuredClone(disabledRenewalOnly);
+  renewalOn.renewal.enabled = true;
+  const badProofReport = await verifyApp(await createVerificationInput(badProofApp, undefined, undefined, {
+    configurations: { [renewalOn.id]: renewalOn },
+    backgroundStatus: { configuration: renewalOn.id, project: 'demo', worker: true },
+  }));
+  assert.equal(badProofReport.status, 'unsatisfied');
+  assert.equal(badProofReport.state, 'unsatisfied');
+  assert.ok(badProofReport.items.some(i => i.id === 'proof:storefront' && i.passed === false));
+
+  // Multi-configuration proof file round-trips storefrontProofReport().proof -> createVerificationInput({ proofObserved }) -> verifyApp() with proof.matched === true.
+  const multiIds = Object.keys(configurations) as [string, ...string[]];
+  const multiConfigs: Record<string, StoreConfig> = Object.fromEntries(multiIds.map(id => {
+    const cfg = structuredClone(oneTime);
+    cfg.id = id;
+    return [id, cfg];
+  }));
+  const multiProofFile = { ...ownedDeclaration(), configurations: multiIds, widths: [1280] as [number, ...number[]] };
+  const multiApp = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/client/dist/index.html': '<!doctype html><script type="module" src="/assets/owned.js"></script>',
+    'owned/storefront-proof.json': JSON.stringify(multiProofFile),
+  });
+  const multiProofDef = await readStorefrontProof(multiApp, undefined, undefined, '');
+  const primaryMultiId = multiIds[0]!;
+  const multiProof: StorefrontProof = { ...multiProofDef, configuration: primaryMultiId, configurations: multiConfigs };
+  const multiIdentity = await storefrontBuildIdentity(multiApp, multiProof, undefined, 'postgres_sandbox');
+  const oneTimeScenarios = storefrontScenarios.filter(s => s.purchaseMode !== 'subscription');
+  const multiVerdicts: StorefrontVerdict[] = [];
+  for (const flow of storefrontFlows) {
+    for (const tier of flow.tiers) {
+      for (const req of tier.scenarios) {
+        const scenario = oneTimeScenarios.find(s => s.id === req.id);
+        if (!scenario) continue;
+        const expected = expectedStorefrontResult(scenario, tier.id === 'fixture_preview' ? fixtureOutcomes : declared);
+        for (const profile of multiIds) {
+          for (const width of tier.widths ?? [320, 1280]) {
+            const v = verdictFor(scenario, req.result, [], row => {
+              Object.assign(row, { tier: tier.id, width, profile, build: multiIdentity.build, runId: `multi-${tier.id}-${profile}-${scenario.id}-${width}` });
+              row.control.applied = scenario.control.kind !== 'none';
+              if (scenario.control.action) row.control.action = scenario.control.action;
+              if (scenario.control.kind === 'other_policy') row.control.negates = 'awaiting_payment';
+              row.harness.observer = tier.id === 'fixture_preview' ? 'fixture' : 'package';
+              row.harness.declaredOutcomes = expected.declared;
+            });
+            multiVerdicts.push(v);
+          }
+        }
+      }
+    }
+  }
+  const multiProofReport = await storefrontProofReport(multiApp, 'multi-config-run', {
+    proof: multiProof, identity: multiIdentity, scenarios: [oneTimeScenarios[0]!], widths: [1280], playwrightExit: 0, tier: 'postgres_sandbox',
+  });
+  const multiInput = await createVerificationInput(multiApp, undefined, undefined, {
+    configurations: multiConfigs,
+    backgroundStatus: { configuration: primaryMultiId, project: 'demo', worker: true },
+    proofObserved: multiProofReport.proof,
+  });
+  assert.equal(multiInput.storefront?.readinessMeta?.proofExpected?.configDigest, multiProofReport.proof.configDigest);
+  const multiVerified = await verifyApp({
+    ...multiInput,
+    inventoryComplete: true,
+    storefront: {
+      ...multiInput.storefront!,
+      boundOperations: Object.keys(multiInput.storefront!.declaredOperations),
+      judgedVerdicts: multiVerdicts,
+    },
+  });
+  assert.equal(multiVerified.proof.matched, true);
+  assert.equal(multiVerified.status, 'satisfied');
 });
 
 test('proof kit emits single-document bound proof JSON, explains not_run scenarios and reports empty stock as passed: null', async () => {
@@ -2745,6 +2837,7 @@ test('proof kit emits single-document bound proof JSON, explains not_run scenari
     'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
   });
   const emptyConfig = structuredClone(selectDemoConfiguration());
+  emptyConfig.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
   for (const sku of Object.keys(emptyConfig.purchase.stock.quantities)) emptyConfig.purchase.stock.quantities[sku] = 0;
   const proof: StorefrontProof = { source: 'shipped', proofFile: shippedStorefrontProof, digest: null, configuration: emptyConfig.id, configurations: { [emptyConfig.id]: emptyConfig } };
   const report = await storefrontProofReport(app, 'empty-stock-run', {
@@ -2757,6 +2850,8 @@ test('proof kit emits single-document bound proof JSON, explains not_run scenari
   assert.ok(report.proof.configDigest?.startsWith('sha256:'));
   assert.equal(report.proof.mode, 'local');
   assert.equal(report.nextAction?.code, 'OPENLUP_E_INVENTORY_EMPTY');
+  assert.equal(report.nextAction?.file, 'owned/brief.ts');
+  assert.equal(report.nextAction?.field, 'products[].stock');
   const jsonText = formatStorefrontProofJson([report], { tier: 'postgres_sandbox', playwrightExit: 0 });
   assert.equal(jsonText.includes('\n'), false);
   const parsed = JSON.parse(jsonText);

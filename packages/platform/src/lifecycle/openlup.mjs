@@ -284,6 +284,10 @@ async function main(args) {
           // Only the store's own command asks the running store about its recurring work.
           : finding.schedule ? finding : { ...finding, recheck });
       const exitCode = report.status === "satisfied" ? 0 : report.status === "unknown" ? 2 : 1;
+      const items = report.items.map(item =>
+        item.id === "composition:OPENLUP_E_SET_MISMATCH:inventory_incomplete"
+          ? { ...item, code: "OPENLUP_E_APP_UNKNOWN", recheck }
+          : item);
       const incompleteFinding = report.findings.find(f => f.subject === "inventory_incomplete");
       const nextAction = report.nextAction && incompleteFinding
         && report.nextAction.code === "OPENLUP_E_SET_MISMATCH"
@@ -305,7 +309,7 @@ async function main(args) {
         ...[...flow.supported.findings, ...flow.bound.findings, ...flow.proven.findings, ...(flow.proven.gaps ?? [])].map(finding =>
           `Observed: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`),
       ]) ?? [];
-      emit({ command: "verify", exitCode, ...report, nextAction, storefront, findings, boundary },
+      emit({ command: "verify", exitCode, ...report, items, nextAction, storefront, findings, boundary },
         [`verify: ${report.state}`, boundary, ...checkoutLines, ...findings.map(renderFinding), ...(storefront ? [storefront.sellStatus.summary, ...flowLines] : [])].join("\n"));
     }
   } else if (positionals.length === 2 && positionals[0] === "catalogue"

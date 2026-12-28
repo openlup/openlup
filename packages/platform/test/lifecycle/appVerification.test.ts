@@ -222,9 +222,9 @@ describe("composed application diagnosis", () => {
     const cli = fileURLToPath(new URL("../../src/lifecycle/openlup.mjs", import.meta.url));
     const app = fileURLToPath(new URL("../../../../examples/neutral-store/verification-input.ts", import.meta.url));
     const run = spawnSync(process.execPath, [cli, "verify", "--app", app], { encoding: "utf8", timeout: 15_000 });
-    expect(run.status).toBe(2);
+    expect(run.status).toBe(1);
     expect(run.stderr).toBe("");
-    expect(run.stdout).toContain("verify: unknown");
+    expect(run.stdout).toContain("verify: unsatisfied");
     expect(run.stdout).toContain("OPENLUP_E_APP_UNKNOWN");
     expect(run.stdout).toContain("createVerificationInput()");
     expect(run.stdout).toContain("inventoryComplete");
@@ -955,6 +955,11 @@ describe("truthful readiness JSON contract", () => {
       expect(run.status).toBe(parsed.exitCode);
       expect(run.status).not.toBe(0);
     }
+    const incompleteOnly = runVerifyJson({ ...readyStoreInput(), inventoryComplete: false });
+    expect(incompleteOnly.exitCode).toBe(2);
+    expect(incompleteOnly.body.state).toBe("unknown");
+    expect(incompleteOnly.body.items).toContainEqual(expect.objectContaining({ id: "composition:OPENLUP_E_SET_MISMATCH:inventory_incomplete", code: "OPENLUP_E_APP_UNKNOWN" }));
+
     const mismatchedSet = runVerifyJson({
       ...readyStoreInput(),
       inventoryComplete: false,

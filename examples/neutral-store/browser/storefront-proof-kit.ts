@@ -1330,9 +1330,18 @@ function emptyStockNextAction(config: StoreConfig | undefined, tier: ProofTier):
   const quantities = stockOf(config);
   if (!config || !quantities || !config.offer.products.length || config.offer.products.some(p => !isOutOfStock(quantities, p.sku))) return null;
   const emptySkus = config.offer.products.map(p => p.sku);
-  return { type: 'configure', code: 'OPENLUP_E_INVENTORY_EMPTY', file: 'owned/store.config.ts', field: 'purchase.stock.quantities',
+  return { type: 'configure', code: 'OPENLUP_E_INVENTORY_EMPTY', file: config.briefProviders ? 'owned/brief.ts' : 'owned/store.config.ts', field: config.briefProviders ? 'products' + '[' + '].stock' : 'purchase.stock.quantities',
     observed: `All ${emptySkus.length} offered SKU(s) (${emptySkus.join(', ')}) have 0 stock in configuration ${JSON.stringify(config.id)}.`,
     cause: 'Storefront proof cannot prove a sale when every offered SKU is out of stock.', recheck: tierRecheck(tier) };
+}
+
+/** Resolves the configurations declared by a proof file in deterministic order for configDigest hashing. */
+export function declaredProofConfigs(proof: Pick<StorefrontProof, 'configuration' | 'configurations' | 'proofFile'>, overrideMap?: Readonly<Record<string, StoreConfig>>): readonly StoreConfig[] {
+  const map = overrideMap ?? proof.configurations;
+  if (!map) return [];
+  const declared = proof.proofFile.configurations.flatMap(id => Object.hasOwn(map, id) ? [map[id]!] : []);
+  if (declared.length) return declared;
+  return Object.hasOwn(map, proof.configuration) ? [map[proof.configuration]!] : [];
 }
 
 /** Canonical configuration digest shared by storefront proof reports and readiness verification. */
@@ -1402,7 +1411,8 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   if (playwrightExit !== 0 || (tier === 'fixture_preview' && !green)) problems.unshift(`storefront proof: Playwright exited with status ${playwrightExit}. ${tierRecheck(tier)}`);
   const ownedRoot = build.identity?.ownedClientRoot ?? proof.client?.outputPath, notApplicable = options.scenarios.filter(({ id }) => !scenarios.some(i => i.id === id)).map(({ id }) => id);
   const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration, clientDigest: build.identity ? summaryClientDigest(build.identity) : 'none', ...(ownedRoot ? { ownedRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false, notApplicable }, problems);
-  const proofMeta: ProofMetadata = { buildDigest: build.identity && build.identity.build.clients.length ? summaryClientDigest(build.identity) : null, configDigest: activeConfig ? storefrontConfigDigest([activeConfig], proof.digest) : proof.digest, origin: options.origin ?? env.OPENLUP_STOREFRONT_TARGET_URL ?? activeConfig?.publicOrigin ?? null, mode: env.OPENLUP_STOREFRONT_TARGET_URL ? 'external' : 'local', version: build.identity?.build.packages.find(p => p.name === '@openlup/platform')?.version ?? null, time: entries.map(e => e.verdict.completedAt).sort().at(-1) ?? null, scope: `${tier}:${proof.configuration}` };
+  const digestConfigs = declaredProofConfigs(proof);
+  const proofMeta: ProofMetadata = { buildDigest: build.identity && build.identity.build.clients.length ? summaryClientDigest(build.identity) : null, configDigest: digestConfigs.length ? storefrontConfigDigest(digestConfigs, proof.digest) : proof.digest, origin: options.origin ?? env.OPENLUP_STOREFRONT_TARGET_URL ?? activeConfig?.publicOrigin ?? null, mode: env.OPENLUP_STOREFRONT_TARGET_URL ? 'external' : 'local', version: build.identity?.build.packages.find(p => p.name === '@openlup/platform')?.version ?? null, time: entries.map(e => e.verdict.completedAt).sort().at(-1) ?? null, scope: `${tier}:${proof.configuration}` };
   const incompleteProof = Boolean(emptyStock) || !scenarios.length || entries.length < scenarios.length * widths.length || entries.some(e => !e.judgement.ok && e.verdict.result === 'not_run');
   const witnessedFailure = entries.some(e => !e.judgement.ok && e.verdict.result !== 'not_run') || Boolean(build.finding);
   const passed: boolean | null = green ? true : witnessedFailure ? false : incompleteProof ? null : false;

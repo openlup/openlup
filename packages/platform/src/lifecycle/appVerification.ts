@@ -101,7 +101,7 @@ export async function verifyApp(input: ReadinessInput, checkoutGoal?: CheckoutGo
   const notForLive = meta?.notForLive ?? (mode === "local" || target === "local" || localEnv || providerRows.some(r => !r.schedule && LOCAL_PROVIDERS.has(r.effective)));
   const { proof, proofItem } = evaluateProofSummary(input, storefront, mode);
   const { items, hints } = buildChecklist(input, report, coreFindings, providerRows, target, notForLive, proofItem);
-  const storefrontFailure = items.some(i => (i.kind === "target" || i.kind === "provider" || i.kind === "worker") && i.passed === false);
+  const storefrontFailure = items.some(i => i.kind !== "composition" && i.passed === false);
   const state: ReadinessReport["state"] = storefrontFailure ? "unsatisfied" : report.state !== "ready" ? report.state
     : items.some(i => i.passed === false) ? "unsatisfied" : items.some(i => i.passed === null) ? "unknown" : "ready";
   const status: AppVerificationReport["status"] = state === "ready" ? "satisfied" : state;
@@ -138,7 +138,7 @@ function evaluateProofSummary(input: ReadinessInput, storefront: StorefrontVerif
   const reqPresent = flows.flatMap(f => f.proven.tiers.flatMap(t => t.present.filter(p => t.required.includes(p.scenario))));
   const hasStale = reqPresent.some(i => i.freshness === "stale" || i.freshness === "unknown");
   const checkoutFindings = storefront.checkoutGoal?.findings ?? [];
-  const checkoutWitnessed = checkoutFindings.find(f => f.code !== "checkout_proof_missing");
+  const checkoutWitnessed = checkoutFindings.find(f => f.code !== "checkout_proof_missing" && f.code !== "checkout_inventory_incomplete");
   const checkoutMissing = storefront.checkoutGoal?.ok === false && !checkoutWitnessed ? checkoutFindings[0] : undefined;
   const failure = checkoutWitnessed ?? (!allFlowsMet ? reqPresent.find(i => i.freshness === "current" && (Boolean(i.refusal) || i.result === "failed" || i.result === "vacuous"))?.refusal ?? (reqPresent.some(i => i.freshness === "current" && (i.result === "failed" || i.result === "vacuous")) ? flows.flatMap(f => f.proven.findings)[0] : undefined) : undefined);
   const matched = observed !== null && mismatches.length === 0 && !hasStale && !sf.proofFileRefusal && !checkoutMissing && !checkoutWitnessed && (flows.length === 0 || allFlowsMet);

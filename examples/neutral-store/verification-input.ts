@@ -36,7 +36,7 @@ async function localProofKit() {
 }
 
 const {
-  checkRequiredStoreOperations, expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
+  checkRequiredStoreOperations, declaredProofConfigs, expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
   judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, readStorefrontRunContexts,
   postgresProofOutcomes, proofOwnsCheckout, storefrontConfigDigest, storefrontProofWidths, summaryClientDigest, verdictDirectory,
 } = await localProofKit();
@@ -295,9 +295,9 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
   const profileExclusions = !activeConfigs.length ? []
     : activeConfigs.every(c => !soldModes(c).includes('subscription')) ? [{ id: 'subscriptions', reason: 'Commercial profile one_time_only excludes subscriptions and scheduled renewals.' }]
     : activeConfigs.every(c => !soldModes(c).includes('one_time')) ? [{ id: 'one_time_checkout', reason: 'Commercial profile subscription_only excludes one-time checkout.' }] : [];
-  const declaredIds = proof?.proofFile.configurations;
-  const proofConfigs = goal ? activeConfigs : (declaredIds?.length ? declaredIds.flatMap(id => Object.hasOwn(configurations, id) ? [configurations[id]!] : []) : activeConfigs);
-  const configDigest = storefrontConfigDigest(proofConfigs.length ? proofConfigs : activeConfigs, proof?.digest ?? null);
+  const declaredConfigs = proof ? declaredProofConfigs(proof, configurations) : [];
+  const proofConfigs = goal ? activeConfigs : (declaredConfigs.length ? declaredConfigs : activeConfigs);
+  const configDigest = storefrontConfigDigest(proofConfigs, proof?.digest ?? null);
   const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: primaryConfig?.id ?? proof?.configuration ?? defaultConfigurationId, environment: mode === 'local' ? 'local' : target, database: 'unobserved', schema: 'unobserved' };
   const platformVersion = build.packages.find(pkg => pkg.name === '@openlup/platform')?.version ?? null;
   const latestRetained = [...retained.values()].sort((a, b) => a.verdict.completedAt.localeCompare(b.verdict.completedAt)).at(-1);
