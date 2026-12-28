@@ -379,6 +379,9 @@ function renewalClosure(config: StripePaymentAdapterConfig, account: string | un
       || currency !== "USD" || !Number.isSafeInteger(amountMinor) || amountMinor <= 0
       || (failureClass !== "soft_retryable" && failureClass !== "soft_retry_delayed")) return "unknown";
 
+    // A canceled response may have lost the decline fields during mapping.
+    // Accept a cleared error only. A retained error needs reconciliation.
+    const clear = (intent: StripeIntentLike) => intent.last_payment_error == null && intent.diagnosticFailureEvidence === undefined;
     const inspect = async (id: string) => {
       const { intent, localIntentId, renewal } = await recover(id);
       const charge = renewal?.charge;
@@ -395,12 +398,18 @@ function renewalClosure(config: StripePaymentAdapterConfig, account: string | un
         || charge.amountCaptured !== 0 || charge.amountRefunded !== 0 || charge.livemode !== false) return;
       const canceled = intent.status === "canceled";
       if (!canceled && intent.status !== "requires_payment_method") return;
-      if (canceled && intent.last_payment_error == null && (renewal.errorCharge !== null || renewal.errorMethod !== null)) return;
-      if (!canceled || intent.last_payment_error != null) {
+      if (canceled && (!clear(intent) || renewal.errorCharge !== null || renewal.errorMethod !== null)) return;
+      if (!canceled) {
         const error = intent.last_payment_error;
         if (error?.type !== "card_error" || renewal.errorCharge !== charge.id || renewal.errorMethod !== methodRef) return;
         const evidence = stripeFailureEvidence(intent, { source: "readback", knownCardOnlyRequest: true });
-        if (!evidence || evidence.disposition === "unreadable" || (!canceled && !evidence.refusalVerified)
+        const retained = intent.diagnosticFailureEvidence;
+        if (!evidence || evidence.disposition !== "present" || !evidence.refusalVerified
+          || (retained !== undefined && (retained.disposition !== "present" || !retained.refusalVerified
+            || retained.code !== evidence.code || retained.declineCode !== evidence.declineCode
+            || retained.adviceCode !== evidence.adviceCode || retained.providerChargeId !== charge.id
+            || retained.providerPaymentId !== id || (retained.method != null && retained.method.kind !== "card")
+            || (retained.operation != null && retained.operation !== "stored_method_payment")))
           || neutralDecline({ code: evidence.code ?? "provider_declined", mandateUnsupported: false,
             ...stripeRefusalSignals(error.code, error.decline_code, intent.status, error.advice_code) }).code !== failureClass) return;
       }
@@ -414,7 +423,7 @@ function renewalClosure(config: StripePaymentAdapterConfig, account: string | un
       // The reply can be lost. Only a fresh read can prove closure.
       const reply = await cancel(remote).catch(() => undefined);
       const after = await inspect(remote);
-      if (reply !== undefined && (reply.id !== remote || reply.status !== "canceled" || reply.amount_received !== 0
+      if (reply !== undefined && (!clear(reply) || reply.id !== remote || reply.status !== "canceled" || reply.amount_received !== 0
         || reply.amount !== amountMinor || reply.currency !== "usd" || reply.customer !== customerRef
         || reply.next_action !== null || reply.latest_charge !== before.charge || (reply.payment_method !== null && reply.payment_method !== methodRef))) return "unknown";
       return after?.canceled && after.charge === before.charge ? "closed_zero" : "unknown";

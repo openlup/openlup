@@ -1042,7 +1042,7 @@ describe("closure of a refused USD test renewal", () => {
   function setup() {
     const { config } = subject();
     const retrieve = vi.fn<NonNullable<StripePaymentAdapterConfig["client"]["retrievePaymentIntentForRecovery"]>>().mockResolvedValue(after);
-    const cancel = vi.fn(async () => canceled);
+    const cancel = vi.fn<NonNullable<StripePaymentAdapterConfig["client"]["cancelPaymentIntent"]>>().mockResolvedValue(canceled);
     const client = { ...config.client, ownAccountRef: "acct_test", retrievePaymentIntentForRecovery: retrieve, cancelPaymentIntent: cancel };
     const options = { ...config, supportedCurrencies: ["USD"], client };
     const close = createStripePaymentAdapter(options).readbackPort.closeDeclinedRenewal!;
@@ -1093,6 +1093,28 @@ describe("closure of a refused USD test renewal", () => {
       expect(await close(expected)).toBe("unknown");
     }
     expect(cancel).not.toHaveBeenCalled();
+  });
+  it("preserves mapper conflicts on refusals, cancellations and recovered replies", async () => {
+    const { retrieve, cancel, close } = setup();
+    const mapped = (status: string, advice_code: string) => {
+      const raw = { ...declined, status, last_payment_error: {
+        type: "card_error", code: "processing_error", advice_code, charge: charge.id, payment_method: charge.method,
+      } };
+      return mapStripeIntent(raw, true);
+    };
+    for (const intent of [mapped("requires_payment_method", "bad advice"), mapped("canceled", "do_not_try_again")]) {
+      retrieve.mockResolvedValueOnce({ ...before, intent });
+      expect(await close(expected)).toBe("unknown");
+    }
+    expect(cancel).not.toHaveBeenCalled();
+    retrieve.mockResolvedValueOnce(before);
+    cancel.mockResolvedValueOnce({ ...canceled, last_payment_error: {
+      type: "card_error", code: "card_declined", decline_code: "lost_card",
+    } });
+    expect(await close(expected)).toBe("unknown");
+    expect(cancel).toHaveBeenCalledTimes(1);
+    retrieve.mockResolvedValueOnce({ ...before, intent: mapStripeIntent(declined, true) });
+    expect(await close(expected)).toBe("closed_zero");
   });
   it("keeps the delayed issuer class distinct and rejects a conflicting cancellation reply", async () => {
     const { retrieve, cancel, close } = setup();
