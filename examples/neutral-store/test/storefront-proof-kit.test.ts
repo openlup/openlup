@@ -3004,6 +3004,109 @@ test('per-verdict configDigest and origin binding rejects stale retained verdict
   assert.ok(originReport.items.some(i => i.id === 'proof:storefront' && i.passed === null && i.code === 'OPENLUP_E_PROOF_MISMATCH' && i.observed?.includes('origin')));
 });
 
+test('unscoped retained verdicts do not poison profile switches, local null origin classifies external verdicts as mismatch, and partial external origin rejects un-rerun local slots', async t => {
+  const { profile } = useDemoConfiguration(t);
+  const dualCfg = structuredClone(profile);
+  dualCfg.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
+  dualCfg.renewal.enabled = true;
+  delete (dualCfg as { publicOrigin?: string }).publicOrigin;
+  for (const p of dualCfg.offer.products) Object.assign(p, { permittedPurchaseModes: ['one_time', 'subscription'] });
+  const proofFile = { ...shippedStorefrontProof, configurations: [dualCfg.id] as [string, ...string[]], widths: [1280] as [number, ...number[]] };
+  const app = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': JSON.stringify(proofFile),
+  });
+  const proofDef = await readStorefrontProof(app, undefined, undefined, '');
+  const fullProof: StorefrontProof = { ...proofDef, configuration: dualCfg.id, configurations: { [dualCfg.id]: dualCfg } };
+  const currentId = await storefrontBuildIdentity(app, fullProof, undefined, 'postgres_sandbox');
+  const writeMatrix = async (
+    cfg: StoreConfig,
+    digest: string,
+    tagPrefix: string,
+    completedAt: string,
+    origin?: string,
+    onlyScenarios?: readonly string[],
+  ) => {
+    const oneTimeOnly = cfg.offer.products.every(p => !p.permittedPurchaseModes.includes('subscription'));
+    for (const flow of storefrontFlows) {
+      for (const tier of flow.tiers) {
+        for (const req of tier.scenarios) {
+          if (onlyScenarios && !onlyScenarios.includes(req.id)) continue;
+          const s = storefrontScenarios.find(item => item.id === req.id);
+          if (!s || (oneTimeOnly && s.purchaseMode === 'subscription')) continue;
+          const expected = expectedStorefrontResult(s, tier.id === 'fixture_preview' ? fixtureOutcomes : postgresProofOutcomes());
+          for (const width of tier.widths ?? [320, 1280]) {
+            const rid = `${tagPrefix}-${tier.id}-${s.id}-${width}`;
+            const v = verdictFor(s, req.result, [], row => {
+              Object.assign(row, { runId: rid, completedAt, tier: tier.id, profile: cfg.id, width, build: currentId.build });
+              row.control = { ...s.control, applied: s.control.kind !== 'none' };
+              if (s.control.action) row.control.action = s.control.action;
+              if (s.control.kind === 'other_policy') row.control.negates = 'awaiting_payment';
+              row.harness = { ...row.harness, ...currentId.harness, observer: tier.id === 'fixture_preview' ? 'fixture' : 'package', declaredOutcomes: expected.declared };
+            });
+            await writeStorefrontVerdict(app, v);
+            await recordStorefrontRun(app, `${tagPrefix}-${tier.id.replace('_', '-')}`, {
+              runId: rid, scenario: s.id, width, configuration: cfg.id, tier: tier.id as 'fixture_preview' | 'postgres_sandbox', configDigest: digest,
+              ...(origin !== undefined ? { origin } : {}),
+            });
+          }
+        }
+      }
+    }
+  };
+
+  // 1. Dual-mode verdicts retained on disk do not poison proof.matched after switching to one_time_only and rerunning applicable slots.
+  const dualDigest = storefrontConfigDigest([dualCfg], proofDef.digest);
+  await writeMatrix(dualCfg, dualDigest, 'dual-old', '2030-05-01T10:00:00.000Z');
+  const oneTimeCfg = structuredClone(dualCfg);
+  for (const p of oneTimeCfg.offer.products) Object.assign(p, { permittedPurchaseModes: ['one_time'] });
+  const oneTimeDigest = storefrontConfigDigest([oneTimeCfg], proofDef.digest);
+  await writeMatrix(oneTimeCfg, oneTimeDigest, 'onetime-fresh', '2030-05-02T10:00:00.000Z');
+  const switchedInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [oneTimeCfg.id]: oneTimeCfg },
+    backgroundStatus: { configuration: oneTimeCfg.id, project: 'demo', worker: true },
+  });
+  const switchedVerified = await verifyApp({
+    ...switchedInput, inventoryComplete: true,
+    storefront: { ...switchedInput.storefront!, boundOperations: Object.keys(switchedInput.storefront!.declaredOperations) },
+  });
+  assert.equal(switchedVerified.proof.matched, true);
+  assert.equal(switchedVerified.status, 'satisfied');
+
+  // 2. Partial external rerun over local (origin: undefined) verdicts rejects un-rerun local slots as OPENLUP_E_PROOF_MISMATCH.
+  await writeMatrix(oneTimeCfg, oneTimeDigest, 'ext-partial', '2030-05-03T10:00:00.000Z', 'https://staging.example', ['lost_response_reload']);
+  const partialExtInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [oneTimeCfg.id]: oneTimeCfg },
+    origin: 'https://staging.example',
+    backgroundStatus: { configuration: oneTimeCfg.id, project: 'demo', worker: true },
+  });
+  assert.equal(partialExtInput.storefront?.readinessMeta?.proofObserved?.origin, null);
+  assert.ok(Object.keys(partialExtInput.storefront?.verdictRefusals ?? {}).some(k => k.includes('decline_retry')));
+  const partialExtReport = await verifyApp({
+    ...partialExtInput, inventoryComplete: true,
+    storefront: { ...partialExtInput.storefront!, boundOperations: Object.keys(partialExtInput.storefront!.declaredOperations) },
+  });
+  assert.equal(partialExtReport.status, 'unknown');
+  assert.equal(partialExtReport.proof.matched, false);
+  assert.ok(partialExtReport.items.some(i => i.id === 'proof:storefront' && i.passed === null && i.code === 'OPENLUP_E_PROOF_MISMATCH' && i.observed?.includes('origin')));
+
+  // 3. Local store (publicOrigin: undefined) with external-origin retained verdicts classifies as OPENLUP_E_PROOF_MISMATCH (passed: null, status: unknown), NOT OPENLUP_E_PROOF_FAILED.
+  await writeMatrix(oneTimeCfg, oneTimeDigest, 'ext-full', '2030-05-04T10:00:00.000Z', 'https://staging.example');
+  const localVsExternalInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [oneTimeCfg.id]: oneTimeCfg },
+    backgroundStatus: { configuration: oneTimeCfg.id, project: 'demo', worker: true },
+  });
+  const localVsExternalReport = await verifyApp({
+    ...localVsExternalInput, inventoryComplete: true,
+    storefront: { ...localVsExternalInput.storefront!, boundOperations: Object.keys(localVsExternalInput.storefront!.declaredOperations) },
+  });
+  assert.equal(localVsExternalReport.status, 'unknown');
+  assert.equal(localVsExternalReport.proof.matched, false);
+  assert.ok(localVsExternalReport.items.some(i => i.id === 'proof:storefront' && i.passed === null && i.code === 'OPENLUP_E_PROOF_MISMATCH'));
+  assert.equal(localVsExternalReport.items.some(i => i.id === 'proof:storefront' && i.code === 'OPENLUP_E_PROOF_FAILED'), false);
+});
+
 test('all-declared-not_run proof run returns passed: null and exitCode: 1 with actionable rerun command', async () => {
   const cfg = structuredClone(selectDemoConfiguration());
   const app = await application({ ...verificationPackages, 'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>' });

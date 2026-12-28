@@ -39,7 +39,7 @@ async function localProofKit() {
 const {
   checkRequiredStoreOperations, declaredProofConfigs, expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
   judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, readStorefrontRunContexts,
-  postgresProofOutcomes, proofOwnsCheckout, storefrontConfigDigest, storefrontProofWidths, summaryClientDigest, verdictDirectory,
+  postgresProofOutcomes, proofOwnsCheckout, storefrontConfigDigest, storefrontProofWidths, storeScenario, summaryClientDigest, verdictDirectory,
 } = await localProofKit();
 
 const appRoot = applicationRoot;
@@ -101,7 +101,7 @@ async function readVerdicts(root: string) {
 
 function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
   identity: Awaited<ReturnType<typeof observeStorefrontBuild>>,
-  expectedBinding: { configDigest: string; origin: string | null }) {
+  expectedBinding: { configDigest: string; origin: string | null; requireOrigin: boolean }) {
   const { verdict, slot, contextRefusal, filename } = retained;
   const { runId, scenario, tier, width, profile } = slot;
   const fixture = tier === 'fixture_preview';
@@ -131,8 +131,8 @@ function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typ
   }
   if (retained.configDigest !== undefined && retained.configDigest !== expectedBinding.configDigest)
     return { observed: `${place} was recorded for a different store configuration (${retained.configDigest}).`, cause: 'Each retained verdict must match the current store configuration digest.', fix: 'Rerun the starter proof for this slot against the current configuration.', recheck };
-  if (retained.origin !== undefined && retained.origin !== expectedBinding.origin)
-    return { observed: `${place} was recorded for origin ${retained.origin}${expectedBinding.origin ? `, not ${expectedBinding.origin}` : ''}.`, cause: 'Each retained verdict must match the current store origin.', fix: 'Rerun the starter proof for this slot against the current store origin.', recheck };
+  if (retained.origin !== undefined ? retained.origin !== expectedBinding.origin : expectedBinding.requireOrigin)
+    return { observed: `${place} was recorded ${retained.origin ? `for origin ${retained.origin}` : 'without an origin'}${expectedBinding.origin ? `, not ${expectedBinding.origin}` : ''}.`, cause: 'Each retained verdict must match the current store origin.', fix: 'Rerun the starter proof for this slot against the current store origin.', recheck };
   const expected = expectedStorefrontResult(target, fixture ? fixtureOutcomes : postgresProofOutcomes(
     !!verdict.purchaseEvidence || verdict.harness.declaredOutcomes.includes('activation_pending')));
   const judged = judgeStorefrontVerdict(expected, verdict, {
@@ -296,8 +296,20 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
   const proofConfigs = declaredConfigs.length ? declaredConfigs : activeConfigs;
   const configDigest = storefrontConfigDigest(proofConfigs, proof?.digest ?? null);
   const expectedOrigin = options?.origin ?? runtimeEnv.OPENLUP_STOREFRONT_TARGET_URL ?? primaryConfig?.publicOrigin ?? null;
+  const applicableRetained = [...retained.values()].filter(r => {
+    const { profile: p, scenario: s, tier: t, width: w } = r.slot;
+    if (!(proof ? proof.proofFile.configurations.includes(p) : activeConfigs.some(c => c.id === p))) return false;
+    const sc = storefrontScenarios.find(item => item.id === s);
+    if (!sc || !storeScenario(sc, configurations[p])) return false;
+    return !proof || (w !== undefined && storefrontProofWidths(t === 'fixture_preview' ? 'fixture_preview' : 'postgres_sandbox', proof.proofFile.widths).includes(w));
+  }).sort((a, b) => a.verdict.completedAt.localeCompare(b.verdict.completedAt));
+  const hasRecordedConfig = applicableRetained.some(r => r.configDigest !== undefined);
+  const hasRecordedOrigin = applicableRetained.some(r => r.origin !== undefined);
+  const compareFullConfig = options?.proofObserved !== undefined || hasRecordedConfig;
+  const compareOrigin = options?.proofObserved !== undefined || options?.origin !== undefined || Boolean(runtimeEnv.OPENLUP_STOREFRONT_TARGET_URL) || hasRecordedOrigin;
+  const requireOrigin = compareOrigin && expectedOrigin !== null;
   const checked = [...retained].map(([slot, row]) => {
-    const refusal = proof && verdictRefusal(row, proof, identity, { configDigest, origin: expectedOrigin });
+    const refusal = proof && verdictRefusal(row, proof, identity, { configDigest, origin: expectedOrigin, requireOrigin });
     const { scenario, tier, profile, channel, width, runId } = row.slot;
     const result = (refusal || proofFileRefusal) && positiveStorefrontVerdict(row.verdict) ? 'failed' : row.verdict.result;
     return {
@@ -321,23 +333,19 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     : activeConfigs.every(c => !soldModes(c).includes('one_time')) ? [{ id: 'one_time_checkout', reason: 'Commercial profile subscription_only excludes one-time checkout.' }] : [];
   const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: primaryConfig?.id ?? proof?.configuration ?? defaultConfigurationId, environment: mode === 'local' ? 'local' : target, database: 'unobserved', schema: 'unobserved' };
   const platformVersion = build.packages.find(pkg => pkg.name === '@openlup/platform')?.version ?? null;
-  const retainedList = [...retained.values()].sort((a, b) => a.verdict.completedAt.localeCompare(b.verdict.completedAt));
-  const latestRetained = retainedList.at(-1);
-  const mismatchedConfig = retainedList.find(r => r.configDigest !== undefined && r.configDigest !== configDigest);
-  const mismatchedOrigin = retainedList.find(r => r.origin !== undefined && r.origin !== expectedOrigin);
-  const hasRecordedConfig = retainedList.some(r => r.configDigest !== undefined);
-  const hasRecordedOrigin = retainedList.some(r => r.origin !== undefined);
+  const latestRetained = applicableRetained.at(-1);
+  const mismatchedConfig = applicableRetained.find(r => r.configDigest !== undefined && r.configDigest !== configDigest);
+  const mismatchedOrigin = applicableRetained.find(r => r.origin !== undefined ? r.origin !== expectedOrigin : requireOrigin);
   const summaryRow = mismatchedConfig ?? mismatchedOrigin ?? latestRetained;
-  const manifestProof = summaryRow && (hasRecordedConfig || hasRecordedOrigin) ? {
+  const manifestProof = summaryRow && (hasRecordedConfig || hasRecordedOrigin || Boolean(mismatchedOrigin)) ? {
     buildDigest: summaryRow.verdict.build.clients.find(c => c.name === 'owned')?.digest ?? summaryRow.verdict.build.clients[0]?.digest ?? null,
-    configDigest: mismatchedConfig?.configDigest ?? latestRetained?.configDigest ?? summaryRow.verdict.build.proofFile ?? null,
-    origin: mismatchedOrigin?.origin ?? latestRetained?.origin ?? null, mode,
+    configDigest: mismatchedConfig?.configDigest ?? applicableRetained.findLast(r => r.configDigest !== undefined)?.configDigest ?? summaryRow.verdict.build.proofFile ?? null,
+    origin: mismatchedOrigin ? (mismatchedOrigin.origin ?? null) : (applicableRetained.findLast(r => r.origin !== undefined)?.origin ?? null), mode,
     version: summaryRow.verdict.build.packages.find(p => p.name === '@openlup/platform')?.version ?? null,
     time: latestRetained?.verdict.completedAt ?? summaryRow.verdict.completedAt, scope: `${summaryRow.slot.tier}:${summaryRow.slot.profile}`,
   } : undefined;
   const proofObserved = options?.proofObserved !== undefined ? options.proofObserved : manifestProof;
-  const compareFullConfig = options?.proofObserved !== undefined || hasRecordedConfig;
-  const compareOrigin = options?.proofObserved !== undefined || hasRecordedOrigin;
+  const expectedOriginForProof = compareOrigin ? (expectedOrigin ?? (mismatchedOrigin ? 'local' : null)) : null;
   return {
     candidate, inventoryComplete: false, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
     bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
@@ -350,7 +358,7 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
       ...(profile && goal ? { checkoutSelection: observeSelection(profile, goal) } : {}),
       conditions: starterSellingConditions(activeConfigs, requested?.payments ?? primaryConfig?.briefProviders?.payments), providers,
       readinessMeta: { mode, target, notForLive: true, profileExclusions,
-        proofExpected: { buildDigest: build.clients.length ? summaryClientDigest(identity) : null, configDigest: compareFullConfig ? configDigest : (proof?.digest ?? null), origin: compareOrigin ? expectedOrigin : null, mode, version: platformVersion },
+        proofExpected: { buildDigest: build.clients.length ? summaryClientDigest(identity) : null, configDigest: compareFullConfig ? configDigest : (proof?.digest ?? null), origin: expectedOriginForProof, mode, version: platformVersion },
         ...(proofObserved !== undefined ? { proofObserved } : {}), ...(inventory ? { inventory } : {}) },
       judgedVerdicts, verdictRefusals, ...(proofFileRefusal ? { proofFileRefusal } : { build }),
       recheckByTier: { fixture_preview: 'npm run proof:fixture -- --scenario {scenario} --width {width}', ...(goal?.lines.some(line => line.mode === 'subscription') ? { postgres_sandbox: 'npm run proof:postgres -- --checkout' } : {}) },

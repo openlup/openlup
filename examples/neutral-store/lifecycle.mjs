@@ -604,7 +604,9 @@ if (command === 'refusals') {
   // Internal container entry for `up` and `readiness`. A failed read says nothing here, because its error can hold private text.
   try {
     const { workerConnected } = await import('./host/background-work.ts');
-    const configuration = lifecycleOptions(args);
+    const noWait = args.includes('--no-wait');
+    if (noWait && args.indexOf('--no-wait') !== args.lastIndexOf('--no-wait')) throw starterDiagnostic('starter_argument_duplicate');
+    const configuration = lifecycleOptions(noWait ? args.filter(a => a !== '--no-wait') : args);
     const { countUnconfirmedRenewals } = await import('./host/support-exceptions.ts');
     const { readJobsHold } = await import('./host/job-admission.ts');
     const owner = await import('./owned/store.config.ts').catch(() => undefined);
@@ -620,8 +622,9 @@ if (command === 'refusals') {
           stockAvailability = Object.fromEntries(skus.map(sku => [sku, stock.get(sku)?.stale ? 0 : stock.get(sku)?.availableForNewPurchases ?? 0]));
         } catch { /* Preserve worker/hold status if stock availability cannot be read. */ }
       }
-      const base = hold ? { worker: false, unconfirmed, hold: jobsHeldGuidance(hold) } : { worker: await workerConnected(db, config?.id ?? configuration), unconfirmed };
-      return stockAvailability ? { ...base, configuration: config.id, stockAvailability } : base;
+      const base = hold ? { worker: false, unconfirmed, hold: jobsHeldGuidance(hold) }
+        : { worker: await workerConnected(db, config?.id ?? configuration, noWait ? 0 : undefined), unconfirmed };
+      return { ...base, ...(config ? { configuration: config.id } : {}), ...(stockAvailability ? { stockAvailability } : {}) };
     });
     process.stdout.write(JSON.stringify(status) + '\n');
   } catch { process.exitCode = 2; }
@@ -1151,8 +1154,8 @@ async function probeLocalBackgroundStatus(configId) {
     const project = await recordedProject();
     if (!project) return undefined;
     const probe = spawnSync('docker', ['compose', '--project-name', project, 'exec', '-T', 'application',
-      'node', 'lifecycle.mjs', 'background-status', ...(configId ? ['--configuration', configId] : [])],
-      { cwd: root, env, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+      'node', 'lifecycle.mjs', 'background-status', '--no-wait', ...(configId ? ['--configuration', configId] : [])],
+      { cwd: root, env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
     if (probe.status !== 0 || !probe.stdout?.trim()) return undefined;
     const parsed = JSON.parse(probe.stdout.trim());
     if (typeof parsed?.worker !== 'boolean') return undefined;

@@ -982,7 +982,7 @@ describe("truthful readiness JSON contract", () => {
     expect(incompleteOnly.body.state).toBe("unknown");
     expect(incompleteOnly.body.items).toContainEqual(expect.objectContaining({ id: "composition:OPENLUP_E_SET_MISMATCH:inventory_incomplete", code: "OPENLUP_E_APP_UNKNOWN" }));
 
-    const mismatchedSet = await runVerifyInProcess({
+    const mismatchedSet = runVerifyJson({
       ...readyStoreInput(),
       inventoryComplete: false,
       loadedPackages: [
@@ -990,6 +990,6 @@ describe("truthful readiness JSON contract", () => {
         { name: "@openlup/platform", version: "1.22.0", kind: "rail", modules: [] },
       ],
     });
-    expect(mismatchedSet.body.nextAction?.code).toBe("OPENLUP_E_SET_MISMATCH");
+    expect(mismatchedSet.body.nextAction.code).toBe("OPENLUP_E_SET_MISMATCH");
   });
 });

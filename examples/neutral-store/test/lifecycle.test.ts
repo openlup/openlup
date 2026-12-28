@@ -2069,14 +2069,16 @@ test('lifecycle CLI UX: grouped help, jobs --json on error, 4-part operator refu
       assert.ok(doc.nextAction?.code);
     }
 
-    // With a recorded compose project and running background-status stub, readiness probes live worker and stock.
+    // With a recorded compose project and running background-status stub, readiness passes --no-wait and propagates running or stopped worker truth.
     mkdirSync(join(app, '.context'), { recursive: true });
     writeFileSync(join(app, '.context/compose-project'), 'cli-ux-live\n');
     const cfgId = selectConfiguration().id;
     writeFileSync(join(app, 'docker'), `#!${process.execPath}
+      import { env } from 'node:process';
       const line = process.argv.slice(2).join(' ');
-      if (line.includes('background-status')) {
-        process.stdout.write(JSON.stringify({ configuration: ${JSON.stringify(cfgId)}, worker: true, unconfirmed: 0, stockAvailability: {} }) + '\\n');
+      if (line.includes('background-status') && line.includes('--no-wait')) {
+        const worker = env.STUB_WORKER !== '0';
+        process.stdout.write(JSON.stringify({ configuration: ${JSON.stringify(cfgId)}, worker, unconfirmed: 0, stockAvailability: {} }) + '\\n');
         process.exit(0);
       }
       process.exit(1);
@@ -2085,7 +2087,54 @@ test('lifecycle CLI UX: grouped help, jobs --json on error, 4-part operator refu
     assert.equal(probed.status, 1, probed.stderr);
     const probedDoc = oneLine(probed.stdout);
     assert.ok(probedDoc.items.some((i: { id: string; passed: boolean | null }) => i.id === 'worker:worker' && i.passed === true));
+
+    const stoppedProbe = spawnSync(process.execPath, ['lifecycle.mjs', 'readiness', '--configuration', cfgId, '--json'], {
+      cwd: app, encoding: 'utf8', timeout: 20_000,
+      env: { ...processEnv, STUB_WORKER: '0', PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) },
+    });
+    assert.equal(stoppedProbe.status, 1, stoppedProbe.stderr);
+    const stoppedDoc = oneLine(stoppedProbe.stdout);
+    assert.ok(stoppedDoc.items.some((i: { id: string; passed: boolean | null }) => i.id === 'worker:worker' && i.passed === false));
+    assert.ok(stoppedDoc.findings.some((f: { schedule?: { kind: string; effective: string } }) => f.schedule?.kind === 'worker' && f.schedule.effective === 'stopped'));
     assert.equal(io(), '');
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('background-status --no-wait returns immediately when worker is stopped and preserves configuration when stock query fails', () => {
+  const { app } = proofApplication('bg-status-nowait-');
+  try {
+    mkdirSync(join(app, 'node_modules/pg'), { recursive: true });
+    writeFileSync(join(app, 'node_modules/pg/package.json'), '{"name":"pg","type":"module","exports":"./index.js"}');
+    writeFileSync(join(app, 'node_modules/pg/index.js'), `
+      export default { Client: class {
+        async connect() {} async end() {}
+        async query(sql) {
+          if (sql.includes('inventory_new_purchase_stock_read')) throw new Error('stock_read_unavailable');
+          if (sql.includes('commerce_settings')) return { rows: [] };
+          return { rows: [{ allowed: true, n: 0, yes: false }] };
+        }
+      } };
+    `);
+    const cfgId = selectConfiguration().id;
+    const t0 = performance.now();
+    const res = spawnSync(process.execPath, ['lifecycle.mjs', 'background-status', '--no-wait', '--configuration', cfgId], {
+      cwd: app, encoding: 'utf8', timeout: 4000,
+      env: { ...processEnv, OPENLUP_STARTER_RUNTIME_CREDENTIAL: '0', DATABASE_URL: '' },
+    });
+    // Explicitly test without runtime credential mount by passing runtimeConnectionString override via host/runtime-database.ts.
+    assert.equal(res.status, 2);
+    const rtPath = join(app, 'host/runtime-database.ts');
+    writeFileSync(rtPath, readFileSync(rtPath, 'utf8').replace("export function runtimeConnectionString(explicit?: string) {",
+      "export function runtimeConnectionString(explicit?: string) { return explicit ?? 'postgresql://stub/neutral_store'; } function _unused(explicit?: string) {"));
+    const started = performance.now();
+    const fast = spawnSync(process.execPath, ['lifecycle.mjs', 'background-status', '--no-wait', '--configuration', cfgId], {
+      cwd: app, encoding: 'utf8', timeout: 4000,
+      env: { ...processEnv, OPENLUP_STARTER_RUNTIME_CREDENTIAL: '0' },
+    });
+    const elapsedMs = performance.now() - started;
+    assert.equal(fast.status, 0, fast.stderr);
+    assert.ok(elapsedMs < 3500 && t0 > 0, `expected --no-wait to return immediately, took ${Math.round(elapsedMs)}ms`);
+    assert.deepEqual(oneLine(fast.stdout), { worker: false, unconfirmed: 0, configuration: cfgId });
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 
