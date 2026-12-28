@@ -2150,7 +2150,7 @@ test('operator escalation uses configured recipients and narrow captured fields'
 
 
 
-async function pendingCheckout(page: Page, locale: Locale, mode: 'one_time' | 'subscription' = 'one_time', existingEmail?: string, line2?: string) {
+async function pendingCheckout(page: Page, locale: Locale, mode: 'one_time' | 'subscription' = 'one_time', existingEmail?: string, line2?: string, minimumUnits = 1) {
   const config = configurations[material.id]!, email = existingEmail ?? `portal-${randomUUID()}@example.test`;
   if (!existingEmail) {
     const accounts = createPostgresAccountLinkStore({ connectionString: material.runtimeUrl });
@@ -2160,7 +2160,7 @@ async function pendingCheckout(page: Page, locale: Locale, mode: 'one_time' | 's
     firstName: 'Example', lastName: 'Buyer', phone: '000000000', line1: '1 Example Lane', city: 'Example City', postalCode: '00000',
     termsAccepted: true, termsRevision: config.legal.revision, ...(mode === 'subscription' ? { acquisitionCapability: 'subscription-acquisition.v1' } : {}),
     cart: { schemaVersion: 1, configuration: config.id, mode, cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
-      lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] } };
+      lines: [{ sku: config.offer.products[0]!.sku, quantity: Math.max(config.offer.minUnits, minimumUnits) }] } };
   const quote = await call(page, 'offer.validate', input); expect(quote.ok).toBe(true);
   const created = await call(page, 'checkout.create', { ...input, ...quote.value.renewalNotice, quoteAcceptance: quote.value?.quoteAcceptance, expectedTotal: quote.value?.expectedTotal });
   expect(created.ok, created.code).toBe(true);
@@ -3816,7 +3816,8 @@ for (const locale of market.locales) {
   });
 
   test(`${locale}: returns portal admin decisions use exact reference and record intent without execution`, async ({ page, context }) => {
-    const f = await pendingCheckout(page, locale);
+    // The full, partial and no-refund approvals each name a separate purchased unit.
+    const f = await pendingCheckout(page, locale, 'one_time', undefined, undefined, 3);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'captured' })).ok).toBe(true);
     await signIn(page, f.email, locale);
     const item = (await runtime.query('SELECT id FROM public.commerce_order_items WHERE order_id=$1 ORDER BY line_ordinal LIMIT 1', [f.orderRef])).rows[0];

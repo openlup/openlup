@@ -1,3 +1,4 @@
+import { returnAmountStateSchema, type ReturnAmountCorrectionPort } from "../../commerceReturnsPort.js";
 import type {
   CommerceReturnsPort,
   ReturnLifecycleResult,
@@ -7,36 +8,7 @@ import type { PgQueryExecutor } from "../../../data/index.js";
 export function createPostgresCommerceReturnsPort<Reason extends string = string>(
   executor: PgQueryExecutor,
 ): CommerceReturnsPort<Reason> {
-  const call = async (
-    functionName: string,
-    args: Record<string, unknown>,
-  ): Promise<ReturnLifecycleResult> => {
-    const keys = Object.keys(args);
-    const namedArgs = keys
-      .map((key, index) => `"${key}" => $${index + 1}`)
-      .join(", ");
-    const { rows } = await executor.query(
-      `SELECT ${functionName}(${namedArgs}) AS value`,
-      keys.map((key) => parameter(args[key])),
-    );
-    const value = rows[0]?.value;
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      throw new Error(`${functionName}_unexpected_result`);
-    }
-    const result = value as Record<string, unknown>;
-    if (
-      typeof result.returnRequestId !== "string" ||
-      typeof result.status !== "string"
-    ) {
-      throw new Error(`${functionName}_unexpected_result`);
-    }
-    return {
-      returnRequestId: result.returnRequestId,
-      status: result.status,
-      replayed: result.replayed === true,
-    };
-  };
-
+  const call = returnCommand(executor);
   return {
     createRequest(input) {
       return call("commerce_return_request_create", {
@@ -71,6 +43,60 @@ export function createPostgresCommerceReturnsPort<Reason extends string = string
         p_admin_note: input.adminNote ?? null,
       });
     },
+  };
+}
+
+/** Bind only for an authorized server-side operator workflow. */
+export function createPostgresReturnAmountCorrectionPort(executor: PgQueryExecutor): ReturnAmountCorrectionPort {
+  const call = returnCommand(executor);
+  return {
+    async amountState(returnRequestId) {
+      const { rows } = await executor.query("SELECT public.commerce_return_amount_state($1) AS value", [returnRequestId]);
+      return returnAmountStateSchema.parse(rows[0]?.value);
+    },
+    correctAmount(input) {
+      return call("commerce_return_correct_amount", {
+        p_key: input.idempotencyKey,
+        p_request: input.returnRequestId,
+        p_actor: input.actorUserId,
+        p_expected: input.expectedMinor,
+        p_revision: input.revision,
+        p_amount: input.amountMinor,
+        p_reason: input.reason,
+      });
+    },
+  };
+}
+
+function returnCommand(executor: PgQueryExecutor) {
+  return async (
+    functionName: string,
+    args: Record<string, unknown>,
+  ): Promise<ReturnLifecycleResult> => {
+    const keys = Object.keys(args);
+    const namedArgs = keys
+      .map((key, index) => `"${key}" => $${index + 1}`)
+      .join(", ");
+    const { rows } = await executor.query(
+      `SELECT ${functionName}(${namedArgs}) AS value`,
+      keys.map((key) => parameter(args[key])),
+    );
+    const value = rows[0]?.value;
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error(`${functionName}_unexpected_result`);
+    }
+    const result = value as Record<string, unknown>;
+    if (
+      typeof result.returnRequestId !== "string" ||
+      typeof result.status !== "string"
+    ) {
+      throw new Error(`${functionName}_unexpected_result`);
+    }
+    return {
+      returnRequestId: result.returnRequestId,
+      status: result.status,
+      replayed: result.replayed === true,
+    };
   };
 }
 

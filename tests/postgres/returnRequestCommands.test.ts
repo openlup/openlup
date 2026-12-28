@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { Pool, type PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createPostgresCommerceReturnsPort } from '@openlup/platform/commerce/server/postgres';
+import { createPostgresCommerceReturnsPort, createPostgresReturnAmountCorrectionPort } from '@openlup/platform/commerce/server/postgres';
 import { createPostgresMigrationRunner } from '../../server/adapters/postgres/migrationRunner.js';
 import { qualifiedPostgresStartupOptions, qualifiedAdminPostgresStartupOptions,
   type QualifiedPostgresInstallation, type QualifiedAdminPostgresInstallation } from '../../server/adapters/postgres/qualifiedInstall.js';
@@ -19,6 +19,7 @@ type Executor = Pool | PoolClient;
 type Subject = { principal: string; client: string; order: string; actor: string; items: string[]; lines: { orderItemId: string; quantity: number }[] };
 const call = async (db: Executor, sql: string, args: unknown[] = []) => (await db.query(sql, args)).rows[0].value;
 for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) describe(`return request commands on ${profile}`, () => {
+  let oldApproval: { f: Subject; id: string };
   let container: PostgresContainer, owner: Pool, runtime: Pool;
   const pools: Pool[] = [];
   let historical: Awaited<ReturnType<typeof subject>>, historicalResult: { returnRequestId: string }, historicalRows: unknown;
@@ -64,7 +65,11 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
       const result = await request(f, raw, f.lines, 'legacy');
       upgrade[label] = { f, key, id: result.returnRequestId };
     }
-    historicalRows = await rows();
+    const old = await subject(), decision = await request(old, randomUUID(), [old.lines[0]]);
+    await approve(old, decision.returnRequestId, randomUUID(), 'partial', 101);
+    oldApproval = { f: old, id: decision.returnRequestId };
+    historicalRows = (await rows()).map(entry => entry.kind === 'requests'
+      ? { ...entry, row: { ...entry.row, approved_item_shares: null } } : entry);
     expect((await owner.query("SELECT 1 FROM pg_attribute WHERE attrelid='public.commerce_return_lines'::regclass AND attname='sku'")).rows).toEqual([]);
     await runner().apply();
     expect(await runner().apply()).toEqual({ applied: [] });
@@ -254,6 +259,62 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     } finally { await db.query('ROLLBACK'); db.release(); }
   });
 
+  it('repairs an excessive pre-upgrade decision without repeating its approval', async () => {
+    const { f, id } = oldApproval, port = createPostgresReturnAmountCorrectionPort(runtime);
+    expect(await port.amountState(id)).toEqual({ revision: 0, amountMinor: 101 });
+    const sibling = (await request(f, randomUUID(), [f.lines[0]])).returnRequestId;
+    const key = randomUUID();
+    await expect(approve(f, sibling, key, 'partial', 100)).rejects.toThrow('commerce_return_amount_exceeded');
+    await approve(f, sibling, key, 'partial', 99);
+    const raise = { returnRequestId: sibling, actorUserId: f.actor, expectedMinor: 99,
+      revision: 0, idempotencyKey: randomUUID(), amountMinor: 100, reason: 'Release corrected balance' };
+    await expect(port.correctAmount(raise)).rejects.toThrow('commerce_return_amount_exceeded');
+    expect(await port.amountState(sibling)).toEqual({ revision: 0, amountMinor: 99 });
+    await port.correctAmount({ returnRequestId: id, actorUserId: f.actor, expectedMinor: 101,
+      revision: 0, idempotencyKey: randomUUID(), amountMinor: 100, reason: 'Correct pre-upgrade amount' });
+    expect(await port.amountState(id)).toEqual({ revision: 1, amountMinor: 100 });
+    expect(await events(id)).toEqual([]);
+    await port.correctAmount(raise);
+    expect(await port.amountState(sibling)).toEqual({ revision: 1, amountMinor: 100 });
+  });
+
+  it('caps a partial approval at the returned share before writing a decision', async () => {
+    const f = await subject(), key = randomUUID();
+    const { returnRequestId: id } = await request(f, randomUUID(), [f.lines[0]]);
+    const before = await rows();
+    await expect(approve(f, id, key, 'partial', 101)).rejects.toThrow('commerce_return_amount_exceeded');
+    expect(await rows()).toEqual(before);
+    expect(await approve(f, id, key, 'partial', 100)).toMatchObject({ replayed: false });
+    expect(await approve(f, id, key, 'partial', 100)).toMatchObject({ replayed: true });
+  });
+
+  it('serializes competing corrections, replays a receipt and refuses an obsolete version after ABA', async () => {
+    const f = await subject(), port = createPostgresReturnAmountCorrectionPort(runtime);
+    const { returnRequestId: id } = await request(f);
+    expect(await port.amountState(id)).toBeNull();
+    await approve(f, id, randomUUID(), 'partial', 99);
+    const eventsBefore = await events(id), effectsBefore = await effects();
+    const first = { idempotencyKey: randomUUID(), returnRequestId: id, actorUserId: f.actor,
+      expectedMinor: 99, revision: 0, amountMinor: 100, reason: 'Correct paid share' };
+    expect(await port.amountState(id)).toEqual({ amountMinor: 99, revision: 0 });
+    await expect(port.correctAmount({ ...first, amountMinor: 201 })).rejects.toThrow('amount_exceeded');
+    const attempts = [first, { ...first, idempotencyKey: randomUUID(), amountMinor: 101 }];
+    const results = await Promise.allSettled(attempts.map(input => port.correctAmount(input)));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { message: 'commerce_return_correction_stale' } });
+    const winner = attempts[results.findIndex(result => result.status === 'fulfilled')];
+    await expect(port.correctAmount({ ...winner, reason: 'Changed' })).rejects.toThrow('correction_conflict');
+    await port.correctAmount({ ...first, idempotencyKey: randomUUID(), revision: 1, expectedMinor: winner.amountMinor, amountMinor: 99 });
+    await expect(port.correctAmount({ ...first, idempotencyKey: randomUUID() })).rejects.toThrow('correction_stale');
+    expect(await port.correctAmount(winner)).toMatchObject({ replayed: true });
+    expect(await port.amountState(id)).toEqual({ amountMinor: 99, revision: 2 });
+    expect((await owner.query('SELECT actor_id,reason,previous_minor::int,corrected_minor::int FROM public.commerce_return_amount_corrections WHERE return_id=$1 ORDER BY revision', [id])).rows)
+      .toEqual([[99,winner.amountMinor],[winner.amountMinor,99]].map(([previous_minor,corrected_minor]) =>
+        ({ actor_id: f.actor, reason: first.reason, previous_minor, corrected_minor })));
+    expect(await events(id)).toEqual(eventsBefore);
+    expect(await effects()).toEqual(effectsBefore);
+  });
+
   it('requires an amount for partial approval and emits exactly one decision with no financial or stock effect', async () => {
     const f = await subject(), made = await request(f), key: string = randomUUID(), before = await effects(), requested = await rows();
     for (const amount of [null, -1]) await expect(approve(f, made.returnRequestId, key, 'partial', amount)).rejects.toThrow('invalid_input');
@@ -312,6 +373,25 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
       .rejects.toThrow('commerce_return_lines_decided');
     await owner.query('DELETE FROM public.commerce_return_requests WHERE id=$1', [rejected.returnRequestId]);
     expect((await owner.query('SELECT 1 FROM public.commerce_return_lines WHERE return_request_id=$1', [rejected.returnRequestId])).rows).toEqual([]);
+  });
+
+  it.each([false, true])('counts physically received no-refund units without reserving money (correction %s)', async correcting => {
+    const f = await subject(), [first, second] = f.items;
+    const make = async (item: string) => (await request(f, randomUUID(), [{ orderItemId: item, quantity: 2 }])).returnRequestId;
+    const physical = await make(first), duplicate = await make(first), untouched = await make(second);
+    await approve(f, physical, randomUUID(), 'none');
+    if (correcting) await approve(f, duplicate, randomUUID(), 'partial', 150);
+    await call(runtime, 'SELECT public.commerce_return_receive($1,$2,$3,$4,$5) AS value',
+      [physical, f.actor, 'intact', { [first]: 2 }, randomUUID()]);
+    const before = await rows(), notices = await events(duplicate);
+    const port = createPostgresReturnAmountCorrectionPort(runtime);
+    await expect(correcting ? port.correctAmount({ returnRequestId: duplicate, actorUserId: f.actor,
+      expectedMinor: 150, revision: 0, idempotencyKey: randomUUID(), amountMinor: 100, reason: 'Reduce' })
+      : approve(f, duplicate, randomUUID(), 'partial', 200)).rejects.toThrow('commerce_return_amount_exceeded');
+    expect(await rows()).toEqual(before);
+    expect(await events(duplicate)).toEqual(notices);
+    expect(await port.amountState(duplicate)).toEqual(correcting ? { amountMinor: 150, revision: 0 } : null);
+    await approve(f, untouched, randomUUID(), 'partial', 200);
   });
 
   it('receives exact approved contents once, regardless of earlier notes or competing approvals', async () => {

@@ -481,7 +481,7 @@ export declare function createCheckoutQuoteSchemas<Money extends z.ZodType, Poli
 
 ```ts
 import { z } from "zod";
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export declare const returnRequestLineSchema: z.ZodObject<{
     orderItemId: z.ZodGUID;
     sku: z.ZodOptional<z.ZodString>;
@@ -534,7 +534,7 @@ export declare const returnRequestCreateSchema: z.ZodObject<{
     }, z.core.$strip>>;
     customerNote: z.ZodOptional<z.ZodString>;
 }, z.core.$strip>;
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export declare const returnApproveSchema: z.ZodObject<{
     idempotencyKey: z.ZodString;
     returnRequestId: z.ZodGUID;
@@ -546,36 +546,56 @@ export declare const returnApproveSchema: z.ZodObject<{
     refundAmountCents: z.ZodOptional<z.ZodNumber>;
     adminNote: z.ZodOptional<z.ZodString>;
 }, z.core.$strip>;
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export declare const returnRejectSchema: z.ZodObject<{
     idempotencyKey: z.ZodString;
     returnRequestId: z.ZodGUID;
     adminNote: z.ZodOptional<z.ZodString>;
 }, z.core.$strip>;
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export type ReturnRequestCreateInput<Reason extends string = z.infer<typeof returnRequestCreateSchema>["reasonCode"]> = Omit<z.infer<typeof returnRequestCreateSchema>, "reasonCode"> & {
     reasonCode: Reason;
     requestedBy?: string | null;
 };
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export type ReturnApproveInput = z.infer<typeof returnApproveSchema> & {
     actorUserId?: string | null;
 };
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export type ReturnRejectInput = z.infer<typeof returnRejectSchema> & {
     actorUserId?: string | null;
 };
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export interface ReturnLifecycleResult {
     returnRequestId: string;
     status: string;
     replayed: boolean;
 }
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export interface CommerceReturnsPort<Reason extends string = ReturnRequestCreateInput["reasonCode"]> {
     createRequest(input: ReturnRequestCreateInput<Reason>): Promise<ReturnLifecycleResult>;
     approve(input: ReturnApproveInput): Promise<ReturnLifecycleResult>;
     reject(input: ReturnRejectInput): Promise<ReturnLifecycleResult>;
+}
+/** Compare the version and the amount from the same authorized read. */
+export declare const returnAmountCorrectionSchema: z.ZodObject<{
+    idempotencyKey: z.ZodString;
+    returnRequestId: z.ZodGUID;
+    expectedMinor: z.ZodNumber;
+    revision: z.ZodNumber;
+    amountMinor: z.ZodNumber;
+    reason: z.ZodString;
+}, z.core.$strict>;
+export declare const returnAmountStateSchema: z.ZodNullable<z.ZodObject<{
+    amountMinor: z.ZodNumber;
+    revision: z.ZodNumber;
+}, z.core.$strict>>;
+/** Optional server capability for correcting approved partial intent without issuing a refund. */
+export interface ReturnAmountCorrectionPort {
+    amountState(returnRequestId: string): Promise<z.infer<typeof returnAmountStateSchema>>;
+    correctAmount(input: z.infer<typeof returnAmountCorrectionSchema> & {
+        actorUserId: string;
+    }): Promise<ReturnLifecycleResult>;
 }
 ```
 ## dist/commerce/configuratorIntentPersistenceSchemas.d.ts

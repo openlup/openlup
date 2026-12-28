@@ -618,9 +618,48 @@ conflicting commands refuse; native receipts retain replay identity.
 A customer requests configured reason codes and positive item quantities from
 their own paid or fulfilled order and keeps the returned reference. Full, partial
 and no-refund decisions record intent; partial requires an explicit nonnegative
-amount. A repeated decision retains its original note. Every decision and replay
+amount in minor units. A partial approval above the returned items’ paid share or
+the available order budget fails with `commerce_return_amount_exceeded`. Fix
+the input and resubmit. For tax-exclusive purchase selections, the limit
+includes the posted tax for those units, with the same cumulative rounding
+as the refund. Settled returns still consume their units. Their amounts
+no longer count as pending approvals. Receiving an item without a refund
+uses its physical quantity without using any of the tax allocation.
+
+An earlier confirmed payment reversal may match this return. Link the
+existing refund before considering any further payment. When matching
+split tax refunds in a different order, link each exact settlement before
+approving the next return for that item. The confirmed amount can include
+a rounding cent assigned to that payout. For a refund covering several
+items, each position keeps its own paid amount. A previous approval above
+its share reduces the amount available for the same item. Correct the
+earlier decision before using the released balance. Shipping and other
+items cannot cover the excess.
+A repeated decision retains its original note. Every decision and replay
 rechecks the Commerce operator after fresh membership admission. No decision
 changes a subscription.
+
+### Correct an approved partial amount
+
+Bind `createPostgresReturnAmountCorrectionPort` or
+`createSupabaseReturnAmountCorrectionPort` on the server after applying the
+matching database migration. Authorize the operator before reading
+`amountState(returnRequestId)`. A null result means there is no approved
+partial amount to edit. Show the amount and revision to the operator.
+Use `createAdminReturnCorrectAmountHandler` with the host’s admin authorization
+to accept the return ID (`returnRequestId`), previous amount (`expectedMinor`),
+`revision`, new `amountMinor`, `reason` and a fresh `idempotencyKey`.
+Reuse that key only for an identical retry. If the version is stale, read again
+and obtain a fresh decision. The audit records both amounts and the actor.
+The original decision event remains historical. Read the current amount
+before acting on a delayed notification.
+
+A correction never pays, restocks or moves a renewal. Review ambiguous payment
+evidence separately. Portable blocks correction after a recorded reversal.
+Managed blocks recorded refunds and disputes, including pending verified events.
+An older Managed approval without an allocation uses whole minor units rounded
+down per line. A portable line refund still requires an exact match to the
+payable items and physical receipt. Keep compensation separate from refunds.
 
 ## Optional payment guidance
 

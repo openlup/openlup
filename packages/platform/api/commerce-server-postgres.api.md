@@ -20,7 +20,7 @@ export declare function createPostgresCommercePriceAuthorityReadPort(executor: P
 /** Existing native stores; the host supplies its restricted runtime executor. */
 export { createPostgresCommerceOmsPort, createPostgresProviderExceptionHealPort } from "./omsControl.js";
 export { createPostgresCommerceOmsControlPlane } from "./omsControlPlane.js";
-export { createPostgresCommerceReturnsPort } from "./returnsControl.js";
+export { createPostgresCommerceReturnsPort, createPostgresReturnAmountCorrectionPort } from "./returnsControl.js";
 export type { BackfillRow, HealCandidate } from "./providerExceptionHoldTypes.js";
 export { createPostgresCommercePriceAuthorityReadPort } from "./commercePriceRead.js";
 export type { CaptureScope, RefundCoverage } from "./refundCoverage.js";
@@ -160,9 +160,12 @@ export {};
 ## dist/commerce/server/postgres/returnsControl.d.ts
 
 ```ts
+import { type ReturnAmountCorrectionPort } from "../../commerceReturnsPort.js";
 import type { CommerceReturnsPort } from "../../commerceReturnsPort.js";
 import type { PgQueryExecutor } from "../../../data/index.js";
 export declare function createPostgresCommerceReturnsPort<Reason extends string = string>(executor: PgQueryExecutor): CommerceReturnsPort<Reason>;
+/** Bind only for an authorized server-side operator workflow. */
+export declare function createPostgresReturnAmountCorrectionPort(executor: PgQueryExecutor): ReturnAmountCorrectionPort;
 ```
 ## dist/commerce/server/postgres/settlementRead.d.ts
 

@@ -954,6 +954,38 @@ function returnShop(rail: "simulator" | "card", options: PurchaseOptions, work: 
 const closed = ["refunded", "settled"], undecided = ["return_refund_found", "review"];
 
 describe.each(["simulator", "card"] as const)("a received return on the %s rail", rail => {
+  it("counts settled units against return decisions without reserving the money twice", async () => {
+    await returnShop(rail, units(1, 0, { quantity: 1, unit: 1000 }), async ({ received, pay, paid }) => {
+      const first = await received({ 1: 1 }, 1000);
+      expect(await pay(refundLine, 1000, first)).toBe("paid");
+      await expect(received({ 1: 1 }, 1000, false)).rejects.toThrow("commerce_return_amount_exceeded");
+      await received({ 2: 1 }, 1000, false);
+      expect(await paid()).toBe(1000);
+    });
+  });
+
+  it("serializes a correction against the actual payout and never pays a corrected mismatch", async () => {
+    await returnShop(rail, units(1), async ({ received, pay, paid }) => {
+      const id = await received({ 1: 1 }, 1000);
+      const actor = (await f.owner.query("SELECT decided_by FROM public.commerce_return_requests WHERE id=$1", [id])).rows[0].decided_by;
+      const correct = () => f.runtime.query("SELECT public.commerce_return_correct_amount($1,$2,$3,1000,0,999,'Adjust')",
+        [randomUUID(), id, actor]);
+      const [correction, payout] = await Promise.allSettled([correct(), pay(refundLine, 1000, id)]);
+      const amount = (await f.owner.query("SELECT refund_amount_minor::int AS amount FROM public.commerce_return_requests WHERE id=$1", [id])).rows[0].amount;
+      if (correction.status === "fulfilled") {
+        expect(amount).toBe(999);
+        expect(await paid()).toBe(0);
+        expect(await pay(refundLine, 1000, id)).toBe("order_refund_return_amount");
+      } else {
+        expect(correction.reason.message).toBe("commerce_return_payment_review");
+        expect(payout).toMatchObject({ status: "fulfilled", value: "paid" });
+        expect(amount).toBe(1000);
+        expect(await paid()).toBe(1000);
+        await expect(correct()).rejects.toThrow("commerce_return_payment_review");
+      }
+    });
+  });
+
   it("is paid only for its own items, up to the approved amount and after receipt", async () => {
     await returnShop(rail, units(2, 50), async ({ received, pay, direct, shown, paid }) => {
       const cheaper = await received({ 1: 1 }, 500), waiting = await received({ 1: 1 }, undefined, false);

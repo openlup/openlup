@@ -1,10 +1,11 @@
+import { returnAmountStateSchema, type ReturnAmountCorrectionPort } from "../commerceReturnsPort.js";
 import type {
   CommerceReturnsPort,
   ReturnLifecycleResult,
   ReturnRequestCreateInput,
 } from "../commerceReturnsPort.js";
 
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export interface CommerceReturnsRpcClient {
   rpc(
     fn: string,
@@ -30,19 +31,11 @@ function parseResult(fn: string, data: unknown): ReturnLifecycleResult {
   };
 }
 
-/** Returns request/approve/reject only. Restock and refund fields record intent; no receive, restock or refund execution. */
+/** Return decisions record intent only. Restock and refund fields record intent; no receive, restock or refund execution. */
 export function createSupabaseCommerceReturnsPort<Reason extends string = ReturnRequestCreateInput["reasonCode"]>(
   client: CommerceReturnsRpcClient,
 ): CommerceReturnsPort<Reason> {
-  async function call(
-    fn: string,
-    params: Record<string, unknown>,
-  ): Promise<ReturnLifecycleResult> {
-    const { data, error } = await client.rpc(fn, params);
-    if (error) throw new Error(`${fn}_failed:${error.code ?? "unknown"}`);
-    return parseResult(fn, data);
-  }
-
+  const call = returnCommand(client);
   return {
     createRequest(input) {
       return call("commerce_return_request_create", {
@@ -77,5 +70,44 @@ export function createSupabaseCommerceReturnsPort<Reason extends string = Return
         p_admin_note: input.adminNote ?? null,
       });
     },
+  };
+}
+
+/** Bind only for an authorized server-side operator workflow. */
+export function createSupabaseReturnAmountCorrectionPort(client: CommerceReturnsRpcClient): ReturnAmountCorrectionPort {
+  const call = returnCommand(client);
+  return {
+    async amountState(returnRequestId) {
+      const { data, error } = await client.rpc("commerce_return_amount_state", { p_request: returnRequestId });
+      if (error) throw new Error("commerce_return_amount_state_failed");
+      return returnAmountStateSchema.parse(data);
+    },
+    correctAmount(input) {
+      return call("commerce_return_correct_amount", {
+        p_key: input.idempotencyKey,
+        p_request: input.returnRequestId,
+        p_actor: input.actorUserId,
+        p_expected: input.expectedMinor,
+        p_revision: input.revision,
+        p_amount: input.amountMinor,
+        p_reason: input.reason,
+      });
+    },
+  };
+}
+
+function returnCommand(client: CommerceReturnsRpcClient) {
+  return async function call(
+    fn: string,
+    params: Record<string, unknown>,
+  ): Promise<ReturnLifecycleResult> {
+    const { data, error } = await client.rpc(fn, params);
+    if (error) {
+      if (error.code === "22023" && /^commerce_return_(amount_exceeded|correction_(invalid|conflict|stale)|payment_review)$/.test(error.message ?? "")) {
+        throw new Error(error.message);
+      }
+      throw new Error(`${fn}_failed:${error.code ?? "unknown"}`);
+    }
+    return parseResult(fn, data);
   };
 }
