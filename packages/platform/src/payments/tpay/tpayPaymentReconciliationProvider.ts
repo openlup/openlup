@@ -198,7 +198,7 @@ function lastRefusal(rows: unknown, codeKey: string): AttemptRefusal | null {
 const REPORTING_TIME_ZONE = "Europe/Warsaw";
 
 /** Attempt timestamps arrive as `DD.MM.YYYY HH:mm`, which `Date.parse` misreads. */
-function parseAttemptDate(value: unknown): string | null {
+export function parseAttemptDate(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const match = /^(\d{2})\.(\d{2})\.(\d{4})[ T](\d{2}):(\d{2})/.exec(value.trim());
   if (!match) return parseDate(value);

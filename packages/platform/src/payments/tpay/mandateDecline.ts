@@ -1,3 +1,4 @@
+import { parseAttemptDate } from "./tpayPaymentReconciliationProvider.js";
 import type { TpayHttpClient, TpayTransactionReadback } from "./tpayHttpClient.js";
 import { readTransactionAmountEvidence } from "./tpayTransactionPayload.js";
 import { DECLINE_CODE_READING_TABLE, KNOWN_UNREADABLE_DECLINE_CODES } from "./declineFailureHints.js";
@@ -28,7 +29,7 @@ export interface TpayCancelReceipts {
 function unpaid(row: TpayTransactionReadback, binding: Binding): boolean {
   const { configured, paid } = readTransactionAmountEvidence(row, row.payments);
   return row.transactionId === binding.transactionId && (row.id === undefined || row.id === binding.transactionId)
-    && (row.tr_status === undefined || row.tr_status === row.status)
+    && [row.tr_status, row.transactionStatus, row.state].every(status => status === undefined || status === row.status)
     && row.currency === binding.currency && (row.tr_currency === undefined || row.tr_currency === binding.currency)
     && configured.length > 0 && configured.every(field => "amountMinor" in field && field.amountMinor === binding.amountMinor)
     && paid.length > 0 && paid.every(field => "amountMinor" in field && field.amountMinor === 0);
@@ -36,7 +37,14 @@ function unpaid(row: TpayTransactionReadback, binding: Binding): boolean {
 
 function declined(row: TpayTransactionReadback): boolean {
   const attempts = row.payments.attempts;
-  const last = Array.isArray(attempts) ? attempts.at(-1) : null;
+  if (!Array.isArray(attempts)) return false;
+  const last = attempts.at(-1);
+  if (attempts.length > 1) {
+    const times = attempts.map(item => typeof item?.date === "string" && /^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$/u.test(item.date)
+      ? parseAttemptDate(item.date) : null);
+    const latest = times.at(-1);
+    if (!latest || !times.slice(0, -1).every(time => time !== null && time < latest)) return false;
+  }
   const code = last?.paymentErrorCode;
   return row.status === "pending" && typeof code === "string"
     && (KNOWN_UNREADABLE_DECLINE_CODES.includes(code) || Object.hasOwn(DECLINE_CODE_READING_TABLE, code));

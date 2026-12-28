@@ -833,7 +833,7 @@ describe("explicit mandate decline reconciliation", () => {
     });
 
   it.each([
-    { paidAmount: undefined }, { paidAmount: 1 }, { tr_paid: "bad" }, { tr_status: "paid" }, { amountMinor: 10 },
+    { paidAmount: undefined }, { paidAmount: 1 }, { tr_paid: "bad" }, { tr_status: "paid" }, { transactionStatus: "paid" }, { state: "correct" }, { amountMinor: 10 },
     { transactionId: "another" }, { currency: "EUR" },
   ])("rejects ambiguous money or identity before and after cancellation %j", async fields => {
     for (const [before, after, count] of [[{ ...pending, ...fields }, terminal, 0],
@@ -842,6 +842,20 @@ describe("explicit mandate decline reconciliation", () => {
       expect(await reconcile(input)).toEqual({ status: "review" });
       expect(calls.filter(call => call === "cancel")).toHaveLength(count);
     }
+  });
+
+  it.each([
+    ["28.12.2026 10:02", "28.12.2026 10:01", false],
+    ["28.12.2026 10:01", "28.12.2026 10:01", false],
+    ["31.02.2026 10:01", "01.03.2026 10:02", false],
+    [undefined, "28.12.2026 10:01", false],
+    ["31.12.2026 23:59", "01.01.2027 00:01", true],
+  ] as const)("checks the latest refusal against %s and %s", async (first, last, allowed) => {
+    const { input, calls } = fixture({ ...pending, payments: { attempts: [
+      { date: first, paymentErrorCode: "" }, { date: last, paymentErrorCode: "103" },
+    ] } });
+    expect((await reconcile(input)).status).toBe(allowed ? "failed" : "review");
+    expect(calls.includes("claim")).toBe(allowed);
   });
 
   it("does not search past a newer attempt or close a still-payable transaction", async () => {
