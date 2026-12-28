@@ -136,10 +136,21 @@ export function createProviderRetry(input: {
   }
   /** Cancel one earlier payment. Only the provider's own answer that it is cancelled with nothing collected clears it. */
   async function close(due: Due, reference: string): Promise<Reason | null> {
+    const amountMinor = Number(due.amountMinor);
+    const account = adapter.accountScope?.accountRef;
     const answer = await adapter.readbackPort.close!({ identity: { provider, intentRef: due.intentId, attemptRef: due.intentId, providerPaymentRef: reference },
-      expectedMoney: { amountMinor: Number(due.amountMinor), currency: due.currency }, purpose: 'recovery' }).catch(() => null);
-    return answer?.kind === 'failed' && answer.identity.providerPaymentRef === reference
-      && answer.observedMoney.amountMinor === Number(due.amountMinor) && answer.observedMoney.currency === due.currency ? null : 'earlier_payment_unresolved';
+      expectedMoney: { amountMinor, currency: due.currency }, purpose: 'recovery' }).catch(() => null);
+    // A failed attempt can still collect money. Check the echoed request and any independent provider evidence.
+    if (answer?.kind !== 'failed' || answer.unfinished === true
+      || answer.identity.provider !== provider || answer.identity.providerPaymentRef !== reference
+      || answer.identity.intentRef !== due.intentId || answer.identity.attemptRef !== due.intentId
+      || (answer.intentRef !== undefined && answer.intentRef !== due.intentId)
+      || (answer.providerAccountRef !== undefined && answer.providerAccountRef !== account)
+      || answer.expectedMoney.amountMinor !== amountMinor || answer.expectedMoney.currency !== due.currency
+      || answer.observedMoney.amountMinor !== amountMinor || answer.observedMoney.currency !== due.currency) {
+      return 'earlier_payment_unresolved';
+    }
+    return null;
   }
   async function clear(due: Due): Promise<Reason | null> {
     if (!due.consent) return 'renewal_consent_withdrawn';
