@@ -77,3 +77,5 @@ export function createStripeTaxAdapter(options: StripeTaxAdapterOptions): TaxCal
     reverse: request => reverse(pinned, request),
   };
 }
+
+export { verifyRenewalTaxProbe } from "./renewalProbe.js";

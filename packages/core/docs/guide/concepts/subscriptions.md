@@ -416,6 +416,23 @@ return `deferred` before reservation/preparation, without a terminal refusal
 write. The operation stays claimed until lease expiry before the same schedule
 is offered again. Static terms refusals remain terminal.
 
+### Check tax evidence before retrying a US renewal
+
+US net renewals stay manual by default. The experimental
+`verifyRenewalTaxProbe` from `@openlup/platform/tax/stripe` checks two final
+quotes on the server. Use it only after confirming that prior payments cannot
+settle. Keep the original request key and change only the tax instant. Supply
+the latest independently authenticated tax attestation for the fresh calculation,
+its current input digest and the approved capture and posting margins in
+milliseconds. A provider observation at one instant cannot establish a future
+interval. Without that independent proof, pass `null` and keep the case on hold.
+
+A `verified` result supplies exclusive capture and posting deadlines for a
+fee-free USD test renewal. It grants no collection authority. Keep the
+obligation, current method, scheduling and sale checks in the worker. A
+`held` result requires review of the quote, profile, coverage, validity or
+time window. Never extend the interval from the provider expiry alone.
+
 ### Recorded-method recovery
 
 A fresh usable recorded method can accelerate an existing automatic retry.

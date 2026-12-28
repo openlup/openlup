@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compareTaxRecalculationProbe, makeTaxQuoteRequest, verifyTaxQuoteRequest, verifyTaxQuoteResult } from "../../../src/tax/index.js";
 import { taxDigest } from "../../../src/tax/digest.js";
-import { makeStripeTaxRequestDigest } from "../../../src/tax/stripe/index.js";
+import { makeStripeTaxRequestDigest, verifyRenewalTaxProbe } from "../../../src/tax/stripe/index.js";
 import type { TaxRefusal, TaxReverseRequestV1 } from "../../../src/tax/contracts/index.js";
 import { date, later } from "../fixtures.js";
 import { detail, snapshot, withFee, page, registration, registrationUrl } from "./fixtures.js";
@@ -421,4 +421,85 @@ describe("retry validity probe", () => {
     expectIntegrityRefusal(compareTaxRecalculationProbe(boundRequest, bound, { ...request, key: "different-key" }, result));
     expect(compareTaxRecalculationProbe(boundRequest, bound, boundRequest, bound)).toMatchObject({ kind: "refused" });
   });
+});
+
+describe("US renewal tax evidence", () => {
+  const taxDate = "2030-01-02T00:00:00.000Z";
+  const until = "2030-01-02T00:01:00.000Z";
+
+  async function quotes(change: "same" | "registration" | "rate" | "sameCalculation" | "registrationExpires") {
+    const f = lifecycleFixture();
+    const { input, marketPack, client } = f;
+    Object.assign(input, { currency: "USD", lines: input.lines.map(line => ({ ...line, mode: "subscription" })),
+      delivery: input.delivery.map(row => ({ ...row, cost: { ...row.cost, currency: "USD" } })) });
+    Object.assign(input.destination.address, { countryCode: "US", subdivisionCode: "US-CA" });
+    Object.assign(marketPack, { currency: "USD", subdivisions: { US: { "US-CA": "CA" } },
+      origins: { [input.shipFromRef]: input.destination.address },
+      registrations: marketPack.registrations.map(row => ({ ...row, country: "US", state: "CA" })),
+      jurisdictions: marketPack.jurisdictions.map(row => ({ ...row, provider: { ...row.provider, country: "US", state: "CA" } })) });
+    let fresh = false;
+    client.registrations.list.mockImplementation(async () => page(registrationUrl, [{
+      ...registration(fresh && change === "registration" ? "reg_new" : "reg_sale", "state_sales_tax", date,
+        change === "registrationExpires" ? "2030-01-02T00:00:10.000Z" : undefined),
+      country: "US", country_options: { us: { state: "CA", type: "state_sales_tax" } },
+    }]));
+    f.setResult(params => {
+      const row = (amount: number, district?: string) => {
+        const d = detail(amount / 10, amount, district);
+        return { ...d, jurisdiction: { ...d.jurisdiction, country: "US", state: "CA" },
+          tax_rate_details: { ...d.tax_rate_details, percentage_decimal: fresh && change === "rate" ? "10.01" : "10.0000" } };
+      };
+      return { ...snapshot(params, fresh && change !== "sameCalculation" ? 1 : 0, {
+        lineDetails: line => [row(line.amount, line.reference === "ol-m-1" ? "district-a" : "district-b")],
+        shippingDetails: [row(params.shipping_cost!.amount)],
+      }), expires_at: Date.parse(fresh ? later : "2030-01-01T01:00:00.000Z") / 1000 };
+    });
+    const port = f.open(), original = f.request(), probe = f.probeRequest(taxDate);
+    const bound = await port.quote(original);
+    fresh = true;
+    f.setTime(taxDate);
+    const result = await port.quote(probe);
+    expect([bound, result].map(q => q.kind === "final" ? q.money.payableMinor : q)).toEqual([242, 242]);
+    if (result.kind !== "final") throw new Error("Missing fresh quote");
+    const proof = { scope: result.evidence.scope, inputDigest: probe.inputDigest,
+      calculationRef: result.evidence.calculationRef, evidenceDigest: result.evidenceDigest,
+      fiscalDigest: result.evidence.fiscalDigest, observedAt: taxDate, from: taxDate, until };
+    const limits = { now: taxDate, captureMs: 10000, postingMs: 5000 };
+    expect(client.transactions.createFromCalculation).not.toHaveBeenCalled();
+    return { original, bound, probe, result, limits, proof };
+  }
+
+  it("requires a separately proven fiscal interval after the original calculation expires", async () => {
+    const { original, bound, probe, result, limits, proof } = await quotes("same");
+    const check = (evidence: typeof proof | null, time = limits) =>
+      verifyRenewalTaxProbe(original, bound, probe, result, evidence, time);
+    expect(check(proof)).toEqual({ kind: "verified", captureBefore: until, postBefore: later });
+    const remaining = Date.parse(later) - Date.parse(taxDate);
+    expect(check(proof, { ...limits, postingMs: remaining - 20000 })).toEqual({
+      kind: "verified", captureBefore: "2030-01-02T00:00:20.000Z", postBefore: later,
+    });
+    for (const invalid of [null, { ...proof, inputDigest: original.inputDigest }, { ...proof, observedAt: date },
+      { ...proof, observedAt: until }, { ...proof, until: "invalid" }, { ...proof, fiscalDigest: "a".repeat(64) },
+      { ...proof, scope: { ...proof.scope, accountRef: "other" } }, { ...proof, calculationRef: "other" }]) {
+      expect(check(invalid).kind).toBe("held");
+    }
+    for (const invalid of [{ captureMs: 60000 }, { postingMs: 0 }, { captureMs: NaN }, { now: date },
+      { postingMs: Date.parse(later) - Date.parse(taxDate) - limits.captureMs }]) {
+      expect(check(proof, { ...limits, ...invalid }).kind).toBe("held");
+    }
+    const evidence = { ...result.evidence };
+    delete evidence.providerLines;
+    const evidenceDigest = taxDigest("evidence", evidence);
+    const missing = { ...result, evidence, evidenceDigest };
+    expect(verifyRenewalTaxProbe(original, bound, probe, missing, { ...proof, evidenceDigest }, limits).kind).toBe("held");
+  });
+
+  it.each(["registration", "rate", "sameCalculation", "registrationExpires"] as const)(
+    "holds an equal payable with %s", async change => {
+      const { original, bound, probe, result, proof, limits } = await quotes(change);
+      if (change === "registration") expect(compareTaxRecalculationProbe(original, bound, probe, result)).toEqual({ kind: "equal" });
+      expect(verifyRenewalTaxProbe(original, bound, probe, result, proof, limits)).toEqual({
+        kind: "held", reason: { registration: "coverage", rate: "quote", sameCalculation: "profile", registrationExpires: "window" }[change],
+      });
+    });
 });
