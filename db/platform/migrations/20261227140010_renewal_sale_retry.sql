@@ -136,10 +136,22 @@ BEGIN
       AND observed.kind='failure' AND observed.input->>'paymentAttemptId'=r.payment_attempt_id::text
     WHERE r.payment_intent_id=o.settlement_intent_id AND (
       observed.attempt_sequence BETWEEN 0 AND stage AND r.provider=observed.input->>'provider'
-      AND r.correction_status<>'failed' AND (
-        (r.provider_status='failed' AND jsonb_typeof(r.payload)='object' AND NOT (r.payload ? 'payments')
-          AND (NOT (r.payload ? 'normalizedStatus') OR r.payload->>'normalizedStatus'='failed'))
-        OR (r.provider_status='refused' AND r.local_status='failed' AND r.correction_status='observed'
+      AND r.correction_status='observed' AND (
+        -- The operator recorder can report failed while storing pending.
+        -- Only the renewal binding's exact soft refusal can corroborate
+        -- a failed read. An operator audit or generic label cannot.
+        (r.provider_status='failed' AND r.idempotency_key ~ ('^provider-read:'||r.payment_attempt_id||':[0-9a-f]{64}$')
+          AND EXISTS (SELECT FROM public.payment_provider_attempts a
+            WHERE a.id=r.payment_attempt_id AND a.settlement_intent_id=o.settlement_intent_id
+              AND r.provider_payment_id=coalesce(a.provider_attempt_id,a.response_payload->>'providerAttemptId')
+              AND r.payload=jsonb_build_object(
+                'observedMoney',jsonb_build_object('amountMinor',a.amount_minor,'currency',a.currency),
+                'providerOccurredAt',r.payload->'providerOccurredAt','refusal',r.payload->'refusal')
+              AND jsonb_typeof(r.payload->'providerOccurredAt') IN ('string','null')
+              AND r.payload#>>'{refusal,code}'=observed.input->>'failureClass'
+              AND jsonb_typeof(r.payload#>'{refusal,hints}')='array'
+              AND (r.payload->'refusal')-ARRAY['code','hints','adviceCode']='{}'::jsonb))
+        OR (r.provider_status='refused' AND r.local_status='failed'
           AND r.provider_payment_id IS NULL
           AND r.payload=jsonb_build_object('source','renewal_payment_settle','payments',r.payload->'payments')
           AND CASE WHEN jsonb_typeof(r.payload->'payments')='array' THEN

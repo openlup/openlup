@@ -788,13 +788,23 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const observer = await installer!.connect();
       try {
         await observer.query('BEGIN');
-        for (const payments of [[], [answer, answer], [{ ...answer, reference: 'pi_unknown' }],
-          [{ ...answer, state: 'unfinished' }], [answer, { ...answer, state: 'unnamed' }], null]) {
+        // The operator can observe an unfinished payment before the
+        // definitive refusal. The provider label alone still says failed.
+        const pending = { source: 'operator_renewal_payment', operator: 'test', reason: 'check',
+          renewalOperationId: row.renewal_operation_id, providerPaymentRef: answer.reference,
+          result: 'failed', stored: 'pending', providerOccurredAt: null,
+          observedMoney: { amountMinor: Number(row.amount), currency: 'USD' } };
+        const reports = [[], [answer, answer], [{ ...answer, reference: 'pi_unknown' }],
+          [{ ...answer, state: 'unfinished' }], [answer, { ...answer, state: 'unnamed' }], null];
+        for (const payload of [pending, {}, { normalizedStatus: 'failed', stored: 'pending' },
+          ...reports.map(payments => ({ source: 'renewal_payment_settle', payments }))]) {
           await observer.query('SAVEPOINT observation');
+          const scheduled = 'payments' in payload;
           await observer.query(`SELECT public.commerce_payment_control_record_reconciliation(
-            $2,provider,NULL,$1,id,'failed','refused','observed',clock_timestamp(),$3::jsonb)
+            $2,provider,$3,$1,id,$4,$5,'observed',clock_timestamp()-interval '3 hours',$6::jsonb)
             FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`,
-          [intent, randomUUID(), { source: 'renewal_payment_settle', payments }]);
+          [intent, randomUUID(), scheduled ? null : answer.reference, scheduled ? 'failed' : 'processing',
+            scheduled ? 'refused' : 'failed', payload]);
           const blocked = await observer.query("SELECT public.renewal_sale_retry($1,'claim',$2) data", [intent, { digest: policy.digest }]);
           const decision = await observer.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data',[row.id]);
           expect(decision.rows[0].data).toEqual({ route: 'reconcile', reconcileReason: 'payment_outcome_unconfirmed' });
@@ -802,6 +812,15 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
           await observer.query('ROLLBACK TO observation');
         }
       } finally { await observer.query('ROLLBACK'); observer.release(); }
+      // Corroboration from the renewal binding has a different identity
+      // and payload than either the operator audit or the periodic scan.
+      await installer!.query(`SELECT public.commerce_payment_control_record_reconciliation(
+        'provider-read:'||a.id||':'||$2,a.provider,$3,$1,a.id,'processing','failed','observed',clock_timestamp(),
+        jsonb_build_object('observedMoney',jsonb_build_object('amountMinor',a.amount_minor,'currency',a.currency),
+          'providerOccurredAt',NULL,'refusal',jsonb_build_object('code',r.input->>'failureClass','hints','["transient"]'::jsonb)))
+        FROM public.payment_provider_attempts a JOIN public.subscription_retry_receipts r
+          ON r.kind='failure' AND r.input->>'paymentAttemptId'=a.id::text
+        WHERE a.settlement_intent_id=$1`, [intent, 'b'.repeat(64), answer.reference]);
       const claims = await Promise.all([saleAction('claim'),saleAction('claim')]);
       expect(claims.filter(Boolean)).toHaveLength(1);
       const firstClaim = claims.find(Boolean);
@@ -878,14 +897,22 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const prepareInput = { idempotencyKey: key, providerIdempotencyKey: key,
         providerRequestFingerprint: source.fingerprint, paymentIntentId: intent, orderRef: row.order_id,
         amountMinor: Number(row.amount), currency: row.currency, paymentMethodRef: row.method };
-      const prepare = async () => (await runtime!.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp()) data',
-        [row.renewal_operation_id,key,prepareInput])).rows[0].data;
+      const prepare = async (attemptKey = key) => (await runtime!.query(
+        'SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp()) data',
+        [row.renewal_operation_id, attemptKey, { ...prepareInput, idempotencyKey: attemptKey, providerIdempotencyKey: attemptKey }])).rows[0].data;
       await expect(runtime!.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
         [row.renewal_operation_id,randomUUID(),prepareInput])).rejects.toThrow('subscription_retry_recovery_not_authorized');
       const control = await installer!.query('SELECT mode FROM public.subscription_delivery_alignment_control');
       await installer!.query("UPDATE public.subscription_delivery_alignment_control SET mode='protect'");
       try {
-        const prepares = await Promise.all([prepare(), prepare()]);
+        // A second worker may present a lost generation with its own keys.
+        // Only the binding winner may execute, even when both arrive together.
+        const [first, second] = await Promise.all([
+          prepare(), prepare(),
+          expect(prepare('sale-retry:' + firstClaim.claim.generation)).rejects
+            .toThrow(/subscription_retry_(?:recovery_not_authorized|not_due_or_ambiguous)/u),
+        ]);
+        const prepares = [first, second];
         expect(prepares.filter(p => p.execute)).toHaveLength(1);
         expect(prepares.filter(p => p.replayed)).toHaveLength(1);
         const marker = async () => (await runtime!.query(`SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7) data`,
