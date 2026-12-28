@@ -53,6 +53,7 @@ const REASONS = new Set([
   "accounting_document_positions_required", "accounting_document_request_invalid_input",
   "accounting_document_request_order_not_found", "accounting_document_request_order_not_paid",
   "commerce_checkout_compensation_invalid_input", "commerce_checkout_compensation_key_conflict",
+  "destination_isolation_unsupported",
   "commerce_destination_frozen_ref_invalid", "commerce_destination_invalid_scope", "commerce_destination_origin_ambiguous",
   "commerce_destination_owner_mismatch", "commerce_destination_parent_missing", "commerce_destination_unavailable",
   "commerce_renewal_outcome_already_terminal", "commerce_renewal_outcome_attempt_not_prepared",
