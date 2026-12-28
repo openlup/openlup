@@ -33,17 +33,6 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
   END
 $$;
 
-REVOKE ALL ON FUNCTION public.support_document_faults(uuid,timestamptz) FROM PUBLIC;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_document_faults(uuid,timestamptz) FROM anon';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-  EXECUTE 'REVOKE ALL ON FUNCTION public.support_document_faults(uuid,timestamptz) FROM authenticated';
-END IF; END; $$;
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-  EXECUTE 'GRANT EXECUTE ON FUNCTION public.support_document_faults(uuid,timestamptz) TO service_role';
-END IF; END; $$;
-
 CREATE OR REPLACE FUNCTION public.support_assignment_change(p_store text,p_ref text,p_witness text,p_due timestamptz,
   p_actor uuid,p_key text,p_input jsonb,p_now timestamptz)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -90,6 +79,8 @@ BEGIN
       -- A previous host may request closure from a stale or narrower projection.
       -- This statement reads again after acquiring the reference lock above.
       IF p_ref='document:'||entry.witness AND entry.witness ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN
+        -- A fixed transaction snapshot cannot refresh after the reference lock.
+        IF current_setting('transaction_isolation') IN ('repeatable read','serializable') THEN RETURN NULL; END IF;
         IF EXISTS (SELECT FROM public.support_document_faults(entry.witness::uuid,clock_timestamp()))
           THEN RETURN NULL; END IF;
       END IF;
@@ -146,6 +137,33 @@ BEGIN
 END
 $$;
 
+CREATE OR REPLACE FUNCTION public.support_assignment_cleared(p_kind text,p_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  store text;
+  ref text:=(CASE WHEN p_kind='document_fault' THEN 'document' ELSE p_kind END)||':'||p_id;
+BEGIN
+  IF pg_trigger_depth()=0 OR p_kind NOT IN ('document_fault','document','delivery','payment','stock') THEN RETURN; END IF;
+  FOR store IN SELECT store_id FROM public.support_assignment_roster ORDER BY store_id LOOP
+    -- Publishers may run together, including multi-document batches. A close
+    -- must see all earlier publications and hold the reference through commit.
+    IF p_kind='document_fault' THEN
+      PERFORM pg_advisory_xact_lock_shared(hashtextextended(store||':'||ref,0));
+      CONTINUE;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(store||':'||ref,0));
+    IF p_kind='payment' AND EXISTS (SELECT FROM public.payment_truth_events
+      WHERE settlement_intent_id=p_id AND state='open' AND outcome='indeterminate') THEN RETURN; END IF;
+    IF p_kind='document' AND (
+      EXISTS (SELECT FROM public.accounting_documents WHERE id=p_id AND submission_state='rejected')
+      OR EXISTS (SELECT FROM public.accounting_document_requests WHERE document_id=p_id AND status='failed')
+      OR EXISTS (SELECT FROM public.accounting_document_deliveries WHERE document_id=p_id AND status IN ('failed','abandoned'))
+    ) THEN RETURN; END IF;
+    PERFORM public.support_assignment_change(store,ref,NULL,NULL,NULL,NULL,NULL,clock_timestamp());
+  END LOOP;
+END
+$$;
+
 CREATE OR REPLACE FUNCTION public.support_assignment_transition()
 RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -163,16 +181,54 @@ BEGIN
         AND (NEW.replaces_shipment_id IS NULL OR (NEW.status='delivered' AND NEW.delivered_at IS NOT NULL))
         THEN PERFORM public.support_assignment_cleared('delivery',OLD.id); END IF;
     WHEN 'accounting_documents' THEN
-      IF OLD.submission_state='rejected' AND NEW.submission_state IS DISTINCT FROM 'rejected'
-        THEN PERFORM public.support_assignment_cleared('document',OLD.id); END IF;
+      IF NEW.submission_state='rejected' THEN
+        PERFORM public.support_assignment_cleared('document_fault',NEW.id);
+      ELSIF OLD.submission_state='rejected' THEN
+        PERFORM public.support_assignment_cleared('document',OLD.id);
+      END IF;
     WHEN 'accounting_document_requests' THEN
-      IF OLD.status='failed' AND NEW.status<>'failed'
-        THEN PERFORM public.support_assignment_cleared('document',OLD.document_id); END IF;
+      IF NEW.status='failed' THEN
+        PERFORM public.support_assignment_cleared('document_fault',NEW.document_id);
+      ELSIF OLD.status='failed' THEN
+        PERFORM public.support_assignment_cleared('document',OLD.document_id);
+      END IF;
     WHEN 'accounting_document_deliveries' THEN
-      IF (OLD.status IN ('failed','abandoned') AND NEW.status NOT IN ('failed','abandoned'))
-        OR (OLD.status='processing' AND NEW.status='succeeded')
-        THEN PERFORM public.support_assignment_cleared('document',OLD.document_id); END IF;
+      -- A live claim can expire before its transaction commits. Serialize
+      -- publication without paging a first attempt or closing a retry.
+      IF NEW.status IN ('processing','failed','abandoned') THEN
+        PERFORM public.support_assignment_cleared('document_fault',NEW.document_id);
+      ELSIF OLD.status IN ('failed','abandoned') OR (OLD.status='processing' AND NEW.status='succeeded') THEN
+        PERFORM public.support_assignment_cleared('document',OLD.document_id);
+      END IF;
   END CASE;
   RETURN NULL;
 END
 $$;
+
+-- An unknown send changes only the receipt. An expired lease is already
+-- visible to the locked close check before the sweep normalizes its state.
+CREATE FUNCTION public.support_document_uncertain()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF OLD.state='processing' AND NEW.state='uncertain' AND OLD.lease_until>clock_timestamp() THEN
+    PERFORM public.support_assignment_cleared('document_fault',d.document_id)
+    FROM public.accounting_document_deliveries d WHERE d.id=NEW.delivery_id;
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+REVOKE ALL ON FUNCTION public.support_document_uncertain() FROM PUBLIC;
+
+REVOKE ALL ON FUNCTION public.support_document_faults(uuid,timestamptz) FROM PUBLIC;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+  EXECUTE 'REVOKE ALL ON FUNCTION public.support_document_faults(uuid,timestamptz) FROM anon';
+END IF; END; $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+  EXECUTE 'REVOKE ALL ON FUNCTION public.support_document_faults(uuid,timestamptz) FROM authenticated';
+END IF; END; $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+  EXECUTE 'GRANT EXECUTE ON FUNCTION public.support_document_faults(uuid,timestamptz) TO service_role';
+END IF; END; $$;
+
+CREATE TRIGGER support_document_uncertainty AFTER UPDATE OF state ON public.invoicing_delivery_receipts FOR EACH ROW EXECUTE FUNCTION public.support_document_uncertain();

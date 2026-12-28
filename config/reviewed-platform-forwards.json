@@ -12733,6 +12733,11 @@
             "beforeSha256": "d090ab0ffa73f91d9cda92532cff2d2a6959b923ec11519ca157bc80bc3c7e51"
           },
           {
+            "signature": "public.support_assignment_cleared(text,uuid)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "5a2485cb585122e61790af2c596c058eb966e08b3fa9b30d61cad5722eb189da"
+          },
+          {
             "signature": "public.support_assignment_transition()",
             "searchPath": "pg_catalog, pg_temp",
             "beforeSha256": "7c06a823ce13ffd944cc7c072265e11f21f84e0b6e0eb8fe6c5aed5dbf6c3d28"
@@ -12742,10 +12747,21 @@
           {
             "signature": "public.support_document_faults(uuid,timestamptz)",
             "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.support_document_uncertain()",
+            "searchPath": "pg_catalog, pg_temp"
           }
         ],
         "grantOnlyFunctions": [],
-        "dataStatements": []
+        "dataStatements": [],
+        "createdTriggers": [
+          {
+            "name": "support_document_uncertainty",
+            "table": "public.invoicing_delivery_receipts",
+            "sha256": "c8bd4a6e91504bdc11a34fa016671a2fb7fbca0abfa01cfd0ff40cb267ec8ae7"
+          }
+        ]
       }
     ]
   },
@@ -19715,22 +19731,32 @@
     },
     {
       "path": "db/platform/migrations/20261227140011_support_document_delivery.sql",
-      "sha256": "5420e557bc0a60c8e8fd81fb21c3440cd23cdc46e5bdd6ec46c646f3af8fad1f",
+      "sha256": "fe52e8e3d2ea7da3f6074ebbcc70ada476482ec2ae02eecb9169a34b52dab679",
       "functions": [
         {
           "signature": "public.support_assignment_change(text,text,text,timestamptz,uuid,text,jsonb,timestamptz)",
           "beforeSha256": "d090ab0ffa73f91d9cda92532cff2d2a6959b923ec11519ca157bc80bc3c7e51",
-          "afterSha256": "093f27909ea97e71ae8d073fc057a5aab19aea013eaf00065bd930aa43f818d6"
+          "afterSha256": "efd7458276079d952ea7595e01ba02d8d0904c7c5b7ef0207c41983f5c903ddc"
+        },
+        {
+          "signature": "public.support_assignment_cleared(text,uuid)",
+          "beforeSha256": "5a2485cb585122e61790af2c596c058eb966e08b3fa9b30d61cad5722eb189da",
+          "afterSha256": "afbf61c1c716e84a03d6c16a28de05d82c8d92d2f9a82029b67c40f3e43862a5"
         },
         {
           "signature": "public.support_assignment_transition()",
           "beforeSha256": "7c06a823ce13ffd944cc7c072265e11f21f84e0b6e0eb8fe6c5aed5dbf6c3d28",
-          "afterSha256": "7146001408fa9295c9671453ce7db20e6ea79470dec6989237bc18bd1585b7b8"
+          "afterSha256": "acda923805b59afeda0ac24c7bd9602eb7c1b1477d93c6135035611de02cd92e"
         },
         {
           "signature": "public.support_document_faults(uuid,timestamptz)",
           "beforeSha256": null,
           "afterSha256": "3e05192a2b98f7e43439161ec062e1e261a4060ca7451856442f735872469a91"
+        },
+        {
+          "signature": "public.support_document_uncertain()",
+          "beforeSha256": null,
+          "afterSha256": "dac92f26f292a995d3621d0ca57c8cfa5f5f5c135b29093d98a6e9442b9fb7a1"
         }
       ]
     }

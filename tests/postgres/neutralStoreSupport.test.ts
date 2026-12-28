@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { createPostgresInvoiceStore } from '@openlup/platform/invoicing';
 import { paidOrder } from '../helpers/fulfillmentNative.js';
 import { readExceptions } from '../../examples/neutral-store/host/support-exceptions.ts';
@@ -333,7 +334,7 @@ it('keeps accounting responsible until every channel has matching delivery evide
   const reference = 'document:' + doc.documentId;
   const page = async () => exceptionsResult.parse(await readExceptions(runtime,
     { scope: { kind: 'order', id: order } }, config.id, lead)).items;
-  const history = async () => (await owner.query(`SELECT action,occurrence_id,owner_id,claimed,original_due_at
+  const history = async (tx: PoolClient | typeof owner = owner) => (await tx.query(`SELECT action,occurrence_id,owner_id,claimed,original_due_at
     FROM public.support_assignment_revisions WHERE store_id=$1 AND reference=$2 ORDER BY revision`, [config.id, reference])).rows;
   const start = Date.now();
   const reconcile = (hours = 0) => reconcileSupportAssignments(runtime, config.id, new Date(start + hours * 3600000).toISOString());
@@ -342,7 +343,7 @@ it('keeps accounting responsible until every channel has matching delivery evide
   type Claim = { delivery_id: string; claim_token: string; generation: number };
   const claims = async () => (await runtime.query<{ batch: Claim[] }>(
     'SELECT public.invoicing_claim_deliveries(10,300,false,$1) AS batch', [order])).rows[0]!.batch;
-  const settle = async (c: Claim, kind: 'sent' | 'uncertain' | 'failed_before_send') => (await runtime.query(
+  const settle = async (c: Claim, kind: 'sent' | 'uncertain' | 'failed_before_send', tx: PoolClient | typeof runtime = runtime) => (await tx.query(
     'SELECT public.invoicing_settle_delivery($1,$2,$3,$4,$5,$6) AS result',
     [c.delivery_id, c.claim_token, c.generation, kind, kind === 'sent' ? 'transport:' + c.delivery_id : null, { retryable: true }])).rows[0].result;
 
@@ -352,17 +353,45 @@ it('keeps accounting responsible until every channel has matching delivery evide
       VALUES ($1,'admin','active','legacy',now())`, [id]);
   }
   await owner.query('INSERT INTO public.support_assignment_roster(store_id,lead_id,supervisor_id) VALUES($1,$2,$3)', [config.id,lead,supervisor]);
+  const left = await runtime.connect(), right = await runtime.connect();
+  const pid = async (tx: PoolClient) => (await tx.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  const leftId = await pid(left), rightId = await pid(right);
+  const blocked = async () => expect.poll(async () => (await owner.query(
+    'SELECT $1=ANY(pg_blocking_pids($2)) AS waiting', [leftId,rightId])).rows[0].waiting).toBe(true);
   try {
     const legacy = await owner.query(`INSERT INTO public.accounting_document_deliveries
       (document_id,channel,recipient_reference,status,attempts,lease_until)
       VALUES($1,'legacy','recipient:opaque','processing',1,now()+interval '5 minutes') RETURNING id`, [doc.documentId]);
     expect(await page()).toEqual([]);
     await owner.query("SELECT public.accounting_document_delivery_settle($1,1,'legacy-receipt')", [legacy.rows[0].id]);
+    // A claim can already be expired when published. Even a healthy one
+    // can expire before commit. Neither may publish underneath a close.
+    for (const age of [0, 600]) {
+      await left.query('BEGIN');
+      await left.query(`INSERT INTO public.accounting_document_deliveries(document_id,channel,recipient_reference)
+        VALUES($1,'legacy-claim','recipient:opaque')`, [doc.documentId]);
+      await left.query('SELECT public.accounting_document_delivery_claim(1,300,false,$1,now()-make_interval(secs=>$2))', [doc.documentId,age]);
+      const { rows } = await right.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1||':'||$2,0)) AS free", [config.id,reference]);
+      expect(rows[0].free).toBe(false);
+      expect((await left.query('SELECT FROM public.support_document_faults($1,clock_timestamp())', [doc.documentId])).rowCount)
+        .toBe(age === 0 ? 0 : 1);
+      await left.query('ROLLBACK');
+    }
     await enqueue('attachment');
     const first = (await claims())[0]!;
     expect(await page()).toEqual([]);
-    expect(await settle(first, 'failed_before_send')).toMatchObject({ kind: 'failed_before_send' });
-    expect(await page()).toMatchObject([{ team: 'accounting', assignment: { status: 'unknown', reason: 'pending' } }]);
+    // No fault is visible when the old host starts its close. Publish the
+    // failure and open its assignment behind the lock it is waiting for.
+    await left.query('BEGIN');
+    await left.query("SELECT pg_advisory_xact_lock(hashtextextended($1||':'||$2,0))", [config.id,reference]);
+    const close = right.query('SELECT public.support_assignment_change($1,$2,NULL,NULL,NULL,NULL,NULL,clock_timestamp())', [config.id,reference]);
+    await blocked();
+    expect(await settle(first, 'failed_before_send', left)).toMatchObject({ kind: 'failed_before_send' });
+    await left.query('SELECT public.support_assignment_change($1,$2,$3,NULL,NULL,NULL,NULL,$4)',
+      [config.id,reference,doc.documentId,new Date(start)]);
+    await left.query('COMMIT');
+    await close;
+    expect(await history()).toHaveLength(1);
     await Promise.all([reconcile(), reconcile()]);
     const [opened] = await history();
     expect(opened).toMatchObject({ action: 'open', original_due_at: new Date(start + 14400000) });
@@ -377,31 +406,47 @@ it('keeps accounting responsible until every channel has matching delivery evide
     expect(await page()).toMatchObject([{ reference, team: 'accounting', assignment: { ownerId: lead, claimed: true,
       occurrenceId: opened.occurrence_id, ageUnknown: true, originalDueAt: opened.original_due_at.toISOString() } }]);
 
-    // A previous host may close from a projection without native receipts.
-    const writer = await owner.connect();
-    try {
-      await writer.query('BEGIN');
-      const lock = await writer.query("SELECT pg_backend_pid() AS pid,pg_advisory_xact_lock(hashtextextended($1||':'||$2,0))", [config.id,reference]);
-      const close = runtime.query('SELECT public.support_assignment_change($1,$2,NULL,NULL,NULL,NULL,NULL,clock_timestamp())', [config.id,reference]);
-      await expect.poll(async () => (await writer.query('SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS waiting',
-        [lock.rows[0].pid])).rows[0].waiting).toBe(true);
-      await writer.query(`INSERT INTO public.accounting_document_deliveries(document_id,channel,recipient_reference,status,attempts)
-        VALUES($1,'copy','recipient:opaque','failed',1)`, [doc.documentId]);
-      await writer.query('COMMIT');
-      await close;
-    } catch (error) {
-      await writer.query('ROLLBACK');
-      throw error;
-    } finally { writer.release(); }
-    expect(await settle(retry, 'sent')).toEqual({ kind: 'sent', replayed: false });
+    // Publication wins first. A concurrent success must see the sibling
+    // failure, even though its statement started before the failure committed.
+    await enqueue('copy');
+    const copy = (await claims())[0]!;
+    await left.query('BEGIN');
+    await settle(copy, 'failed_before_send', left);
+    const success = settle(retry, 'sent', right);
+    await blocked();
+    await left.query('COMMIT');
+    expect(await success).toEqual({ kind: 'sent', replayed: false });
     expect(await settle(retry, 'sent')).toEqual({ kind: 'sent', replayed: true });
     expect(await history()).toEqual([opened, { ...opened, action: 'claim', claimed: true }]);
+    await owner.query('UPDATE public.accounting_document_deliveries SET available_at=now() WHERE id=$1', [copy.delivery_id]);
     const sibling = (await claims())[0]!;
     expect(await page()).toMatchObject([{ assignment: { occurrenceId: opened.occurrence_id } }]);
-    expect(await settle(sibling, 'sent')).toMatchObject({ kind: 'sent' });
-    await reconcile();
-    expect((await history()).map(r => r.action)).toEqual(['open', 'claim', 'close']);
-    expect(await page()).toEqual([]);
+
+    await enqueue('other');
+    const lost = (await claims())[0]!;
+    const actions = async (tx?: PoolClient) => (await history(tx)).map(row => row.action);
+    // A stale token locks rows but publishes no fault. It must not postpone
+    // a close. Roll back this probe before racing the two actual results.
+    const reader = await owner.connect();
+    try {
+      await left.query('BEGIN');
+      expect(await settle({ ...lost, claim_token: randomUUID() }, 'sent', left)).toEqual({ kind: 'stale' });
+      await reader.query('BEGIN');
+      await settle(sibling, 'sent', reader);
+      expect((await reader.query('SELECT FROM public.support_document_faults($1,clock_timestamp())', [doc.documentId])).rowCount).toBe(0);
+      expect(await actions(reader)).toEqual(['open', 'claim', 'close']);
+    } finally { await reader.query('ROLLBACK'); reader.release(); await left.query('ROLLBACK'); }
+
+    // Final success wins first. Receipt-only uncertainty cannot commit
+    // underneath that decision. No intervening care batch can mask the close.
+    await left.query('BEGIN');
+    expect(await settle(sibling, 'sent', left)).toMatchObject({ kind: 'sent' });
+    const unknown = settle(lost, 'uncertain', right);
+    await blocked();
+    await left.query('COMMIT');
+    expect(await unknown).toMatchObject({ kind: 'uncertain' });
+    expect(await actions()).toEqual(['open', 'claim', 'close']);
+    expect(await page()).toMatchObject([{ team: 'accounting', assignment: { status: 'unknown', reason: 'pending' } }]);
 
     // A sent flag cannot override inconsistent evidence. Keep these damaged
     // projections out of the committed history.
@@ -409,17 +454,14 @@ it('keeps accounting responsible until every channel has matching delivery evide
     try {
       await probe.query('BEGIN');
       const faults = async () => (await probe.query('SELECT FROM public.support_document_faults($1,statement_timestamp())', [doc.documentId])).rowCount;
-      await probe.query(`UPDATE public.invoicing_delivery_receipts SET result=result-'receipt' WHERE delivery_id=$1`, [retry.delivery_id]);
       expect(await faults()).toBe(1);
-      await probe.query('UPDATE public.invoicing_delivery_receipts SET generation=generation+1 WHERE delivery_id=$1', [sibling.delivery_id]);
+      await probe.query(`UPDATE public.invoicing_delivery_receipts SET result=result-'receipt' WHERE delivery_id=$1`, [retry.delivery_id]);
       expect(await faults()).toBe(2);
+      await probe.query('UPDATE public.invoicing_delivery_receipts SET generation=generation+1 WHERE delivery_id=$1', [sibling.delivery_id]);
+      expect(await faults()).toBe(3);
     } finally { await probe.query('ROLLBACK'); probe.release(); }
 
-    await enqueue('other');
-    const lost = (await claims())[0]!;
-    expect(await page()).toEqual([]);
-    expect(await settle(lost, 'uncertain')).toMatchObject({ kind: 'uncertain' });
-    await reconcile();
+    await Promise.all([reconcile(), reconcile()]);
     const later = (await history())[3];
     expect(later).toMatchObject({ action: 'open', owner_id: lead });
     expect(later.occurrence_id).not.toBe(opened.occurrence_id);
@@ -441,6 +483,10 @@ it('keeps accounting responsible until every channel has matching delivery evide
       .toEqual([{ status: 'processing', state: 'uncertain', claim_token: null }]);
     expect((await owner.query(payment, [order])).rows).toEqual(paid);
   } finally {
+    await left.query('ROLLBACK');
+    await right.query('ROLLBACK');
+    left.release();
+    right.release();
     await owner.query('DELETE FROM public.support_assignment_roster WHERE store_id=$1', [config.id]);
   }
 });
