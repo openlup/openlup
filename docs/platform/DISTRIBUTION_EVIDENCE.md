@@ -5,11 +5,23 @@ Status: historical record, 2026-11-09.
 Status: qualification evidence for the one supported stable 1.x installation
 composition: the npm starter, PostgreSQL and the qualified image.
 
+On 2026-12-28, [publish run 52299405967](https://github.com/openlup/openlup/actions/runs/52299405967)
+published the 1.23.0 npm set from `openlup-core-v1.23.0` (`740b22e12`). In
+[qualification run 52302630911](https://github.com/openlup/openlup/actions/runs/52302630911),
+the published-presentation check, guide tutorial, exact-set qualification, and
+image publication passed on attempt 1.
+1.23.0 is the current qualified stable set.
+The starter image `ghcr.io/openlup/neutral-store-starter:1.23.0` is at
+`sha256:8283baaea04447c15a641b5616b8ed6cdeb4676ba46ed214e607a0bfc5b8f3dd`.
+Its evidence image, `ghcr.io/openlup/neutral-store-starter:1.23.0-evidence`, is at
+`sha256:8dbf40dae6405b3b821e9e89ed70e8ce2ba67075148be8ef0e402f38ec9ce3f7`.
+Both are attested by `registry-tutorial.yml` on `main`.
+
 On 2026-12-27, [publish run 52184775165](https://github.com/openlup/openlup/actions/runs/52184775165)
 published the 1.22.0 npm set from `openlup-core-v1.22.0` (`f866cdbe1`). In
 [qualification run 52186588842](https://github.com/openlup/openlup/actions/runs/52186588842),
 exact-set qualification and the image publication passed on attempt 1.
-1.22.0 is the current qualified stable set.
+1.22.0 is superseded by later qualified stable sets.
 The starter image `ghcr.io/openlup/neutral-store-starter:1.22.0` is at
 `sha256:18fb643d0e68c852022f16c342792873255cb4a67a3a1ec343f814aead926ed9`.
 Its evidence image, `ghcr.io/openlup/neutral-store-starter:1.22.0-evidence`, is at
