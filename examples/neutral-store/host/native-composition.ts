@@ -85,6 +85,7 @@ import { createCheckoutRecoveryDelivery } from './checkout-recovery.ts';
 import { composePurchaseCapabilities } from './purchase-composition.ts';
 import { staffBindings, type TrustedStaff } from './staff.ts';
 import { composeAdminPortalActions, type StockCountAuthority } from './admin-composition.ts';
+import { createManualReturnStockBinding, type StoreReturnStockBinding } from './return-stock.ts';
 import { accountPolicyForMarket, portalResponder, composePortalCapabilities, composeE4Capabilities } from './e4-composition.ts';
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
@@ -453,7 +454,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     savedCartPool?: pg.Pool;
     staff?: TrustedStaff;
     returnRefunds?: import('./renewal-review.ts').RecoveryReporting;
-    decideReturnStock?: import('./return-stock.ts').ReturnStockBinding;
+    decideReturnStock?: StoreReturnStockBinding;
     recoveryReporting?: import('./renewal-review.ts').RecoveryReporting;
     requesterKey?: (request: IncomingMessage) => string | undefined;
     taxAdapter?: TaxCalculationPortV1;
@@ -511,9 +512,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     : undefined;
   // A mount counts even when the optional owned file that would compose it is absent.
   refuseUnusedProviderSeams({
-    fulfillment: Boolean(options?.fulfillmentAdapters?.length) || ownedFulfillmentComposition?.mode === 'provider',
+    fulfillment: Boolean(options?.fulfillmentAdapters?.length) || ownedFulfillmentComposition?.mode === 'provider' || ownedFulfillmentComposition?.registry != null,
     email: options?.emailTransport !== undefined || ownedEmailComposition?.mode === 'provider',
-    invoicing: options?.invoiceProvider !== undefined || ownedInvoiceComposition?.mode === 'provider',
+    invoicing: options?.invoiceProvider !== undefined || ownedInvoiceComposition?.mode === 'provider' || ownedInvoiceComposition?.provider != null,
   });
   const pool = new pg.Pool({ connectionString, max: 4 });
   const publication = publicationPassword === undefined ? undefined : (() => {
@@ -887,13 +888,26 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring, privateCapture));
+  const decideReturnStock = options?.decideReturnStock
+    ? options.decideReturnStock.mode === 'manual'
+      ? createManualReturnStockBinding({
+        pool,
+        sourceKey: `starter-demo:${config.id}`,
+        providerRef: config.purchase.stock.providerRef,
+        staleAfter: config.purchase.stock.staleAfter,
+        stockCountAuthority,
+        readCondition: options.decideReturnStock.readCondition,
+        ...(options.decideReturnStock.now ? { now: options.decideReturnStock.now } : {}),
+      })
+      : options.decideReturnStock
+    : undefined;
   Object.assign(actions, composeAdminPortalActions({
     mail: { delivery, capture: privateCapture ?? createPrivateCapture() },
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     ...(options?.staff ? staffBindings(options.staff) : {}),
     ...composeReturnRefunds(pool, activePaymentRail, options?.returnRefunds, taxPosting),
     orderRefunds: composeOrderRefunds(pool, activePaymentRail, taxPosting),
-    ...(options?.decideReturnStock ? { decideReturnStock: options.decideReturnStock } : {}),
+    ...(decideReturnStock ? { decideReturnStock } : {}),
     ...(options?.recoveryReporting ? { recoveryReporting: options.recoveryReporting } : {}),
     pool,
     resolveCatalogue: storefront.resolveCatalogue,
@@ -1429,6 +1443,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       const row = stock.get(sku);
       return row?.stale ? 0 : row?.availableForNewPurchases ?? null;
     },
+    ...(options?.requesterKey !== undefined ? { requesterKey } : {}),
     actions,
     authenticate,
     async close() { await Promise.resolve(sessions.close()); await Promise.all([closeReadiness && closeReadiness(), capabilities.close(),

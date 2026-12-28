@@ -25,9 +25,9 @@ import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '
 import type { ActionResult } from '../shared/api.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { readStarterDiagnostic } from '../shared/refusals.ts';
-import { dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
+import { checkedRequesterKey, dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
-import { composeStoreOperations, loadStoreMount, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
+import { composeStoreOperations, loadStoreMount, refuseUnusedProviderSeams, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
 import { normalizeStoreJobsMount, createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
@@ -291,6 +291,19 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
   const { operations: mountOperations, providerBindings, providerWebhookRoutes, storeJobs } = resolveStoreMountInput(mount);
+  if (mode.dataMode !== 'fixture' && providerBindings) {
+    refuseUnusedProviderSeams({
+      fulfillment: Boolean(providerBindings.fulfillmentAdapters?.length),
+      email: providerBindings.emailTransport !== undefined,
+      invoicing: providerBindings.invoiceProvider !== undefined,
+    });
+  }
+  const configuredRequesterKey = mode.dataMode === 'fixture'
+    ? undefined
+    : activeBindings.requesterKey ?? providerBindings?.requesterKey;
+  const activeRequesterKey = configuredRequesterKey === undefined
+    ? undefined
+    : checkedRequesterKey(configuredRequesterKey);
   if (mode.dataMode !== 'fixture' && mode.cutover !== undefined) checkCutover(mode.cutover, storeJobs);
   const cronRoutes = storeJobs !== undefined && mode.dataMode !== 'fixture' ? createStarterCronRoutes(storeJobs, activeBindings.admitJob) : [];
   if (activeBindings.paymentWebhook && providerWebhookRoutes.some(route => route.path === activeBindings.paymentWebhook!.path)) {
@@ -332,7 +345,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const overridden = overrideConfig || overridePort !== undefined;
   let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort, undefined, undefined, Boolean(allowedFrame)) : originPolicy;
   const server = createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes, activeRequesterKey).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       process.stderr.write(error instanceof Error && error.message.startsWith('OPENLUP_E_') ? `${error.message}\n` : unexpectedFailure(request.url, error));
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -492,7 +505,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode,
   storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined, viteDev?: ViteDevHandle,
   providerWebhookRoutes: readonly ProviderWebhookRoute[] = [],
-  cronRoutes: readonly StarterCronRoute[] = []): Promise<void> {
+  cronRoutes: readonly StarterCronRoute[] = [],
+  activeRequesterKey?: ApplicationBindings['requesterKey']): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -582,7 +596,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       ? mode.fixture.selection(request, origin).bindings.authHandlers
       : bindings.authHandlers;
     if (await handleAuthHttpRequest(request, response, url, activeAuthHandlers,
-      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs, requesterKey: bindings.requesterKey })) return;
+      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs, requesterKey: activeRequesterKey })) return;
   }
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
@@ -671,8 +685,10 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
           sendJson(response, 200, accepted);
         }
       } };
-    const peer = isStoreOperation(operation) && mode.dataMode !== 'database' && !actor.requesterKey ? requesterKeyFor(request) : undefined;
-    if (peer) context.actor = { ...actor, requesterKey: peer };
+    if (isStoreOperation(operation) && mode.dataMode !== 'database' && !Object.hasOwn(actor, 'requesterKey')) {
+      const peer = (activeRequesterKey ?? requesterKeyFor)(request);
+      if (peer !== undefined) context.actor = { ...actor, requesterKey: peer };
+    }
     const result = isStoreOperation(operation)
       ? await storeOperations.dispatch(operation, input, context, activeBindings, fixture?.state, ownedInput)
       : await dispatchAction(activeBindings, operation, input, context);
@@ -955,6 +971,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.fulfillmentAdapters !== undefined) slotOptions.fulfillmentAdapters = slot.fulfillmentAdapters;
       if (slot?.emailTransport !== undefined) slotOptions.emailTransport = slot.emailTransport;
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
+      if (slot?.decideReturnStock !== undefined) slotOptions.decideReturnStock = slot.decideReturnStock;
       bindings = await composeNativeBindings(connectionString, originPolicy, config,
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
         publicationPassword, { readinessJobs: true, ...(requesterKey ? { requesterKey } : {}), ...slotOptions, ...resolvedTaxBindingOption });
