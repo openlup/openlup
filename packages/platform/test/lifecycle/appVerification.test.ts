@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ReadinessInput, StorefrontReadinessObservation } from "@openlup/core/readiness";
 import { verifyApp } from "../../src/lifecycle/appVerification.js";
 import { effectiveControl, POLICIES, storefrontRegistry, type EffectiveControl } from "../../src/storefront/registry/index.js";
-import { purchaseContinuationFlow as lifecycleFlow, storefrontCapabilities, storefrontSellStatus, type StorefrontVerdict } from "../../src/lifecycle/index.js";
+import { purchaseContinuationFlow as lifecycleFlow, storefrontCapabilities, storefrontFlows, storefrontSellStatus, type StorefrontVerdict } from "../../src/lifecycle/index.js";
 import { evaluateStorefrontFlow, purchaseContinuationFlow, storefrontScenarios } from "../../src/storefront/testing/index.js";
 
 function composition(): ReadinessInput {
@@ -707,3 +707,202 @@ describe("storefront verification", () => {
 function quoteAfterParse(report: Awaited<ReturnType<typeof verifyApp>>) {
   return JSON.parse(JSON.stringify(report)).storefront.flows.find((flow: { id: string }) => flow.id === "quote_session");
 }
+
+describe("truthful readiness JSON contract", () => {
+  const cli = fileURLToPath(new URL("../../src/lifecycle/openlup.mjs", import.meta.url));
+  const fullBuild = {
+    packages: [
+      { name: "@openlup/core", version: "1.23.0" },
+      { name: "@openlup/platform", version: "1.23.0" },
+    ],
+    clients: [{ name: "managed", digest }],
+    proofFile: `sha256:${"cd".repeat(32)}`,
+  };
+  const allOps = [...new Set(storefrontFlows.flatMap(flow => flow.operations))];
+
+  function readyStoreInput(storefrontOverride: Partial<StorefrontReadinessObservation> = {}): ReadinessInput {
+    const allVerdicts: StorefrontVerdict[] = storefrontFlows.flatMap(flow =>
+      flow.tiers.flatMap(tier => tier.scenarios.flatMap(scenario => (tier.widths ?? [320, 1280]).map(width => {
+        const target = storefrontScenarios.find(s => s.id === scenario.id)!;
+        const control = effectiveControl(target, "refuse_changed", []);
+        return {
+          formatVersion: 1 as const, runId: `run-${scenario.id}-${tier.id}-${width}`, completedAt: "2030-01-15T12:00:00.000Z",
+          tier: tier.id, scenario: scenario.id, profile: "local", channel: "browser_ui" as const, width, result: scenario.result,
+          control: { kind: control.kind, negates: control.negates, applied: control.kind !== "none", ...(control.action ? { action: control.action } : {}) },
+          build: { source: "ci" as const, ...structuredClone(fullBuild) }, stimulus: {}, steps: [], findings: [],
+          harness: { runnerVersion: "1.23.0", catalogueVersion: 1, adapter: { kind: "default" as const, digest: null, fields: [] }, observer: tier.id === "fixture_preview" ? "fixture" as const : "package" as const, autoProgress: [], declaredOutcomes: [] },
+          durations: { totalMs: 10, byPhase: {} },
+        };
+      }))));
+
+    return {
+      candidate: { artifact: digest, configuration: "local", environment: "local", database: "db-local", schema: "schema-current" },
+      inventoryComplete: true,
+      loadedPackages: [
+        { name: "@openlup/core", version: "1.23.0", kind: "kernel" },
+        { name: "@openlup/platform", version: "1.23.0", kind: "rail", modules: [] },
+      ],
+      contributions: [], vocabulary: [], exemptions: [],
+      bindings: { ports: {}, routes: {}, triggers: {}, env: {} },
+      schemaProbe: { observe: async () => ({ database: "db-local", version: "schema-current", objects: [] }) },
+      storefront: {
+        configurations: ["local"], bindingFile: "host/native-composition.ts",
+        declaredOperations: Object.fromEntries(allOps.map(op => [op, "host/purchase-composition.ts"])),
+        boundOperations: allOps, build: fullBuild, judgedVerdicts: allVerdicts,
+        recheck: "npm run proof:postgres -- --scenario {scenario}",
+        ...storefrontOverride,
+      },
+    };
+  }
+
+  function runVerifyJson(input: ReadinessInput) {
+    const dir = mkdtempSync(join(tmpdir(), "openlup-verify-contract-"));
+    const app = join(dir, "app.mjs");
+    writeFileSync(app, `export const createVerificationInput = () => ({ ...${JSON.stringify(input)}, schemaProbe: { async observe() { return { database: "db-local", version: "schema-current", objects: [] }; } } });\n`);
+    try {
+      const run = spawnSync(process.execPath, [cli, "verify", "--app", app, "--json"], { encoding: "utf8", timeout: 15_000 });
+      expect(run.stderr).toBe("");
+      const lines = run.stdout.trim().split("\n");
+      expect(lines).toHaveLength(1);
+      return { exitCode: run.status, body: JSON.parse(lines[0]!) };
+    } finally {
+      unlinkSync(app);
+      rmdirSync(dir);
+    }
+  }
+
+  it("blocks satisfied on unbound payment/tax providers, emits concrete nextAction and exit 1, then flips to satisfied when fixed", async () => {
+    const unbound = readyStoreInput({
+      providers: [
+        { kind: "payments", requested: "card-gateway", effective: "unbound", file: "owned/brief.ts", bound: false, passed: false, code: "starter_payment_provider_unbound", observed: 'Payment provider "card-gateway" is configured, but no matching adapter is bound.', cause: "A provider name alone never binds an adapter.", fix: 'Set providers.payments to "simulator" or mount card-gateway.', recheck: "./lifecycle verify --json" },
+        { kind: "tax", requested: "card-gateway-tax", effective: "unbound", file: "owned/brief.ts", bound: false, passed: false, code: "starter_tax_provider_unbound", observed: 'Tax provider "card-gateway-tax" is configured, but no matching adapter is bound.', cause: "A provider name alone never binds a tax adapter.", fix: 'Use local-test-table or mount card-gateway-tax.', recheck: "./lifecycle verify --json" },
+      ],
+    });
+    const failed = runVerifyJson(unbound);
+    expect(failed.exitCode).toBe(1);
+    expect(failed.body).toMatchObject({ formatVersion: 1, mode: "local", target: "local", status: "unsatisfied", state: "unsatisfied", notForLive: true });
+    expect(failed.body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "provider:payments", kind: "provider", supported: true, bound: false, passed: false }),
+      expect.objectContaining({ id: "provider:tax", kind: "provider", supported: true, bound: false, passed: false }),
+    ]));
+    expect(failed.body.nextAction).toMatchObject({ type: "configure", code: "starter_payment_provider_unbound", file: "owned/brief.ts", field: "providers.payments" });
+
+    const fixed = runVerifyJson(readyStoreInput({
+      providers: [
+        { kind: "payments", requested: "simulator", effective: "simulator", file: "owned/brief.ts", bound: true, passed: true, observed: "payments uses simulator.", cause: "", fix: "", recheck: "./lifecycle verify --json" },
+        { kind: "tax", requested: "local-test-table", effective: "local-test-table", file: "owned/brief.ts", bound: true, passed: true, observed: "tax uses local-test-table.", cause: "", fix: "", recheck: "./lifecycle verify --json" },
+      ],
+    }));
+    expect(fixed.exitCode).toBe(0);
+    expect(fixed.body).toMatchObject({ formatVersion: 1, status: "satisfied", state: "ready", notForLive: true, nextAction: null });
+    expect(fixed.body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "provider:payments", supported: true, bound: true, passed: true }),
+      expect.objectContaining({ id: "provider:tax", supported: true, bound: true, passed: true }),
+    ]));
+  });
+
+  it("distinguishes disabled renewals and stopped worker (passed: false, exit 1) from unanswered worker (passed: null, exit 2)", () => {
+    const disabledRenewal = runVerifyJson(readyStoreInput({
+      providers: [{ kind: "renewals", schedule: true, requested: "on", effective: "off", file: "owned/renewal.config.ts", bound: false, passed: false, observed: "Renewals are off.", cause: "Renewals default off.", fix: "Set enabled: true.", recheck: "./lifecycle verify --json" }],
+    }));
+    expect(disabledRenewal.exitCode).toBe(1);
+    expect(disabledRenewal.body.status).toBe("unsatisfied");
+    expect(disabledRenewal.body.items).toContainEqual(expect.objectContaining({ id: "schedule:renewals", kind: "schedule", bound: false, passed: false }));
+
+    const stoppedWorker = runVerifyJson(readyStoreInput({
+      providers: [{ kind: "worker", schedule: true, requested: "running", effective: "stopped", file: "compose.yaml", bound: false, passed: false, observed: "Worker is stopped.", cause: "Worker exited.", fix: "Run ./lifecycle up.", recheck: "./lifecycle verify --json" }],
+    }));
+    expect(stoppedWorker.exitCode).toBe(1);
+    expect(stoppedWorker.body.status).toBe("unsatisfied");
+    expect(stoppedWorker.body.items).toContainEqual(expect.objectContaining({ id: "worker:worker", kind: "worker", bound: false, passed: false }));
+
+    const unansweredWorker = runVerifyJson(readyStoreInput({
+      providers: [{ kind: "worker", schedule: true, requested: "running", effective: "unknown", file: "compose.yaml", bound: false, passed: null, observed: "Worker status unanswered.", cause: "Running store was not reachable.", fix: "Run ./lifecycle up.", recheck: "./lifecycle verify --json" }],
+    }));
+    expect(unansweredWorker.exitCode).toBe(2);
+    expect(unansweredWorker.body.status).toBe("unknown");
+    expect(unansweredWorker.body.items).toContainEqual(expect.objectContaining({ id: "worker:worker", kind: "worker", bound: false, passed: null }));
+  });
+
+  it("marks missing, stale and mismatched proof passed: null (exit 2) and witnessed failed verdicts passed: false (exit 1)", () => {
+    const missing = runVerifyJson(readyStoreInput({ judgedVerdicts: [] }));
+    expect(missing.exitCode).toBe(2);
+    expect(missing.body.status).toBe("unknown");
+    expect(missing.body.proof.matched).toBe(false);
+    expect(missing.body.items).toContainEqual(expect.objectContaining({ id: "proof:storefront", kind: "proof", passed: null, code: "OPENLUP_E_PROOF_UNVERIFIED" }));
+
+    const staleInput = readyStoreInput();
+    (staleInput.storefront!.judgedVerdicts as StorefrontVerdict[])[0]!.build.clients[0]!.digest = `sha256:${"ff".repeat(32)}`;
+    const stale = runVerifyJson(staleInput);
+    expect(stale.exitCode).toBe(2);
+    expect(stale.body.status).toBe("unknown");
+    expect(stale.body.proof.matched).toBe(false);
+    expect(stale.body.items).toContainEqual(expect.objectContaining({ id: "proof:storefront", passed: null, code: "OPENLUP_E_PROOF_STALE" }));
+
+    for (const field of ["buildDigest", "configDigest", "origin", "mode", "version"] as const) {
+      const expected = { buildDigest: digest, configDigest: "sha256:expected", origin: "http://127.0.0.1:4319", mode: "local", version: "1.23.0" };
+      const observed = { ...expected, time: "2030-01-15T12:00:00.000Z", scope: "postgres_sandbox:local", [field]: "mismatched-value" };
+      const mismatch = runVerifyJson(readyStoreInput({ readinessMeta: { proofExpected: expected, proofObserved: observed } }));
+      expect(mismatch.exitCode, field).toBe(2);
+      expect(mismatch.body.status, field).toBe("unknown");
+      expect(mismatch.body.proof.matched, field).toBe(false);
+      expect(mismatch.body.items, field).toContainEqual(expect.objectContaining({ id: "proof:storefront", passed: null, code: "OPENLUP_E_PROOF_MISMATCH", observed: expect.stringContaining(field) }));
+    }
+
+    const failedInput = readyStoreInput();
+    (failedInput.storefront!.judgedVerdicts as StorefrontVerdict[])[0]!.result = "failed";
+    const witnessed = runVerifyJson(failedInput);
+    expect(witnessed.exitCode).toBe(1);
+    expect(witnessed.body.status).toBe("unsatisfied");
+    expect(witnessed.body.items).toContainEqual(expect.objectContaining({ id: "proof:storefront", passed: false, code: "OPENLUP_E_PROOF_FAILED" }));
+  });
+
+  it("distinguishes a local-ready store (notForLive: true) from an unqualified external/live target", () => {
+    const localReady = runVerifyJson(readyStoreInput({ readinessMeta: { mode: "local", target: "local", notForLive: true } }));
+    expect(localReady.exitCode).toBe(0);
+    expect(localReady.body).toMatchObject({ mode: "local", target: "local", status: "satisfied", notForLive: true, nextAction: null });
+
+    const externalTarget = runVerifyJson(readyStoreInput({ readinessMeta: { mode: "external", target: "live", notForLive: true } }));
+    expect(externalTarget.exitCode).toBe(1);
+    expect(externalTarget.body).toMatchObject({ mode: "external", target: "live", status: "unsatisfied", notForLive: true });
+    expect(externalTarget.body.items).toContainEqual(expect.objectContaining({ id: "target:live", kind: "target", supported: false, bound: false, passed: false }));
+    expect(externalTarget.body.nextAction).toMatchObject({ type: "owner", code: "OPENLUP_E_TARGET_UNQUALIFIED" });
+  });
+
+  it("reports commercial profile exclusions separately from failures and empty stock as passed: null with replenish nextAction", () => {
+    const oneTimeOnly = runVerifyJson(readyStoreInput({ purchaseModes: { local: ["one_time"] } }));
+    expect(oneTimeOnly.exitCode).toBe(0);
+    expect(oneTimeOnly.body.profileExclusions).toEqual([expect.objectContaining({ id: "subscriptions" })]);
+    expect(oneTimeOnly.body.findings).toEqual([]);
+
+    const subOnly = runVerifyJson(readyStoreInput({
+      purchaseModes: { local: ["subscription"] },
+      readinessMeta: { profileExclusions: [{ id: "one_time_checkout", reason: "Commercial profile subscription_only excludes one-time checkout." }] },
+      judgedVerdicts: (readyStoreInput().storefront!.judgedVerdicts as StorefrontVerdict[]).map(v =>
+        v.control.negates === "quote_ready" ? { ...v, control: { ...v.control, negates: "consent_required" } } : v),
+    }));
+    expect(subOnly.exitCode).toBe(0);
+    expect(subOnly.body.profileExclusions).toEqual([expect.objectContaining({ id: "one_time_checkout" })]);
+
+    const emptyStock = runVerifyJson(readyStoreInput({
+      readinessMeta: { inventory: { sellableCount: 0, totalCount: 2, emptySkus: ["SKU-A", "SKU-B"], file: "owned/brief.ts", field: "purchase.stock.quantities", recheck: "./lifecycle verify --json" } },
+    }));
+    expect(emptyStock.exitCode).toBe(2);
+    expect(emptyStock.body.status).toBe("unknown");
+    expect(emptyStock.body.items).toContainEqual(expect.objectContaining({ id: "inventory:sellable-stock", kind: "inventory", passed: null, code: "OPENLUP_E_INVENTORY_EMPTY" }));
+    expect(emptyStock.body.nextAction).toMatchObject({ type: "configure", code: "OPENLUP_E_INVENTORY_EMPTY", file: "owned/brief.ts", field: "purchase.stock.quantities" });
+  });
+
+  it("emits one pure parseable JSON document on stdout for verify --json without --app and on CLI failures", () => {
+    for (const args of [["verify", "--json"], ["verify", "--app", "/nonexistent/missing-app.mjs", "--json"]]) {
+      const run = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", timeout: 15_000 });
+      expect(run.stderr).toBe("");
+      const lines = run.stdout.trim().split("\n");
+      expect(lines).toHaveLength(1);
+      const parsed = JSON.parse(lines[0]!);
+      expect(parsed.formatVersion).toBe(1);
+      expect(run.status).toBe(parsed.exitCode);
+      expect(run.status).not.toBe(0);
+    }
+  });
+});

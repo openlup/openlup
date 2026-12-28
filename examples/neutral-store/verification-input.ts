@@ -1,17 +1,25 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/core/readiness';
-import { parseStorefrontVerdict, type CheckoutGoal, type StorefrontVerdict } from '@openlup/platform/lifecycle';
+import { parseStorefrontVerdict, type CheckoutGoal, type StoreBrief, type StorefrontVerdict } from '@openlup/platform/lifecycle';
+import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import type { TaxCalculationPortV1 } from '@openlup/platform/tax';
 import { storefrontScenarios } from '@openlup/platform/storefront/testing';
-import { applicationRoot } from './client-unit.mjs';
+import { z } from 'zod';
+import { applicationRoot, managedRoot } from './client-unit.mjs';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
+import { resolveProviderBindingStatus } from './host/native-composition.ts';
 import { composeStoreOperations, loadStoreMount, storeMountPath } from './host/store-operations.ts';
-import { configurations, defaultConfigurationId } from './owned/store.config.ts';
-import { installationFinding } from './shared/refusals.ts';
+import { configurations as ownedConfigurations, defaultConfigurationId } from './owned/store.config.ts';
+import { actionPath } from './shared/action-path.ts';
+import { storeMode, type StoreConfig } from './shared/config.ts';
+import { installationFinding, storeGuidance, unboundProviderRefusal, unusedSeamGuidance } from './shared/refusals.ts';
 import { checkoutSubscriptionOfferVersion, validateCart, validateCheckoutCart } from './shared/offer.ts';
-import { starterSellingConditions } from './shared/selling-conditions.ts';
+import { requestedProviders, starterSellingConditions } from './shared/selling-conditions.ts';
 import { soldModes } from './shared/subscription-offer.ts';
 
 // Direct `openlup verify --app ./verification-input.ts` also loads this module.
@@ -132,15 +140,102 @@ function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typ
   };
 }
 
+const paymentRailPath = 'owned/payment-rail.ts', verifyRecheck = './lifecycle verify --json';
+type ProviderRow = NonNullable<StorefrontReadinessObservation['providers']>[number];
+export interface VerificationInputOptions { readonly configurations?: Readonly<Record<string, StoreConfig>>; readonly target?: string; readonly backgroundStatus?: unknown; readonly statusOrigin?: string; readonly proofObserved?: NonNullable<StorefrontReadinessObservation['readinessMeta']>['proofObserved'] }
+interface OwnedProviderFile { ownedPaymentAdapters?: readonly PaymentAdapter[]; createOwnedEmailTransport?(): { mode: string }; createOwnedFulfillmentRegistry?(): { mode: string }; taxQuoteAdapter?: TaxCalculationPortV1; createOwnedTaxQuoteAdapter?(): { adapter: TaxCalculationPortV1 | null } }
+
+async function readOwnedProviders(root: string) {
+  let file = storeMountPath;
+  const owned = async <M = OwnedProviderFile>(p: string) => { file = p; const url = pathToFileURL(join(root, p)); return existsSync(url) ? await import(url.href) as M : undefined; };
+  try {
+    const mount = await owned<object>(storeMountPath), slot = mount && (await loadStoreMount(async () => mount)).providerBindings;
+    const pay = (slot?.paymentAdapter ?? (await owned(paymentRailPath))?.ownedPaymentAdapters?.[0]) as PaymentAdapter | undefined;
+    const payments = pay ? { kind: pay.capabilities.providerKind, what: `connects ${pay.capabilities.providerKind}`, file: slot?.paymentAdapter ? storeMountPath : paymentRailPath }
+      : slot?.paymentRailMode === 'live' ? { kind: null, what: 'selects live payments', file: storeMountPath } : undefined;
+    const emailUnused = (slot?.emailTransport !== undefined || (await owned('owned/email-transport.ts'))?.createOwnedEmailTransport?.().mode === 'provider') ? (slot?.emailTransport !== undefined ? storeMountPath : file) : undefined;
+    const shippingUnused = (Boolean(slot?.fulfillmentAdapters?.length) || (await owned('owned/fulfillment-adapter.ts'))?.createOwnedFulfillmentRegistry?.().mode === 'provider') ? (slot?.fulfillmentAdapters?.length ? storeMountPath : file) : undefined;
+    const taxMod = slot?.taxAdapter ? undefined : await owned('owned/tax-adapter.ts');
+    const tax = (slot?.taxAdapter ?? (taxMod?.createOwnedTaxQuoteAdapter ? taxMod.createOwnedTaxQuoteAdapter().adapter : taxMod?.taxQuoteAdapter)) as TaxCalculationPortV1 | null | undefined;
+    return { payments, taxAdapterKind: tax && typeof tax.capabilities === 'function' ? tax.capabilities().scope.adapter : null, emailUnused, shippingUnused };
+  } catch { return { unreadable: file }; }
+}
+
+async function observeProviders(root: string, config: StoreConfig, requested: Partial<StoreBrief['providers']> | undefined): Promise<ProviderRow[]> {
+  const briefProviders = config.briefProviders ?? (requested
+    ? { payments: requested.payments ?? 'simulator', email: requested.email ?? 'capture', tax: requested.tax ?? 'none', shipping: requested.shipping ?? 'manual' } : undefined);
+  if (!briefProviders) return [];
+  const owned = await readOwnedProviders(root);
+  const resolved = resolveProviderBindingStatus({ ...config, briefProviders }, {
+    paymentKind: owned.unreadable ? null : (owned.payments?.kind ?? null), taxAdapterKind: owned.unreadable ? null : (owned.taxAdapterKind ?? null),
+    emailMode: env.OPENLUP_EMAIL_MODE === 'test' ? 'test' : 'capture', fulfillmentKind: null,
+  });
+  return (['payments', 'tax', 'email', 'shipping'] as const).map((kind): ProviderRow => {
+    const s = resolved[kind], make = (effective: string, file: string, bound: boolean, passed: boolean | null, observed: string, cause: string, fix: string, code?: string): ProviderRow =>
+      ({ kind, requested: s.requested, effective, file, bound, passed, ...(code ? { code } : {}), observed, cause, fix, recheck: verifyRecheck });
+    if (owned.unreadable !== undefined) return s.localDefault && kind !== 'payments' ? make(s.requested, 'owned/brief.ts', true, true, `${kind} uses ${s.requested}.`, '', '')
+      : make('unknown', owned.unreadable, false, null, `The store asks for ${s.requested} for ${kind}, but ${owned.unreadable} could not be read.`, `${owned.unreadable} does not load, or the starter refuses what it exports.`, `Correct the exports of ${owned.unreadable} and run npm run typecheck.`);
+    if (kind === 'payments' && owned.payments && !storeMode(config).legacy && s.localDefault)
+      return make('none', owned.payments.file, false, false, `The store asks for ${s.requested} payments and ${owned.payments.what}. It does not start like this.`, storeGuidance.payment_test_key_required.cause, storeGuidance.payment_test_key_required.fix, 'payment_test_key_required');
+    if ((kind === 'email' && owned.emailUnused) || (kind === 'shipping' && owned.shippingUnused)) {
+      const code = kind === 'email' ? 'starter_email_provider_unused' : 'starter_fulfillment_provider_unused';
+      return make('none', (kind === 'email' ? owned.emailUnused : owned.shippingUnused)!, false, false, `The store asks for ${s.requested} for ${kind} and connects an unused provider seam.`, unusedSeamGuidance[code].cause, unusedSeamGuidance[code].fix, code);
+    }
+    if (s.bound) return make(s.boundKind ?? s.requested, 'owned/brief.ts', true, true, `${kind} uses ${s.boundKind ?? s.requested}.`, '', '');
+    if (kind === 'payments' || kind === 'tax') { const r = unboundProviderRefusal(kind, s.requested); return make('unbound', 'owned/brief.ts', false, false, r.observed, r.cause, r.fix, r.code); }
+    const fallback = kind === 'email' ? 'capture' : 'manual';
+    return make(fallback, 'owned/brief.ts', false, false, `The store asks for ${s.requested} for ${kind}, but no matching adapter is bound (uses ${fallback}).`, `A provider name in the store brief does not bind a ${kind} adapter.`, `Set providers.${kind} to ${JSON.stringify(fallback)} for local use, or wire a ${s.requested} adapter.`);
+  });
+}
+
+const bgStatusSchema = z.object({ configuration: z.string(), project: z.string(), worker: z.boolean(), hold: z.object({ observed: z.string(), fix: z.string() }).optional() });
+
+async function readWorkerStatus(options?: VerificationInputOptions) {
+  let raw: unknown = options?.backgroundStatus;
+  if (raw === undefined) { try { raw = JSON.parse(env.OPENLUP_STARTER_BACKGROUND_STATUS ?? 'null'); } catch { raw = null; } }
+  const direct = bgStatusSchema.safeParse(raw);
+  if (direct.success) return direct.data;
+  const origin = options?.statusOrigin ?? env.OPENLUP_STARTER_STATUS_URL;
+  if (!origin) return undefined;
+  try {
+    const res = await fetch(origin.replace(/\/+$/u, '') + actionPath('application.status'), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(1500), headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1' }, body: '{}' });
+    if (!res.ok) return undefined;
+    const body = await res.json() as { value?: { configuration?: string; worker?: boolean; background?: unknown } };
+    return bgStatusSchema.safeParse(body?.value?.background ?? (typeof body?.value?.worker === 'boolean' ? { configuration: body.value.configuration ?? 'local', project: 'running', worker: body.value.worker } : null)).data;
+  } catch { return undefined; }
+}
+
+async function observeRecurringWork(root: string, activeConfigs: readonly StoreConfig[], options?: VerificationInputOptions): Promise<ProviderRow[]> {
+  const file = ['owned/renewal.config.ts', 'owned/store.config.ts'].find(n => existsSync(join(root, n))) ?? 'owned/store.config.ts';
+  const subConfigs = activeConfigs.filter(c => soldModes(c).includes('subscription')), off = subConfigs.filter(c => !c.renewal.enabled).map(({ id }) => id);
+  const status = await readWorkerStatus(options), w = { kind: 'worker', schedule: true, requested: 'running', file: 'compose.yaml', recheck: verifyRecheck };
+  return [
+    ...(subConfigs.length ? [off.length
+      ? { kind: 'renewals', schedule: true, requested: 'on', effective: 'off', file, bound: false, passed: false, recheck: verifyRecheck, observed: `Renewals are off for ${off.join(', ')}, which ${off.length === 1 ? 'sells' : 'sell'} subscriptions. No subscription is charged again.`, cause: 'Renewals stay off until the owner turns them on, because a renewal charges a customer who is not present.', fix: `Set enabled to true in ${file} and run ./lifecycle up.` }
+      : { kind: 'renewals', schedule: true, requested: 'on', effective: 'on', file, bound: true, passed: true, observed: 'Renewals are enabled.', cause: '', fix: '', recheck: verifyRecheck }] : []),
+    !status ? { ...w, effective: 'unknown', bound: false, passed: null, observed: 'It is not known whether a worker runs. The running store was not asked, or it did not answer.', cause: 'Only a reachable running store can confirm its background worker without starting one.', fix: 'Run ./lifecycle up and recheck with ./lifecycle verify --json.' }
+      : status.hold ? { ...w, effective: 'held', bound: false, passed: false, observed: status.hold.observed, cause: 'Recurring jobs stay held until a person releases them.', fix: status.hold.fix }
+        : status.worker ? { ...w, effective: 'running', bound: true, passed: true, observed: `Background worker is running for ${status.configuration}.`, cause: '', fix: '' }
+          : { ...w, effective: 'stopped', bound: false, passed: false, observed: `No background worker is connected for the configuration ${status.configuration}.`, cause: 'The worker ended, or it could not start.', fix: `Run docker compose --project-name ${status.project} logs application, correct what it names and start the store again with ./lifecycle up.` },
+  ];
+}
+
+function observeInventory(activeConfigs: readonly StoreConfig[], hasBriefFile: boolean) {
+  const products = activeConfigs.flatMap(c => c.offer.products.map(p => ({ sku: p.sku, qty: c.purchase.stock.quantities[p.sku] ?? 0 })));
+  return { sellableCount: products.filter(p => p.qty > 0).length, totalCount: products.length, emptySkus: products.filter(p => p.qty <= 0).map(p => p.sku), file: hasBriefFile ? 'owned/brief.ts' : 'owned/store.config.ts', field: 'purchase.stock.quantities', recheck: verifyRecheck };
+}
+
 /** Reports the local database-less composition by default. A host can supply its already composed bindings. */
 export async function createVerificationInput(root = appRoot, bindings: ApplicationBindings = pendingBindings(),
-  goal?: CheckoutGoal): Promise<ReadinessInput> {
+  goal?: CheckoutGoal, options?: VerificationInputOptions): Promise<ReadinessInput> {
+  const configurations = options?.configurations ?? ownedConfigurations;
   const declaration: {
     proof?: Awaited<ReturnType<typeof readStorefrontProof>>;
     proofFileRefusal?: StorefrontReadinessObservation['proofFileRefusal'];
   } = await readStorefrontProof(root, undefined, undefined, '').then(proof => ({ proof }), (error: unknown) => {
     const refusal = installationFinding(error);
     if (!refusal || refusal.code === 'starter_storefront_proof_file_unreadable') throw error;
+    if (refusal.code === 'starter_storefront_selection_unsellable') return {};
     return { proofFileRefusal: {
       file: refusal.path, observed: `${refusal.path}: ${refusal.observed}`, cause: refusal.cause, fix: refusal.fix,
       recheck: 'Correct the proof file and run ./lifecycle verify.',
@@ -154,8 +249,11 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
       return composeStoreOperations(mount.storeOperations, bindings.actions).names;
     },
   );
-  const [identity, retained] = await Promise.all([
-    observeStorefrontBuild(root, proof?.digest ?? null, undefined, undefined, proof?.client), readVerdicts(root),
+  const fallbackStaticRoot = !proof?.client && !existsSync(join(root, 'dist/index.html'))
+    && managedRoot !== root && existsSync(join(managedRoot, 'dist/index.html')) ? join(managedRoot, 'dist') : undefined;
+  const [identity, retained, requested] = await Promise.all([
+    observeStorefrontBuild(root, proof?.digest ?? null, fallbackStaticRoot, undefined, proof?.client), readVerdicts(root),
+    requestedProviders(pathToFileURL(join(root, 'owned/brief.ts'))),
   ]);
   const { build } = identity;
   const checked = [...retained].map(([slot, row]) => {
@@ -173,8 +271,18 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     name, version, kind: name === '@openlup/core' ? 'kernel' : 'rail', modules: [],
   }));
   const profile = goal && Object.hasOwn(configurations, goal.configuration) ? configurations[goal.configuration] : undefined;
-  const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: profile?.id ?? proof?.configuration ?? defaultConfigurationId,
-    environment: 'local', database: 'unobserved', schema: 'unobserved' };
+  const activeConfigs = goal ? (profile ? [profile] : []) : Object.values(configurations);
+  const primaryConfig = profile ?? configurations[proof?.configuration ?? defaultConfigurationId] ?? activeConfigs[0];
+  const target = options?.target ?? env.OPENLUP_VERIFY_TARGET ?? 'local', mode = target === 'local' ? 'local' as const : 'external' as const;
+  const hasBriefFile = existsSync(join(root, 'owned/brief.ts')) && Boolean(primaryConfig?.briefProviders || requested);
+  const inventory = activeConfigs.length ? observeInventory(activeConfigs, hasBriefFile) : undefined;
+  const providers = [...(primaryConfig ? await observeProviders(root, primaryConfig, requested) : []), ...(goal ? [] : await observeRecurringWork(root, activeConfigs, options))];
+  const profileExclusions = !activeConfigs.length ? []
+    : activeConfigs.every(c => !soldModes(c).includes('subscription')) ? [{ id: 'subscriptions', reason: 'Commercial profile one_time_only excludes subscriptions and scheduled renewals.' }]
+    : activeConfigs.every(c => !soldModes(c).includes('one_time')) ? [{ id: 'one_time_checkout', reason: 'Commercial profile subscription_only excludes one-time checkout.' }] : [];
+  const configDigest = `sha256:${createHash('sha256').update(JSON.stringify({ configs: activeConfigs.map(c => ({ id: c.id, mode: c.mode, briefProviders: c.briefProviders, offer: c.offer, purchase: { taxBasis: c.purchase.taxBasis, stock: c.purchase.stock.quantities }, renewal: { enabled: c.renewal.enabled }, publicOrigin: c.publicOrigin })), proofFile: proof?.digest ?? null })).digest('hex')}`;
+  const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: primaryConfig?.id ?? proof?.configuration ?? defaultConfigurationId, environment: mode === 'local' ? 'local' : target, database: 'unobserved', schema: 'unobserved' };
+  const platformVersion = build.packages.find(pkg => pkg.name === '@openlup/platform')?.version ?? null;
   return {
     candidate, inventoryComplete: false, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
     bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
@@ -185,10 +293,12 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
       boundOperations: Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function'),
       ...(goal && proof ? { checkoutClient: proofOwnsCheckout(proof) ? 'owned' : 'managed' } : {}),
       ...(profile && goal ? { checkoutSelection: observeSelection(profile, goal) } : {}),
-      conditions: starterSellingConditions(goal ? (profile ? [profile] : []) : Object.values(configurations)), judgedVerdicts, verdictRefusals,
-      ...(proofFileRefusal ? { proofFileRefusal } : { build }),
-      recheckByTier: { fixture_preview: 'npm run proof:fixture -- --scenario {scenario} --width {width}',
-        ...(goal?.lines.some(line => line.mode === 'subscription') ? { postgres_sandbox: 'npm run proof:postgres -- --checkout' } : {}) },
+      conditions: starterSellingConditions(activeConfigs, requested?.payments ?? primaryConfig?.briefProviders?.payments), providers,
+      readinessMeta: { mode, target, notForLive: true, profileExclusions,
+        proofExpected: { buildDigest: build.clients.length ? summaryClientDigest(identity) : null, configDigest: options?.proofObserved !== undefined ? configDigest : (proof?.digest ?? null), origin: primaryConfig?.publicOrigin ?? null, mode, version: platformVersion },
+        ...(options?.proofObserved !== undefined ? { proofObserved: options.proofObserved } : {}), ...(inventory ? { inventory } : {}) },
+      judgedVerdicts, verdictRefusals, ...(proofFileRefusal ? { proofFileRefusal } : { build }),
+      recheckByTier: { fixture_preview: 'npm run proof:fixture -- --scenario {scenario} --width {width}', ...(goal?.lines.some(line => line.mode === 'subscription') ? { postgres_sandbox: 'npm run proof:postgres -- --checkout' } : {}) },
       recheck: 'npm run proof:postgres -- --scenario {scenario}',
     } satisfies StorefrontReadinessObservation,
   };
@@ -199,7 +309,7 @@ export function createCheckoutVerificationInput(goal: CheckoutGoal): Promise<Rea
   return createVerificationInput(appRoot, pendingBindings(), goal);
 }
 
-function observeSelection(profile: typeof configurations[string], goal: CheckoutGoal) {
+function observeSelection(profile: StoreConfig, goal: CheckoutGoal) {
   if (goal.schemaVersion === 2) {
     const result = validateCheckoutCart(profile, {
       schemaVersion: 2, configuration: profile.id, lines: goal.lines,

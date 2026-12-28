@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { on, once } from 'node:events';
 import { lookup } from 'node:dns/promises';
 import { appendFile, lstat, mkdir, chmod, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { env } from 'node:process';
@@ -520,6 +520,24 @@ export async function storefrontProofMatrix(root: string, tier: ProofTier) {
 }
 
 export const fixtureRecheck = (scenario: string, width: number) => `npm run proof:fixture -- --scenario ${scenario} --width ${width}`;
+
+const databaseProof = 'npm run proof:postgres --';
+/** The command whose outcome driver can run this scenario. The fixture is the last choice, because it proves no database. */
+export function scenarioCommand(id: string, width: number | undefined = undefined): string {
+  const outcomes = storefrontScenarios.find(item => item.id === id)?.requires.outcomes ?? [], runs = (d: readonly string[]) => outcomes.every(o => d.includes(o));
+  if (runs(postgresProofOutcomes())) return `${databaseProof} --scenario ${id}`;
+  if (runs(postgresProofOutcomes(true))) return `${databaseProof} --checkout --scenario ${id}`;
+  return width === undefined ? `npm run proof:fixture -- --scenario ${id}` : fixtureRecheck(id, width);
+}
+/** A scenario that could not run names the missing outcomes and the command that runs it. The runner knows neither command. */
+export function explainNotRun(verdict: StorefrontVerdict): StorefrontVerdict {
+  const [only] = verdict.findings;
+  if (verdict.findings.length !== 1 || only!.code !== 'tier_unreachable') return verdict;
+  const { scenario: id, width, harness } = verdict, missing = storefrontScenarios.find(i => i.id === id)?.requires.outcomes.filter(o => !harness.declaredOutcomes.includes(o)) ?? [];
+  if (!missing.length) return verdict;
+  const command = scenarioCommand(id, width);
+  return { ...verdict, findings: [{ ...only!, observed: `${id} did not run. This proof cannot produce ${missing.join(', ')}.`, cause: command.startsWith(databaseProof) ? 'The database proof produces this only with --checkout.' : 'Only the fixture proof can produce this. No database proof of this scenario exists in this version.', fix: `Run ${command}. Until then the evidence is missing.`, recheck: command }] };
+}
 
 export const storefrontHostAddress = String.raw`http://127\.0\.0\.1:\d+`;
 export function storefrontHostArgs(configuration: string, fixture: boolean): string[] {
@@ -1033,7 +1051,7 @@ export function storefrontOwnershipFinding(verdict: StorefrontVerdict, proof: St
   const { client } = proof;
   const recheck = verdict.tier === 'fixture_preview' && verdict.width !== undefined
     ? fixtureRecheck(verdict.scenario, verdict.width)
-    : `npm run proof:postgres -- --scenario ${verdict.scenario}`;
+    : scenarioCommand(verdict.scenario, verdict.width);
   if (client) {
     const checkout = checkoutOwnershipFinding(verdict, proof, client, recheck);
     if (checkout) return checkout;
@@ -1142,7 +1160,7 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
       code: 'checkout_create_missing', observed: 'The owned checkout sent no request matched as a create.',
       cause: 'Proof needs the owned submit handler to send a matched checkout create.',
       fix: 'Check the owned checkout submit handler and run proof again. If it sends a different store action, update host.commands.create to match.',
-      recheck: tier === 'fixture_preview' ? fixtureRecheck(run.scenario, run.width) : `npm run proof:postgres -- --scenario ${run.scenario}`,
+      recheck: tier === 'fixture_preview' ? fixtureRecheck(run.scenario, run.width) : scenarioCommand(run.scenario, run.width),
     };
     return { ok: false, reason: finding.code, detail: finding.observed, refusal: finding };
   }
@@ -1298,85 +1316,106 @@ async function finalStorefrontBuild(root: string, proof: StorefrontProof, static
   }
 }
 
+type ProofFinding = { code: string; path: string; observed: string; cause: string; fix: string; recheck: string };
+export type ProofMetadata = { buildDigest: string | null; configDigest: string | null; origin: string | null; mode: 'local' | 'external'; version: string | null; time: string | null; scope: string | null };
+export type ProofNextAction = { type: 'configure' | 'run'; code: string; observed: string; cause: string; file?: string; field?: string; command?: string; recheck: string };
+export type StorefrontProofResult = {
+  formatVersion: 1; exitCode: 0 | 1; passed: boolean | null; text: string; verdictFiles: string[]; notApplicable: string[];
+  proof: ProofMetadata; nextAction: ProofNextAction | null;
+  scenarios: Array<{ configuration: string; scenario: string; width: number; result: StorefrontVerdict['result']; accepted: boolean; verdictFile: string; findings: Array<Omit<ProofFinding, 'path'>> }>;
+  findings: ProofFinding[];
+};
+
+function emptyStockNextAction(config: StoreConfig | undefined, tier: ProofTier): ProofNextAction | null {
+  const quantities = stockOf(config);
+  if (!config || !quantities || !config.offer.products.length || config.offer.products.some(p => !isOutOfStock(quantities, p.sku))) return null;
+  const emptySkus = config.offer.products.map(p => p.sku);
+  return { type: 'configure', code: 'OPENLUP_E_INVENTORY_EMPTY', file: 'owned/store.config.ts', field: 'purchase.stock.quantities',
+    observed: `All ${emptySkus.length} offered SKU(s) (${emptySkus.join(', ')}) have 0 stock in configuration ${JSON.stringify(config.id)}.`,
+    cause: 'Storefront proof cannot prove a sale when every offered SKU is out of stock.', recheck: tierRecheck(tier) };
+}
+
 /**
  * The result of one proof run: the verdicts its manifest names (never other files in the directory), each judged
- * against the expected result of its scenario, as the summary and a finding line for every expected (scenario, width)
- * with no verdict or with a file that does not parse. Exit 0 only when Playwright exited 0 and every expected
- * verdict is present and green.
+ * against the expected result of its scenario, as the summary and structured JSON report with bound proof metadata.
  */
 export async function storefrontProofReport(root: string, tag: string, options: {
   proof: StorefrontProof; identity?: BuildIdentity; staticRoot?: string; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
-  tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean; checkout?: boolean;
-}): Promise<{ exitCode: 0 | 1; text: string; verdictFiles: string[]; notApplicable: string[] }> {
+  tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean; checkout?: boolean; origin?: string | null;
+}): Promise<StorefrontProofResult> {
   const { proof, tier = defaultTier, widths = storefrontProofWidths(tier, proof.proofFile.widths) } = options;
   const manifest = await readStorefrontRunManifest(root, tag, tier);
   const declared = tier === 'fixture_preview' ? fixtureOutcomes : postgresProofOutcomes(options.checkout);
-  const entries: Array<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }> = [];
-  const verdictFiles: string[] = [];
-  const problems: string[] = [];
+  const entries: Array<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }> = [], verdictFiles: string[] = [], problems: string[] = [], findings: ProofFinding[] = [], rows: StorefrontProofResult['scenarios'] = [];
+  const problem = (text: string, path: string, item: Omit<ProofFinding, 'path'>) => { problems.push(redact(text)); findings.push(redacted({ ...item, path })); };
   const build = options.identity ? { identity: options.identity } : await finalStorefrontBuild(root, proof, options.staticRoot, tier);
-  if (build.finding) {
-    const { code, observed, cause, fix, recheck } = build.finding;
-    problems.push(redact(`${code}: observed ${observed} cause ${cause} fix ${fix} recheck ${recheck}`));
-  }
-  const scenarios = options.scenarios.flatMap(item => storeScenario(item, proof.configurations?.[proof.configuration]) ?? []);
-  if (!scenarios.length) problems.push('storefront proof: no requested scenario applies to this store. Choose a scenario for one-time purchases, or permit subscription purchases of a product.');
+  if (build.finding) problem(`${build.finding.code}: observed ${build.finding.observed} cause ${build.finding.cause} fix ${build.finding.fix} recheck ${build.finding.recheck}`, proof.client?.outputPath ?? clientRoot, build.finding);
+  const activeConfig = proof.configurations?.[proof.configuration], emptyStock = emptyStockNextAction(activeConfig, tier);
+  if (emptyStock) problem(`storefront proof: ${emptyStock.code}: observed ${emptyStock.observed} cause ${emptyStock.cause} fix Replenish stock above 0 for at least one offered SKU. recheck ${emptyStock.recheck}`, emptyStock.file ?? proofPath, { code: emptyStock.code, observed: emptyStock.observed, cause: emptyStock.cause, fix: 'Replenish stock above 0 for at least one offered SKU.', recheck: emptyStock.recheck });
+  const scenarios = options.scenarios.flatMap(item => storeScenario(item, activeConfig) ?? []);
+  if (!scenarios.length) problem('storefront proof: no requested scenario applies to this store. Choose a scenario for one-time purchases, or permit subscription purchases of a product.', '--scenario', { code: 'starter_storefront_scenario_not_applicable', observed: 'No requested scenario applies to this store.', cause: 'The store sells no subscriptions, and the scenario needs one.', fix: 'Choose a scenario for one-time purchases, or permit subscription purchases of a product.', recheck: tierRecheck(tier) });
   for (const scenario of scenarios) {
     for (const width of widths) {
-      const recheck = tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width)
-        : options.checkout ? 'Run npm run proof:postgres -- --checkout.' : proofRecheck;
-      // The latest entry wins; the root test project's library has no findLast.
-      const run = [...manifest].reverse().find(item => item.scenario === scenario.id && item.width === width
-        && (item.configuration ?? proof.proofFile.configurations[0]) === proof.configuration);
+      const recheck = tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width) : options.checkout ? 'Run npm run proof:postgres -- --checkout.' : proofRecheck;
+      const run = [...manifest].reverse().find(item => item.scenario === scenario.id && item.width === width && (item.configuration ?? proof.proofFile.configurations[0]) === proof.configuration);
       const name = run === undefined ? null : storefrontVerdictBasename(run);
       const text = name === null ? null : await readFile(join(root, verdictDirectory, name), 'utf8').catch(() => null);
       if (run === undefined || name === null || text === null) {
-        problems.push(redact(`  ${scenario.id} at ${String(width)}: starter_storefront_verdict_missing (whole scenario): observed No verdict of run ${tag} names `
-          + `${scenario.id} at ${String(width)}. cause Every expected scenario and width writes one verdict, even when it fails. fix Check the browser diagnostics for the test `
-          + `"storefront proof ${scenario.id} at ${String(width)}". recheck ${recheck}`));
+        const missing = { code: 'starter_storefront_verdict_missing', observed: `No verdict of run ${tag} names ${scenario.id} at ${String(width)}.`, cause: 'Every expected scenario and width writes one verdict, even when it fails.', fix: `Check the browser diagnostics for the test "storefront proof ${scenario.id} at ${String(width)}".`, recheck };
+        problem(`  ${scenario.id} at ${String(width)}: ${missing.code} (whole scenario): observed ${missing.observed} cause ${missing.cause} fix ${missing.fix} recheck ${recheck}`, `${proof.configuration}/${scenario.id}/${String(width)}`, missing);
         continue;
       }
       const parsed = parseStorefrontVerdict(text);
       if (!parsed.ok) {
-        const { code, observed, cause, fix, recheck } = parsed.refusal;
-        problems.push(redact(`  ${verdictDirectory}/${name}: ${code} (whole scenario): observed ${observed} cause ${cause} fix ${fix} recheck ${tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width) : recheck}`));
+        const { code, observed, cause, fix, recheck } = parsed.refusal, repeat = tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width) : recheck;
+        problem(`  ${verdictDirectory}/${name}: ${code} (whole scenario): observed ${observed} cause ${cause} fix ${fix} recheck ${repeat}`, `${verdictDirectory}/${name}`, { code, observed, cause, fix, recheck: repeat });
         continue;
       }
       let { verdict } = parsed;
       const judgement: StorefrontJudgement = build.finding
         ? { ok: false, reason: build.finding.code, detail: build.finding.observed, refusal: { ...build.finding, recheck } }
         : judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity: build.identity, tier });
-      if (!judgement.ok && (positiveStorefrontVerdict(verdict) || judgement.reason === 'checkout_client_mismatch'
-        && !verdict.findings.some(finding => finding.code === judgement.reason))) {
-        const finding = judgement.refusal ?? {
-          code: judgement.reason, observed: judgement.detail,
-          cause: 'The final proof report rejected the verdict for this scenario and build.',
-          fix: 'Keep the declared proof file and both client builds unchanged through the proof and run it again.',
-          recheck,
-        };
-        verdict = failedStorefrontVerdict(verdict, { run: null, step: null, ...finding });
+      if (!judgement.ok && (positiveStorefrontVerdict(verdict) || judgement.reason === 'checkout_client_mismatch' && !verdict.findings.some(finding => finding.code === judgement.reason))) {
+        verdict = failedStorefrontVerdict(verdict, { run: null, step: null, ...(judgement.refusal ?? { code: judgement.reason, observed: judgement.detail, cause: 'The final proof report rejected the verdict for this scenario and build.', fix: 'Keep the declared proof file and both client builds unchanged through the proof and run it again.', recheck }) });
         await replaceReportedVerdict(join(root, verdictDirectory, name), verdict);
       }
       verdictFiles.push(name);
       entries.push({ verdict, judgement });
+      const found = verdict.findings.map(({ code, observed, cause, fix, recheck }) => redacted({ code, observed, cause, fix, recheck }));
+      rows.push({ configuration: proof.configuration, scenario: scenario.id, width, result: verdict.result, accepted: judgement.ok, verdictFile: `${verdictDirectory}/${name}`, findings: found });
+      if (!judgement.ok) findings.push(...[...found, ...(found.length && verdict.result !== 'not_run' ? [] : [redacted({ code: judgement.reason, observed: judgement.detail, cause: 'The verdict is not the expected one for this scenario.', fix: 'Check the browser diagnostics of this scenario.', recheck })])].map(({ code, ...parts }) => ({ code, path: `${verdictDirectory}/${name}`, ...parts })));
     }
   }
-  const { playwrightExit } = options;
-  const green = playwrightExit === 0 && problems.length === 0 && entries.every(entry => entry.judgement.ok);
-  if (playwrightExit !== 0 || (tier === 'fixture_preview' && !green))
-    problems.unshift(`storefront proof: Playwright exited with status ${playwrightExit}. ${tierRecheck(tier)}`);
-  const ownedRoot = build.identity?.ownedClientRoot ?? proof.client?.outputPath;
-  const notApplicable = options.scenarios.filter(({ id }) => !scenarios.some(item => item.id === id)).map(({ id }) => id);
-  const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration,
-    clientDigest: build.identity ? summaryClientDigest(build.identity) : 'none',
-    ...(ownedRoot ? { ownedRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false,
-    notApplicable }, problems);
-  return { exitCode: green ? 0 : 1, text: summary, verdictFiles, notApplicable };
+  const { playwrightExit } = options, green = !emptyStock && playwrightExit === 0 && problems.length === 0 && entries.every(e => e.judgement.ok);
+  if (playwrightExit !== 0 || (tier === 'fixture_preview' && !green)) problems.unshift(`storefront proof: Playwright exited with status ${playwrightExit}. ${tierRecheck(tier)}`);
+  const ownedRoot = build.identity?.ownedClientRoot ?? proof.client?.outputPath, notApplicable = options.scenarios.filter(({ id }) => !scenarios.some(i => i.id === id)).map(({ id }) => id);
+  const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration, clientDigest: build.identity ? summaryClientDigest(build.identity) : 'none', ...(ownedRoot ? { ownedRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false, notApplicable }, problems);
+  const proofMeta: ProofMetadata = { buildDigest: build.identity && build.identity.build.clients.length ? summaryClientDigest(build.identity) : null, configDigest: proof.digest ?? (activeConfig ? `sha256:${createHash('sha256').update(JSON.stringify(activeConfig)).digest('hex')}` : null), origin: options.origin ?? env.OPENLUP_STOREFRONT_TARGET_URL ?? activeConfig?.publicOrigin ?? null, mode: env.OPENLUP_STOREFRONT_TARGET_URL ? 'external' : 'local', version: build.identity?.build.packages.find(p => p.name === '@openlup/platform')?.version ?? null, time: entries.map(e => e.verdict.completedAt).sort().at(-1) ?? null, scope: `${tier}:${proof.configuration}` };
+  const witnessedFailure = entries.some(e => !e.judgement.ok && e.verdict.result !== 'not_run') || Boolean(build.finding);
+  const passed: boolean | null = green ? true : (emptyStock || (!witnessedFailure && (!entries.length || entries.every(e => e.verdict.result === 'not_run')))) ? null : false;
+  const firstFinding = findings[0], nextAction: ProofNextAction | null = green ? null : emptyStock ?? (firstFinding ? { type: 'run', code: firstFinding.code, observed: firstFinding.observed, cause: firstFinding.cause, command: firstFinding.recheck, recheck: firstFinding.recheck } : null);
+  return { formatVersion: 1, exitCode: green ? 0 : 1, passed, text: summary, verdictFiles, notApplicable, proof: proofMeta, nextAction, scenarios: rows, findings };
+}
+
+/** Why the run failed. All configurations share one browser exit, so only a run without any other reason gets the general one. */
+export function storefrontProofFindings(reports: readonly StorefrontProofResult[], { tier, playwrightExit, checkout = false }: { tier: ProofTier; playwrightExit: number; checkout?: boolean }): StorefrontProofResult['findings'] {
+  const findings = reports.flatMap(r => r.findings);
+  return playwrightExit === 0 || findings.length ? findings : [{ code: 'starter_storefront_browser_failed', path: 'browser', observed: `Playwright exited with status ${playwrightExit}, and every scenario ended as expected.`, cause: 'A browser test outside the scenarios failed, for example a price expectation or a test under owned/browser/.', fix: 'Read the failed test in the browser output on stderr and correct what it names.', recheck: checkout ? 'npm run proof:postgres -- --checkout' : tierRecheck(tier) }];
+}
+
+/** Emits one parseable JSON document summarizing one or more storefront proof reports with bound proof metadata. */
+export function formatStorefrontProofJson(reports: readonly StorefrontProofResult[], options: { tier: ProofTier; playwrightExit: number; checkout?: boolean }): string {
+  const findings = storefrontProofFindings(reports, options);
+  const passed: boolean | null = reports.length > 0 && reports.every(r => r.passed === true) && options.playwrightExit === 0 ? true : reports.some(r => r.passed === false) || (options.playwrightExit !== 0 && !reports.some(r => r.passed === null)) ? false : null;
+  const nextAction = passed === true ? null : reports.find(r => r.nextAction)?.nextAction ?? (findings[0] ? { type: 'run' as const, code: findings[0].code, observed: findings[0].observed, cause: findings[0].cause, command: findings[0].recheck, recheck: findings[0].recheck } : null);
+  return JSON.stringify({ formatVersion: 1, tier: options.tier, exitCode: passed === true ? 0 : 1, passed, proof: reports[0]?.proof ?? { buildDigest: null, configDigest: null, origin: null, mode: 'local', version: null, time: null, scope: null }, scenarios: reports.flatMap(r => r.scenarios), notApplicable: [...new Set(reports.flatMap(r => r.notApplicable))], findings, nextAction });
 }
 
 /** A run subject's e-mail, which names the run; summaries print `<subject>` instead. */
 const runSubject = /storefront-[A-Za-z0-9-]+@example\.test/g;
 const redact = (text: string) => text.replace(runSubject, '<subject>');
+const redacted = <Parts extends Record<string, string>>(parts: Parts) =>
+  Object.fromEntries(Object.entries(parts).map(([name, text]) => [name, redact(text)])) as Parts;
 
 export function summaryClientDigest(identity: BuildIdentity): string {
   return identity.build.clients.find(client => client.name === 'owned')?.digest ?? identity.build.clients[0]?.digest ?? 'none';
@@ -1384,7 +1423,8 @@ export function summaryClientDigest(identity: BuildIdentity): string {
 
 const localSellingConditions = env.OPENLUP_STOREFRONT_TARGET_URL
   ? {}
-  : (await import('../shared/selling-conditions.ts')).starterSellingConditions();
+  : await import('../shared/selling-conditions.ts').then(async conditions =>
+    conditions.starterSellingConditions(undefined, (await conditions.requestedProviders())?.payments));
 
 export function storefrontProofReadiness(tier: ProofTier): { sellStatus: string; readiness: string } {
   const evidence = tier === 'fixture_preview' ? 'scripted fixture evidence' : 'sandbox evidence';

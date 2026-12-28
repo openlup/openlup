@@ -247,7 +247,14 @@ async function main(args) {
     const boundary = `${APP_VERIFICATION_BOUNDARY} Explicit --app imports trusted application code, which must not boot a host or execute effects; this is not a sandbox.`;
     if (values.app === undefined) {
       const finding = { code: "OPENLUP_E_APP_UNKNOWN", observed: "No application observations were loaded.", cause: "The CLI does not discover or start application code implicitly.", fix: "Create an application-owned module exporting createVerificationInput(), returning your existing ReadinessInput (actual selected contributions, binding identities and read-only schema observer); pass its path with --app.", recheck: "openlup verify --app ./application-observations.mjs", evidence: { declared: "Unknown", bound: "Unknown", checked: "Nothing loaded", unknown: ["Application composition and schema"] } };
-      emit({ command: "verify", state: "unknown", exitCode: 2, boundary, findings: [finding] }, `verify: unknown\n${boundary}\n${renderFinding(finding)}`);
+      emit({
+        command: "verify", mode: "local", target: "local", status: "unknown", state: "unknown", notForLive: true,
+        profileExclusions: [],
+        items: [{ id: "composition:app", kind: "composition", label: "Application observations", supported: true, bound: false, passed: null, code: finding.code, observed: finding.observed, cause: finding.cause, fix: finding.fix, recheck: finding.recheck }],
+        proof: { buildDigest: null, configDigest: null, origin: null, mode: null, version: null, time: null, scope: null, matched: false },
+        nextAction: { type: "run", code: finding.code, observed: finding.observed, cause: finding.cause, command: finding.recheck, recheck: finding.recheck },
+        exitCode: 2, boundary, findings: [finding],
+      }, `verify: unknown\n${boundary}\n${renderFinding(finding)}`);
     } else {
       let goal;
       if (values.checkout !== undefined) {
@@ -274,8 +281,13 @@ async function main(args) {
       const findings = report.findings.map(finding =>
         finding.code === "OPENLUP_E_SET_MISMATCH" && finding.subject === "inventory_incomplete"
           ? { ...finding, code: "OPENLUP_E_APP_UNKNOWN", recheck }
-          : { ...finding, recheck });
-      const exitCode = report.state === "ready" ? 0 : report.state === "unknown" ? 2 : 1;
+          // Only the store's own command asks the running store about its recurring work.
+          : finding.schedule ? finding : { ...finding, recheck });
+      const exitCode = report.status === "satisfied" ? 0 : report.status === "unknown" ? 2 : 1;
+      const nextAction = report.nextAction && report.nextAction.code === "OPENLUP_E_SET_MISMATCH"
+        && report.findings.some(f => f.subject === "inventory_incomplete")
+        ? { ...report.nextAction, code: "OPENLUP_E_APP_UNKNOWN", command: recheck, recheck }
+        : report.nextAction;
       const goalReport = report.storefront?.checkoutGoal;
       const checkout = goalReport && { ...goalReport, ...(goalReport.goal.schemaVersion === 2 ? { recheck } : {}), findings: goalReport.findings.map(row =>
         row.code === "checkout_proof_missing" ? row : { ...row, recheck }) };
@@ -291,7 +303,7 @@ async function main(args) {
         ...[...flow.supported.findings, ...flow.bound.findings, ...flow.proven.findings, ...(flow.proven.gaps ?? [])].map(finding =>
           `Observed: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`),
       ]) ?? [];
-      emit({ command: "verify", exitCode, ...report, storefront, findings, boundary },
+      emit({ command: "verify", exitCode, ...report, nextAction, storefront, findings, boundary },
         [`verify: ${report.state}`, boundary, ...checkoutLines, ...findings.map(renderFinding), ...(storefront ? [storefront.sellStatus.summary, ...flowLines] : [])].join("\n"));
     }
   } else if (positionals.length === 2 && positionals[0] === "catalogue"
