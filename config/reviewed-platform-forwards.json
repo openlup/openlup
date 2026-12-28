@@ -19800,6 +19800,11 @@
       "path": "supabase/migrations/20261227140002_managed_return_amounts.sql",
       "sha256": "e5e8b9d1b7da99cbfa98e4222ab84da4c8bf66b0f0dd33819456db42fbc60bcc",
       "prefixSha256": "400fecd8e96308c60628e026e247b13ed750fb93c23cb454ae66cc5e46e839da"
+    },
+    {
+      "path": "supabase/migrations/20261227140006_managed_return_approval.sql",
+      "sha256": "e0aef0786d1ff4f7dcfdd27beb4a53bdb50fdfede22bf277d3a2f90c0b935030",
+      "prefixSha256": "8422e8f25ac9e995d43c2a3e0f8c1bc2be3b5ab0c2852557dda39512866e7243"
     }
   ]
 }
