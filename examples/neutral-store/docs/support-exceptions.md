@@ -84,7 +84,7 @@ uses the document creation time. If that is also unusable, 1 January 1970
 UTC marks an unknown date. These approximations keep the case visible in a
 stable order. Neither establishes when delivery failed or succeeded.
 
-Apply `20261227140011_support_document_delivery.sql` before updating the
+Apply `20261227140013_support_document_delivery.sql` before updating the
 starter. Earlier hosts can miss new cases. After upgrading, run the usual
 staffed care batch. It picks up existing uncertain deliveries and assigns
 a four-hour deadline from first observation when the failure time is unknown.
