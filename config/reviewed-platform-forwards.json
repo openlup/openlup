@@ -19893,7 +19893,7 @@
     },
     {
       "path": "supabase/migrations/20261227140012_managed_renewal_predecessor.sql",
-      "sha256": "f1ed360a8013ed53d2f4120af1453876a835604c72f069bf1f4c00b9e1d15070",
+      "sha256": "42f2599e01bf92619449ef4803e21f5306140dc07e366866d1b7179fd5e7144a",
       "prefixSha256": "20e7692fd78ee824189532d5677b19b4f74ee94b2a0401fb455d63c8cc4194df"
     }
   ]
