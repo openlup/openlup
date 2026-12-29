@@ -339,6 +339,80 @@ describe("published target test reuse", () => {
     expect(ran).toBe(true);
     expect(receipt).not.toHaveProperty("npmTestSource");
   });
+
+  it("reuses published test, typecheck, and dev-loop while keeping fresh build and lock verification", () => {
+    const a = target(), b = target(), proof = publishedTargetTests(() => []);
+    const calls: string[] = [];
+    const actions = (label: string) => ({
+      test: () => { calls.push(`${label}:test`); },
+      finish: ({ skipTypecheckAndDevLoop = false } = {}) => {
+        if (!skipTypecheckAndDevLoop) calls.push(`${label}:typecheck`);
+        calls.push(`${label}:build`);
+        if (!skipTypecheckAndDevLoop) calls.push(`${label}:dev-loop`);
+        calls.push(`${label}:lock`);
+      },
+    });
+    proof.published(a.receipt, a.app, a.profile, actions("published"));
+    proof.fresh(b.receipt, b.app, b.profile, actions("fresh"));
+    expect(calls).toEqual([
+      "published:test", "published:typecheck", "published:build", "published:dev-loop", "published:lock",
+      "fresh:build", "fresh:lock",
+    ]);
+    expect(b.receipt).toHaveProperty("npmTestSource", "published");
+    expect(b.receipt).toHaveProperty("reusedPublishedChecks", ["test", "typecheck", "dev-loop"]);
+  });
+
+  it.each(["test", "typecheck", "build", "dev-loop"])("runs full fresh checks when published fails during %s", (failingStep) => {
+    const a = target(), b = target(), proof = publishedTargetTests(() => []);
+    const calls: string[] = [];
+    expect(() => proof.published(a.receipt, a.app, a.profile, {
+      test: () => { if (failingStep === "test") throw new Error("test failed"); },
+      finish: () => {
+        if (failingStep === "typecheck") throw new Error("typecheck failed");
+        if (failingStep === "build") throw new Error("build failed");
+        if (failingStep === "dev-loop") throw new Error("dev-loop failed");
+      },
+    })).toThrow(`${failingStep} failed`);
+    proof.fresh(b.receipt, b.app, b.profile, {
+      test: () => { calls.push("fresh:test"); },
+      finish: ({ skipTypecheckAndDevLoop = false } = {}) => {
+        expect(skipTypecheckAndDevLoop).toBe(false);
+        calls.push("fresh:finish");
+      },
+    });
+    expect(calls).toEqual(["fresh:test", "fresh:finish"]);
+    expect(b.receipt).not.toHaveProperty("npmTestSource");
+    expect(b.receipt).not.toHaveProperty("reusedPublishedChecks");
+  });
+
+  it("loads --schema-upgrade runner without bare dependencies before application pg resolution", () => {
+    const result = execFileSync(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `
+      import { registerHooks } from "node:module";
+      registerHooks({
+        resolve(specifier, context, next) {
+          if (!["node:", "file:", ".", "/"].some((prefix) => specifier.startsWith(prefix))) {
+            throw new Error("unexpected bare dependency: " + specifier);
+          }
+          return next(specifier, context);
+        },
+      });
+      const { runReleasedPair } = await import("./scripts/packages/released-pair-schema-upgrade.mjs");
+      let message = "";
+      try {
+        await runReleasedPair({ mode: "released-pair", from: {}, to: {}, database: {} });
+      } catch (error) {
+        message = error.message;
+      }
+      if (message !== "released_pair_requires_both_applications_and_identities") {
+        throw new Error("unexpected refusal: " + message);
+      }
+      `,
+    ], { encoding: "utf8" });
+    expect(result).toBe("");
+  });
 });
 
 describe("lockfile-free candidate snapshot preparation", () => {

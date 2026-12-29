@@ -389,11 +389,15 @@ including the target application that supplies the installed upgrade CLI.
 
 The combined `--published-upgrade` command keeps two separate target extractions,
 installs and signature checks. Only the PostgreSQL 17 probe receives its database
-URL. The second fresh target can reuse a passing `npm test` once in the same
-process when both clean trees, lockfiles, installed files, verified packages and
-runtime profiles match. The receipt records `upgrade.to.npmTestSource` as
-`published` on reuse. Uncertain comparisons run both tests. Settings, typecheck,
-build, edit checks and all migrated applications retain their own proofs.
+URL. After a passing published proof (including `npm test`, `typecheck`,
+`build` and edit checks), the second fresh target can reuse passing `npm test`,
+`typecheck` and edit checks once in the same process when both clean trees,
+lockfiles, installed files, verified packages and runtime profiles match. The
+receipt records `upgrade.to.npmTestSource` as `published` and
+`upgrade.to.reusedPublishedChecks` as `["test", "typecheck", "dev-loop"]` on
+reuse. Uncertain comparisons run every check independently. Settings, `build`,
+lockfile integrity verification and all migrated applications retain their own
+proofs.
 
 Managed snapshots are derived from each extracted `ownership.json`, excluding
 generated and owned paths. A release that changes an owned file or its contract

@@ -16238,6 +16238,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/released-pair-schema-upgrade-child.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/released-pair-schema-upgrade.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/required-package-gates.test.ts",
       "class": "public-output"
     },
@@ -16295,6 +16303,10 @@
     },
     {
       "path": "scripts/packages/verify-npm-presentation.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/wait-npm-release-set.mjs",
       "class": "public-output"
     },
     {
