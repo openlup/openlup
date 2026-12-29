@@ -95,16 +95,29 @@ export function runRequiredPackageGates(
     run(["--workspace", `./${workspace}`, "run", "api:check"]);
     console.log(`Package API ${name}: ${Math.round(performance.now() - phase)} ms`);
   }
+  type ProofTask = { name: string; workspace: string; script: "ci:required" | "test:coverage" | "test:consumer" };
+  const tasks: ProofTask[] = packages.flatMap<ProofTask>(({ name, directory: workspace }) => {
+    const packageScripts = scriptsByDirectory.get(workspace);
+    const splitPlatformProofs = name === "@openlup/platform"
+      && packageScripts?.["ci:required"] === "npm run test:coverage && npm run test:consumer";
+    return splitPlatformProofs
+      ? [
+          { name, workspace, script: "test:coverage" },
+          { name, workspace, script: "test:consumer" },
+        ]
+      : [{ name, workspace, script: "ci:required" }];
+  });
   // Every publishable package's ci:required consumes the immutable prebuilt dist/ and verified
-  // tarballs inside its own isolated temp directory and disposable database; cap at 2 concurrent
-  // package lanes so 4-vCPU hosted runners overlap heavy proofs without 3-way Vitest worker thrashing.
+  // tarballs inside its own isolated temp directory and disposable database; flattening
+  // @openlup/platform's coverage and consumer scripts into the same 2-slot pool lets them
+  // overlap once a peer finishes while strictly bounding concurrent heavy suites to 2 on 4-vCPU runners.
   return (async () => {
-    const queue = [...packages];
+    const queue = [...tasks];
     const failures: unknown[] = [];
     const workerCount = Math.min(2, queue.length);
     await Promise.all(Array.from({ length: workerCount }, async () => {
       for (let entry = queue.shift(); entry; entry = queue.shift()) {
-        const { name, directory: workspace } = entry;
+        const { name, workspace, script } = entry;
         const phase = performance.now();
         const env = {
           ...isolatedConsumerEnv(),
@@ -114,43 +127,18 @@ export function runRequiredPackageGates(
           VITEST_MAX_WORKERS: resolvePackageGateVitestWorkers(),
           ...(processEnvironment.OPENLUP_SKIP_STARTER_CONSUMER === "1" ? { OPENLUP_SKIP_STARTER_CONSUMER: "1" } : {}),
         };
+        const label = script === "ci:required" ? "" : ` (${script})`;
         try {
-          const packageScripts = scriptsByDirectory.get(workspace);
-          const overlapPlatformProofs = name === "@openlup/platform"
-            && packageScripts?.["ci:required"] === "npm run test:coverage && npm run test:consumer";
-          if (overlapPlatformProofs) {
-            const settled = await Promise.allSettled([
-              runAsync(["--workspace", `./${workspace}`, "run", "test:coverage"], root, env),
-              runAsync(["--workspace", `./${workspace}`, "run", "test:consumer"], root, env),
-            ]);
-            const subFailures: unknown[] = [];
-            for (const outcome of settled) {
-              const io = outcome.status === "fulfilled"
-                ? outcome.value
-                : outcome.reason as Error & { stdout?: string; stderr?: string };
-              if (io.stdout) process.stdout.write(io.stdout);
-              if (io.stderr) process.stderr.write(io.stderr);
-              if (outcome.status === "rejected") subFailures.push(outcome.reason);
-            }
-            if (subFailures.length === 1) {
-              const first = subFailures[0];
-              throw first instanceof Error ? new Error(first.message) : first;
-            }
-            if (subFailures.length > 1) {
-              throw new AggregateError(subFailures, `${name} parallel ci:required proofs failed`);
-            }
-          } else {
-            const { stdout, stderr } = await runAsync(["--workspace", `./${workspace}`, "run", "ci:required"], root, env);
-            if (stdout) process.stdout.write(stdout);
-            if (stderr) process.stderr.write(stderr);
-          }
-          console.log(`Package proof ${name}: ${Math.round(performance.now() - phase)} ms`);
+          const { stdout, stderr } = await runAsync(["--workspace", `./${workspace}`, "run", script], root, env);
+          if (stdout) process.stdout.write(stdout);
+          if (stderr) process.stderr.write(stderr);
+          console.log(`Package proof ${name}${label}: ${Math.round(performance.now() - phase)} ms`);
         } catch (error) {
           const failure = error as Error & { stdout?: string; stderr?: string };
           if (failure.stdout) process.stdout.write(failure.stdout);
           if (failure.stderr) process.stderr.write(failure.stderr);
-          console.error(`Package proof ${name} FAILED (${Math.round(performance.now() - phase)} ms): ${failure.message}`);
-          failures.push(failure);
+          console.error(`Package proof ${name} FAILED (${Math.round(performance.now() - phase)} ms${script === "ci:required" ? "" : `, ${script}`}): ${failure.message}`);
+          failures.push(failure instanceof Error ? new Error(failure.message) : failure);
         }
       }
     }));

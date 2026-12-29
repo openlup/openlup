@@ -415,6 +415,48 @@ if (outcome === "fail") {
     expect(failed.stderr).toContain("Package proof @openlup/platform FAILED");
   }, 60_000);
 
+  it("caps total concurrent package and split-platform proofs at two slots", () => {
+    const input = fixture({ names: ["alpha", "beta", "platform"] });
+    const platformManifestPath = join(input.root, "packages/platform/package.json");
+    const platformManifest = JSON.parse(readFileSync(platformManifestPath, "utf8")) as { scripts: Record<string, string> };
+    platformManifest.scripts["test:coverage"] = "node ../../tools/slot-tracker.mjs coverage";
+    platformManifest.scripts["test:consumer"] = "node ../../tools/slot-tracker.mjs consumer";
+    platformManifest.scripts["ci:required"] = "npm run test:coverage && npm run test:consumer";
+    writeFileSync(platformManifestPath, JSON.stringify(platformManifest));
+    for (const pkg of ["alpha", "beta"] as const) {
+      const manifestPath = join(input.root, "packages", pkg, "package.json");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { scripts: Record<string, string> };
+      manifest.scripts["ci:required"] = `node ../../tools/slot-tracker.mjs ${pkg}`;
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+    }
+    writeFileSync(join(input.root, "tools/slot-tracker.mjs"), `
+import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const label = process.argv[2];
+const root = resolve("../..");
+const activeDir = join(root, "scratch/active-slots");
+const slotFile = join(activeDir, label);
+mkdirSync(activeDir, { recursive: true });
+writeFileSync(slotFile, label);
+await new Promise(r => setTimeout(r, 150));
+const concurrent = readdirSync(activeDir).length;
+appendFileSync(join(root, "scratch/peak.log"), String(concurrent) + "\\n");
+rmSync(slotFile, { force: true });
+appendFileSync(join(root, "trace.jsonl"), JSON.stringify({ phase: "slot", name: label }) + "\\n");
+`);
+    git(input.root, "add", "-A");
+    git(input.root, "commit", "-qm", "Track simultaneous proof slots across packages and platform");
+    const commit = git(input.root, "rev-parse", "HEAD").trim();
+
+    const result = invoke(input, commit);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const peaks = readFileSync(join(input.root, "scratch/peak.log"), "utf8").trim().split("\n").map(Number);
+    expect(Math.max(...peaks)).toBe(2);
+    expect(observations(input.root).map(({ phase, name }) => `${phase}:${name}`)).toEqual(
+      expect.arrayContaining(["slot:alpha", "slot:beta", "slot:coverage", "slot:consumer"]),
+    );
+  }, 60_000);
+
   it("settles all batched compiler invocations before throwing when a sibling fails", async () => {
     const consumer = realpathSync(mkdtempSync(join(tmpdir(), "batch-compiler-settle-")));
     roots.push(consumer);
