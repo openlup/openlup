@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { Pool, type PoolClient } from 'pg';
 import { postgresBackendPid, waitForPostgresBlocker } from './postgresLockWitness.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import type * as Migrations from '@openlup/platform/migrations';
 import type { TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
@@ -30,6 +31,8 @@ import {
   setSkuOneTimePrice,
   webhookSecret,
 } from '../helpers/neutralStoreOwnedAdaptersHarness.js';
+
+type SaleInterruption = 'uncertain' | 'takeover' | 'pagination' | 'conflict' | 'cancel';
 
 const fixture = createOwnedAdaptersFixture('starter-owned-card-groups');
 let bootstrap: Pool | undefined;
@@ -99,9 +102,11 @@ describe.sequential('binds a mixed test card capture to its original card and re
   it.each(['pagination', 'conflict'] as const)('holds incomplete renewal evidence before cancellation: %s',
     reason => isolatedSale('job', reason), 120_000);
 
+  it('reconciles a conflicting cancellation reply despite clean reads', () => isolatedSale('job', 'cancel'), 120_000);
+
   it('only reconciles a sale after another worker takes over readback', () => isolatedSale('job', 'takeover'), 120_000);
 
-  async function isolatedSale(scenario: 'retry' | 'job', interruption?: 'uncertain' | 'takeover' | 'pagination' | 'conflict') {
+  async function isolatedSale(scenario: 'retry' | 'job', interruption?: SaleInterruption) {
     const database = interruption ?? scenario;
     await bootstrap!.query(`CREATE DATABASE ${database} TEMPLATE recovery OWNER starter_install`);
     const store = connectCopy(runtimeUrl, database);
@@ -149,7 +154,7 @@ function connectCopy(source: string, name: string) {
 }
 
 async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 'retry' | 'job', first?: 'read' | 'event',
-  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict', store = { installer, runtime, runtimeUrl }, interruption?: 'uncertain' | 'takeover' | 'pagination' | 'conflict') {
+  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict', store = { installer, runtime, runtimeUrl }, interruption?: SaleInterruption) {
   const { installer, runtime, runtimeUrl } = store;
   const setPrice = (sku: string, price: number) => setSkuOneTimePrice(installer!, sku, price);
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
@@ -217,7 +222,9 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         async cancel(id: string) {
           expect(cancelled.has(id)).toBe(false);
           cancelled.add(id);
-          return this.retrieve(id);
+          const result = await this.retrieve(id);
+          return interruption === 'cancel' ? { ...result, payment_method: {
+            id: attempts.find(row => row.id === id)!.payment_method, type: 'us_bank_account', livemode: false } } : result;
         },
         async retrieve(id: string) {
           reads.push(id);
@@ -821,13 +828,19 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         expect(attempts).toHaveLength(2);
         return;
       }
-      if (interruption === 'uncertain') {
+      if (interruption === 'uncertain' || interruption === 'cancel') {
         let reads = 0;
-        paymentAdapter.readbackPort.closeDeclinedRenewal = async () => { reads++; return 'unknown'; };
+        const port: PaymentAdapter['readbackPort'] = paymentAdapter.readbackPort;
+        const close = port.closeDeclinedRenewal!;
+        port.closeDeclinedRenewal = async input => {
+          reads++;
+          return interruption === 'cancel' ? close(input) : 'unknown';
+        };
         await job();
         expect(reads).toBe(1);
         expect(attempts).toHaveLength(2);
-        expect(cancelled.size).toBe(0);
+        if (interruption === 'cancel') expect(cancelled.size).toBe(1);
+        else expect(cancelled.size).toBe(0);
         expect(await state()).toMatchObject({held:true, state:'waiting', versions:0});
         for (const enabled of [true,false]) {
           config.renewal.usSaleRetry = enabled;

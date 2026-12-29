@@ -437,29 +437,35 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
       || (error.decline_code && !decline) || (error.advice_code && !advice)) throw new ProviderUnavailable();
     return { type: error.type, code: reason, ...(decline ? { decline_code: decline } : {}), ...(advice ? { advice_code: advice } : {}) };
   }
-  // Keep the ordinary recovery response unchanged unless the provider
-  // returned a test renewal and its expanded charge on this same read.
+  // The cancel reply normally carries only a charge ID. Check any
+  // expanded evidence before reducing it to the same references.
+  function cardRef(card: ReadIntent['payment_method'] | undefined, customer: ReadIntent['customer']) {
+    return card && typeof card === 'object' && card.type === 'card' && card.livemode === false
+      && (card.customer === undefined || card.customer === customer) ? reference('pm')(card.id) : undefined;
+  }
+  function renewalMethod(payment: ReadIntent) {
+    const method = payment.payment_method;
+    if (payment.livemode !== false || payment.capture_method !== 'automatic' || payment.next_action !== null
+      || payment.amount_capturable !== 0 || typeof payment.customer !== 'string') return;
+    if (method === null) return null;
+    return typeof method === 'string' ? reference('pm')(method) : cardRef(method, payment.customer);
+  }
   function renewalFacts(payment: ReadIntent) {
     const charge = payment.latest_charge;
     const metadata = payment.metadata;
     const error = payment.last_payment_error;
-    const method = payment.payment_method;
-    if (!charge || typeof charge !== 'object') return {};
-    const sameCard = (card: ReadIntent['payment_method'] | undefined) => !!card && typeof card === 'object'
-      && card.type === 'card' && card.livemode === false && card.id === charge.payment_method
-      && (card.customer === undefined || card.customer === payment.customer);
-    if (metadata?.mode !== 'subscription_cycle' || metadata.providerFlow !== 'off_session_payment'
-      || metadata.source !== 'openlup.payment-control' || !metadata.orderRef || !metadata.providerRequestFingerprint
-      || payment.livemode !== false || payment.capture_method !== 'automatic' || payment.next_action !== null
-      || payment.amount_capturable !== 0
+    const method = renewalMethod(payment);
+    if (!charge || typeof charge !== 'object' || metadata?.mode !== 'subscription_cycle'
+      || metadata.providerFlow !== 'off_session_payment' || metadata.source !== 'openlup.payment-control'
+      || !metadata.orderRef || !metadata.providerRequestFingerprint
       || charge.livemode !== false || charge.status !== 'failed' || !reference('pm')(charge.payment_method)
-      || (method !== null && method !== charge.payment_method && !sameCard(method))
-      || (error !== null && !sameCard(error?.payment_method))
+      || (method !== null && method !== charge.payment_method)
+      || (error !== null && cardRef(error?.payment_method, payment.customer) !== charge.payment_method)
       || charge.payment_method_details?.type !== 'card' || charge.payment_intent !== payment.id
-      || typeof charge.customer !== 'string' || typeof payment.customer !== 'string'
-      || charge.customer !== payment.customer || charge.amount_captured !== 0 || charge.amount_refunded !== 0
-      || charge.paid !== false || charge.captured !== false || charge.refunded !== false
-      || payment.last_payment_error === undefined) return {};
+      || charge.amount !== payment.amount || charge.currency !== payment.currency
+      || typeof charge.customer !== 'string' || charge.customer !== payment.customer
+      || charge.amount_captured !== 0 || charge.amount_refunded !== 0
+      || charge.paid !== false || charge.captured !== false || charge.refunded !== false) return {};
     return { renewal: {
       livemode: payment.livemode, source: metadata.source, providerFlow: metadata.providerFlow, mode: metadata.mode,
       orderRef: metadata.orderRef, providerRequestFingerprint: metadata.providerRequestFingerprint,
@@ -470,7 +476,7 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
         amountCaptured: charge.amount_captured, amountRefunded: charge.amount_refunded },
     } };
   }
-  const readFacts = (intent: ReadIntent) => ({
+  const readFacts = (intent: ReadIntent, cancel = false) => ({
     id: intent.id,
     status: intent.status,
     amount: intent.amount,
@@ -481,7 +487,8 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
     payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
     latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
     next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
-    ...(intent.last_payment_error ? { last_payment_error: readCardError(intent, intent.last_payment_error) } : {}),
+    ...(intent.last_payment_error && (!cancel || intent.status === 'canceled')
+      ? { last_payment_error: readCardError(intent, intent.last_payment_error) } : {}),
   });
   return {
     ownAccountRef: provider.scope.accountRef,
@@ -548,7 +555,17 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
     async cancelPaymentIntent(paymentIntentId: string) {
       // Cancelling twice is harmless. The provider repeats its first answer to a key, also an error, so each call has its own key.
       const intent = await provider.card.cancel(paymentIntentId, { idempotencyKey: `cancel:${paymentIntentId}:${randomUUID()}` });
-      return readFacts(intent);
+      // A transport rejection can mean a lost reply. A returned conflict
+      // must survive the subsequent clean read. Closure requires an explicit
+      // null or the exact card reference, never an omitted method.
+      if (!intent) return { id: '', status: '' };
+      const facts = readFacts(intent, true);
+      if (intent.status !== 'canceled' || !facts.latest_charge) return facts;
+      const method = typeof intent.latest_charge === 'string' ? renewalMethod(intent)
+        : renewalFacts(intent).renewal?.charge.method;
+      if (intent.last_payment_error === null && method !== undefined) return { ...facts, payment_method: method };
+      const { payment_method: _unverified, ...incomplete } = facts;
+      return incomplete;
     },
     async createRefund(input: { paymentIntent: string; amount: number; metadata: Record<string, string> },
       options: { idempotencyKey: string }) {

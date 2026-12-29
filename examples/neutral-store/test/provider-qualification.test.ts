@@ -821,8 +821,45 @@ test('renewal closure facts come only from an expanded test card decline', async
   }
   facts = { ...intent, status: 'canceled' };
   const canceled = await client.cancelPaymentIntent(intent.id);
+  assert.ok('last_payment_error' in canceled);
   assert.ok(canceled.last_payment_error);
   assert.equal(JSON.stringify(canceled).includes(sentinel), false);
+
+  // Only the POST reply changes. Both reads stay conclusive, even when
+  // the cancellation transport loses its reply.
+  const after = { ...intent, status: 'canceled', last_payment_error: null };
+  const method = error.payment_method;
+  for (const [expected, changes] of [
+    ['closed_zero', [null, {}, { latest_charge: charge.id }, { payment_method: method }, { payment_method: method.id }]],
+    ['unknown', [
+      { payment_method: { ...method, type: 'us_bank_account' } }, { payment_method: {} }, { payment_method: undefined },
+      { payment_method: { ...method, customer: 'cus_other' }, latest_charge: charge.id },
+      { latest_charge: { ...charge, payment_method: 'pm_other' } }, { latest_charge: { ...charge, amount: 1 } },
+      { latest_charge: { ...charge, currency: 'eur' } }, { latest_charge: { ...charge, paid: true } },
+      { amount_capturable: 1 }, { livemode: true }, { next_action: undefined }, { last_payment_error: undefined },
+      { last_payment_error: error }, { customer: { id: 'cus_test', livemode: true } },
+    ]],
+  ] as const) {
+    for (const change of changes) {
+      const calls: string[] = [];
+      const transport = await open(async (...request) => {
+        if (!request[2].startsWith('/v1/payment_intents/')) return health(...request);
+        calls.push(request[3]);
+        if (request[3] === 'GET') return reply(calls.length === 1 ? intent : after);
+        if (!change) throw new Error(sentinel);
+        return reply({ ...after, ...change });
+      });
+      const adapter: PaymentAdapter = createStripePaymentAdapter({ client: createCardPaymentIntentClient(transport),
+        mode: 'test', supportedCurrencies: ['USD'], webhookSigningSecrets: [] });
+      const result = await adapter.readbackPort.closeDeclinedRenewal!({
+        identity: { provider: referenceCardProvider, intentRef: 'local', attemptRef: 'one', providerPaymentRef: intent.id },
+        accountRef: account, orderRef: 'order', customerRef: 'cus_test', methodRef: 'pm_test', fingerprint: 'fingerprint',
+        failureClass: 'soft_retryable', expectedMoney: { amountMinor: 4719, currency: 'USD' }, stillAuthorized: async () => true,
+      });
+      assert.deepEqual(calls, ['GET', 'POST', 'GET']);
+      assert.equal(result, expected, JSON.stringify(change));
+    }
+  }
 });
 
 test('renewal readback keeps verified issuer errors and refuses conflicting card evidence', async () => {
