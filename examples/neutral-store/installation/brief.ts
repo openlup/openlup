@@ -113,6 +113,9 @@ function unprojectedBriefFields(brief: StoreBrief, config: StoreConfig): string[
         projected[index]?.code === reason.code && projected[index]?.label.en === reason.label);
     if (!matches) missing.push('returns.reasons');
   }
+  if (brief.operator?.email && config.intendedOperatorEmail !== brief.operator.email) {
+    missing.push('operator.email');
+  }
   return missing;
 }
 

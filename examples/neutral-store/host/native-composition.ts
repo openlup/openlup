@@ -3,7 +3,7 @@ import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { expiryInstantFromMonthYear } from '@openlup/core/payment';
 import { operationTypes, type OperationValue } from '../shared/operation-types.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { env } from 'node:process';
 import { composeSandboxRecoveryPayments, composeExpiredRecovery } from './checkout-recovery.ts';
 import { createPrivateCapture } from './private-capture.ts';
@@ -37,7 +37,7 @@ import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
 import { storeMode, type StoreConfig } from '../shared/config.ts';
-import { storeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
+import { completeRefusal, storeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
 import { storeMailSigns } from '../shared/store-sign.ts';
 import { warnLegacyStore } from './demonstration-marker.ts';
 import type { StoreProviderBindings } from './store-operations.ts';
@@ -48,7 +48,8 @@ import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { createStoreEmailDelivery, testEmailTransport, type OwnedTestEmail, type StoreEmailOptions } from './email-delivery.ts';
 import { createOrderContactPrivacyContributor, identityMail, signedBody } from './order-mail.ts';
-import { resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout } from 'node:timers/promises';
 import { resolveCustomerSessionBinding, createCapturedCustomerChallengeDelivery,
   createOperatorSessionService, createPostgresOperatorIdentityStore,
@@ -320,50 +321,57 @@ const taxAdapterMatches = (requested: string, boundAdapter: string): boolean => 
   return req === bound || (req === referenceCardProvider && bound === `${referenceCardProvider}tax`);
 };
 
-function parseBriefFromSource(source: string): Record<string, unknown> | undefined {
-  const match = /\bexport\s+const\s+brief(?:\s*:[^=]+)?\s*=\s*/u.exec(source);
-  if (!match) return undefined;
-  const start = match.index + match[0].length;
-  if (source[start] !== '{') return undefined;
-  let depth = 0, inString = false, escaped = false;
-  for (let i = start; i < source.length; i++) {
-    const ch = source[i]!;
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') inString = true;
-    else if (ch === '{') depth++;
-    else if (ch === '}' && --depth === 0) {
-      try {
-        const parsed: unknown = JSON.parse(source.slice(start, i + 1));
-        return isRecord(parsed) ? parsed : undefined;
-      } catch {
-        return undefined;
-      }
-    }
-  }
-  return undefined;
+function defaultOwnedBrief(): URL {
+  const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const appRoot = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;
+  return pathToFileURL(join(appRoot, 'owned', 'brief.ts'));
+}
+
+function unreadableBriefProviders(observed: string): Error {
+  return completeRefusal(
+    'starter_brief_providers_unreadable',
+    'owned/brief.ts',
+    observed,
+    'An upgraded brief store whose owned/brief-store.ts omits config.briefProviders must read providers from owned/brief.ts; falling back to local defaults is refused.',
+    'Repair syntax or export errors in owned/brief.ts, or update owned/brief-store.ts to attach briefProviders onto StoreConfig.',
+  );
 }
 
 /** Falls back to `owned/brief.ts` providers when an upgraded brief store's `owned/brief-store.ts` omits `config.briefProviders`. */
 export async function resolveEffectiveBriefProviders(
   config: StoreConfig,
-  briefFile: URL = new URL('../owned/brief.ts', import.meta.url),
+  briefFile?: URL,
 ): Promise<StoreConfig['briefProviders']> {
   if (config.briefProviders) return config.briefProviders;
-  if (!config.soleStore || !existsSync(briefFile)) return undefined;
-  const parsed = parseBriefFromSource(readFileSync(briefFile, 'utf8'));
-  if (!parsed || !isRecord(parsed.providers)) return undefined;
-  if (isRecord(parsed.store) && typeof parsed.store.id === 'string' && parsed.store.id !== config.id) return undefined;
-  const p = parsed.providers;
+  if (!config.soleStore) return undefined;
+  const ownedBrief = briefFile ?? defaultOwnedBrief();
+  if (!existsSync(ownedBrief)) return undefined;
+  let loaded: unknown;
+  try {
+    loaded = await import(ownedBrief.href);
+  } catch {
+    throw unreadableBriefProviders('The store brief module owned/brief.ts could not be loaded.');
+  }
+  if (!isRecord(loaded) || !Object.hasOwn(loaded, 'brief')) {
+    throw unreadableBriefProviders('The store brief module owned/brief.ts does not export `brief`.');
+  }
+  if (loaded.brief === null || loaded.brief === undefined) return undefined;
+  if (!isRecord(loaded.brief) || !isRecord(loaded.brief.providers)) {
+    throw unreadableBriefProviders('The exported `brief` in owned/brief.ts is missing a `providers` object.');
+  }
+  if (isRecord(loaded.brief.store) && typeof loaded.brief.store.id === 'string' && loaded.brief.store.id !== config.id) return undefined;
+  const p = loaded.brief.providers;
+  const defaults = { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' } as const;
+  for (const slot of ['payments', 'email', 'tax', 'shipping'] as const) {
+    if (p[slot] !== undefined && typeof p[slot] !== 'string') {
+      throw unreadableBriefProviders(`The exported \`brief.providers.${slot}\` in owned/brief.ts must be a string.`);
+    }
+  }
   return {
-    payments: typeof p.payments === 'string' ? p.payments : 'simulator',
-    email: typeof p.email === 'string' ? p.email : 'capture',
-    tax: typeof p.tax === 'string' ? p.tax : 'none',
-    shipping: typeof p.shipping === 'string' ? p.shipping : 'manual',
+    payments: (p.payments as string | undefined) ?? defaults.payments,
+    email: (p.email as string | undefined) ?? defaults.email,
+    tax: (p.tax as string | undefined) ?? defaults.tax,
+    shipping: (p.shipping as string | undefined) ?? defaults.shipping,
   };
 }
 
@@ -531,6 +539,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       + 'Fix: Pass the selected StoreConfig as argument three and the optional keyring as argument four.\n'
       + 'Recheck: Rerun the same readiness check or startup after correcting the call.');
   }
+  const briefProviders = await resolveEffectiveBriefProviders(config);
   // Computed specifiers let upgraded stores typecheck without optional owned seam modules.
   const ownedRailModule = await loadOwnedPaymentRailModule();
   const { configuredPaymentAdapter, paymentElement } = resolveOwnedPaymentComposition(ownedRailModule, options);
@@ -893,7 +902,6 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return cardSetup ? { ...rail, ingress: cardSetup.ingress(db => createRail(db).ingress) } : rail;
       })()
       : undefined);
-  const briefProviders = await resolveEffectiveBriefProviders(config);
   const providerStatus = resolveProviderBindingStatus(briefProviders ? { ...config, briefProviders } : config, {
     paymentKind: activePaymentRail?.provider ?? configuredPaymentAdapter?.capabilities.providerKind ?? null,
     taxAdapterKind: externalTaxKind,
