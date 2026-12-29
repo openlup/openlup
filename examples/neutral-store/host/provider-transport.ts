@@ -563,7 +563,13 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
       if (intent.status !== 'canceled' || !facts.latest_charge) return facts;
       const method = typeof intent.latest_charge === 'string' ? renewalMethod(intent)
         : renewalFacts(intent).renewal?.charge.method;
-      if (intent.last_payment_error === null && method !== undefined) return { ...facts, payment_method: method };
+      if (intent.last_payment_error === null && method !== undefined) {
+        const { paymentIntentId, orderRef, providerRequestFingerprint, mode, providerFlow, source } = intent.metadata ?? {};
+        const metadata = { paymentIntentId, orderRef, providerRequestFingerprint, mode, providerFlow, source };
+        if (Object.values(metadata).every(value => typeof value === 'string' && value.length > 0)) {
+          return { ...facts, payment_method: method, metadata };
+        }
+      }
       const { payment_method: _unverified, ...incomplete } = facts;
       return incomplete;
     },

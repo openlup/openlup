@@ -32,7 +32,7 @@ import {
   webhookSecret,
 } from '../helpers/neutralStoreOwnedAdaptersHarness.js';
 
-type SaleInterruption = 'uncertain' | 'takeover' | 'pagination' | 'conflict' | 'cancel';
+type SaleInterruption = 'uncertain' | 'takeover' | 'pagination' | 'conflict' | 'cancel' | 'identity';
 
 const fixture = createOwnedAdaptersFixture('starter-owned-card-groups');
 let bootstrap: Pool | undefined;
@@ -103,6 +103,8 @@ describe.sequential('binds a mixed test card capture to its original card and re
     reason => isolatedSale('job', reason), 120_000);
 
   it('reconciles a conflicting cancellation reply despite clean reads', () => isolatedSale('job', 'cancel'), 120_000);
+
+  it('holds a cancellation with a conflicting order even when both reads match', () => isolatedSale('job', 'identity'), 120_000);
 
   it('only reconciles a sale after another worker takes over readback', () => isolatedSale('job', 'takeover'), 120_000);
 
@@ -223,6 +225,8 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
           expect(cancelled.has(id)).toBe(false);
           cancelled.add(id);
           const result = await this.retrieve(id);
+          if (interruption === 'identity') return { ...result, latest_charge: 'ch_test',
+            metadata: { ...result.metadata, orderRef: 'different-order' } };
           return interruption === 'cancel' ? { ...result, payment_method: {
             id: attempts.find(row => row.id === id)!.payment_method, type: 'us_bank_account', livemode: false } } : result;
         },
@@ -828,18 +832,18 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         expect(attempts).toHaveLength(2);
         return;
       }
-      if (interruption === 'uncertain' || interruption === 'cancel') {
+      if (interruption === 'uncertain' || interruption === 'cancel' || interruption === 'identity') {
         let reads = 0;
         const port: PaymentAdapter['readbackPort'] = paymentAdapter.readbackPort;
         const close = port.closeDeclinedRenewal!;
         port.closeDeclinedRenewal = async input => {
           reads++;
-          return interruption === 'cancel' ? close(input) : 'unknown';
+          return interruption === 'uncertain' ? 'unknown' : close(input);
         };
         await job();
         expect(reads).toBe(1);
         expect(attempts).toHaveLength(2);
-        if (interruption === 'cancel') expect(cancelled.size).toBe(1);
+        if (interruption !== 'uncertain') expect(cancelled.size).toBe(1);
         else expect(cancelled.size).toBe(0);
         expect(await state()).toMatchObject({held:true, state:'waiting', versions:0});
         for (const enabled of [true,false]) {

@@ -829,9 +829,18 @@ test('renewal closure facts come only from an expanded test card decline', async
   // the cancellation transport loses its reply.
   const after = { ...intent, status: 'canceled', last_payment_error: null };
   const method = error.payment_method;
+  facts = after;
+  const closed = await client.cancelPaymentIntent(intent.id);
+  assert.ok('metadata' in closed);
+  assert.deepEqual(closed.metadata, { paymentIntentId: 'local', orderRef: 'order', providerRequestFingerprint: 'fingerprint',
+    mode: 'subscription_cycle', providerFlow: 'off_session_payment', source: 'openlup.payment-control' });
+  assert.equal(JSON.stringify(closed).includes(sentinel), false);
   for (const [expected, changes] of [
     ['closed_zero', [null, {}, { latest_charge: charge.id }, { payment_method: method }, { payment_method: method.id }]],
     ['unknown', [
+      ...[charge.id, charge].flatMap(latest_charge =>
+        [null, undefined, {}, ...Object.keys(metadata).filter(key => key !== 'note').map(key => ({ ...metadata, [key]: 'other' }))]
+          .map(metadata => ({ latest_charge, metadata }))),
       { payment_method: { ...method, type: 'us_bank_account' } }, { payment_method: {} }, { payment_method: undefined },
       { payment_method: { ...method, customer: 'cus_other' }, latest_charge: charge.id },
       { latest_charge: { ...charge, payment_method: 'pm_other' } }, { latest_charge: { ...charge, amount: 1 } },

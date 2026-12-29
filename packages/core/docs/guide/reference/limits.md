@@ -547,8 +547,12 @@ The basic check uses the Apache-2.0 platform, the installed database and the
 existing scheduled renewal job. It needs no hosted service from OpenLup.
 
 1. Upgrade the database through the renewal dispatch and capture migration.
-   Upgrade the payment event handler, tax posting worker and renewal job
-   together. Keep the existing retry schedule, issuer delay and age limit.
+   Install the matching starter and platform package set. Upgrade the payment
+   adapter, event handler, tax posting worker and renewal job together.
+   A returned cancellation must agree with the renewal. The starter checks
+   the local payment ID, order, request fingerprint and operation scope.
+   Missing or conflicting evidence requires reconciliation, even when a
+   later read looks clear. Keep the existing retry schedule, issuer delay and age limit.
    Disable any competing collector for these renewals.
    On upgrade from 1.23.0, follow the owned-file migration in the release
    notes. Keep customized schedules and settings. Copy only missing entries
