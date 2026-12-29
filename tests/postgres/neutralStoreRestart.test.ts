@@ -28,7 +28,7 @@ import { runScheduledCare, runScheduledRenewal, runScheduledTaxPosting } from '.
 import { createPostgresSessionStore } from '../../examples/neutral-store/host/sessions.ts';
 import { createApplication } from '../../examples/neutral-store/host/server.ts';
 import { referenceCardProvider, usesExplicitLocalTestTaxTable } from '../../examples/neutral-store/host/us-exclusive-tax.ts';
-import { storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
+import { runSandboxInvoices, storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import { operatorRosterSql } from '../../examples/neutral-store/installation/operator-roster.ts';
 import { checkoutWavePolicy } from '../../examples/neutral-store/owned/acquisition-policy.ts';
@@ -1268,4 +1268,145 @@ it('enforces repo vs database policyAuthority across CLI settings apply, restart
     await repoDb.close();
   }
 }, 90_000);
+
+it('issues sandbox invoices from the worker job and binds manual parcel contacts for replacement shipments', async () => {
+  const storeConfig = await checkedConfig(baseBrief({
+    store: { id: 'sandbox-invoice-replace', mode: 'test_store' },
+    products: [{
+      slug: 'oak-tea', sku: 'OAK-TEA', name: 'Oak Tea', description: 'Oak tea.',
+      details: 'Details.', contents: '100 g', price: '29.00', subscribable: true, stock: 20, netWeightG: 100,
+    }],
+    providers: { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' },
+  }), '0000000000000009');
+  expect(storeConfig.documents.sandbox.enabled).toBe(true);
+
+  const db = await createStoreDatabase(storeConfig);
+  const bindings = await composeNativeBindings(db.runtimeUrl, createOriginPolicy(storeConfig, 4319), storeConfig, acceptanceKey);
+  try {
+    // 1. Real paid storefront order starts with an owed invoice duty and no downloadable document.
+    const paid = await buyCart(bindings, storeConfig, { sku: 'OAK-TEA', mode: 'one_time' });
+    const orderOwner = (await db.owner.query<{ client_id: string }>(
+      'SELECT client_id FROM public.commerce_orders WHERE id = $1::uuid', [paid.orderRef],
+    )).rows[0]!;
+    const buyerPrincipal = randomUUID();
+    await db.owner.query('INSERT INTO public.platform_human_principals(principal_id, email) VALUES ($1, $2)', [buyerPrincipal, paid.email]);
+    await db.owner.query('UPDATE public.clients SET principal_id = $1 WHERE id = $2', [buyerPrincipal, orderOwner.client_id]);
+    const customerCtx = () => ({
+      config: storeConfig,
+      commandKey: randomUUID(),
+      actor: { customerRef: orderOwner.client_id, principalRef: buyerPrincipal, operatorRef: null },
+    }) as never;
+
+    const dutiesBefore = (await db.owner.query<{ status: string; document_id: string | null }>(
+      'SELECT status, document_id FROM public.invoicing_duties WHERE order_id = $1::uuid', [paid.orderRef],
+    )).rows;
+    expect(dutiesBefore).toEqual([{ status: 'owed', document_id: null }]);
+    expect(await dispatchAction(bindings, 'account.invoice', { orderRef: paid.orderRef }, customerCtx()))
+      .toMatchObject({ ok: true, value: { documents: [] } });
+
+    // Running the worker's invoices job under starter_runtime issues the sandbox PDF so account.invoice downloads it.
+    const jobs = storeWorkerJobs(db.runtimeUrl, storeConfig, publicOrigin);
+    const invoiceJob = jobs.find(job => job.name === 'invoices');
+    expect(invoiceJob).toBeDefined();
+    expect(await invoiceJob!.run()).toMatchObject({ failures: 0, updated: 1, ok: true });
+    expect(await invoiceJob!.run()).toMatchObject({ checked: 0, updated: 0, failures: 0, ok: true });
+
+    const history = await dispatchAction(bindings, 'account.invoice', { orderRef: paid.orderRef }, customerCtx());
+    expect(history).toMatchObject({ ok: true, value: { documents: [expect.objectContaining({ status: 'issued' })] } });
+    const documentRef = (history as { value: { documents: Array<{ documentRef: string }> } }).value.documents[0]!.documentRef;
+    const download = await dispatchAction(bindings, 'account.invoice', { orderRef: paid.orderRef, documentRef }, customerCtx());
+    expect(download).toMatchObject({ ok: true, value: { contentType: 'application/pdf' } });
+    const pdfBytes = Buffer.from((download as { value: { base64: string } }).value.base64, 'base64');
+    expect(pdfBytes.subarray(0, 8).toString('utf8')).toBe('%PDF-1.4');
+
+    // Negative controls: disabled sandbox omits the job, and a mounted external provider skips sandbox issuance.
+    const disabledConfig = structuredClone(storeConfig);
+    disabledConfig.documents.sandbox.enabled = false;
+    expect(storeWorkerJobs(db.runtimeUrl, disabledConfig, publicOrigin).some(job => job.name === 'invoices')).toBe(false);
+
+    const secondPaid = await buyCart(bindings, storeConfig, { sku: 'OAK-TEA', mode: 'one_time' });
+    expect(await runSandboxInvoices(db.runtimeUrl, storeConfig, { hasExternalProvider: async () => true }))
+      .toEqual({ kind: 'skipped', reason: 'external_provider_mounted' });
+    expect((await db.owner.query<{ status: string; document_id: string | null }>(
+      'SELECT status, document_id FROM public.invoicing_duties WHERE order_id = $1::uuid', [secondPaid.orderRef],
+    )).rows).toEqual([{ status: 'owed', document_id: null }]);
+
+    // 2. Manual parcel preparation freezes a replacement-compatible contact without any manual SQL fixture.
+    await db.owner.query("INSERT INTO public.fulfillment_ports(port_key, provider_type, routable) VALUES ('starter-manual', 'manual', true) ON CONFLICT DO NOTHING");
+    const operatorRef = randomUUID();
+    await db.owner.query('INSERT INTO public.platform_human_principals(principal_id, email) VALUES ($1, $2)', [operatorRef, 'ops-parcel@example.test']);
+    await db.owner.query(`INSERT INTO public.platform_human_memberships(principal_id, role, membership_state, membership_provenance, membership_accepted_at)
+      VALUES ($1, 'admin', 'active', 'legacy', now())`, [operatorRef]);
+    await db.owner.query("INSERT INTO public.commerce_operators(id, label) VALUES ($1, 'Operator')", [operatorRef]);
+    const { accessToken: opToken } = await createPostgresSessionStore(db.owner, false).issuer('operator').issue({
+      principalId: operatorRef, email: 'ops-parcel@example.test', role: 'admin',
+    });
+    const opCtx = (commandKey = randomUUID()) => ({
+      config: storeConfig,
+      commandKey,
+      actor: { customerRef: null, principalRef: null, operatorRef, sessionToken: opToken },
+    }) as never;
+
+    const prepareKey = randomUUID();
+    const prepared = await dispatchAction(bindings, 'operator.prepareShipment', { orderRef: paid.orderRef, confirmed: true }, opCtx(prepareKey));
+    expect(prepared).toMatchObject({ ok: true, replayed: false, value: { orderId: paid.orderRef, status: 'created' } });
+    const shipmentRef = (prepared as { value: { fulfillmentOrderId: string } }).value.fulfillmentOrderId;
+    expect(await dispatchAction(bindings, 'operator.prepareShipment', { orderRef: paid.orderRef, confirmed: true }, opCtx(prepareKey)))
+      .toMatchObject({ ok: true, replayed: true, value: { fulfillmentOrderId: shipmentRef } });
+
+    expect(await dispatchAction(bindings, 'operator.label', {
+      shipmentRef, providerKind: 'manual', providerTrackingId: 'TRK-MANUAL-1', confirmed: true,
+    }, opCtx())).toMatchObject({ ok: true });
+    expect(await dispatchAction(bindings, 'operator.handoff', { shipmentRef, confirmed: true }, opCtx()))
+      .toMatchObject({ ok: true, value: { status: 'handed_over' } });
+    expect(await dispatchAction(bindings, 'operator.delivery', {
+      shipmentRef, status: 'exception', rawEvent: { code: 'lost_in_transit' }, confirmed: true,
+    }, opCtx())).toMatchObject({ ok: true });
+
+    // Negative control: an active non-exception hold still blocks replacement.
+    const held = await dispatchAction(bindings, 'operator.hold', { orderRef: paid.orderRef, reason: 'manual_support', note: 'Review' }, opCtx());
+    expect(held).toMatchObject({ ok: true });
+    expect(await dispatchAction(bindings, 'operator.replacement', {
+      orderRef: paid.orderRef, expectedShipmentRef: shipmentRef, reason: 'lost', confirmed: true,
+    }, opCtx())).toMatchObject({ ok: false });
+    const holdRef = (held as { value: { hold: { id: string } } }).value.hold.id;
+    expect(await dispatchAction(bindings, 'operator.release', { holdRef, note: 'Cleared' }, opCtx())).toMatchObject({ ok: true });
+
+    // Positive proof: replacement succeeds seamlessly with sequence_no = 1 and committed stock reservation.
+    const replaced = await dispatchAction(bindings, 'operator.replacement', {
+      orderRef: paid.orderRef, expectedShipmentRef: shipmentRef, reason: 'lost', confirmed: true,
+    }, opCtx());
+    expect(replaced).toMatchObject({
+      ok: true,
+      value: { replacement: { orderId: paid.orderRef, replacesFulfillmentOrderId: shipmentRef, sequenceNo: 1, status: 'created' } },
+    });
+    const replacementId = (replaced as { value: { replacement: { fulfillmentOrderId: string } } }).value.replacement.fulfillmentOrderId;
+    const replacementRow = (await db.owner.query<{ sequence_no: number; replaces_shipment_id: string; reserved_qty: number }>(
+      `SELECT s.sequence_no, s.replaces_shipment_id,
+        coalesce(sum(r.quantity) FILTER (WHERE ir.status = 'committed'), 0)::int AS reserved_qty
+       FROM public.fulfillment_shipments s
+       LEFT JOIN public.fulfillment_parcel_lines l ON l.shipment_id = s.id
+       LEFT JOIN public.fulfillment_parcel_line_reservations r ON r.line_id = l.id
+       LEFT JOIN public.fulfillment_inventory_reservations ir ON ir.id = r.reservation_id
+       WHERE s.id = $1::uuid GROUP BY s.id`, [replacementId],
+    )).rows[0]!;
+    expect(replacementRow).toEqual({ sequence_no: 1, replaces_shipment_id: shipmentRef, reserved_qty: 1 });
+
+    // Negative control: an existing external selectedDelivery binding is never overwritten by manual parcel preparation.
+    await db.owner.query(
+      `UPDATE public.commerce_orders SET metadata = metadata || jsonb_build_object('selectedDelivery', $2::jsonb) WHERE id = $1::uuid`,
+      [secondPaid.orderRef, JSON.stringify({ providerKind: 'external-3pl', carrierKind: '3pl', service: 'express', deliveryKind: 'courier' })],
+    );
+    const externalPrepared = await dispatchAction(bindings, 'operator.prepareShipment', { orderRef: secondPaid.orderRef, confirmed: true }, opCtx());
+    expect(externalPrepared).toMatchObject({ ok: true });
+    expect(await dispatchAction(bindings, 'operator.replacement', {
+      orderRef: secondPaid.orderRef,
+      expectedShipmentRef: (externalPrepared as { value: { fulfillmentOrderId: string } }).value.fulfillmentOrderId,
+      reason: 'lost', confirmed: true,
+    }, opCtx())).toMatchObject({ ok: false, code: 'starter_fulfillment_provider_binding_invalid' });
+  } finally {
+    await bindings.close();
+    await db.close();
+  }
+}, 60_000);
 });

@@ -32,6 +32,7 @@ const optionalOwnedImports = new Map<string, readonly { name: string; specifier:
   ]],
   [storeOperations, [{ name: 'ownedMount', specifier: ownedMount }]],
   [resolve(root, 'host/server.ts'), [{ name: 'ssrEntry', specifier: '../owned/client/dist-server/entry-server.js' }]],
+  [resolve(root, 'host/worker.ts'), [{ name: 'ownedInvoice', specifier: ownedInvoice }]],
 ]);
 const { ownedClient } = JSON.parse(readFileSync(resolve(root, 'ownership.json'), 'utf8')) as { ownedClient: { directory: string } };
 const ownedClientDirectory = resolve(root, ownedClient.directory);
