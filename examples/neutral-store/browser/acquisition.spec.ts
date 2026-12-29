@@ -3507,8 +3507,8 @@ for (const locale of market.locales) {
       await operator.keyboard.press('Enter');
       const received = row.locator('[data-received-at]');
       await expect(received).toBeVisible();
-      await expect(row.getByText(isPolish(locale) ? 'Obsłuż towar w magazynie.' : 'Handle stock in the warehouse.')).toBeVisible();
-      await expect(row.locator('select[name=disposition]')).toHaveCount(0);
+      await expect(row.getByText(isPolish(locale) ? 'Sprawdź wynik decyzji w magazynie.' : 'Verify the stock decision in the warehouse.')).toBeVisible();
+      await expect(row.locator('select[name=disposition]')).toHaveCount(1);
       stamp = await received.getAttribute('data-received-at');
       await queue.getByRole('button', { name: isPolish(locale) ? 'Poprzednia' : 'Previous' }).click();
       await expect(row).toHaveCount(0);
@@ -3518,34 +3518,34 @@ for (const locale of market.locales) {
       expect((await call(operator, 'operator.returnRecordReceipt', { ...receipt, lines: [{ orderItemId: loose, quantity: 1 }] })).code)
         .toBe('starter_return_refused');
       expect((await call(page, 'operator.returnRecordReceipt', receipt)).code).toBe('operator_required');
-      // Simulate stale capability metadata. The real host still has no warehouse binding.
-      await operator.route('**/api/actions/operator.workspaceMetadata', async route => {
-        const response = await route.fetch();
-        const data = await response.json();
-        data.value.capabilities.returnDecideStock = true;
-        await route.fulfill({ response, json: data });
+      // Verify how the UI renders a non-manual host's refusal before exercising the default manual stock owner.
+      await stubFirst(operator, '**/api/actions/operator.returnDecideStock', async route => {
+        await route.fulfill({ status: 400, json: { ok: false, code: 'return_stock_owner_required' } });
       });
-      await operator.reload();
-      await operator.getByTestId('admin-tab-returns').click();
-      await next.click();
       const decision = row.locator('select[name=disposition]');
       await decision.selectOption('quarantine');
       await row.getByRole('button', { name: isPolish(locale) ? 'Zapisz decyzję' : 'Record decision' }).click();
       await expect(queue.getByRole('status')).toHaveText('return_stock_owner_required');
+      // On the real manual-authority host, an opened receipt cannot be restocked, while quarantine commits.
+      await decision.selectOption('restock');
+      await row.getByRole('button', { name: isPolish(locale) ? 'Zapisz decyzję' : 'Record decision' }).click();
+      await expect(queue.getByRole('status')).toHaveText(
+        isPolish(locale) ? 'Stan towaru nie pozwala na tę decyzję.' : 'The item is ineligible for this decision.');
+      await decision.selectOption('quarantine');
+      await row.getByRole('button', { name: isPolish(locale) ? 'Zapisz decyzję' : 'Record decision' }).click();
+      await expect(queue.getByRole('status')).toHaveText(
+        (isPolish(locale) ? 'Zapisano decyzję magazynową' : 'Stock decision recorded') + ' · ' + boxed);
       await row.getByRole('link', { name: returnRef, exact: true }).click();
       await expect(row.locator('[data-refund-decision]')).toHaveAttribute('data-refund-decision', 'review');
-      await expect(row).toContainText(isPolish(locale) ? 'Stan przy odbiorze · brak potwierdzenia' : 'Condition at receipt · unknown');
-      // The unbound sandbox cannot read the condition. Exercise a connected reader's wire result on reload.
-      await stubFirst(operator, '**/api/actions/operator.returnInspect', async route => {
-        const response = await route.fetch();
-        const json = await response.json();
-        json.value.review.receivedCondition = receipt.receivedCondition;
-        await route.fulfill({ response, json });
-      });
-      await operator.reload();
       await expect(row).toContainText(isPolish(locale) ? 'Stan przy odbiorze · Otwarty' : 'Condition at receipt · Opened');
       await expect(row.locator('[data-paid-position]')).toHaveCount(1);
       await expect(row.locator('[data-paid-position]')).toContainText('boxed · PAIR #1');
+      await expect(row.locator('[data-paid-position]')).toContainText(
+        isPolish(locale) ? 'Decyzja magazynu quarantine · Ruch magazynowy confirmed' : 'Disposition quarantine · Stock movement confirmed');
+      await operator.reload();
+      await expect(row).toContainText(isPolish(locale) ? 'Stan przy odbiorze · Otwarty' : 'Condition at receipt · Opened');
+      await expect(row.locator('[data-paid-position]')).toContainText(
+        isPolish(locale) ? 'Decyzja magazynu quarantine · Ruch magazynowy confirmed' : 'Disposition quarantine · Stock movement confirmed');
       await expect(row).toContainText(sku + ' × 1 · ' + boxed);
       await expect(row).toContainText('refund:' + returnRef);
       await expect(row).not.toContainText(loose);

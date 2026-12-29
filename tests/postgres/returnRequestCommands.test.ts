@@ -448,7 +448,7 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     await expect(owner.query('DELETE FROM public.commerce_return_lines WHERE return_request_id=$1', [id])).rejects.toThrow('commerce_return_lines_decided');
     await approve(f, other);
     const displayed = [{ ...lines[0], sku: 'snapshot-sku' }];
-    expect(await read()).toEqual({ lines: displayed, receivedAt: null });
+    expect(await read()).toEqual({ lines: displayed, receivedAt: null, receivedCondition: null });
     const before = await effects(), decisions = await rows();
     for (const quantities of [{ [item]: 1 }, { [item]: 3 }, { [loose]: 2 }, { [item]: 2, [loose]: 1 }])
       await expect(receive(id, quantities)).rejects.toThrow('contents');
@@ -459,13 +459,13 @@ for (const profile of ['legacy', 'qualified-v2', 'qualified-admin'] as const) de
     await expect(receive(id, { [loose]: 2 })).rejects.toThrow('conflict');
     await expect(receive(id, undefined, 'damaged', randomUUID())).rejects.toThrow('conflict');
     await expect(receive(other, undefined, 'opened', randomUUID())).rejects.toThrow('quantity');
-    expect(await read()).toEqual({ lines: displayed, receivedAt: fresh.receivedAt });
+    expect(await read()).toEqual({ lines: displayed, receivedAt: fresh.receivedAt, receivedCondition: 'opened' });
     expect((await owner.query('SELECT received_by,quantities FROM public.commerce_return_receipts WHERE return_request_id=ANY($1)', [[id,other]])).rows)
       .toEqual([{ received_by: f.actor, quantities: { [item]: 2 } }]);
     expect(await rows()).toEqual(decisions);
     expect(await effects()).toEqual(before);
     await expect(append()).rejects.toThrow('commerce_return_lines_decided');
-    expect(await read()).toEqual({ lines: displayed, receivedAt: fresh.receivedAt });
+    expect(await read()).toEqual({ lines: displayed, receivedAt: fresh.receivedAt, receivedCondition: 'opened' });
   });
 
   it('retains the public PostgreSQL adapter contract for request and decisions', async () => {

@@ -717,7 +717,8 @@ export function composeAdminPortalActions(input: {
       ]);
       return success({
         returns: rowsRes.rows.map(r => ({
-          ...r.contents,
+          lines: r.contents.lines,
+          receivedAt: r.contents.receivedAt,
           returnRequestId: String(r.id),
           orderId: String(r.order_id),
           status: String(r.status),
@@ -757,7 +758,8 @@ export function composeAdminPortalActions(input: {
           ...await inspectReceipt(input.decideReturnStock, row.id, row.contents, row.positions, includeReceiptAndHandoff),
           decision, finance, refunds: row.refunds ?? [], balance: row.balance ?? null,
         },
-        ...row.contents,
+        lines: row.contents.lines,
+        receivedAt: row.contents.receivedAt,
         returnRequestId: String(row.id),
         orderId: String(row.order_id),
         status: String(row.status),
@@ -801,7 +803,10 @@ export function composeAdminPortalActions(input: {
       if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.returnDecideStockInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      if (!input.decideReturnStock) return refused('return_stock_owner_required');
+      if (!input.decideReturnStock) {
+        return (input.stockCountAuthority && returnStockOwnerRefusal(input.stockCountAuthority))
+          ?? refused('return_stock_owner_required');
+      }
       if (input.decideReturnStock.manualOnly) {
         const authorityRefusal = returnStockOwnerRefusal(stockCountAuthority);
         if (authorityRefusal) return authorityRefusal;

@@ -201,14 +201,14 @@ function validateProviderBindings(value: unknown): StoreProviderBindings | undef
   if (value.decideReturnStock !== undefined) {
     const binding = value.decideReturnStock;
     const validManual = isRecord(binding) && !Array.isArray(binding) && binding.mode === 'manual'
-      && typeof binding.readCondition === 'function'
+      && (binding.readCondition === undefined || typeof binding.readCondition === 'function')
       && (binding.now === undefined || typeof binding.now === 'function');
     const validOwner = isRecord(binding) && !Array.isArray(binding) && !('mode' in binding)
       && typeof binding.readCondition === 'function' && typeof binding.decide === 'function'
       && (binding.readDecision === undefined || typeof binding.readDecision === 'function');
     if (!validManual && !validOwner) {
-      throw invalidMount('providerBindings.decideReturnStock must provide readCondition and either mode: "manual" or a decide function.',
-        'Provide { mode: "manual", readCondition } or a ReturnStockBinding with readCondition and decide in owned/host-mount.ts.',
+      throw invalidMount('providerBindings.decideReturnStock must provide mode: "manual" or a ReturnStockBinding with readCondition and decide.',
+        'Provide { mode: "manual" } (with optional readCondition) or a ReturnStockBinding with readCondition and decide in owned/host-mount.ts.',
         'providerBindings.decideReturnStock');
     }
   }

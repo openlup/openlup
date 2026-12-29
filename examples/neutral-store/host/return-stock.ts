@@ -4,6 +4,7 @@ import type { OperationInput, OperationValue } from '../shared/api.ts';
 
 type Decision = OperationValue<'operator.returnDecideStock'>;
 type Disposition = Decision['disposition'];
+type ReceivedCondition = OperationInput<'operator.returnRecordReceipt'>['receivedCondition'];
 
 export type StockCountAuthority =
   | { readonly kind: 'manual' }
@@ -80,7 +81,7 @@ export type ReturnStockBinding = {
 
 export interface ManualReturnStockMount {
   readonly mode: 'manual';
-  readonly readCondition: ReturnStockBinding['readCondition'];
+  readonly readCondition?: ReturnStockBinding['readCondition'];
   readonly now?: () => string;
 }
 
@@ -113,6 +114,20 @@ function parseRecordedDecision(movement: unknown): (Decision & { movement: 'conf
   };
 }
 
+function parseReceivedCondition(value: unknown): ReceivedCondition | null {
+  return value === 'intact' || value === 'opened' || value === 'damaged' ? value : null;
+}
+
+function defaultReadCondition(pool: Pool): ReturnStockBinding['readCondition'] {
+  return async returnRequestId => {
+    const { rows: [row] } = await pool.query<{ condition: unknown }>(
+      "SELECT public.commerce_return_contents($1::uuid)->>'receivedCondition' AS condition",
+      [returnRequestId],
+    );
+    return parseReceivedCondition(row?.condition);
+  };
+}
+
 /** Manual-only return stock owner backed by native fulfillment_stock_movements and fulfillment_stock_current. */
 export function createManualReturnStockBinding(options: {
   pool: Pool;
@@ -120,14 +135,15 @@ export function createManualReturnStockBinding(options: {
   providerRef: string;
   staleAfter: string;
   stockCountAuthority?: StockCountAuthority;
-  readCondition: ReturnStockBinding['readCondition'];
+  readCondition?: ReturnStockBinding['readCondition'];
   now?: () => string;
 }): ReturnStockBinding {
   const authority: StockCountAuthority = options.stockCountAuthority ?? { kind: 'unmarked' };
   const now = options.now ?? (() => new Date().toISOString());
+  const readCondition = options.readCondition ?? defaultReadCondition(options.pool);
   return {
     manualOnly: true,
-    readCondition: options.readCondition,
+    readCondition,
     async readDecision(returnRequestId, orderItemId) {
       const requestId = returnRequestId.toLowerCase();
       const itemId = orderItemId.toLowerCase();
