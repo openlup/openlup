@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { assertQualifiedImageBase, assertReleaseProvenance, assertSbomPackages, auditInstalledRelease, buildQualifiedImage, prepareReleasedStarter, prepareStarterCandidate, proveNeutralStarterConsumer, qualificationReceipt, qualifyReleasedSet, verifiedReleasePackages } from "./exact-set-qualification.mjs";
 import { waitForPublishedSet } from "./wait-npm-release-set.mjs";
@@ -310,6 +310,32 @@ describe("the blocking registry tutorial after publication", () => {
       expect(summaryText).toContain("0.13.1 was not visible on npm within 30 minutes.");
       expect(step(tutorial, "Start the pinned package-proof PostgreSQL service")).toContain(REGISTRY_READY);
       expect(step(tutorial, REGISTRY_STEP)).toContain(REGISTRY_READY);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it("reads default inventory and env variables when invoked as a standalone CLI script", () => {
+    const directory = mkdtempSync(join(tmpdir(), "openlup-registry-cli-"));
+    try {
+      const output = join(directory, "output"), summary = join(directory, "summary"), stub = join(directory, "fetch-stub.mjs");
+      writeFileSync(output, ""); writeFileSync(summary, "");
+      writeFileSync(stub, `const tarball = ${JSON.stringify(tarball)};
+globalThis.fetch = async (input) => {
+  const url = String(input);
+  if (url.startsWith("https://registry.npmjs.org/")) {
+    return Response.json({ "dist-tags": { latest: "0.13.1" }, versions: { "0.13.1": { version: "0.13.1", dist: { tarball } } } });
+  }
+  return new Response(null, { status: 200 });
+};
+`);
+      const inherited = Reflect.get(process, "env") as NodeJS.ProcessEnv;
+      const result = spawnSync(process.execPath, ["--import", pathToFileURL(stub).href, join(ROOT, "scripts/packages/wait-npm-release-set.mjs")], {
+        cwd: ROOT,
+        env: { ...inherited, RELEASE_TAG: "openlup-core-v0.13.1", EVENT_NAME: "workflow_run", GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toBe("ready=true\n");
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 });
