@@ -13,7 +13,7 @@ import { parseStorefrontVerdict } from "@openlup/platform/lifecycle";
 import { serializeStorefrontVerdict } from "@openlup/platform/storefront/testing";
 import { encodeStarterSnapshot, readStarterCarrierSnapshot } from "./starter-snapshot.ts";
 import { qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
-import { migrateStarterOwned, reconcileClientBoundaryCustomization, starterFixtureCheckoutFiles, starterFixtureQuoteFiles, targetRenewalEnablementEntry } from "./distribution-cli-proof/starter-reconcile.ts";
+import { migrateStarterOwned, reconcileClientBoundaryCustomization, starterFixtureCheckoutFiles, starterFixtureQuoteFiles, reconcileRenewalEnablement, targetRenewalEnablementEntry } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
   reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
@@ -2014,4 +2014,17 @@ it("uses pinned 1.6.0 native pause schemas when candidate is omitted", () => {
   expect(managedPauseSettingsTarget(managedPauseHost)).toBe(nativePauseHost);
   expect(managedPauseSettingsTarget(nativePauseHost)).toBeUndefined();
   expect(managedPauseSettingsTarget(pauseTestLineEndings(publishedPauseHost, "CRLF"))).toBe(pauseTestLineEndings(nativePauseHost, "CRLF"));
+});
+
+it("adds just the optional US test retry setting to pristine and customized starter hosts", () => {
+  const candidate = readFileSync(resolve("examples/neutral-store", starterSettingsHost), "utf8");
+  const entry = targetRenewalEnablementEntry(candidate, "renewal.usSaleRetry", "usSaleRetry")!;
+  expect(entry).toContain("usSaleRetry");
+  const prior = candidate.replace(entry, "");
+  expect(reconcileRenewalEnablement(prior, entry)).toBe(candidate);
+  const local = prior + "// keep local rules\n";
+  const updated = reconcileRenewalEnablement(local, entry);
+  expect(updated.replace(entry, "")).toBe(local);
+  expect(reconcileRenewalEnablement(updated, entry)).toBe(updated);
+  expect(() => targetRenewalEnablementEntry(prior, "renewal.usSaleRetry", "usSaleRetry")).toThrow("does not register it");
 });

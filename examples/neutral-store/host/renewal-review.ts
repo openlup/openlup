@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import { readSubscriptionRetrySchedulePolicy } from '@openlup/platform/subscriptions';
@@ -15,7 +16,14 @@ export const unconfirmedPayment = (cases: string) => `coalesce(${cases}.failure_
 
 // A refused original can outlive a recovered retry. Only the current unpaid
 // obligation can establish a schedule. The retry owner still rechecks at dispatch.
-export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
+// The actor-scoped panels and original order evidence reader request the
+// projection. Historic databases remain readable without the new functions.
+export async function saleReviewAvailable(db: { query(sql: string): Promise<{ rows: Record<string, unknown>[] }> }) {
+  const { rows } = await db.query("SELECT to_regprocedure('public.renewal_sale_capture(uuid)') IS NOT NULL AS installed");
+  return rows[0]?.installed === true;
+}
+
+export function renewalReview(sandboxOnly = false, maxAgeHours?: number, sales?: boolean, enabled = false) {
   const unavailable = sandboxOnly ? `r.state='waiting' AND NOT EXISTS (${sandboxRetryMethod('op')})` : 'false';
   // The host charges no provider retry after this age. The customer's confirmation sets a new date.
   const overdue = maxAgeHours === undefined ? 'false' : `coalesce(r.state='waiting' AND op.cycle_snapshot->>'settlementChannelKey'<>'sandbox'
@@ -32,14 +40,26 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
     AND EXISTS (SELECT FROM public.commerce_orders o WHERE o.id=r.order_id AND o.status='cancelled')
     AND EXISTS (SELECT FROM public.payment_provider_attempt_read(i.id,NULL) attempt WHERE attempt#>>'{paymentAttempt,status}'='failed'
       AND attempt->>'observedSuccess'='false' AND attempt->>'captureReviewRequired'='false'),false)`;
+  const paidReview = sales ? `(r.state='recovered' AND i.status='settled' AND i.order_id=r.order_id
+    AND r.settlement_intent_id=i.id AND sc.id=r.cycle_id AND r.subscription_id=s.id AND sc.subscription_id=s.id
+    AND sale->'versions'->-1 IS NOT NULL AND public.tax_transaction_read(i.order_id)->>'status'='pending')` : 'false';
+  const details = sales === undefined ? '' : `now() AS observed_at, ${sales ? `
+    ${enabled === true ? 'true' : 'false'} AS sale_enabled, sale IS NOT NULL AS enrolled, sale->>'held'='true' AS held, sale->>'withdrawn'='true' AS withdrawn,
+    (sale#>>'{claim,leaseUntil}')::timestamptz<=now()
+      AND sale#>'{claim,token,attempt}'=decision#>'{saleRetry,attempt}'
+      AND (sale#>>'{claim,tries}')::int >= (sale#>>'{policy,probeLimit}')::int AS lease_exhausted,
+    decision#>>'{saleRetry,step}' AS sale_step,
+    encode(sha256(convert_to(sale::text,'UTF8')),'hex') AS sale_revision,
+    ${paidReview} AS paid_review,` : 'false AS sale_supported,'}`;
   return `WITH cases AS (
   SELECT op.id, op.subscription_id, sc.id AS cycle_id, c.email, c.id AS client_id, c.principal_id, r.retry_attempt,
-         r.id AS obligation_id, r.attempt_sequence,
+         ${details} r.id AS obligation_id, r.attempt_sequence,
          CASE WHEN d.subscription_id=s.id AND d.client_id=c.id AND d.cycle_id=sc.id
            AND sc.subscription_id=s.id AND r.subscription_id=s.id AND r.cycle_id=sc.id
            AND r.order_id=i.order_id AND r.settlement_intent_id=i.id THEN d.id END AS case_id,
          decision->>'route' AS retry_route,
-         CASE WHEN ${dropped} THEN COALESCE(r.failure_class, op.terminal_reason)
+         CASE WHEN ${paidReview} THEN 'posting_pending'
+              WHEN ${dropped} THEN COALESCE(r.failure_class, op.terminal_reason)
               WHEN decision->>'route' = 'reconcile' AND decision->>'reconcileReason' <> 'prepared' THEN decision->>'reconcileReason'
               WHEN decision->>'methodUnavailable' = 'true' OR (${unavailable}) THEN 'payment_method_unavailable'
               WHEN decision->>'route' IN ('retry','authorized') AND ${overdue} THEN 'retry_overdue'
@@ -56,7 +76,8 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
          decision->>'escalationReason' AS escalation_reason,
          decision->>'preparedAt' AS prepared_at,
          -- Only an in-flight attempt is processing. Other reconcile and escalated timeout causes need review.
-         CASE WHEN decision->>'route' = 'reconcile'
+         CASE WHEN ${paidReview} THEN 'review_required'
+              WHEN decision->>'route' = 'reconcile'
                 AND decision->>'reconcileReason' = 'prepared_timeout_escalated' THEN 'review_required'
               WHEN op.state = 'attempt_prepared' OR (decision->>'route' = 'reconcile'
                 AND coalesce(decision->>'reconcileReason', 'prepared') = 'prepared') THEN 'retry_processing'
@@ -78,7 +99,8 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
     LEFT JOIN public.subscription_dunning_cases d ON d.id = r.case_id
     LEFT JOIN public.commerce_settlement_intents i ON i.renewal_operation_id = op.id
     LEFT JOIN LATERAL public.subscription_retry_decision(r.id,now()) decision ON true
-   WHERE s.status <> 'cancelled' AND (op.state IN ('refused','attempt_prepared') OR
+    ${sales ? "LEFT JOIN LATERAL public.renewal_sale_retry(i.id,'read','{}') sale ON true" : ''}
+   WHERE ${paidReview} OR (s.status <> 'cancelled' AND (op.state IN ('refused','attempt_prepared') OR
      (op.state='claimed' AND s.status='active' AND op.scheduled_at=s.next_cycle_at AND EXISTS (
        SELECT FROM public.subscription_delivery_alignment_cases ac WHERE ac.subscription_id=s.id
           AND ac.observed_next_cycle_at=op.scheduled_at AND ac.state IN ('protected','manual_review'))))
@@ -91,7 +113,7 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number) {
      ))
      AND (i.status IS DISTINCT FROM 'settled' OR r.state = 'prepared')
      AND (r.id IS NULL OR r.state IN ('waiting','prepared'))
-     AND (d.id IS NULL OR d.status IN ('open', 'expired'))
+     AND (d.id IS NULL OR d.status IN ('open', 'expired')))
 )`;
 }
 
@@ -154,8 +176,33 @@ function renewalIssue(row: Record<string, unknown>): Review['issue'] {
   }
 }
 
+// A verification slot is never permission to charge. No collection command
+// is exposed here, even when the previous calculation has been replaced.
+export function saleReview(row: Record<string, unknown>): Review['sale'] {
+  if (!row.observed_at || !row.obligation_id || row.net_fixed !== true || row.currency_code !== 'USD'
+    || !Number.isSafeInteger(Number(row.amount_minor)) || Number(row.amount_minor) <= 0) return;
+  const collection = row.paid_review ? 'received' : renewalIssue(row) === 'unresolved' ? 'unconfirmed' : 'unpaid';
+  const reason = collection === 'received' ? 'posting_pending'
+    : collection === 'unconfirmed' ? 'payment_unconfirmed'
+    : row.sale_supported === false ? 'unsupported' : !row.enrolled ? 'missing_binding'
+    : row.withdrawn || row.sale_enabled !== true ? 'withdrawn' : row.held ? 'evidence_unverified'
+    : row.lease_exhausted && row.sale_step !== 'bound' ? 'verification_failed'
+    : row.sale_step ? 'verification_pending' : 'evidence_unverified';
+  const action = collection === 'received' ? 'review_tax' : collection === 'unconfirmed' ? 'reconcile'
+    : reason === 'verification_pending' ? 'verify' : 'inspect';
+  const nextEligibleAt = action === 'verify' && row.eligible_at ? new Date(row.eligible_at as string | Date).toISOString() : null;
+  const revision = createHash('sha256').update(JSON.stringify([row.obligation_id, row.attempt_sequence, row.sale_revision,
+    row.state, row.failure_code, row.updated_at ? new Date(row.updated_at as string | Date).toISOString() : null,
+    Number(row.amount_minor), row.currency_code, collection, reason, nextEligibleAt])).digest('hex');
+  return { obligationId: String(row.obligation_id), amountMinor: Number(row.amount_minor), currency: 'USD',
+    observedAt: new Date(row.observed_at as string | Date).toISOString(), revision, collection,
+    tax: collection === 'received' ? 'review' : row.sale_step === 'bound' ? 'verified' : 'unverified',
+    reason, nextEligibleAt, actor: action === 'verify' ? 'worker' : 'operator', action };
+}
+
 export function reviewFor(row: Record<string, unknown>): Review {
-  return { operationId: String(row.id), issue: renewalIssue(row), netFixed: row.net_fixed === true,
+  const sale = saleReview(row);
+  return { ...(sale ? { sale } : {}), operationId: String(row.id), issue: row.paid_review ? 'tax' : renewalIssue(row), netFixed: row.net_fixed === true,
     nextRetryAt: row.state === 'retry_scheduled' ? new Date(row.eligible_at as string | Date).toISOString() : null };
 }
 

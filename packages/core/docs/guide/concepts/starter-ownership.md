@@ -411,8 +411,10 @@ up existing eligible cases with a future date. Leave the option unset to
 omit this scan. See [arrival and subscriptions](fulfillment.md#arrival-and-subscriptions).
 
 The starter also enables `reportDeclinedRenewals`, together with
-`reconcileChanges`. A declined renewal with tax on top is not tried again and
-opens no dunning case. The worker then binds one `subscription.renewal_declined`
+`reconcileChanges`. By default a declined renewal with tax on top
+stays manual and opens no dunning case. Only the
+[enrolled US test path](../reference/limits.md#check-a-declined-us-renewal)
+can verify a temporary decline for another attempt. The worker then binds one `subscription.renewal_declined`
 notice with `operationId`, `amountMinor`, `currency` and `temporary`. Only a
 `temporary` refusal leaves the same card usable for the next delivery. Your
 `bind` must render this kind before you enable the option. A decline older

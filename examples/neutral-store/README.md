@@ -944,8 +944,8 @@ A null amount supplies no payment evidence. Never infer a payout from it.
 Check actual receipt, disposition, stock movement, payment and notification
 separately before acting. An approved request records a decision only.
 For linked net-fixed renewals, reconcile a prepared attempt with its original
-provider. Route a refusal to the merchant for review. Native retries exclude
-these renewals. Historical exceptions can already be resolved.
+provider. Route a refusal to the merchant for review. Only the opt-in test job can check a newly enrolled
+temporary decline. Inspect `saleReviews` for current facts. Historical exceptions can already be resolved.
 The report shows the first 100 rows per list. If `truncated` is true, inspect
 the remaining records with the operator. Never charge, refund or restock
 from this report alone.
@@ -991,8 +991,8 @@ For a failed renewal, ask for the **Renewal reference** shown on the customer's
 subscription. Open **Dunning & Failed Renewals** in the operator panel and match
 that reference and the customer's email. The list includes unpaid renewals
 without a dunning case. Use the page controls for older entries. For a US
-net-fixed renewal, review the original order, tax and payment manually. There
-is no automatic retry or operator retry button for it. If an attempt is pending
+net-fixed renewal, manual handling is the default. There is no operator retry
+button. The optional test job can check a newly enrolled temporary refusal. If an attempt is pending
 or its outcome is uncertain, reconcile that exact attempt with the provider
 before taking any further action. Never initiate a second payment to test it.
 The list shows **Payment under review** while a prepared attempt awaits its
@@ -1001,12 +1001,20 @@ as `failure_evidence_inconsistent` or `attempt_history_gap`, when the recorded
 evidence about an earlier attempt is late, contradictory or incomplete. The
 buyer's recovery link then sends the buyer to support and starts no payment.
 
-The US test profile cannot reuse its tax calculation for a retry. The
+The default US test profile cannot reuse its tax calculation for a retry. The
 calculation expires after one hour. Even the shortest retry delay starts
 one hour after refusal. The pending tax transaction belongs to the original
-calculation. A replacement quote cannot be substituted in place. The scheduled
-provider path also lacks an authorized retry binding for this card.
-Changing the retry schedule cannot unlock collection.
+calculation. A replacement quote cannot be substituted in place. Changing the retry schedule cannot unlock collection.
+
+For a separately enrolled test renewal, inspect the account, the operator
+list or the original purchase with
+`./lifecycle order-evidence <order-uuid> --configuration supplements`. An agent can read `saleReviews` in that JSON
+or `sale` on an authenticated `operator.dunningList` item. Match the obligation
+and revision. Only the scheduled job may verify payment and tax. If the
+payment was received, check the tax posting and never collect again.
+After a restart run the same authorized job with the same storage. Keep
+the original payment and calculation history. See the platform guide
+under **Check a declined US renewal** for the test profile and rollback.
 
 Use the original renewal reference to reconcile the provider account, attempt,
 currency, authorized amount, destination and tax calculation. Verify the actual
@@ -1344,7 +1352,7 @@ even when versions match. An unavailable report, an unknown runtime value or a
 missing required export means you need more evidence before enabling that flow.
 Use the running store to verify the resolver, provider, active catalogue and
 scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
-and buyer acceptance. The native retry schedule skips net-fixed obligations.
+and buyer acceptance. The default retry schedule skips net-fixed obligations.
 
 Before building a client, append `--proposal` and pipe one JSON object into
 the command. Use the same V1 or V2 `cart` as `offer.validate`. For example,
@@ -1370,7 +1378,7 @@ The quote check cannot confirm an active code, price or stock. A V2 profile
 can accept a code on an eligible gross one-time cart while `operatorEdit`
 blocks scheduling. Fresh gross V2 checkout requires the sandbox channel.
 Keep provider checkout closed for that cart. Renewal and recovery describe
-scheduled work on retained agreements. A net renewal needs manual recovery.
+scheduled work on retained agreements. A net renewal defaults to manual recovery.
 
 Use `renewalStock.operation` to investigate a shortage. In the native operator
 portal, open Settings and compare the latest warehouse sync with the last

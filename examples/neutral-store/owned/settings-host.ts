@@ -225,6 +225,20 @@ export function createSettingsBindings({ db, configuration }: {
         },
       },
     },
+    'renewal.usSaleRetry': {
+      value: config.renewal?.usSaleRetry === true,
+      location: { file: 'owned/renewal.config.ts', symbol: 'usSaleRetry' },
+      descriptor: {
+        domain: 'subscriptions',
+        goal: "Allow the renewal job to check declined US tax-exclusive test card renewals for an automatic retry.",
+        schema: z.boolean().describe("Default false. Only true with a matching test payment and tax owner can enroll a new renewal."),
+        effect: {
+          appliesTo: "New US test renewals under the server owner's exclusive collection policy. Turning it off stops new attempts.",
+          frozenOn: ["An existing manual refusal cannot be enrolled later. A changed owner revision requires manual review."],
+          impact: 'money',
+        },
+      },
+    },
     'renewal.retryMaxAgeHours': {
       value: config.renewal && retryMaxAgeHours(config.renewal),
       location: { file: 'owned/renewal.config.ts', symbol: 'retryMaxAgeHours' },

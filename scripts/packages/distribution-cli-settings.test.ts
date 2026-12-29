@@ -879,7 +879,7 @@ const newStarterCheckKeys = [
   "quote.acquisition.graduationCadenceDays", "renewal.enabled", "renewal.notices.localePolicy", "renewal.recovery",
   "renewal.retryBackoffHours", "renewal.retryMaxAgeHours", "renewal.subscriptionCare.actions", "renewal.subscriptionCare.notices",
   "renewal.subscriptionCare.pausePresets", "renewal.subscriptionCare.recovered.windowSeconds",
-  "renewal.subscriptionCare.retention", "renewal.subscriptionCare.terms", "returns.reasons",
+  "renewal.subscriptionCare.retention", "renewal.subscriptionCare.terms", "renewal.usSaleRetry", "returns.reasons",
   "subscriptionEditing.sizedPreferences",
 ];
 const packagedCatalogue = JSON.parse(readFileSync(new URL("../../packages/platform/settings-catalog.json", import.meta.url), "utf8")) as {

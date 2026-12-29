@@ -1094,6 +1094,36 @@ describe("closure of a refused USD test renewal", () => {
     }
     expect(cancel).not.toHaveBeenCalled();
   });
+  it("checks any supplied cancellation identity against the original renewal before accepting a clean reread", async () => {
+    const metadata = { paymentIntentId: identity.intentRef, orderRef: expected.orderRef,
+      providerRequestFingerprint: expected.fingerprint, providerFlow: renewal.providerFlow, source: renewal.source, mode: renewal.mode };
+    for (const value of [metadata, ...Object.keys(metadata).map(key => ({ ...metadata, [key]: "other" })),
+      undefined, null, [], "bad", { orderRef: expected.orderRef }]) {
+      const { retrieve, cancel, close } = setup();
+      retrieve.mockResolvedValueOnce(before);
+      const reply = { ...canceled, metadata: value };
+      cancel.mockResolvedValueOnce(reply);
+      expect(await close(expected)).toBe(value === metadata ? "closed_zero" : "unknown");
+      expect(cancel).toHaveBeenCalledExactlyOnceWith("pi_prior");
+      expect(retrieve).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("rejects contradictory identity on either retrieval and distinguishes an empty reply from a lost reply", async () => {
+    const { retrieve, cancel, close } = setup();
+    const conflict = { ...declined, metadata: { paymentIntentId: "other" } };
+    retrieve.mockResolvedValueOnce({ ...before, intent: conflict });
+    expect(await close(expected)).toBe("unknown");
+    expect(cancel).not.toHaveBeenCalled();
+    const changed = { ...canceled, metadata: { orderRef: "other" } };
+    retrieve.mockResolvedValueOnce(before).mockResolvedValueOnce({ ...after, intent: changed });
+    expect(await close(expected)).toBe("unknown");
+    retrieve.mockResolvedValueOnce(before);
+    cancel.mockResolvedValueOnce(undefined as unknown as typeof canceled);
+    expect(await close(expected)).toBe("unknown");
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
   it("preserves mapper conflicts on refusals, cancellations and recovered replies", async () => {
     const { retrieve, cancel, close } = setup();
     const mapped = (status: string, advice_code: string) => {

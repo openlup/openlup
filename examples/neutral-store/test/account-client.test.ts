@@ -872,3 +872,43 @@ test('the reschedule range names only days whose noon the store accepts', () => 
   }
   assert.deepEqual(rescheduleDays(terms, new Date(2026, 11, 23, 9, 30).getTime()), { min: '2026-12-26', max: '2027-02-20' });
 });
+
+test('renewal sale exposes only scoped review facts and never an action to charge again', () => {
+  const row = { id: '9e42e116-7b6a-40cf-9160-97cb83375013', obligation_id: 'fcf2eb20-94af-494c-bf37-16616ef7ec12',
+    net_fixed: true, observed_at: '2040-01-03T00:00:00Z', failure_code: 'soft_retryable', amount_minor: '1205',
+    currency_code: 'USD', provider_ref: 'hidden', address: 'hidden', state: 'review_required', enrolled: true, sale_enabled: true };
+  const verification = reviewFor({ ...row, sale_step: 'verify' });
+  const disabled = reviewFor({ ...row, sale_enabled: false, sale_step: 'bound' });
+  assert.equal(disabled.sale?.action, 'inspect');
+  assert.equal(disabled.sale?.actor, 'operator');
+  assert.equal(disabled.sale?.nextEligibleAt, null);
+  assert.equal(reviewFor({ ...row, lease_exhausted: false, sale_step: 'verify' }).sale?.reason, 'verification_pending');
+  assert.equal(verification.sale?.amountMinor, 1205);
+  assert.equal(verification.sale?.action, 'verify');
+  assert.equal(verification.nextRetryAt, null);
+  assert.equal(verification.sale?.revision, reviewFor({ ...row, sale_step: 'verify', observed_at: '2040-01-03T01:00:00Z' }).sale?.revision);
+  for (const [extra, expected] of [
+    [{ sale_supported: false }, 'unsupported'], [{ enrolled: false }, 'missing_binding'], [{ held: true }, 'evidence_unverified'],
+    [{ withdrawn: true }, 'withdrawn'], [{ lease_exhausted: true }, 'verification_failed'], [{ state: 'retry_processing' }, 'payment_unconfirmed'],
+    [{ paid_review: true }, 'posting_pending'],
+  ] as const) {
+    const current = reviewFor({ ...row, ...extra });
+    assert.equal(current.sale?.reason, expected);
+    assert.equal(current.sale?.actor, 'operator');
+    assert.equal(current.sale?.nextEligibleAt, null);
+    assert.notEqual(current.sale?.revision, verification.sale?.revision);
+    assert.doesNotMatch(JSON.stringify(current), /hidden/);
+  }
+  const received = reviewFor({ ...row, paid_review: true });
+  for (const locale of Object.values(configurations)[0]!.market.locales) {
+    const facts = { status: 'active', editCutoffAt: null, nextCharge: null } as const;
+    const advice = renewalFacts({ ...facts, review: disabled }, locale).join(' ');
+    const lines = renewalFacts({ ...facts, review: received }, locale).join(' ');
+    assert.match(advice, String(locale) === 'pl' ? /Nie płać ponownie/ : /Do not pay again/);
+    assert.match(lines, String(locale) === 'pl' ? /Płatność przyjęta. Sklep sprawdza podatek/ : /Payment received, tax review pending/);
+    for (const message of [lines, advice]) {
+      assert.doesNotMatch(message, /new order|another card|new card|next eligible|nowe zamówienie|inną kart|nową kart|najbliższa możliwa próba/i);
+    }
+  }
+  assert.equal(reviewFor({ ...row, net_fixed: false }).sale, undefined);
+});

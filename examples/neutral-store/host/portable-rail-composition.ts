@@ -37,7 +37,8 @@ export function composePortablePaymentRail(input: {
   executor: Native['executor']; withTransaction: Native['withTransaction'];
   adapter: PaymentAdapter; mode: "live" | "test";
   /** Where applicable, recheck and carry the accepted card scope into the durable attempt. */
-  renewalCardScope?(intent: string): Promise<Parameters<PaymentAttemptPort['execute']>[0]['paymentScope']>;
+  saleRetryLease?: Payment['saleRetryLease'];
+  renewalCardScope?(intent: string, attempt: string): Promise<Parameters<PaymentAttemptPort['execute']>[0]['paymentScope']>;
   searchPaymentIntentsByMetadata(input: { key: string; value: string; limit: number }): Promise<{ ids: string[] }>;
   ensureCustomer(input: { clientId: string; metadata: Record<string, string>; idempotencyKey: string }): Promise<string>;
   resolveMethodOwner: Payment['resolveMethodOwner']; resolveSavedMethodOwner: Payment['resolveSavedMethodOwner'];
@@ -50,6 +51,7 @@ export function composePortablePaymentRail(input: {
   const codec = createNativeRenewalCodec(), adapter = input.adapter;
   const truth = { dunningTemplateSlug: input.failureTemplate, recoveryTemplateSlug: input.recoveredTemplate, recoveryUrlPath: input.recoveryPath };
   const paymentRail: ReturnType<typeof createPostgresProviderPaymentRail> = createPostgresProviderPaymentRail({ executor: input.executor, adapter, mode: input.mode, truth,
+    ...(input.saleRetryLease ? { saleRetryLease: input.saleRetryLease } : {}),
     resolveMethodOwner: input.resolveMethodOwner, resolveSavedMethodOwner: input.resolveSavedMethodOwner,
     composeWebhook: (event, control) => {
       const renewalControl = renewal.composeWebhook(event, control);
@@ -63,7 +65,7 @@ export function composePortablePaymentRail(input: {
     paymentRail: {
       ...paymentRail,
       async execute(request) {
-        const paymentScope = await input.renewalCardScope?.(request.intentRef);
+        const paymentScope = await input.renewalCardScope?.(request.intentRef, request.attemptRef);
         return paymentRail.execute(paymentScope ? { ...request, paymentScope, methodSelection: { family: 'card' } } : request);
       },
       adapter: renewalAdapter(adapter, paymentRail),

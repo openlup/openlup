@@ -212,6 +212,7 @@ const starterSettingLocations = [
   ['offer.savedCartDays', 'owned/store.config.ts', 'offer.savedCartDays'],
   ['renewal.retryBackoffHours', 'owned/renewal.config.ts', 'retryBackoffHours'],
   ['renewal.retryMaxAgeHours', 'owned/renewal.config.ts', 'retryMaxAgeHours'],
+  ['renewal.usSaleRetry', 'owned/renewal.config.ts', 'usSaleRetry'],
   ['offer.shippingMinor', 'owned/store.config.ts', 'offer.shippingMinor'],
   ['purchase.tax.vatRateBps', 'owned/store.config.ts', 'purchase.tax.vatRateBps'],
   ['offer.minUnits', 'owned/store.config.ts', 'offer.minUnits'],

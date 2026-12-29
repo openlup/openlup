@@ -11,11 +11,14 @@ import {
   type NormalizedProviderPaymentWebhook,
   type PaymentWebhookControlPort,
 } from '@openlup/platform/payments';
-import { stripePaymentCapabilities } from './us-exclusive-tax.ts';
-import { makeStripeTaxRequestDigest } from '@openlup/platform/tax/stripe';
-import { taxReverseRequestV1Schema, type TaxCapabilitiesV1, type TaxCommitRequestV1, type TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
+import { makeTaxQuoteRequest, verifyTaxQuoteRequest, verifyTaxQuoteResult } from '@openlup/platform/tax';
+import { buildTaxPostingSnapshot, resolveSubscriptionDestinationForTax, stripePaymentCapabilities } from './us-exclusive-tax.ts';
+import { makeStripeTaxRequestDigest, verifyRenewalTaxProbe } from '@openlup/platform/tax/stripe';
+import { taxReverseRequestV1Schema, type TaxQuoteRequestV1, type TaxQuoteResultV1, type TaxCapabilitiesV1, type TaxCommitRequestV1, type TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
 import type { CommittedUsTaxOriginal, CommittedUsTaxUnit, PersistedTaxPostingSnapshot, UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { isRecord } from '../shared/offer.ts';
+
+export { verifyRenewalTaxProbe };
 
 export interface TaxTransactionRecord {
   id: string;
@@ -55,6 +58,7 @@ export async function readTaxTransaction(
 }
 
 interface OrderTaxRow {
+  successor?: { installationRef: string; snapshot: PersistedTaxPostingSnapshot; capturedAt: string; result: Extract<TaxQuoteResultV1, { kind: 'final' }> };
   id: string;
   status: string;
   currency_code: string;
@@ -191,6 +195,7 @@ function matchesOrderPostingSnapshot(order: OrderTaxRow, persisted: PersistedTax
   const cycleDigest = typeof pricingSnapshot?.taxEvidenceDigest === 'string' && pricingSnapshot.taxEvidenceDigest.length > 0
     ? pricingSnapshot.taxEvidenceDigest
     : null;
+  if (order.successor) return isDeepStrictEqual(order.successor.snapshot, persisted);
   if (cycleDigest && persisted.evidenceDigest !== cycleDigest) return false;
   const quoteSnapshot = isRecord(order.metadata) && isRecord(order.metadata.quoteSnapshot) ? order.metadata.quoteSnapshot : null;
   const quote = quoteSnapshot && isRecord(quoteSnapshot.quote) ? quoteSnapshot.quote : null;
@@ -287,6 +292,37 @@ function buildCommittedOriginal(input: {
   };
 }
 
+type Final = Extract<TaxQuoteResultV1, { kind: 'final' }>;
+type Reader = Parameters<typeof resolveSubscriptionDestinationForTax>[0];
+
+export async function restoreRenewalTaxRequest(db: Reader, subscription: string, sealed: { request: TaxQuoteRequestV1; result: Final }, orderId?: string) {
+  const { input, key, inputDigest } = sealed.request;
+  const location = await resolveSubscriptionDestinationForTax(db, subscription, orderId);
+  if (!location || location.countryCode !== 'US') return;
+  const { line1, line2, city, subdivisionCode, postalCode, countryCode } = location;
+  const address = { line1, ...(line2 ? { line2 } : {}), city, subdivisionCode, postalCode, countryCode };
+  const request = makeTaxQuoteRequest(key, { ...input, destination: { ...input.destination, address } });
+  if (request.inputDigest !== inputDigest || verifyTaxQuoteRequest(request) || verifyTaxQuoteResult(request, sealed.result)) return;
+  return { request, result: sealed.result };
+}
+
+// Rebuild only from the frozen destination after capture. A later change of
+// the subscription address must not change the transaction being reported.
+async function restoreSaleQuote(db: Reader, orderId: string, digest: string, result: Final) {
+  const { rows } = await db.query(
+    `SELECT sc.subscription_id, public.tax_calculation_read_probe_v1(o.tax_calculation_id,$2) proof
+     FROM public.commerce_orders o JOIN public.subscription_cycles sc ON sc.id=o.subscription_cycle_id
+     WHERE o.id=$1`, [orderId, digest]);
+  const sealed = rows[0]?.proof as { request: TaxQuoteRequestV1; result: Final } | null;
+  const subscription = rows[0]?.subscription_id;
+  if (!sealed || typeof subscription !== 'string') return;
+  const source = await restoreRenewalTaxRequest(db, subscription, sealed, orderId);
+  if (!source) return;
+  const request = makeTaxQuoteRequest(source.request.key, { ...source.request.input, taxDate: result.evidence.taxDate });
+  if (verifyTaxQuoteRequest(request) || verifyTaxQuoteResult(request, result)) return;
+  return { request, result, closed: false };
+}
+
 async function readOrder(db: PgQueryExecutor, orderId: string): Promise<OrderTaxRow | null> {
   if (!UUID_PATTERN.test(orderId)) return null;
   const { rows } = await db.query(
@@ -295,7 +331,38 @@ async function readOrder(db: PgQueryExecutor, orderId: string): Promise<OrderTax
      WHERE id = $1::uuid`,
     [orderId],
   );
-  return (rows[0] as unknown as OrderTaxRow | undefined) ?? null;
+  const order = rows[0] as unknown as OrderTaxRow | undefined;
+  if (!order?.subscription_cycle_id || !order.tax_calculation_id) return order ?? null;
+  const installed = await db.query("SELECT to_regprocedure('public.renewal_sale_capture(uuid)') IS NOT NULL AS installed");
+  if (installed.rows[0]?.installed !== true) return order;
+  const { rows: [result] } = await db.query('SELECT public.renewal_sale_capture($1::uuid) AS sale', [order.id]);
+  if (result?.sale === null) return order;
+  // Never fall back to a predecessor cached by the original quote process.
+  const capture = result?.sale as { kind: string; installationRef: string; capturedAt: string; version: {
+    result: Extract<TaxQuoteResultV1, { kind: 'final' }>; captureBefore: string; postBefore: string;
+  } } | undefined;
+  const original = readPersistedTaxPostingSnapshot(order);
+  if (capture?.kind !== 'verified' || typeof capture.installationRef !== 'string' || !capture.installationRef.trim()
+    || !matchesOrderPostingSnapshot(order, original)) throw new Error('tax_transaction_capture_review');
+  const { evidence, evidenceDigest, money } = capture.version.result;
+  const received = Date.parse(capture.capturedAt);
+  const refs = new Map(evidence.providerLines?.map(line => [line.lineKey, line.providerLineRef]));
+  if (!isDeepStrictEqual(original.scope, evidence.scope) || money.payableMinor !== original.payableMinor
+    || refs.size !== original.lines.length || !original.reportable
+    || !(received >= Date.parse(evidence.calculatedAt) && received < Date.parse(capture.version.captureBefore))
+    || evidence.expiresAt !== capture.version.postBefore) throw new Error('tax_transaction_capture_review');
+  // The sale owner required byte-equivalent component money and coverage.
+  // Only provider references and calculation times come from the successor.
+  const snapshot = { ...original, evidenceDigest, calculationRef: evidence.calculationRef,
+    taxDate: evidence.taxDate, calculatedAt: evidence.calculatedAt, expiresAt: evidence.expiresAt,
+    lines: original.lines.map(line => {
+      const originalPositionRef = refs.get(line.lineKey);
+      if (!originalPositionRef) throw new Error('tax_transaction_position_mapping_incomplete');
+      return { ...line, originalPositionRef };
+    }),
+    shipping: original.shipping && { ...original.shipping, originalPositionRef: 'shipping:' + evidence.calculationRef },
+  };
+  return { ...order, successor: { installationRef: capture.installationRef, snapshot, result: capture.version.result, capturedAt: new Date(received).toISOString() } };
 }
 
 // Read both parts at the same database snapshot after the host has authorized this order.
@@ -327,7 +394,7 @@ export function usesRefundPositions(order: Pick<OrderTaxRow, 'metadata'>) {
 export async function reconcileStripeOrderRefund({ db, command, taxLifecycle }: {
   db: PgQueryExecutor;
   command: OrderRefundCommand & { providerEventId: string };
-  taxLifecycle: Pick<UsTaxLifecycleBridge, 'reserveReverse' | 'offline'> & {
+  taxLifecycle: Pick<UsTaxLifecycleBridge, 'reserveReverse' | 'offline' | 'reportingInstallationRef'> & {
     marketPack: Pick<UsTaxLifecycleBridge['marketPack'], 'taxCodes'>;
     taxAdapter: Pick<UsTaxLifecycleBridge['taxAdapter'], 'reverse'> & {
       capabilities(): Pick<TaxCapabilitiesV1, 'scope' | 'posting' | 'reversals' | 'recovery'>;
@@ -349,9 +416,11 @@ type RefundCorrection = NonNullable<OrderRefundReceipt['correction']>;
 type ReversalLifecycle = Parameters<typeof reconcileStripeOrderRefund>[0]['taxLifecycle'];
 
 /** The posted basis of an order whose refunds this tax connection can reverse, or null. */
-function reversiblePosting(order: OrderTaxRow, taxLifecycle: Pick<ReversalLifecycle, 'offline'>
+function reversiblePosting(order: OrderTaxRow, taxLifecycle: Pick<ReversalLifecycle, 'offline' | 'reportingInstallationRef'>
   & { taxAdapter: Pick<ReversalLifecycle['taxAdapter'], 'capabilities'> }, mode: 'lines' | 'full') {
-  const snapshot = readPersistedTaxPostingSnapshot(order);
+  if (order.successor && (taxLifecycle.offline !== false
+    || taxLifecycle.reportingInstallationRef !== order.successor.installationRef)) return null;
+  const snapshot = order.successor?.snapshot ?? readPersistedTaxPostingSnapshot(order);
   const capabilities = taxLifecycle.taxAdapter.capabilities();
   return matchesOrderPostingSnapshot(order, snapshot) && snapshot.reportable && snapshot.currency === 'USD' && snapshot.scope.mode === 'test'
     && !taxLifecycle.offline && isDeepStrictEqual(capabilities.scope, snapshot.scope) && capabilities.posting === 'provider'
@@ -462,7 +531,19 @@ export function createTaxTransactionWebhookProcessor(deps: {
         return { action: 'already_committed', row: existing };
       }
       const evidenceDigest = readTaxEvidenceDigest(order);
-      let postingSnapshot = taxLifecycle.getPostingSnapshot(order.tax_calculation_id, evidenceDigest);
+      let postingSnapshot = order.successor?.snapshot ?? taxLifecycle.getPostingSnapshot(order.tax_calculation_id, evidenceDigest);
+      if (order.successor) {
+        const caps = taxLifecycle.taxAdapter.capabilities();
+        if (taxLifecycle.offline !== false || taxLifecycle.reportingInstallationRef !== order.successor.installationRef
+          || !isDeepStrictEqual(caps.scope, order.successor.snapshot.scope)
+          || caps.posting !== 'provider' || !caps.recovery.includes('commit')) throw new Error('tax_transaction_capture_review');
+        const accepted = evidenceDigest && await restoreSaleQuote(db, order.id, evidenceDigest, order.successor.result);
+        if (!accepted || !isDeepStrictEqual(buildTaxPostingSnapshot(accepted), postingSnapshot)) {
+          throw new Error('tax_transaction_accepted_quote_missing');
+        }
+        taxLifecycle.hydrateAccepted?.(accepted);
+        taxLifecycle.hydratePostingSnapshot(order.tax_calculation_id, order.successor.snapshot);
+      }
       if (!postingSnapshot) {
         const persisted = readPersistedTaxPostingSnapshot(order);
         if (matchesOrderPostingSnapshot(order, persisted)) {
@@ -482,10 +563,10 @@ export function createTaxTransactionWebhookProcessor(deps: {
       const expiresAtMs = Date.parse(postingSnapshot.expiresAt);
       const expiresSec = Math.floor(expiresAtMs / 1000);
       const minPostedSec = Math.max(taxDateSec, Math.ceil(calculatedAtMs / 1000));
-      const occurredMs = Date.parse(input.occurredAt);
+      const occurredMs = Date.parse(order.successor?.capturedAt ?? input.occurredAt);
       if (!Number.isFinite(occurredMs)) throw new Error('tax_transaction_capture_time_invalid');
       // Only recorded facts decide these times. A provider can refuse a repeat whose times changed.
-      const postedSec = Math.max(minPostedSec, Math.min(Math.floor(occurredMs / 1000), expiresSec - 1));
+      const postedSec = order.successor ? Math.ceil(occurredMs / 1000) : Math.max(minPostedSec, Math.min(Math.floor(occurredMs / 1000), expiresSec - 1));
       let currentNow = now();
       const waitMs = postedSec * 1000 - currentNow.getTime() + 10;
       if (waitMs > 10) {
@@ -497,9 +578,11 @@ export function createTaxTransactionWebhookProcessor(deps: {
       }
       const postedMs = postedSec * 1000;
       const postedAt = new Date(postedMs).toISOString();
-      const capturedMs = Math.max(calculatedAtMs, Math.min(occurredMs, postedMs, expiresAtMs - 1000));
+      const capturedMs = order.successor ? occurredMs : Math.max(calculatedAtMs, Math.min(occurredMs, postedMs, expiresAtMs - 1000));
       const capturedAt = new Date(capturedMs).toISOString();
-      const sendBefore = new Date(Math.max(currentNow.getTime() + 60_000, expiresAtMs)).toISOString();
+      if (order.successor && (postedSec < minPostedSec || postedSec >= expiresSec)) throw new Error('tax_transaction_capture_review');
+      const sendBefore = order.successor ? postingSnapshot.expiresAt
+        : new Date(Math.max(currentNow.getTime() + 60_000, expiresAtMs)).toISOString();
 
       const commitRequest: TaxCommitRequestV1 = {
         calculationRef: {
@@ -578,10 +661,11 @@ export function createTaxTransactionWebhookProcessor(deps: {
       if (existing.status !== 'committed' || !existing.providerTransactionRef) {
         return { action: 'skipped_not_committed', row: existing };
       }
+      if (order.successor && !reversiblePosting(order, taxLifecycle, 'full')) throw new Error('tax_transaction_capture_review');
       let original = taxLifecycle.getCommitted(order.id);
       if (!original || original.id !== existing.providerTransactionRef) {
         const evidenceDigest = readTaxEvidenceDigest(order);
-        const cached = taxLifecycle.getPostingSnapshot(order.tax_calculation_id, evidenceDigest);
+        const cached = order.successor?.snapshot ?? taxLifecycle.getPostingSnapshot(order.tax_calculation_id, evidenceDigest);
         const persisted = cached ?? readPersistedTaxPostingSnapshot(order);
         if (cached || matchesOrderPostingSnapshot(order, persisted)) {
           const posted = isRecord(order.metadata) ? order.metadata.taxSalePositions : undefined;
@@ -726,7 +810,8 @@ const notTaken = new Set(['payment_truth_event_not_found', 'tax_transaction_acce
   ...['tax_invalid_input', 'tax_scope_mismatch', 'tax_class_missing', 'tax_rule_missing', 'tax_coverage_undeclared',
     'tax_coverage_inconsistent', 'tax_breakdown_incomplete', 'tax_amount_out_of_range', 'tax_calculation_unusable', 'tax_calculation_expired',
     'tax_calculation_closed', 'tax_close_not_eligible', 'tax_operation_unsupported', 'tax_reversal_unsubstantiated'].map(code => refusedCommit + code)]);
-const uncertain = new Set(['tax_posting_in_progress', 'tax_call_timed_out', 'tax_transaction_posting_not_due', ...['tax_reference_conflict',
+const uncertain = new Set(['tax_posting_in_progress', 'tax_call_timed_out', 'tax_transaction_posting_not_due',
+  'tax_transaction_capture_review', ...['tax_reference_conflict',
   'tax_coverage_evidence_unavailable', 'tax_fiscal_validity_unavailable', 'tax_adapter_unavailable'].map(code => refusedCommit + code)]);
 
 /** Adapter exceptions can carry provider text, so only a known code leaves this module. */

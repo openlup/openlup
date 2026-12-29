@@ -15,7 +15,7 @@ import { assertRenewalConfig, declinedRenewalAdvice, pauseOffered, retryMaxAgeHo
 import type { StoreConfig } from '../shared/config.ts';
 import { copy as portalCopy } from '../owned/copy.ts';
 import { refusedCardAdvice, unconfirmedPaymentAdvice } from '../shared/recovery-config.ts';
-import { refusedCard, unconfirmedPayment } from './renewal-review.ts';
+import { refusedCard, unconfirmedPayment, saleReviewAvailable } from './renewal-review.ts';
 import type { StoreEmailDelivery, StoreEmailMessage } from './email-delivery.ts';
 import { routes } from '../shared/routes.ts';
 
@@ -443,7 +443,17 @@ export function createLifecycleNoticeHost(input: {
         if (reconcile && (notice.kind === 'subscription.resumed' || notice.kind === 'subscription.pause_reminder_due')) lines.push(change.payment);
         if (reconcile && notice.kind === 'subscription.renewal_declined') {
           const unpaid = formatCurrencyMinor(Number(payload.amountMinor), { currency: String(payload.currency), locale });
-          lines.push(...declinedRenewalAdvice(locale, payload.temporary === true && pauseOffered(config.renewal.subscriptionCare)),
+          // A manual route is also used during verification. Never invite a
+          // second payment on an enrolled renewal, even after a config change.
+          const enrolled = await saleReviewAvailable(db) && (await db.query(
+            `SELECT public.renewal_sale_retry(settlement_intent_id,'read','{}') IS NOT NULL AS enrolled
+             FROM public.subscription_retry_obligations WHERE renewal_operation_id=$1 AND subscription_id=$2`,
+            [payload.operationId, notice.subscriptionId])).rows[0]?.enrolled;
+          const advice = enrolled ? [pl
+            ? 'Sklep sprawdza płatność i podatek. Nie płać ponownie. W razie pytań podaj numer odnowienia.'
+            : 'The store is checking payment and tax. Do not pay again. Contact the store with your renewal reference.']
+            : declinedRenewalAdvice(locale, payload.temporary === true && pauseOffered(config.renewal.subscriptionCare));
+          lines.push(...advice,
             `${pl ? 'Nieopłacona dostawa' : 'Unpaid delivery'}: ${unpaid}`, `${pl ? 'Numer odnowienia' : 'Renewal reference'}: ${payload.operationId}`);
           if (config.supportEmail) lines.push(`${pl ? 'Pytania' : 'Questions'}: ${config.supportEmail}`);
         }
