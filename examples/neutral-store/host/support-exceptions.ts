@@ -75,15 +75,17 @@ ${renewalReview()}, faults(kind,source,opened,order_id,client_id,subscription_id
   SELECT 'refund', r.id, r.received, r.order_id, NULL, NULL, r.id::text
   FROM (${openReturns}) r
   UNION ALL
-  SELECT 'document', d.id, min(failure.opened), d.order_id, NULL, NULL, d.id::text
-  FROM public.accounting_documents d JOIN (
-    SELECT id AS document_id, coalesce(submission_updated_at, updated_at) AS opened
-    FROM public.accounting_documents WHERE submission_state='rejected'
-    UNION ALL
-    SELECT document_id, updated_at FROM public.accounting_document_requests WHERE status='failed'
-    UNION ALL
-    SELECT document_id, updated_at FROM public.accounting_document_deliveries WHERE status IN ('failed','abandoned')
-  ) failure ON failure.document_id=d.id
+  -- A legacy claim can store infinity or a year outside the ISO contract.
+  -- Keep the fault and a stable cursor. Allow four hours for the source target.
+  SELECT 'document', d.id, coalesce(
+    min(failure.opened) FILTER (WHERE failure.opened >= timestamptz '0001-01-01 00:00+00'
+      AND failure.opened < timestamptz '9999-12-31 20:00+00'),
+    CASE WHEN d.created_at >= timestamptz '0001-01-01 00:00+00'
+      AND d.created_at < timestamptz '9999-12-31 20:00+00' THEN d.created_at END,
+    timestamptz 'epoch'
+  ), d.order_id, NULL, NULL, d.id::text
+  FROM public.accounting_documents d
+  JOIN public.support_document_faults(NULL,statement_timestamp()) failure ON failure.document_id=d.id
   GROUP BY d.id
 ), projected AS (
   SELECT f.kind, f.witness, date_trunc('milliseconds',f.opened) AS evidence, f.kind||':'||f.source AS reference, f.order_id AS "orderId",
