@@ -573,7 +573,11 @@ existing scheduled renewal job. It needs no hosted service from OpenLup.
    current revision and exclusive permission on every `authorized` call.
    Revoke the old revision permanently when you withdraw permission.
 3. Require complete payment enumeration, verified closure and signed capture
-   time. Connect the tax adapter to the accepted quote, posting reservations,
+   time. After checking signed events, have the migration owner qualify the
+   test account for capture time. Follow “Let an order from a test account
+   pass the price check” in the starter customization guide. Repeat this
+   check after restoring a store. Backups omit the qualification record.
+   Connect the tax adapter to the accepted quote, posting reservations,
    transaction lookup and full and line reversals. In `attest`, independently
    verify current rules, registrations, products and delivery for the exact
    calculation and return its proven validity interval. Never invent an end

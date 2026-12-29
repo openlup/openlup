@@ -810,7 +810,8 @@ const notTaken = new Set(['payment_truth_event_not_found', 'tax_transaction_acce
   ...['tax_invalid_input', 'tax_scope_mismatch', 'tax_class_missing', 'tax_rule_missing', 'tax_coverage_undeclared',
     'tax_coverage_inconsistent', 'tax_breakdown_incomplete', 'tax_amount_out_of_range', 'tax_calculation_unusable', 'tax_calculation_expired',
     'tax_calculation_closed', 'tax_close_not_eligible', 'tax_operation_unsupported', 'tax_reversal_unsubstantiated'].map(code => refusedCommit + code)]);
-const uncertain = new Set(['tax_posting_in_progress', 'tax_call_timed_out', 'tax_transaction_posting_not_due', ...['tax_reference_conflict',
+const uncertain = new Set(['tax_posting_in_progress', 'tax_call_timed_out', 'tax_transaction_posting_not_due',
+  'tax_transaction_capture_review', ...['tax_reference_conflict',
   'tax_coverage_evidence_unavailable', 'tax_fiscal_validity_unavailable', 'tax_adapter_unavailable'].map(code => refusedCommit + code)]);
 
 /** Adapter exceptions can carry provider text, so only a known code leaves this module. */

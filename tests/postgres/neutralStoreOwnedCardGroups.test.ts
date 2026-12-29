@@ -357,8 +357,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       expect(await read()).toEqual(before);
       return before;
     }
-    // No retry and no operator action can settle such a delivery, so one mail has to name a way out that works.
-    async function verifyDeclineNotices(sub: string) {
+    async function verifyDeclineNotices(sub: string, enrolledOperation?: string) {
       const { runScheduledCare } = await installed('host/scheduled-renewal.ts');
       const { careAvailability } = await installed('shared/renewal-config.ts');
       const { renewalFacts } = await installed('shared/account-client.ts');
@@ -377,6 +376,20 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
             aborted: false, egressMode: decision.mode, egressReason: decision.reason }, providerResponse: null };
         } }) } })).messages;
       const mails = () => inbox.filter(message => message.subject === 'Your renewal payment did not go through').map(message => message.text);
+      if (enrolledOperation) {
+        // Count actual sends. A capture store can hide duplicate writes to the same key.
+        await expect(care()).resolves.toMatchObject({ failed: 0 });
+        expect(mails()).toHaveLength(1);
+        expect(inbox.find(message => message.text === mails()[0])?.to).toBe(input.email);
+        for (const text of ['The store is checking payment and tax. Do not pay again.',
+          `Renewal reference: ${enrolledOperation}`, `sub=${sub}`]) expect(mails()[0]).toContain(text);
+        expect(mails()[0]).not.toMatch(/no automatic retry|new order|another card/i);
+        await expect(care()).resolves.toMatchObject({ failed: 0 });
+        expect(mails()).toHaveLength(1);
+        return;
+      }
+
+      // Without enrollment the buyer needs a way out that works for a manual decline.
       const buyer = (await installer!.query('SELECT c.id,c.principal_id FROM public.clients c JOIN public.subscriptions s ON s.client_id=c.id WHERE s.id=$1', [sub])).rows[0];
       const own = () => ({ config, actor: { ...actor, principalRef: buyer.principal_id, customerRef: buyer.id }, commandKey: randomUUID() });
       const account = async () => {
@@ -802,12 +815,20 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const start = await job();
       expect(start.renewals).toContainEqual(expect.objectContaining({ subscriptionId: sub, status: 'refused' }));
       decline = false;
-      const state = async () => (await installer!.query(`SELECT o.id,o.state,o.order_id,o.attempt_sequence,o.case_id,t.status,
+      const state = async () => (await installer!.query(`SELECT o.id,o.renewal_operation_id,o.state,o.order_id,o.attempt_sequence,o.case_id,t.status,
         t.renewal_retry IS NOT NULL enrolled, jsonb_array_length(t.renewal_retry->'versions') versions,
         t.renewal_retry ? 'held' held, t.renewal_retry ? 'claim' claimed FROM public.subscription_retry_obligations o
         JOIN public.tax_transactions t ON t.order_id=o.order_id WHERE o.subscription_id=$1`, [sub])).rows[0];
       const row = await state();
       expect(row).toMatchObject({ enrolled: true, state: 'waiting', versions: 0, status: 'pending', case_id: null });
+      if (!interruption || interruption === 'uncertain') {
+        expect(row.renewal_operation_id).toEqual(expect.any(String));
+        expect(row.renewal_operation_id).not.toBe(row.id);
+        // The separate mail worker can start after the merchant switches retries off.
+        config.renewal.usSaleRetry = !interruption;
+        await verifyDeclineNotices(sub, row.renewal_operation_id);
+        config.renewal.usSaleRetry = true;
+      }
       await installer!.query(`WITH due AS (UPDATE public.subscription_retry_obligations SET next_retry_at=clock_timestamp()-interval '1 second'
         WHERE id=$1 RETURNING id,next_retry_at)
         UPDATE public.subscription_retry_receipts r SET result=jsonb_set(result,'{next_retry_at}',to_jsonb(due.next_retry_at))
@@ -822,6 +843,27 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       expect((await orderEvidence(runtime, config, orderRef)).saleReviews[0]).toMatchObject({action:'inspect', actor:'operator'});
       config.renewal.usSaleRetry = true;
       expect((await orderEvidence(runtime, config, orderRef)).saleReviews[0]).toMatchObject({action:'verify', actor:'worker'});
+      // Link this guest purchase to the test buyer before reading their account.
+      const principalRef = randomUUID();
+      const customerRef = (await installer!.query(`UPDATE public.clients SET principal_id=$2
+        WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id`, [sub, principalRef])).rows[0].id;
+      async function verifyPanels() {
+        const { operationId, ...sale } = (await orderEvidence(runtime, config, orderRef)).saleReviews[0];
+        expect(operationId).toBe(row.renewal_operation_id);
+        const account = await bindings.actions['account.read']({}, { config, commandKey: randomUUID(),
+          actor: { ...actor, principalRef, customerRef } });
+        const { composeAdminPortalActions } = await installed('host/admin-composition.ts');
+        const { dunningListResult } = await installed('shared/operator-operation-schemas.ts');
+        const admin = composeAdminPortalActions({ pool: runtime, authorizeOperator: async () => true });
+        const result = await admin['operator.dunningList']({}, { config, actor: { operatorRef: randomUUID() } });
+        const matches = (item: { subscriptionId: string }) => item.subscriptionId === sub;
+        for (const review of [account.value.renewal.subscriptions.find(matches)?.review,
+          dunningListResult.parse(result.value).items.find(matches)]) {
+          expect(review.operationId).toBe(operationId);
+          expect(review.sale).toEqual({ ...sale, observedAt: expect.any(String) });
+        }
+      }
+      if (!interruption) await verifyPanels();
       const { reviewFor, renewalReview }: typeof import('../../examples/neutral-store/host/renewal-review.js') =
         await installed('host/renewal-review.ts');
       if (interruption === 'pagination' || interruption === 'conflict') {
@@ -930,9 +972,10 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const report = await orderEvidence(runtime, config, orderRef);
       expect(report.saleReviews).toEqual([{ operationId: received.operationId, ...received.sale, observedAt: expect.any(String) }]);
       expect(JSON.stringify(report.saleReviews)).not.toContain(paid.id);
+      if (!interruption) await verifyPanels();
       const { createTaxPosting } = await installed('host/tax-transactions.ts');
       const other = createTaxPosting({ pool: runtime, taxLifecycle: boot('different-installation'), includeSubscriptions: true });
-      await expect(other.postPaidOrder(paid.metadata.paymentIntentId)).rejects.toThrow();
+      await expect(other.postPaidOrder(paid.metadata.paymentIntentId)).rejects.toThrow(/^tax_transaction_capture_review$/);
       expect(await state()).toMatchObject({ status: 'pending' });
       expect(taxClient.stats()).toEqual({ commits: 0, reversals: 0 });
       expect(await orderEvidence(runtime, { ...config, id: 'foreign' }, orderRef)).toBeNull();
