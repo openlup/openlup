@@ -553,6 +553,20 @@ BEGIN
         AND a.idempotency_key=left(p_idempotency_key,-length(':apply-result')) || ':record-attempt'
         AND a.request_payload->>'providerFlow'='renewal_preflight'
         AND i.active_attempt_id IS DISTINCT FROM a.id
+        -- A second worker may have completed the real provider call
+        -- for this generation. Its failure uses the same apply key.
+        AND NOT EXISTS (
+          SELECT FROM public.commerce_payment_attempts live
+          JOIN public.commerce_payment_state_transitions t
+            ON t.payment_attempt_id=live.id AND t.payment_intent_id=i.id
+          WHERE live.id=i.active_attempt_id AND live.payment_intent_id=i.id
+            AND live.idempotency_key=left(p_idempotency_key,-length(':apply-result')) || ':prepare-attempt'
+            AND t.reason='provider_attempt_finalized' AND t.to_status=live.status
+            AND t.idempotency_key=left(p_idempotency_key,-length(':apply-result')) || ':finalize-attempt:attempt_finalized'
+            AND NULLIF(a.response_payload->>'reason','') <> p_failure_reason
+            AND ((live.status='processing' AND p_failure_reason='provider_declined')
+              OR (live.status='requires_action' AND p_failure_reason='off_session_sca_required'))
+        )
     ) AND NOT EXISTS (
       SELECT FROM public.commerce_idempotency_keys
       WHERE scope='commerce.payment_result.apply' AND idempotency_key=p_idempotency_key

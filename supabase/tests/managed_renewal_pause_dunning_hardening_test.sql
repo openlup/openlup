@@ -1,6 +1,6 @@
 -- pgTAP: managed renewal, pause, and dunning hardening checks.
 BEGIN;
-SELECT plan(41);
+SELECT plan(47);
 UPDATE public.subscription_delivery_alignment_control SET mode = 'off' WHERE singleton;
 
 INSERT INTO public.catalog_products (id, slug, name, status)
@@ -395,7 +395,7 @@ UPDATE public.commerce_payment_state_transitions SET payload=payload || '{"provi
 WHERE payment_attempt_id=(SELECT active_attempt_id FROM _promised) AND reason='provider_attempt_prepared';
 SELECT throws_ok($$
   SELECT public.commerce_payment_control_prepare_provider_attempt(
-    'hard-retry-prep2-valid',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
+    'hard-retry-prep2-valid:prepare-attempt',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
     'off_session_payment','pm_due_retry_1','{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}')
 $$, '55000','payment_control_recovery_authority_invalid','original payer flow survives conflicting finalization');
 UPDATE public.commerce_payment_state_transitions SET payload=payload || '{"providerFlow":"off_session_payment"}'::jsonb
@@ -405,7 +405,7 @@ UPDATE public.commerce_payment_attempts SET request_payload=request_payload || '
 WHERE id=(SELECT active_attempt_id FROM _promised);
 SELECT throws_ok($$
   SELECT public.commerce_payment_control_prepare_provider_attempt(
-    'hard-retry-prep2-valid',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
+    'hard-retry-prep2-valid:prepare-attempt',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
     'off_session_payment','pm_due_retry_1','{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}')
 $$, '55000','payment_control_recovery_authority_invalid','payer failure cannot authorize an automatic charge');
 UPDATE public.commerce_payment_attempts SET request_payload=request_payload || '{"providerFlow":"off_session_payment"}'::jsonb
@@ -423,7 +423,7 @@ SELECT i.id,i.payment_id,p.provider,'retained-payer','payer-session','requires_a
 FROM public.commerce_payment_intents i JOIN _promised p ON p.id=i.id;
 SELECT throws_ok($$
   SELECT public.commerce_payment_control_prepare_provider_attempt(
-    'hard-retry-prep2-valid',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
+    'hard-retry-prep2-valid:prepare-attempt',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
     'off_session_payment','pm_due_retry_1','{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}')
 $$, '55000','payment_control_renewal_attempt_unresolved','non-current payer session blocks scheduled charge');
 UPDATE public.commerce_payment_intents SET active_attempt_id = (
@@ -431,7 +431,7 @@ UPDATE public.commerce_payment_intents SET active_attempt_id = (
 ) WHERE id=(SELECT id FROM _promised);
 SELECT is(
   public.commerce_payment_control_prepare_provider_attempt(
-    'hard-retry-prep2-valid',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
+    'hard-retry-prep2-valid:prepare-attempt',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
     'off_session_payment','pm_due_retry_1','{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}')
     #> '{paymentAttempt,replayed}', 'true'::jsonb, 'current payer session returns only a replay, never a dispatch');
 UPDATE public.commerce_payment_intents SET active_attempt_id = (SELECT active_attempt_id FROM _promised)
@@ -440,7 +440,7 @@ UPDATE public.commerce_payment_attempts SET status='created',provider_session_id
 WHERE idempotency_key='retained-payer';
 SELECT throws_ok($$
   SELECT public.commerce_payment_control_prepare_provider_attempt(
-    'hard-retry-prep2-valid',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
+    'hard-retry-prep2-valid:prepare-attempt',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
     'off_session_payment','pm_due_retry_1','{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}')
 $$, '55000','payment_control_renewal_attempt_unresolved','unresolved preparation without a session also blocks scheduled charge');
 SELECT ok(EXISTS (
@@ -454,7 +454,7 @@ UPDATE public.commerce_payment_attempts SET status='expired' WHERE idempotency_k
 
 CREATE TEMP TABLE _retry_prepared AS
 SELECT public.commerce_payment_control_prepare_provider_attempt(
-  'hard-retry-prep2-valid',
+  'hard-retry-prep2-valid:prepare-attempt',
   (SELECT id FROM public.commerce_payment_intents WHERE subscription_cycle_id = 'c9500000-0000-4000-8000-000000000005'),
   ('str' || 'ipe'), 'hard:card:prep2:valid', 'fp:prep2:valid', 'off_session_payment', 'pm_due_retry_1',
   '{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}'::jsonb
@@ -468,12 +468,12 @@ FROM _retry_prepared;
 
 -- A competing worker can lose its method before the provider returns.
 SELECT public.commerce_payment_control_record_attempt(
-  'other-worker:record-attempt',(SELECT intent_id FROM _retry_prep2_ids),
+  'hard-retry-prep2-valid:record-attempt',(SELECT intent_id FROM _retry_prep2_ids),
   (SELECT provider FROM _promised),NULL,NULL,'blocked_preflight',NULL,
   '{"providerFlow":"renewal_preflight"}','{"providerCall":false,"reason":"payment_method_revoked"}');
 SELECT throws_ok($$
   SELECT public.commerce_payment_control_apply_result(
-    'other-worker:apply-result',(SELECT intent_id FROM _retry_prep2_ids),
+    'hard-retry-prep2-valid:apply-result',(SELECT intent_id FROM _retry_prep2_ids),
     NULL,'failed',now(),'payment_method_revoked')
 $$,'55000','payment_control_preflight_attempt_changed','a no-call failure cannot settle another worker charge');
 SELECT ok(EXISTS (
@@ -486,6 +486,48 @@ SELECT ok(EXISTS (
     AND s.status='active'
 ), 'live automatic attempt, rung, promise and subscription survive the competing refusal');
 
+
+SAVEPOINT competing_failure;
+SELECT public.commerce_payment_control_finalize_provider_attempt(
+  'hard-retry-prep2-valid:finalize-attempt',intent_id,attempt_id,
+  'hard:card:prep2:valid','fp:prep2:valid',NULL,NULL,'processing',NULL,'{}','{}')
+FROM _retry_prep2_ids;
+SELECT throws_ok($$
+  SELECT public.commerce_payment_control_apply_result(
+    'hard-retry-prep2-valid:apply-result',(SELECT intent_id FROM _retry_prep2_ids),
+    NULL,'failed',now(),'payment_method_revoked')
+$$,'55000','payment_control_preflight_attempt_changed','competing refusal stays inert after processing');
+SELECT is(public.commerce_payment_control_apply_result(
+  'hard-retry-prep2-valid:apply-result',intent_id,NULL,'failed',now(),'provider_declined')
+  #>> '{paymentResult,paymentAttemptId}',attempt_id::text,'provider_declined settles its own provider attempt')
+FROM _retry_prep2_ids;
+SELECT is(public.commerce_payment_control_apply_result(
+  'hard-retry-prep2-valid:apply-result',intent_id,NULL,'failed',now(),'provider_declined')
+  #>> '{paymentResult,replayed}','true','provider_declined replays without another retry')
+FROM _retry_prep2_ids;
+ROLLBACK TO competing_failure;
+RELEASE SAVEPOINT competing_failure;
+
+SAVEPOINT competing_failure;
+SELECT public.commerce_payment_control_finalize_provider_attempt(
+  'hard-retry-prep2-valid:finalize-attempt',intent_id,attempt_id,
+  'hard:card:prep2:valid','fp:prep2:valid',NULL,NULL,'requires_action','sca_required','{}','{}')
+FROM _retry_prep2_ids;
+SELECT throws_ok($$
+  SELECT public.commerce_payment_control_apply_result(
+    'hard-retry-prep2-valid:apply-result',(SELECT intent_id FROM _retry_prep2_ids),
+    NULL,'failed',now(),'payment_method_revoked')
+$$,'55000','payment_control_preflight_attempt_changed','competing refusal stays inert after requires_action');
+SELECT is(public.commerce_payment_control_apply_result(
+  'hard-retry-prep2-valid:apply-result',intent_id,NULL,'failed',now(),'off_session_sca_required')
+  #>> '{paymentResult,paymentAttemptId}',attempt_id::text,'off_session_sca_required settles its own provider attempt')
+FROM _retry_prep2_ids;
+SELECT is(public.commerce_payment_control_apply_result(
+  'hard-retry-prep2-valid:apply-result',intent_id,NULL,'failed',now(),'off_session_sca_required')
+  #>> '{paymentResult,replayed}','true','off_session_sca_required replays without another retry')
+FROM _retry_prep2_ids;
+ROLLBACK TO competing_failure;
+RELEASE SAVEPOINT competing_failure;
 
 UPDATE public.commerce_payment_attempts
    SET created_at = now() - interval '45 minutes', updated_at = now() - interval '45 minutes'

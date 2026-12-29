@@ -57,10 +57,15 @@ retry authorization. The forward leaves existing retry dates in place.
 For a managed renewal with an automatic provider attempt, direct imports
 that contacted the provider must identify the unattended flow. A blocked
 preflight records a replayable receipt without replacing the active attempt.
-The managed worker pairs `:record-attempt` with `:apply-result`. Under the
+The managed worker records `request_payload.providerFlow = 'renewal_preflight'`
+and the no-call reason in `response_payload.reason`. It pairs `:record-attempt` with `:apply-result`. Under the
 intent lock, a fresh eventless failure for a different active attempt raises
 `payment_control_preflight_attempt_changed`. Reconcile the live attempt before
-retrying. Custom workers must preserve this key pairing for the same guard.
+retrying. Custom workers must preserve those fields and the key pairing.
+When two workers share a generation, the active `:prepare-attempt` and its
+matching `:finalize-attempt` transition can still settle a distinct
+`provider_declined` result for processing or `off_session_sca_required` for
+a required action. A completed result retains its fingerprint and replay rules.
 A prior payer failure cannot grant unattended authority, even after later
 updates to the request. Older rows without a flow still require the existing
 recovery evidence. A preflight-only renewal keeps its original retry schedule.
