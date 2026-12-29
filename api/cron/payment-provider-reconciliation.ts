@@ -1,3 +1,4 @@
+import type { InvoiceSettlementPort } from "@openlup/platform/invoicing/contracts";
 import type { VercelRequest, VercelResponse } from "../../server/_lib/types/vercel.js";
 import { safeMessage as safeCronMessage } from "../_cron/safeMessage.js";
 import { createSupabaseDataGateway } from "../../server/adapters/supabase/dataGateway.js";
@@ -44,6 +45,8 @@ export async function runPaymentProviderReconciliationCron(
   providerFactory: (env: Env) => ProviderRegistry = createPaymentProviderReadbackRegistry,
   settlementReaderFactory: SettlementReaderFactory = createStripePayoutSettlementReader,
   activationBindingResolver: ActivationBindingResolver = resolveSubscriptionActivationBinding,
+  // Bind the reader and recorder to the same merchant account in trusted host composition.
+  itemSettlement?: InvoiceSettlementPort,
 ): Promise<CronHttpResult> {
   return runManagedSweepCron<{ providers: ProviderRegistry; stripeSettlementReader: StripePayoutSettlementReader | null }>({
     req,
@@ -85,7 +88,7 @@ export async function runPaymentProviderReconciliationCron(
         autoReopenPreparedAbsence: env.COMMERCE_PSP_PREPARED_ABSENCE_AUTO_REOPEN_ENABLED === "true",
       });
       const paidActivationGaps = await createSupabasePaidActivationGapPort(client as never).reconcile();
-      const stripeSettlement = await syncOptionalStripeSettlements(stripeSettlementReader, client);
+      const stripeSettlement = await syncOptionalStripeSettlements(stripeSettlementReader, client, itemSettlement);
       return {
         status: result.ok ? "success" : "failed",
         summary: {
@@ -162,16 +165,20 @@ async function runDirectActivationReconciliation(
 async function syncOptionalStripeSettlements(
   reader: StripePayoutSettlementReader | null,
   client: unknown,
+  itemSettlement?: InvoiceSettlementPort,
 ): Promise<Record<string, unknown>> {
   if (!reader) {
     return { checked: 0, recorded: 0, replayed: 0, skipped: true, reason: "stripe_settlement_import_unsupported" };
   }
   try {
+    if (itemSettlement) return await syncStripePayoutSettlements({ reader, itemSettlement });
     return await syncStripePayoutSettlements({
       reader,
       accountingPort: createSupabaseAccountingControlPort(client as never),
     });
   } catch (error) {
+    // A write can commit before the response is lost. Reconcile with the same keys.
+    if (itemSettlement) return { failed: true, reason: "payout_items_require_reconciliation" };
     return { checked: 0, recorded: 0, replayed: 0, failed: true, reason: safeMessage(error) };
   }
 }

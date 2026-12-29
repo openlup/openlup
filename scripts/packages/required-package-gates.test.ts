@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveNpmCli } from "../local-toolchain.mjs";
+import { compileTypeFilesBatchAsync } from "./cold-consumer/compiler.ts";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { PUBLIC_REPOSITORY_URL } from "./package-manifest-policy.ts";
 import { resolvePackageGateVitestWorkers, runRequiredPackageGates } from "./required-package-gates.ts";
@@ -359,6 +360,101 @@ syncBuiltinESMExports();
     expect(phases).toContain("consumer:alpha");
     expect(phases).toContain("required:beta");
   }, 60_000);
+
+  it("runs @openlup/platform ci:required sequentially inside the two-slot package pool and flushes failure stderr once", () => {
+    const input = fixture({ names: ["alpha", "beta", "platform"] });
+    const platformManifestPath = join(input.root, "packages/platform/package.json");
+    const platformManifest = JSON.parse(readFileSync(platformManifestPath, "utf8")) as { scripts: Record<string, string> };
+    platformManifest.scripts["test:coverage"] = "node ../../tools/run-phase.mjs platform-coverage pass";
+    platformManifest.scripts["test:consumer"] = "node ../../tools/run-phase.mjs platform-consumer pass";
+    platformManifest.scripts["ci:required"] = "npm run test:coverage && npm run test:consumer";
+    writeFileSync(platformManifestPath, JSON.stringify(platformManifest));
+    for (const pkg of ["alpha", "beta"] as const) {
+      const manifestPath = join(input.root, "packages", pkg, "package.json");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { scripts: Record<string, string> };
+      manifest.scripts["ci:required"] = `node ../../tools/run-phase.mjs ${pkg} pass`;
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+    }
+    writeFileSync(join(input.root, "tools/run-phase.mjs"), `
+import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const [label, outcome] = process.argv.slice(2);
+const root = resolve("../..");
+const activeDir = join(root, "scratch/active-slots");
+const slotFile = join(activeDir, label);
+mkdirSync(activeDir, { recursive: true });
+writeFileSync(slotFile, label);
+await new Promise(r => setTimeout(r, 150));
+const active = readdirSync(activeDir);
+if (label.startsWith("platform-") && active.includes("platform-coverage") && active.includes("platform-consumer")) {
+  throw new Error("platform coverage and consumer overlapped concurrently");
+}
+appendFileSync(join(root, "scratch/peak.log"), String(active.length) + "\\n");
+rmSync(slotFile, { force: true });
+appendFileSync(join(root, "trace.jsonl"), JSON.stringify({ phase: "slot", name: label }) + "\\n");
+if (outcome === "fail") {
+  console.error("synthetic-platform-consumer-failure");
+  process.exit(1);
+}
+`);
+    git(input.root, "add", "-A");
+    git(input.root, "commit", "-qm", "Verify sequential platform ci:required inside two-slot package pool");
+    const passCommit = git(input.root, "rev-parse", "HEAD").trim();
+
+    const ok = invoke(input, passCommit);
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    const peaks = readFileSync(join(input.root, "scratch/peak.log"), "utf8").trim().split("\n").map(Number);
+    expect(Math.max(...peaks)).toBe(2);
+    const phases = observations(input.root).map(({ phase, name }) => `${phase}:${name}`);
+    expect(phases).toEqual(expect.arrayContaining(["slot:alpha", "slot:beta", "slot:platform-coverage", "slot:platform-consumer"]));
+    expect(phases.indexOf("slot:platform-consumer")).toBeGreaterThan(phases.indexOf("slot:platform-coverage"));
+
+    rmSync(input.output, { recursive: true, force: true });
+    rmSync(join(input.root, "scratch"), { recursive: true, force: true });
+    platformManifest.scripts["test:consumer"] = "node ../../tools/run-phase.mjs platform-consumer fail";
+    writeFileSync(platformManifestPath, JSON.stringify(platformManifest));
+    git(input.root, "add", "-A");
+    git(input.root, "commit", "-qm", "Break sequential platform consumer");
+    const failCommit = git(input.root, "rev-parse", "HEAD").trim();
+
+    const failed = invoke(input, failCommit);
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr.match(/synthetic-platform-consumer-failure/gu)).toHaveLength(1);
+    expect(failed.stderr).toContain("Package proof @openlup/platform FAILED");
+  }, 60_000);
+
+  it("settles all batched compiler invocations before throwing when a sibling fails", async () => {
+    const consumer = realpathSync(mkdtempSync(join(tmpdir(), "batch-compiler-settle-")));
+    roots.push(consumer);
+    const entrySource = join(consumer, "entry.ts");
+    const marker = join(consumer, "bundler-settled.txt");
+    const syntheticCompiler = join(consumer, "synthetic-tsc.mjs");
+    writeFileSync(entrySource, "export {};\n");
+    writeFileSync(syntheticCompiler, `
+import { readFileSync, writeFileSync } from "node:fs";
+import { env as childEnv } from "node:process";
+import { setTimeout as delay } from "node:timers/promises";
+const config = JSON.parse(readFileSync(process.argv[3], "utf8"));
+if (config.compilerOptions.moduleResolution === "NodeNext") {
+  console.error("nodenext-failed");
+  process.exit(2);
+}
+await delay(100);
+writeFileSync(${JSON.stringify(marker)}, "settled");
+if (childEnv.DUAL_FAIL === "1") process.exit(3);
+`);
+
+    await expect(
+      compileTypeFilesBatchAsync(consumer, syntheticCompiler, "settle", [entrySource], { env: {} }),
+    ).rejects.toThrow("nodenext-failed");
+    expect(existsSync(marker)).toBe(true);
+
+    rmSync(marker, { force: true });
+    await expect(
+      compileTypeFilesBatchAsync(consumer, syntheticCompiler, "settle", [entrySource], { env: { DUAL_FAIL: "1" } }),
+    ).rejects.toBeInstanceOf(AggregateError);
+    expect(existsSync(marker)).toBe(true);
+  }, 30_000);
 
   it("resolves package gate Vitest workers from explicit overrides, percentages, or host parallelism", () => {
     const previous = processEnvironment.VITEST_MAX_WORKERS;

@@ -10,6 +10,7 @@ import { env } from "node:process";
 import ts from "typescript";
 import { resolveNpmCli } from "../local-toolchain.mjs";
 import { provesPublishedDevLoop } from "./exact-set-qualification.mjs";
+import { captureBriefUpgrade } from "./distribution-cli-proof/catalogue-upgrade.ts";
 import { targetRenewalEnablementEntry } from "./distribution-cli-proof/starter-reconcile.ts";
 import { reminderInstallationTest, starterDisplayFiles, starterLifecycle, starterSettingsHost } from "./distribution-cli-proof.ts";
 
@@ -219,3 +220,24 @@ ${renewalEntry}        ...Object.fromEntries(${JSON.stringify(starterKeys)}.map(
   if (failures.length === 2) throw new AggregateError(failures, "Retained candidate proof and fixture deletion failed");
   if (failures.length === 1) throw failures[0];
 }, 180_000);
+
+it.each(["1.24.0", "1.24.0-candidate.012345abcdef"])("reconciles brief defaults for %s without losing store edits", version => {
+  const app = fixture(), target = fixture();
+  const paths = ["owned/acquisition-policy.ts", "owned/brief-store.ts", "owned/store.config.ts"];
+  const read = () => paths.map(path => readFileSync(join(app.directory, path), "utf8"));
+  for (const path of paths) {
+    app.write(path, "old\nkeep\ntheme\n");
+    target.write(path, "new\nkeep\ntheme\n");
+  }
+  expect(captureBriefUpgrade(app.directory, "1.22.0", version)).toBeUndefined();
+  expect(captureBriefUpgrade(app.directory, "1.23.0", "1.25.0")).toBeUndefined();
+  const upgrade = captureBriefUpgrade(app.directory, "1.23.0", version)!;
+  app.write("owned/store.config.ts", "local\nkeep\ntheme\n");
+  const before = read();
+  expect(() => upgrade.reconcile(app.directory, target.directory)).toThrow("starter_brief_upgrade_manual_reconciliation_required: owned/store.config.ts");
+  expect(read()).toEqual(before);
+  const theme = version === "1.24.0" ? "theme" : "custom";
+  app.write("owned/store.config.ts", `old\nkeep\n${theme}\n`);
+  upgrade.reconcile(app.directory, target.directory);
+  expect(read()).toEqual(["new\nkeep\ntheme\n", "new\nkeep\ntheme\n", `new\nkeep\n${theme}\n`]);
+});

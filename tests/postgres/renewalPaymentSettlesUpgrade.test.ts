@@ -52,7 +52,8 @@ it.each(["legacy", "bootstrap", "admin-managed"] as const)("upgrades the waiting
     expect(await lifecycleRows(store.owner)).toEqual(rows);
     expect(await attributes()).toEqual(before);
     expect(await routes()).toEqual(["retry", "manual", "customer"]);
-    const actions = ["renewal_sale_retry", "renewal_sale_binding", "renewal_sale_retry_state"];
+    const actions = ["renewal_sale_retry", "renewal_sale_binding", "renewal_sale_retry_state",
+      "renewal_sale_dispatch", "renewal_sale_capture", "subscription_retry_at_marker"];
     for (const name of actions) {
       expect(await routine(store.owner, name)).toEqual([expect.objectContaining({
         definer: true, anyone: false, settings: ["search_path=pg_catalog, pg_temp"],
@@ -65,8 +66,11 @@ it.each(["legacy", "bootstrap", "admin-managed"] as const)("upgrades the waiting
       FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname=ANY($1) ORDER BY proname`, [actions]);
     expect(grants.rows).toEqual([
       { proname: "renewal_sale_binding", allowed: ownerLogin },
+      { proname: "renewal_sale_capture", allowed: true },
+      { proname: "renewal_sale_dispatch", allowed: true },
       { proname: "renewal_sale_retry", allowed: true },
       { proname: "renewal_sale_retry_state", allowed: ownerLogin },
+      { proname: "subscription_retry_at_marker", allowed: ownerLogin },
     ]);
     const result = await store.runtime.query(`SELECT public.renewal_sale_retry(settlement_intent_id,'read','{}') AS stored,
       public.renewal_sale_retry(settlement_intent_id,'enroll','{}') AS late,

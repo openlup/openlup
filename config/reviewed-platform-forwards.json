@@ -12841,6 +12841,33 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "renewal-dispatch-and-capture",
+        "path": "db/platform/migrations/20261227140016_renewal_dispatch_and_capture.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+            "beforeSha256": "427a4d2946998884a97de2c6ec5b027ebe834dd3fc8a8cd47d7d056ff3d3a440",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.subscription_retry_at_marker(uuid,timestamptz,text,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.renewal_sale_dispatch(uuid,uuid,uuid,text,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.renewal_sale_capture(uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19909,6 +19936,32 @@
           "signature": "public.renewal_sale_retry(uuid,text,jsonb)",
           "beforeSha256": null,
           "afterSha256": "88702ca96c9a98f6e8511eb7e37c8d4a5bd8b07f1116da0025ffb82f8e18275b"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140016_renewal_dispatch_and_capture.sql",
+      "sha256": "0c92afeaf9f3cc78fc98f30400a45ca414851b0e6f447fbcacdece16e30b1ce8",
+      "functions": [
+        {
+          "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+          "beforeSha256": "427a4d2946998884a97de2c6ec5b027ebe834dd3fc8a8cd47d7d056ff3d3a440",
+          "afterSha256": "498658e9d91909d5ab0a15148d55e6b0035c59a2189c1e595cf9b5e381b3ccc7"
+        },
+        {
+          "signature": "public.subscription_retry_at_marker(uuid,timestamptz,text,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "405bcebf9f71b13d937b914e1223f9124b709d31e9d91af59bf3ce7fd8a5c456"
+        },
+        {
+          "signature": "public.renewal_sale_dispatch(uuid,uuid,uuid,text,timestamptz)",
+          "beforeSha256": null,
+          "afterSha256": "95dfc5b5b6f77262bf5a03cca7fb01895e185094988e23be84976a0643e27e71"
+        },
+        {
+          "signature": "public.renewal_sale_capture(uuid)",
+          "beforeSha256": null,
+          "afterSha256": "ada5c0a5663e8584002b5db0a5a611decd0e493b7cbf5e53ff886538fb64125f"
         }
       ]
     }

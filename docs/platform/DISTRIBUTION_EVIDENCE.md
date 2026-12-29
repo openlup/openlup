@@ -385,7 +385,10 @@ build, edit checks and all migrated applications retain their own proofs.
 
 Managed snapshots are derived from each extracted `ownership.json`, excluding
 generated and owned paths. A release that changes an owned file or its contract
-adds its own packaged starter migration. The
+adds its own packaged starter migration. For [1.23.0 to 1.24.0](../../packages/core/docs/guide/upgrade/v1-24-0.md),
+the proof captures three pristine owned files before customization, verifies
+managed replay preserves edits, then reconciles the acquisition policy, brief
+projection and store configuration together and checks replay again. The
 [1.1.0 to 1.2.0 procedure](../../packages/core/docs/guide/upgrade/v1-2-0.md#starter-applications-from-110)
 includes the target-only `owned/market.config.ts`. For 0.43.0→1.0.0 or 1.1.0
 the proof first follows the packaged

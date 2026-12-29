@@ -1,5 +1,6 @@
 /** Shared installed-consumer harness, isolation guards, and process helpers. */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -14,6 +15,38 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 export function command(name: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): string {
   return execFileSync(name, args, { cwd, env, encoding: "utf8", timeout: 120_000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
+export function commandAsync(name: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): Promise<string> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(name, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr?.on("data", (chunk: string) => { stderr += chunk; });
+    const timer = setTimeout(() => {
+      try {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      } catch {
+        // Child exited cleanly right before the timeout fired.
+      }
+    }, 120_000);
+    timer.unref();
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) rejectPromise(error);
+      else resolvePromise(stdout);
+    };
+    child.once("error", finish);
+    child.once("close", (code, signal) => {
+      if (code === 0) finish();
+      else finish(Object.assign(new Error(`${name} ${args.join(" ")} exited with ${signal ?? code}\n${stdout}${stderr}`), { status: code, signal, stdout, stderr }));
+    });
+  });
+}
 let testPostgresImage: string | undefined;
 export function pinnedTestPostgresImage(): string {
   return testPostgresImage ??= command(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", `
@@ -26,6 +59,15 @@ export function consumerNode(consumer: string, source: string, args: string[] = 
   const script = join(consumer, "proof.mjs");
   writeFileSync(script, source);
   return command(process.execPath, [script, ...args], consumer);
+}
+export async function consumerNodeAsync(consumer: string, source: string, args: string[] = []): Promise<string> {
+  const script = join(consumer, `proof-${randomUUID()}.mjs`);
+  writeFileSync(script, source);
+  try {
+    return await commandAsync(process.execPath, [script, ...args], consumer);
+  } finally {
+    rmSync(script, { force: true });
+  }
 }
 
 export function assertConsumerIsolation(consumer: string, checkout: string, peersAbsent = true): void {
