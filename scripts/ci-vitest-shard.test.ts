@@ -368,6 +368,25 @@ describe("ci-vitest-shard", () => {
     expect(partitionShards([...Object.keys(durationsMs)].reverse(), 4, manifest)).toEqual(shards);
   });
 
+  it("includes catalogueReferencePacks, neutralStoreQuote, and neutralStorePurchaseContinuation in PACKED_DOCKER_SUITES and breaks LPT ties by fewest PostgreSQL suites", () => {
+    expect(PACKED_DOCKER_SUITES).toContain("tests/postgres/catalogueReferencePacks.test.ts");
+    expect(PACKED_DOCKER_SUITES).toContain("tests/postgres/neutralStoreQuote.test.ts");
+    expect(PACKED_DOCKER_SUITES).toContain("tests/postgres/neutralStorePurchaseContinuation.test.ts");
+
+    const manifest = {
+      defaultDurationMs: 100,
+      durationsMs: {
+        "tests/postgres/a.test.ts": 1000,
+        "tests/postgres/b.test.ts": 1000,
+        "tests/postgres/c.test.ts": 1000,
+        "src/heavy.test.ts": 1000,
+      },
+    };
+    const shards = partitionShards(Object.keys(manifest.durationsMs), 2, manifest);
+    const pgCounts = shards.map((s) => s.files.filter((f) => f.startsWith("tests/postgres/")).length).sort();
+    expect(pgCounts).toEqual([1, 2]);
+  });
+
   it("respects OPENLUP_VITEST_EXCLUDE_FILE when listing files", () => {
     const tempDir = mkdtempSync(join(tmpdir(), "ci-vitest-shard-"));
     try {

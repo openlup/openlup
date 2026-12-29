@@ -119,11 +119,14 @@ const GIT_FIXTURE_SUITE_SET = new Set(GIT_FIXTURE_SUITES);
  * distinct shards after placing `GIT_FIXTURE_SUITES`.
  */
 export const PACKED_DOCKER_SUITES = Object.freeze([
+  "tests/postgres/catalogueReferencePacks.test.ts",
   "tests/postgres/neutralStarterE4.test.ts",
   "tests/postgres/neutralStoreOwnedAdapters.test.ts",
   "tests/postgres/neutralStoreOwnedCardGroups.test.ts",
   "tests/postgres/neutralStoreOwnedTaxIndependence.test.ts",
   "tests/postgres/neutralStoreProviderRetry.test.ts",
+  "tests/postgres/neutralStorePurchaseContinuation.test.ts",
+  "tests/postgres/neutralStoreQuote.test.ts",
   "tests/postgres/starterBackup.test.ts",
   "tests/postgres/starterUpgradeVolumes.test.ts",
   "tests/postgres/subscriptionPublicRenewal.test.ts",
@@ -132,13 +135,18 @@ export const PACKED_DOCKER_SUITES = Object.freeze([
 ]);
 const PACKED_DOCKER_SUITE_SET = new Set(PACKED_DOCKER_SUITES);
 
+const isPostgresTestFile = (filePath) =>
+  filePath.startsWith("tests/postgres/")
+  || (filePath.startsWith("packages/platform/test/") && /postgres/i.test(filePath));
+
 /**
  * Deterministically partitions `files` into `totalShards` bins using Longest
  * Processing Time first (LPT) bin-packing with code-unit lexicographical
  * tie-breaking. `GIT_FIXTURE_SUITES` members are placed first, each on the
  * shard with the fewest members (then the lowest estimate, then the lowest
  * index); `PACKED_DOCKER_SUITES` members are then spread the same way; every
- * other file then follows the plain LPT rule.
+ * other file then follows the plain LPT rule (breaking ties for PostgreSQL
+ * suites by fewest PostgreSQL files already assigned).
  */
 export function partitionShards(files, totalShards, manifest) {
   if (!Number.isInteger(totalShards) || totalShards < 1) {
@@ -158,9 +166,11 @@ export function partitionShards(files, totalShards, manifest) {
   }));
   const gitFixtureCounts = shards.map(() => 0);
   const packedDockerCounts = shards.map(() => 0);
-  const place = (item, target) => {
-    target.estimatedDurationMs += item.weightMs;
-    target.files.push(item.file);
+  const pgCounts = shards.map(() => 0);
+  const place = (item, shardIndex) => {
+    shards[shardIndex].estimatedDurationMs += item.weightMs;
+    shards[shardIndex].files.push(item.file);
+    if (isPostgresTestFile(item.file)) pgCounts[shardIndex] += 1;
   };
 
   for (const item of weighted.filter(({ file }) => GIT_FIXTURE_SUITE_SET.has(file))) {
@@ -172,7 +182,7 @@ export function partitionShards(files, totalShards, manifest) {
       }
     }
     gitFixtureCounts[best] += 1;
-    place(item, shards[best]);
+    place(item, best);
   }
 
   for (const item of weighted.filter(({ file }) => !GIT_FIXTURE_SUITE_SET.has(file) && PACKED_DOCKER_SUITE_SET.has(file))) {
@@ -184,17 +194,19 @@ export function partitionShards(files, totalShards, manifest) {
       }
     }
     packedDockerCounts[best] += 1;
-    place(item, shards[best]);
+    place(item, best);
   }
 
   for (const item of weighted.filter(({ file }) => !GIT_FIXTURE_SUITE_SET.has(file) && !PACKED_DOCKER_SUITE_SET.has(file))) {
-    let target = shards[0];
+    const isPg = isPostgresTestFile(item.file);
+    let best = 0;
     for (let index = 1; index < shards.length; index += 1) {
-      if (shards[index].estimatedDurationMs < target.estimatedDurationMs) {
-        target = shards[index];
+      const weightDiff = shards[index].estimatedDurationMs - shards[best].estimatedDurationMs;
+      if (weightDiff < 0 || (weightDiff === 0 && isPg && pgCounts[index] < pgCounts[best])) {
+        best = index;
       }
     }
-    place(item, target);
+    place(item, best);
   }
 
   for (const shard of shards) {
