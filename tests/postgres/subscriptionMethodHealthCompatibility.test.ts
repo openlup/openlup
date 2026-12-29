@@ -9,6 +9,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { selectPlatformMigrationManifest, evaluateSelectedPlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
 import { qualifiedPostgresStartupOptions, assertQualifiedPostgresSession, qualifiedPostgresCatalogPayload } from "../../server/adapters/postgres/qualifiedInstall.js";
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import type { NativeRenewalPurchaseFacts, SubscriptionQueryExecutor, AutomaticRenewalRunDeps } from "@openlup/platform/subscriptions";
 import type { RenewalSettlementPort, RenewalPreparedSettlement, RenewalReservationResult } from "@openlup/platform/subscriptions/contracts";
 
@@ -19,7 +20,7 @@ let api: typeof import("@openlup/platform/subscriptions");
 let payments: typeof import("@openlup/platform/payments");
 let identity: typeof import("@openlup/platform/identity");
 let fulfillment: typeof import("@openlup/platform/fulfillment");
-let container: PostgresContainer | undefined, admin: Pool, migration: Pool, runtime: Pool;
+let container: PostgresContainer | undefined, pgLease: PgTemplateLease | null = null, admin: Pool, migration: Pool | undefined, runtime: Pool;
 let runtimeUrl: string;
 const selection = { generation: "qualified-v2", roleMode: "installer-managed", bootstrapLogin: "postgres",
   migrationLogin: "postgres", runtimeLogin: "g2_runtime", restoreLogin: "g2_restore" } as const;
@@ -39,28 +40,37 @@ beforeAll(async () => {
   api = await load("@openlup/platform/subscriptions"); payments = await load("@openlup/platform/payments");
   identity = await load("@openlup/platform/identity"); fulfillment = await load("@openlup/platform/fulfillment");
   const migrationsApi = await load("@openlup/platform/migrations");
-  container = await runPostgresContainer({ name: `g2-health-${process.pid}`, password: secret, runOptions: ["-e", "PGDATA=/var/lib/postgresql/g2-data"] });
-  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("G2 PostgreSQL unavailable");
-  admin = new Pool({ connectionString: container.connectionString });
-  for (const role of [selection.runtimeLogin, selection.restoreLogin]) await admin.query(`CREATE ROLE ${role}
-    LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${secret}'`);
-  migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(selection) });
-  const manifest = selectPlatformMigrationManifest(JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")), "qualified-v2",
-    { migrationIsBootstrap: true, hasRestore: true });
-  const migrations = [manifest.baseline, ...manifest.forward].map(({ file }) => ({ file, content: readFileSync(file, "utf8") }));
-  const runner = migrationsApi.createPostgresMigrationRunner({ connectionString: container.connectionString }, {
-    lockName: lock, root: process.cwd(), poolFactory: () => migration,
-    source: { readMigrations: () => ({ migrations, errors: [] }), readManifest: () => manifest,
-      evaluate: (input: Parameters<typeof evaluateSelectedPlatformMigrationManifest>[0]) => evaluateSelectedPlatformMigrationManifest(input, "qualified-v2"),
-      assertSession: (client: Parameters<typeof assertQualifiedPostgresSession>[0], applied: Parameters<typeof assertQualifiedPostgresSession>[1]) => assertQualifiedPostgresSession(client, applied, selection, lock) },
-    catalogProjectionPayload: (client: Parameters<typeof qualifiedPostgresCatalogPayload>[0]) => qualifiedPostgresCatalogPayload(client, selection, lock),
-  });
-  await runner.apply();
-  expect((await runner.status()).pending).toEqual([]); expect(await runner.apply()).toEqual({ applied: [] });
-  const url = new URL(container.connectionString); url.username = selection.runtimeLogin; url.password = secret;
-  // The selected installation's existing runtime group, never a migration/owner role.
-  url.searchParams.set("options", "-c role=service_role"); runtimeUrl = url.toString();
-  runtime = new Pool({ connectionString: runtimeUrl });
+  pgLease = await tryLeaseTemplateDatabase("qualified-v2", "subscription-method-health");
+  if (pgLease) {
+    admin = new Pool({ connectionString: pgLease.ownerUrl });
+    const url = new URL(pgLease.runtimeUrl);
+    // The selected installation's existing runtime group, never a migration/owner role.
+    url.searchParams.set("options", "-c role=service_role"); runtimeUrl = url.toString();
+    runtime = new Pool({ connectionString: runtimeUrl });
+  } else {
+    container = await runPostgresContainer({ name: `g2-health-${process.pid}`, password: secret, runOptions: ["-e", "PGDATA=/var/lib/postgresql/g2-data"] });
+    if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("G2 PostgreSQL unavailable");
+    admin = new Pool({ connectionString: container.connectionString });
+    for (const role of [selection.runtimeLogin, selection.restoreLogin]) await admin.query(`CREATE ROLE ${role}
+      LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${secret}'`);
+    migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(selection) });
+    const manifest = selectPlatformMigrationManifest(JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")), "qualified-v2",
+      { migrationIsBootstrap: true, hasRestore: true });
+    const migrations = [manifest.baseline, ...manifest.forward].map(({ file }) => ({ file, content: readFileSync(file, "utf8") }));
+    const runner = migrationsApi.createPostgresMigrationRunner({ connectionString: container.connectionString }, {
+      lockName: lock, root: process.cwd(), poolFactory: () => migration!,
+      source: { readMigrations: () => ({ migrations, errors: [] }), readManifest: () => manifest,
+        evaluate: (input: Parameters<typeof evaluateSelectedPlatformMigrationManifest>[0]) => evaluateSelectedPlatformMigrationManifest(input, "qualified-v2"),
+        assertSession: (client: Parameters<typeof assertQualifiedPostgresSession>[0], applied: Parameters<typeof assertQualifiedPostgresSession>[1]) => assertQualifiedPostgresSession(client, applied, selection, lock) },
+      catalogProjectionPayload: (client: Parameters<typeof qualifiedPostgresCatalogPayload>[0]) => qualifiedPostgresCatalogPayload(client, selection, lock),
+    });
+    await runner.apply();
+    expect((await runner.status()).pending).toEqual([]); expect(await runner.apply()).toEqual({ applied: [] });
+    const url = new URL(container.connectionString); url.username = selection.runtimeLogin; url.password = secret;
+    // The selected installation's existing runtime group, never a migration/owner role.
+    url.searchParams.set("options", "-c role=service_role"); runtimeUrl = url.toString();
+    runtime = new Pool({ connectionString: runtimeUrl });
+  }
   expect((await runtime.query(`SELECT current_user,(SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user) AS elevated`)).rows)
     .toEqual([{ current_user: "service_role", elevated: false }]);
   await admin.query(`INSERT INTO public.catalog_products(id,slug,name) VALUES('11111111-1111-4111-8111-111111111111','g2-refill','Refill');
@@ -74,7 +84,10 @@ beforeAll(async () => {
     skuRef: "G2-REFILL", totalQuantity: 1000, forSaleQuantity: 1000, reservedOrUnavailableQuantity: 0, syncRunId: "g2-sync" },
     inventoryClass: "sellable", lastSyncedAt: at, staleAfter: "2027-01-01T00:00:00.000Z" });
 }, postgresSetupTimeoutMs);
-afterAll(async () => { await closePostgres(container, [admin, migration, runtime].filter(Boolean)); });
+afterAll(async () => {
+  await closePostgres(container, [admin, migration, runtime].filter((p): p is Pool => Boolean(p)));
+  await pgLease?.release();
+});
 
 async function purchase(captured = true, declared = true) {
   const accounts = identity.createPostgresAccountLinkStore({ connectionString: runtimeUrl });

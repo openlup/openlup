@@ -5,12 +5,18 @@ import { z } from "zod";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { createInventoryBindings, createNewPurchaseStockAvailabilityPort, createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 
 const EPOCH = Date.UTC(2030, 0, 1, 12), HOUR = 3_600_000, DAY = 24 * HOUR;
 const at = (offset = 0) => new Date(EPOCH + offset).toISOString();
-let container: PostgresContainer | undefined, pool: Pool, db: PoolClient;
+let container: PostgresContainer | undefined, lease: PgTemplateLease | null = null, pool: Pool, db: PoolClient;
 beforeAll(async () => {
+  lease = await tryLeaseTemplateDatabase("legacy", "new-purchase-stock");
+  if (lease) {
+    pool = new Pool({ connectionString: lease.ownerUrl });
+    return;
+  }
   if (!await dockerAvailable()) throw new Error("Native preview proof requires Docker PostgreSQL");
   container = await runPostgresContainer({ name: `new-purchase-stock-${process.pid}`, password: "synthetic-conformance" });
   if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Native preview PostgreSQL unavailable");
@@ -19,7 +25,10 @@ beforeAll(async () => {
 }, postgresSetupTimeoutMs);
 beforeEach(async () => { db = await pool.connect(); await db.query("BEGIN"); });
 afterEach(async () => { if (db) { await db.query("ROLLBACK"); db.release(); } });
-afterAll(async () => { await closePostgres(container, pool); }, postgresTeardownTimeoutMs);
+afterAll(async () => {
+  try { await closePostgres(container, pool); }
+  finally { await lease?.release(); }
+}, postgresTeardownTimeoutMs);
 
 async function stock(quantity = 20) {
   const skuId = randomUUID(), source = randomUUID(), sku = `SKU-${skuId}`;

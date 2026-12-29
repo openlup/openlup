@@ -13,6 +13,7 @@ import {
 } from "@openlup/platform/subscriptions";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions } from "../../server/adapters/postgres/qualifiedInstall.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import {
   assertNativeStoreForward,
   readReviewedForwardRegistry,
@@ -70,6 +71,7 @@ const installation = {
 } as const;
 
 let container: PostgresContainer | undefined;
+let lease: PgTemplateLease | null = null;
 let owner: Pool;
 let runtime: Pool;
 
@@ -121,6 +123,12 @@ async function createSlideFixture(nextCycleAt: string, keepOperation = false) {
 }
 
 beforeAll(async () => {
+  lease = await tryLeaseTemplateDatabase("qualified-v2", "settings-wave4a");
+  if (lease) {
+    owner = new Pool({ connectionString: lease.ownerUrl });
+    runtime = new Pool({ connectionString: lease.runtimeUrl });
+    return;
+  }
   container = await runPostgresContainer({
     name: `settings-wave4a-${process.pid}`,
     password: "synthetic-wave4a-policy",
@@ -153,7 +161,8 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await closePostgres(container, [owner, runtime]);
+  try { await closePostgres(container, [owner, runtime]); }
+  finally { await lease?.release(); }
 }, postgresTeardownTimeoutMs);
 
 it("registers the Wave 4A forward cleanly with pinned search_path and service_role grants", async () => {

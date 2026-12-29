@@ -7,6 +7,7 @@ import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import {
   closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, dockerAvailable,
   runPostgresContainer,
@@ -25,6 +26,7 @@ let ready = false;
 let platformPool: Pool | null = null;
 let directApplied: string[] = [];
 let container: PostgresContainer | null = null;
+let lease: PgTemplateLease | null = null;
 
 async function createPool(connectionString: string): Promise<Pool> {
   const pg = await import("pg");
@@ -33,6 +35,13 @@ async function createPool(connectionString: string): Promise<Pool> {
 }
 
 beforeAll(async () => {
+  lease = await tryLeaseTemplateDatabase("legacy", "admin-membership");
+  if (lease) {
+    platformPool = await createPool(lease.ownerUrl);
+    directApplied = (await platformPool.query<{ catalog_path: string }>("SELECT catalog_path FROM public.platform_schema_migrations")).rows.map((r) => r.catalog_path);
+    ready = true;
+    return;
+  }
   if (!(await dockerAvailable())) return;
 
   container = await runPostgresContainer({ name: CONTAINER, password: "membership" });
@@ -46,7 +55,8 @@ beforeAll(async () => {
 }, postgresSetupTimeoutMs);
 
 afterAll(async () => {
-  await closePostgres(container, platformPool);
+  try { await closePostgres(container, platformPool); }
+  finally { await lease?.release(); }
 }, postgresTeardownTimeoutMs);
 
 function requirePostgres(ctx: { skip: (note?: string) => void }): void {
