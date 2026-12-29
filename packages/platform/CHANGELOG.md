@@ -122,6 +122,8 @@ Migration: Keep existing calls to `compareTaxRecalculationProbe` unchanged. The 
 
 ### Starter application (examples/neutral-store)
 
+Migration: Before upgrading the starter, check `legal.returnsDays` in your store configuration. The server and worker now require a whole number from 0 to 365 inclusive. If your policy requires a longer window, keep your current starter until it can represent that policy.
+
 Report `state: "skipped"`, `reason: "not_configured"`, and exit `0` with `OPENLUP_JOBS_NOT_MOUNTED` from `openlup jobs doctor --app <module> --json` when `createJobsInput()` throws `starter_store_jobs_not_mounted` on an extracted store with no `storeJobs` mount.
 
 Refuse incompatible `openlupPlatformRange` manifests in `openlup recipe add` with exit `1` and `OPENLUP_E_RECIPE_PLATFORM_RANGE` before reading remaining recipe files or mutating the destination directory, matching `openlup recipe plan` and `openlup recipe verify`.
