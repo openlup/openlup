@@ -38,6 +38,11 @@ const snapshot: z.ZodType<PostgresProviderAttemptSnapshot> = z.object({ orderId:
   paymentAttempt: z.object({ id: z.guid(), paymentIntentId: z.guid(), paymentId: z.guid(), provider: z.string(),
     status: z.string(), providerAttemptId: z.string().nullable(), providerSessionId: z.string().nullable(), idempotencyKey: z.string() }) });
 
+function isSaleRetry(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): boolean {
+  return !!request.paymentScope && request.purpose === "renewal-unattended"
+    && typeof request.attemptRef === "string" && request.attemptRef.startsWith("sale-retry:");
+}
+
 /** Explicit host selection; no SDK construction, provider call or automatic reopen. */
 export function createPostgresProviderPaymentRail(input: {
   /** Independently committed calls; never execute a provider inside a host transaction. */
@@ -105,14 +110,16 @@ export function createPostgresProviderPaymentRail(input: {
     async execute(supplied: Parameters<PaymentAttemptPort["validateInput"]>[0]) {
       // Only the prepared row names the attempt; a caller's own value never reaches the adapter.
       const { attemptId: _callerAttemptId, ...own } = supplied as Parameters<PaymentAttemptPort["execute"]>[0];
-      // Admission and dispatch must see the same scoped request across the database await.
-      const request = own.paymentScope ? structuredClone(own) : own;
-      const sale = request.paymentScope && request.purpose === "renewal-unattended" && request.attemptRef.startsWith("sale-retry:");
-      const owner = sale ? saleOwner : undefined;
+      // Preserve ordinary synchronous normalization. A validator must neither
+      // promote an ordinary request into a sale nor retain the dispatched input.
+      const candidate = own.paymentScope ? structuredClone(own) : own;
+      const suppliedSale = isSaleRetry(candidate);
+      const owner = suppliedSale ? saleOwner : undefined;
       if (owner) {
         owner.check();
-        owner.validate(structuredClone(request));
-      } else input.adapter.attemptPort.validateInput(request);
+        owner.validate(structuredClone(candidate));
+      } else input.adapter.attemptPort.validateInput(suppliedSale ? structuredClone(candidate) : candidate);
+      const request = suppliedSale ? candidate : structuredClone(candidate);
       if (request.mode !== input.mode) throw new Error("payment_provider_mode_mismatch");
       const selected = request.paymentScope;
       const scope = selected && {
@@ -133,7 +140,7 @@ export function createPostgresProviderPaymentRail(input: {
         purpose: request.purpose, mode: request.mode, amountMinor: request.money.amountMinor, currency: request.money.currency,
         orderMode: request.purpose === "renewal-unattended" ? "subscription_cycle" : request.orderMode ?? "one_time",
         methodSelection: request.methodSelection ?? null, storedMethod: request.storedMethod ?? null };
-      if (sale && (!owner || !scope || scope.mode !== "test" || scope.currency !== "USD" || scope.methodKey !== "card"
+      if (isSaleRetry(request) && (!owner || !scope || scope.mode !== "test" || scope.currency !== "USD" || scope.methodKey !== "card"
         || request.attemptRef !== request.providerIdempotencyKey)) throw new Error("subscription_retry_recovery_not_authorized");
       owner?.check();
       const persistence = owner?.persistence ?? control;

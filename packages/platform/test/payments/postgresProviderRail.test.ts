@@ -127,6 +127,57 @@ describe("createPostgresProviderPaymentRail persistence fallback", () => {
         .toEqual(["ready", "expired", "delayed", "mutated", "uncertain"].includes(state) ? [[INTENT_ID, ATTEMPT_ID, saleGeneration, digest, deadline]] : []);
     });
 
+  it.each(["scope", "purpose", "key", "downgrade", "retained"])(
+    "keeps validation from changing the renewal route (%s)", async change => {
+      for (const configured of [false, true]) {
+        const { executor, calls } = createRecordingExecutor(true);
+        const base = buildCustomAdapter({ kind: "client-confirmed", payload: TRANSIENT_HANDOFF });
+        const key = "sale-retry:b5554ad9-7674-492c-a097-d01663bf541d";
+        const scope = { installationRef: "shop", channelKey: "custom_psp", providerKey: "custom_psp",
+          mode: "test" as const, methodKey: "card", currency: "USD", accountRef: "merchant" };
+        const sent: string[] = [];
+        let leases = 0;
+        const rail = createPostgresProviderPaymentRail({ executor, mode: "test",
+          adapter: { ...base, accountScope: { mode: "test", accountRef: "merchant" },
+            attemptPort: { validateInput(input) {
+              if (change === "scope") input.paymentScope = scope;
+              if (change === "purpose") input.purpose = "renewal-unattended";
+              if (change === "key") input.attemptRef = key;
+              if (change === "downgrade") delete input.paymentScope;
+              if (change === "retained") {
+                input.orderRef = "normalized";
+                queueMicrotask(() => { input.attemptRef = key; input.money.amountMinor++; });
+              }
+            }, execute(input) {
+              sent.push(input.attemptRef);
+              expect(input.money.amountMinor).toBe(6436);
+              return base.attemptPort.execute(input);
+            } } },
+          ...(configured ? { async saleRetryLease() {
+            leases++;
+            return { digest: "d".repeat(64), deadline: "2040-03-01T10:00:00Z" };
+          } } : {}),
+          truth: { contractVersion: "payment.truth.v1", provider: "custom_psp", providerReference: "test-ref", environment: "test" },
+          resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null });
+        const result = rail.execute({ attemptRef: change === "key" || change === "retained" ? "ordinary" : key,
+          intentRef: INTENT_ID, fingerprint: "order", providerIdempotencyKey: change === "retained" ? "ordinary" : key,
+          money: { amountMinor: 6436, currency: "USD" }, mode: "test", purpose: change === "purpose" ? "initial" : "renewal-unattended",
+          methodSelection: { family: "card" }, ...(change === "scope" ? {} : { paymentScope: scope }) });
+        if (change === "retained" || (configured && change === "downgrade")) {
+          expect((await result).attempt.providerAttemptId).toBe("remote-77");
+          expect(sent).toEqual([change === "retained" ? "ordinary" : key]);
+          expect(leases).toBe(change === "retained" ? 0 : 1);
+          if (change === "retained") expect(JSON.parse(String(calls.at(-1)?.values[9])))
+            .toMatchObject({ amountMinor: 6436, orderRef: "normalized" });
+        } else {
+          await expect(result).rejects.toThrow("subscription_retry_recovery_not_authorized");
+          expect(calls).toEqual([]);
+          expect(leases).toBe(0);
+          expect(sent).toEqual([]);
+        }
+      }
+    });
+
   it.each(["lease", "adapter", "port", "account", "executor", "sent", "signed"])(
     "keeps the original sale owner across %s changes", async stage => {
       const account = { mode: "test" as const, accountRef: "merchant" };
