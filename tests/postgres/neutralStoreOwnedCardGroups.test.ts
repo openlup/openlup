@@ -857,11 +857,13 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         const admin = composeAdminPortalActions({ pool: runtime, authorizeOperator: async () => true });
         const result = await admin['operator.dunningList']({}, { config, actor: { operatorRef: randomUUID() } });
         const matches = (item: { subscriptionId: string }) => item.subscriptionId === sub;
-        for (const review of [account.value.renewal.subscriptions.find(matches)?.review,
+        const subscription = account.value.renewal.subscriptions.find(matches);
+        for (const review of [subscription?.review,
           dunningListResult.parse(result.value).items.find(matches)]) {
           expect(review.operationId).toBe(operationId);
           expect(review.sale).toEqual({ ...sale, observedAt: expect.any(String) });
         }
+        return subscription.careRevision;
       }
       if (!interruption) await verifyPanels();
       const { reviewFor, renewalReview }: typeof import('../../examples/neutral-store/host/renewal-review.js') =
@@ -972,15 +974,32 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const report = await orderEvidence(runtime, config, orderRef);
       expect(report.saleReviews).toEqual([{ operationId: received.operationId, ...received.sale, observedAt: expect.any(String) }]);
       expect(JSON.stringify(report.saleReviews)).not.toContain(paid.id);
-      if (!interruption) await verifyPanels();
+      const careRevision = !interruption ? await verifyPanels() : undefined;
       const { createTaxPosting } = await installed('host/tax-transactions.ts');
       const other = createTaxPosting({ pool: runtime, taxLifecycle: boot('different-installation'), includeSubscriptions: true });
       await expect(other.postPaidOrder(paid.metadata.paymentIntentId)).rejects.toThrow(/^tax_transaction_capture_review$/);
       expect(await state()).toMatchObject({ status: 'pending' });
       expect(taxClient.stats()).toEqual({ commits: 0, reversals: 0 });
       expect(await orderEvidence(runtime, { ...config, id: 'foreign' }, orderRef)).toBeNull();
+      if (!interruption) {
+        // A new address for the next parcel cannot change the paid order being reported.
+        expect(careRevision).toMatch(/^[a-f0-9]{64}$/);
+        const change = await bindings.actions['subscription.address']({
+          subscriptionRef: sub, careRevision, recipientName: 'Example Buyer', phone: input.phone,
+          line1: '2 Market Street', city: 'New York', postalCode: '10001', countryCode: 'US', subdivisionCode: 'NY',
+        }, { config, actor: { ...actor, principalRef, customerRef }, commandKey: randomUUID() });
+        expect(change).toMatchObject({ ok: true, value: { appliesFrom: 'next_parcel', replayed: false } });
+        const { original, future } = (await runtime!.query(`SELECT
+          public.commerce_read_destination('order', $1::uuid) AS original,
+          public.commerce_read_destination('subscription', $2::uuid) AS future`, [row.order_id, sub])).rows[0];
+        expect(original.address).toMatchObject({ line1: input.line1, postalCode: input.postalCode });
+        expect(future.address).toMatchObject({ line1: '2 Market Street', postalCode: '10001' });
+        expect(future.destinationId).not.toBe(original.destinationId);
+      }
       taxLifecycle = boot();
       await job();
+      expect(await state()).toMatchObject({ state: 'recovered', status: 'committed' });
+      expect(taxClient.stats()).toEqual({ commits: 1, reversals: 0 });
       expect(await review()).toEqual([]);
       expect((await orderEvidence(runtime, config, orderRef)).saleReviews).toEqual([]);
       expect(await confirm()).toMatchObject({ status: 200 });
