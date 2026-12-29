@@ -21,6 +21,12 @@ It creates a working store with shop, guest checkout, subscriptions, customer pa
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/packages/core/AGENTS.md)
 
+## What's new in 1.25.0
+
+The starter worker now schedules sandbox invoices. Stores that explicitly manage stock manually can decide return stock without a custom binding. The first manual parcel records delivery details for replacements. Preserve your store-owned files during upgrade.
+
+Read [Upgrading to 1.25.0](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/packages/core/docs/guide/upgrade/v1-25-0.md) before you upgrade.
+
 ## What's new in 1.24.0
 
 Readiness observations can include provider bindings, stock and proof metadata. Existing hosts can omit the new fields. When upgrading a starter from 1.23.0, keep your store-owned files and review the projection steps before using new brief fields.

@@ -22,6 +22,12 @@ It creates a working store with shop, guest checkout, subscriptions, customer pa
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/packages/platform/AGENTS.md)
 
+## What's new in 1.25.0
+
+Apply the native renewal dispatch and capture migration followed by the return condition migration before starting updated services. Keep US tax-exclusive test renewal recovery manual during upgrade. There is no new Managed migration.
+
+Read [Upgrading to 1.25.0](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/packages/core/docs/guide/upgrade/v1-25-0.md) before you upgrade.
+
 ## What's new in 1.24.0
 
 Validate your store brief with `openlup brief check brief.json`. Check the commercial profile and requested providers, then use readiness to see which bindings and proofs are missing. Apply the ordered migrations for your PostgreSQL profile before upgrading workers. Keep experimental US test renewal recovery manual.
