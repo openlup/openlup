@@ -64,13 +64,11 @@ export function runRequiredPackageGates(
   if (!Array.isArray(workspaces)) throw new Error("package-gates: actual workspace discovery is missing");
   const packages = catalog.packages.filter(({ publish }) => publish);
   if (!packages.length) throw new Error("package-gates: no publishable packages");
-  const scriptsByDirectory = new Map<string, Record<string, string>>();
   for (const entry of packages) {
     if (!workspaces.includes(entry.directory)) throw new Error(`package-gates: ${entry.directory} is not an actual workspace`);
     const metadata = JSON.parse(readFileSync(join(root, entry.directory, "package.json"), "utf8"));
     if (metadata.name !== entry.name) throw new Error(`package-gates: workspace identity differs for ${entry.name}`);
     for (const script of ["api:check", "ci:required", "test:consumer"]) if (typeof metadata.scripts?.[script] !== "string" || !metadata.scripts[script].trim()) throw new Error(`package-gates: ${entry.name} needs executable ${script}`);
-    scriptsByDirectory.set(entry.directory, metadata.scripts as Record<string, string>);
   }
   const directory = resolve(root, output), started = performance.now();
   const run = (args: string[], env = isolatedConsumerEnv()) => execFileSync(process.execPath, [NPM_CLI, ...args], { cwd: root, env, stdio: "inherit" });
@@ -95,29 +93,17 @@ export function runRequiredPackageGates(
     run(["--workspace", `./${workspace}`, "run", "api:check"]);
     console.log(`Package API ${name}: ${Math.round(performance.now() - phase)} ms`);
   }
-  type ProofTask = { name: string; workspace: string; script: "ci:required" | "test:coverage" | "test:consumer" };
-  const tasks: ProofTask[] = packages.flatMap<ProofTask>(({ name, directory: workspace }) => {
-    const packageScripts = scriptsByDirectory.get(workspace);
-    const splitPlatformProofs = name === "@openlup/platform"
-      && packageScripts?.["ci:required"] === "npm run test:coverage && npm run test:consumer";
-    return splitPlatformProofs
-      ? [
-          { name, workspace, script: "test:coverage" },
-          { name, workspace, script: "test:consumer" },
-        ]
-      : [{ name, workspace, script: "ci:required" }];
-  });
   // Every publishable package's ci:required consumes the immutable prebuilt dist/ and verified
-  // tarballs inside its own isolated temp directory and disposable database; flattening
-  // @openlup/platform's coverage and consumer scripts into the same 2-slot pool lets them
-  // overlap once a peer finishes while strictly bounding concurrent heavy suites to 2 on 4-vCPU runners.
+  // tarballs inside its own isolated temp directory and disposable database; run one ci:required
+  // proof per package inside a 2-slot pool so sibling packages overlap without running
+  // @openlup/platform's heavy test:coverage and test:consumer concurrently on 4-vCPU runners.
   return (async () => {
-    const queue = [...tasks];
+    const queue = [...packages];
     const failures: unknown[] = [];
     const workerCount = Math.min(2, queue.length);
     await Promise.all(Array.from({ length: workerCount }, async () => {
       for (let entry = queue.shift(); entry; entry = queue.shift()) {
-        const { name, workspace, script } = entry;
+        const { name, directory: workspace } = entry;
         const phase = performance.now();
         const env = {
           ...isolatedConsumerEnv(),
@@ -127,17 +113,16 @@ export function runRequiredPackageGates(
           VITEST_MAX_WORKERS: resolvePackageGateVitestWorkers(),
           ...(processEnvironment.OPENLUP_SKIP_STARTER_CONSUMER === "1" ? { OPENLUP_SKIP_STARTER_CONSUMER: "1" } : {}),
         };
-        const label = script === "ci:required" ? "" : ` (${script})`;
         try {
-          const { stdout, stderr } = await runAsync(["--workspace", `./${workspace}`, "run", script], root, env);
+          const { stdout, stderr } = await runAsync(["--workspace", `./${workspace}`, "run", "ci:required"], root, env);
           if (stdout) process.stdout.write(stdout);
           if (stderr) process.stderr.write(stderr);
-          console.log(`Package proof ${name}${label}: ${Math.round(performance.now() - phase)} ms`);
+          console.log(`Package proof ${name}: ${Math.round(performance.now() - phase)} ms`);
         } catch (error) {
           const failure = error as Error & { stdout?: string; stderr?: string };
           if (failure.stdout) process.stdout.write(failure.stdout);
           if (failure.stderr) process.stderr.write(failure.stderr);
-          console.error(`Package proof ${name} FAILED (${Math.round(performance.now() - phase)} ms${script === "ci:required" ? "" : `, ${script}`}): ${failure.message}`);
+          console.error(`Package proof ${name} FAILED (${Math.round(performance.now() - phase)} ms): ${failure.message}`);
           failures.push(failure instanceof Error ? new Error(failure.message) : failure);
         }
       }

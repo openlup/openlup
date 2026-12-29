@@ -361,100 +361,66 @@ syncBuiltinESMExports();
     expect(phases).toContain("required:beta");
   }, 60_000);
 
-  it("overlaps @openlup/platform test:coverage and test:consumer concurrently while remaining fail-closed", () => {
-    const input = fixture({ names: ["alpha", "platform"] });
-    const platformManifestPath = join(input.root, "packages/platform/package.json");
-    const platformManifest = JSON.parse(readFileSync(platformManifestPath, "utf8")) as { scripts: Record<string, string> };
-    platformManifest.scripts["test:coverage"] = "node ../../tools/barrier.mjs coverage pass";
-    platformManifest.scripts["test:consumer"] = "node ../../tools/barrier.mjs consumer pass";
-    platformManifest.scripts["ci:required"] = "npm run test:coverage && npm run test:consumer";
-    writeFileSync(platformManifestPath, JSON.stringify(platformManifest));
-    writeFileSync(join(input.root, "tools/barrier.mjs"), `
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-const [phase, outcome] = process.argv.slice(2);
-const root = resolve("../..");
-const barrier = join(root, "scratch/platform-overlap");
-mkdirSync(barrier, { recursive: true });
-writeFileSync(join(barrier, phase), "started");
-const peer = phase === "coverage" ? "consumer" : "coverage";
-const deadline = Date.now() + 5000;
-while (!await import("node:fs").then(fs => fs.existsSync(join(barrier, peer)))) {
-  if (Date.now() > deadline) throw new Error("platform coverage and consumer did not overlap concurrently");
-  await new Promise(r => setTimeout(r, 20));
-}
-appendFileSync(join(root, "trace.jsonl"), JSON.stringify({ phase, name: "platform" }) + "\\n");
-if (outcome === "fail") {
-  console.error("synthetic-platform-" + phase + "-failure");
-  process.exit(1);
-}
-`);
-    git(input.root, "add", "-A");
-    git(input.root, "commit", "-qm", "Add overlapping platform barrier proof");
-    const passCommit = git(input.root, "rev-parse", "HEAD").trim();
-
-    const ok = invoke(input, passCommit);
-    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
-    const phases = observations(input.root).map(({ phase, name }) => `${phase}:${name}`);
-    expect(phases).toContain("coverage:platform");
-    expect(phases).toContain("consumer:platform");
-    expect(phases).toContain("required:alpha");
-    expect(phases).toContain("consumer:alpha");
-
-    rmSync(input.output, { recursive: true, force: true });
-    rmSync(join(input.root, "scratch/platform-overlap"), { recursive: true, force: true });
-    platformManifest.scripts["test:consumer"] = "node ../../tools/barrier.mjs consumer fail";
-    writeFileSync(platformManifestPath, JSON.stringify(platformManifest));
-    git(input.root, "add", "-A");
-    git(input.root, "commit", "-qm", "Break overlapping platform consumer");
-    const failCommit = git(input.root, "rev-parse", "HEAD").trim();
-
-    const failed = invoke(input, failCommit);
-    expect(failed.status).not.toBe(0);
-    expect(failed.stderr.match(/synthetic-platform-consumer-failure/gu)).toHaveLength(1);
-    expect(failed.stderr).toContain("Package proof @openlup/platform FAILED");
-  }, 60_000);
-
-  it("caps total concurrent package and split-platform proofs at two slots", () => {
+  it("runs @openlup/platform ci:required sequentially inside the two-slot package pool and flushes failure stderr once", () => {
     const input = fixture({ names: ["alpha", "beta", "platform"] });
     const platformManifestPath = join(input.root, "packages/platform/package.json");
     const platformManifest = JSON.parse(readFileSync(platformManifestPath, "utf8")) as { scripts: Record<string, string> };
-    platformManifest.scripts["test:coverage"] = "node ../../tools/slot-tracker.mjs coverage";
-    platformManifest.scripts["test:consumer"] = "node ../../tools/slot-tracker.mjs consumer";
+    platformManifest.scripts["test:coverage"] = "node ../../tools/run-phase.mjs platform-coverage pass";
+    platformManifest.scripts["test:consumer"] = "node ../../tools/run-phase.mjs platform-consumer pass";
     platformManifest.scripts["ci:required"] = "npm run test:coverage && npm run test:consumer";
     writeFileSync(platformManifestPath, JSON.stringify(platformManifest));
     for (const pkg of ["alpha", "beta"] as const) {
       const manifestPath = join(input.root, "packages", pkg, "package.json");
       const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { scripts: Record<string, string> };
-      manifest.scripts["ci:required"] = `node ../../tools/slot-tracker.mjs ${pkg}`;
+      manifest.scripts["ci:required"] = `node ../../tools/run-phase.mjs ${pkg} pass`;
       writeFileSync(manifestPath, JSON.stringify(manifest));
     }
-    writeFileSync(join(input.root, "tools/slot-tracker.mjs"), `
+    writeFileSync(join(input.root, "tools/run-phase.mjs"), `
 import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-const label = process.argv[2];
+const [label, outcome] = process.argv.slice(2);
 const root = resolve("../..");
 const activeDir = join(root, "scratch/active-slots");
 const slotFile = join(activeDir, label);
 mkdirSync(activeDir, { recursive: true });
 writeFileSync(slotFile, label);
 await new Promise(r => setTimeout(r, 150));
-const concurrent = readdirSync(activeDir).length;
-appendFileSync(join(root, "scratch/peak.log"), String(concurrent) + "\\n");
+const active = readdirSync(activeDir);
+if (label.startsWith("platform-") && active.includes("platform-coverage") && active.includes("platform-consumer")) {
+  throw new Error("platform coverage and consumer overlapped concurrently");
+}
+appendFileSync(join(root, "scratch/peak.log"), String(active.length) + "\\n");
 rmSync(slotFile, { force: true });
 appendFileSync(join(root, "trace.jsonl"), JSON.stringify({ phase: "slot", name: label }) + "\\n");
+if (outcome === "fail") {
+  console.error("synthetic-platform-consumer-failure");
+  process.exit(1);
+}
 `);
     git(input.root, "add", "-A");
-    git(input.root, "commit", "-qm", "Track simultaneous proof slots across packages and platform");
-    const commit = git(input.root, "rev-parse", "HEAD").trim();
+    git(input.root, "commit", "-qm", "Verify sequential platform ci:required inside two-slot package pool");
+    const passCommit = git(input.root, "rev-parse", "HEAD").trim();
 
-    const result = invoke(input, commit);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const ok = invoke(input, passCommit);
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
     const peaks = readFileSync(join(input.root, "scratch/peak.log"), "utf8").trim().split("\n").map(Number);
     expect(Math.max(...peaks)).toBe(2);
-    expect(observations(input.root).map(({ phase, name }) => `${phase}:${name}`)).toEqual(
-      expect.arrayContaining(["slot:alpha", "slot:beta", "slot:coverage", "slot:consumer"]),
-    );
+    const phases = observations(input.root).map(({ phase, name }) => `${phase}:${name}`);
+    expect(phases).toEqual(expect.arrayContaining(["slot:alpha", "slot:beta", "slot:platform-coverage", "slot:platform-consumer"]));
+    expect(phases.indexOf("slot:platform-consumer")).toBeGreaterThan(phases.indexOf("slot:platform-coverage"));
+
+    rmSync(input.output, { recursive: true, force: true });
+    rmSync(join(input.root, "scratch"), { recursive: true, force: true });
+    platformManifest.scripts["test:consumer"] = "node ../../tools/run-phase.mjs platform-consumer fail";
+    writeFileSync(platformManifestPath, JSON.stringify(platformManifest));
+    git(input.root, "add", "-A");
+    git(input.root, "commit", "-qm", "Break sequential platform consumer");
+    const failCommit = git(input.root, "rev-parse", "HEAD").trim();
+
+    const failed = invoke(input, failCommit);
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr.match(/synthetic-platform-consumer-failure/gu)).toHaveLength(1);
+    expect(failed.stderr).toContain("Package proof @openlup/platform FAILED");
   }, 60_000);
 
   it("settles all batched compiler invocations before throwing when a sibling fails", async () => {
