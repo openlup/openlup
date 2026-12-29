@@ -200,23 +200,26 @@ export async function astGrep(options?: SpawnOptions): Promise<CheckResult> {
     : { check: "ast-grep", status: "FAIL", detail: "structural rule errors", notes: tail(result.output) };
 }
 
-export async function astGrepHygiene(options?: SpawnOptions): Promise<CheckResult> {
-  const cacheOptions = options?.env ? { env: options.env } : undefined;
-  const filewide = await withStaticStageCache("ast-grep filewide ignore", async () => {
+export async function astGrepHygiene(options?: SpawnOptions & { cache?: boolean }): Promise<CheckResult> {
+  const { cache = false, ...spawnOptions } = options ?? {};
+  const runFilewide = async (): Promise<CheckResult> => {
     const result = await executeAsync(process.execPath, ["scripts/ast-grep/check-filewide-ignore.mjs"]);
     return result.code === 0
       ? { check: "ast-grep filewide ignore", status: "PASS", detail: `no file-wide ignores (${result.seconds} s)` }
       : { check: "ast-grep filewide ignore", status: "FAIL", detail: `file-wide ast-grep-ignore check failed (${result.seconds} s)`, notes: tail(result.output) };
-  }, cacheOptions);
-  if (filewide.status === "FAIL") {
-    return { check: "ast-grep hygiene", status: "FAIL", detail: filewide.detail, notes: filewide.notes };
-  }
-  const tests = await withStaticStageCache("ast-grep rule tests", async () => {
-    const result = await executeAsync("npx", ["--no", "--", "ast-grep", "test", "--skip-snapshot-tests"], options);
+  };
+  const runRuleTests = async (): Promise<CheckResult> => {
+    const result = await executeAsync("npx", ["--no", "--", "ast-grep", "test", "--skip-snapshot-tests"], options ? spawnOptions : undefined);
     return result.code === 0
       ? { check: "ast-grep rule tests", status: "PASS", detail: `rule tests pass (${result.seconds} s)` }
       : { check: "ast-grep rule tests", status: "FAIL", detail: `ast-grep rule tests failed (${result.seconds} s)`, notes: tail(result.output) };
-  }, cacheOptions);
+  };
+  const cacheOptions = spawnOptions.env ? { env: spawnOptions.env } : undefined;
+  const filewide = cache ? await withStaticStageCache("ast-grep filewide ignore", runFilewide, cacheOptions) : await runFilewide();
+  if (filewide.status === "FAIL") {
+    return { check: "ast-grep hygiene", status: "FAIL", detail: filewide.detail, notes: filewide.notes };
+  }
+  const tests = cache ? await withStaticStageCache("ast-grep rule tests", runRuleTests, cacheOptions) : await runRuleTests();
   if (tests.status === "FAIL") {
     return { check: "ast-grep hygiene", status: "FAIL", detail: tests.detail, notes: tests.notes };
   }

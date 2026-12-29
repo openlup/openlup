@@ -10,7 +10,6 @@ export const STATIC_CACHE_VERSION = "v1";
 export const STATIC_CACHE_DIR_NAME = "openlup-preflight-cache";
 export const CACHED_STATIC_STAGES = new Set([
   "ast-grep",
-  "ast-grep hygiene",
   "ast-grep filewide ignore",
   "ast-grep rule tests",
   "typecheck",
@@ -20,7 +19,6 @@ export const CACHED_STATIC_STAGES = new Set([
 
 export type CachedStaticStage =
   | "ast-grep"
-  | "ast-grep hygiene"
   | "ast-grep filewide ignore"
   | "ast-grep rule tests"
   | "typecheck"
@@ -56,7 +54,6 @@ const asciiSort = (left: string, right: string): number => (left < right ? -1 : 
 
 const STAGE_RULE_FILES: Readonly<Record<CachedStaticStage, readonly string[]>> = {
   "ast-grep": ["sgconfig.yml"],
-  "ast-grep hygiene": ["sgconfig.yml", "scripts/ast-grep/check-filewide-ignore.mjs"],
   "ast-grep filewide ignore": ["scripts/ast-grep/check-filewide-ignore.mjs"],
   "ast-grep rule tests": ["sgconfig.yml"],
   typecheck: [
@@ -81,7 +78,6 @@ const STAGE_RULE_FILES: Readonly<Record<CachedStaticStage, readonly string[]>> =
 
 const STAGE_RULE_DIRS: Readonly<Record<CachedStaticStage, readonly string[]>> = {
   "ast-grep": ["scripts/ast-grep/rules"],
-  "ast-grep hygiene": ["scripts/ast-grep/rules", "scripts/ast-grep/rule-tests"],
   "ast-grep filewide ignore": [],
   "ast-grep rule tests": ["scripts/ast-grep/rules", "scripts/ast-grep/rule-tests"],
   typecheck: [],

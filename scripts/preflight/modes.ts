@@ -370,7 +370,7 @@ export async function defaultPreflight(
       parallel: true,
       checks: [
         ["ast-grep", () => withStaticStageCache("ast-grep", () => astGrep())],
-        ["ast-grep hygiene", () => astGrepHygiene()],
+        ["ast-grep hygiene", () => astGrepHygiene({ cache: true })],
         ["neutrality", () => withStaticStageCache("neutrality", () => neutrality(base), { baseSha: base })],
         ...(affected ? [["publication policy", () => withStaticStageCache("publication policy", () => command("publication policy", "npm", [
           "run", "oss:published-tree", "--", "--policy", ...publicationBaseArgs(() => base),
