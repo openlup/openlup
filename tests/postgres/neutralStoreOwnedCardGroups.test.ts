@@ -747,6 +747,8 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const saleAction = async (action: string, input: object = {}) => (await runtime!.query(
         'SELECT public.renewal_sale_retry($1,$2,$3) AS data', [intent, action, { digest: policy.digest, ...input }])).rows[0].data;
       expect(await saleAction('read')).toMatchObject({ policy, versions: [] });
+      expect((await runtime!.query('SELECT public.renewal_sale_capture($1) IS NULL AS original',
+        [row.order_id])).rows).toEqual([{ original: true }]);
       // The normal settlement pass asks again before the 24-hour retry.
       // Its corroborating answer must not replace the original refusal.
       decline = false;
@@ -1288,6 +1290,21 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         const delayed = await installer!.connect();
         try {
           await delayed.query('BEGIN');
+          // Exercise the reader after simulated persisted refunds. A cumulative
+          // webhook alone cannot authorize a scoped renewal refund without positions.
+          await delayed.query('SAVEPOINT captured');
+          for (const status of ['partially_refunded', 'refunded']) {
+            expect((await delayed.query(`UPDATE public.payment_provider_states SET status=$1,payment_status=$1
+              WHERE id=$2 AND active_attempt_id=$3 AND status=$4 RETURNING status,payment_status`,
+              [status, intent, attempt, status === 'refunded' ? 'partially_refunded' : 'succeeded'])).rows)
+              .toEqual([{ status, payment_status: status }]);
+            if (status === 'refunded') expect((await delayed.query(
+              "UPDATE public.commerce_orders SET status='refunded' WHERE id=$1 AND status='paid' RETURNING status",
+              [row.order_id])).rows).toEqual([{ status }]);
+            expect((await delayed.query('SELECT public.renewal_sale_capture($1) data', [row.order_id])).rows)
+              .toEqual([{ data: verified }]);
+          }
+          await delayed.query('ROLLBACK TO SAVEPOINT captured');
           await delayed.query(`UPDATE public.tax_transactions
             SET renewal_retry=jsonb_set(renewal_retry,'{versions,0,captureBefore}',to_jsonb($2::timestamptz)) WHERE order_id=$1`,
             [row.order_id,verified.capturedAt]);
