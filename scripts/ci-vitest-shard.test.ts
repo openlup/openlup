@@ -272,18 +272,24 @@ describe("ci-vitest-shard", () => {
     expect(shards[1]!.estimatedDurationMs).toBe(DEFAULT_POSTGRES_DURATION_MS);
   });
 
-  it("keeps config/vitest-shard-weights.json sorted with positive weights", () => {
+  it("keeps config/vitest-shard-weights.json sorted with positive weights and unique plain/digest aliases", () => {
     const manifest = loadShardWeights(DEFAULT_WEIGHTS_PATH);
     expect(manifest.defaultDurationMs).toBeGreaterThan(0);
     const keys = Object.keys(manifest.durationsMs);
     expect(keys.length).toBeGreaterThan(100);
     const sortedKeys = [...keys].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
     expect(keys).toEqual(sortedKeys);
-    for (const value of Object.values(manifest.durationsMs)) {
+    const duplicateAliases: Array<{ plain: string; digest: string }> = [];
+    for (const [key, value] of Object.entries(manifest.durationsMs)) {
       expect(typeof value).toBe("number");
       expect(Number.isFinite(value)).toBe(true);
       expect(value).toBeGreaterThan(0);
+      const digest = digestKeyForPath(key);
+      if (digest !== key && Object.prototype.hasOwnProperty.call(manifest.durationsMs, digest)) {
+        duplicateAliases.push({ plain: key, digest });
+      }
     }
+    expect(duplicateAliases).toEqual([]);
   });
 
   it("never co-locates Git-fixture suites the way plain LPT put three of them in one shard", () => {
@@ -1149,6 +1155,54 @@ describe("ci-vitest-duration-reporter and median weight refresh", () => {
     ];
     expect(() => refreshShardWeightsFromArtifacts(emptyShardRuns, manifest, files, { minRuns: 5, arch: "arm64" }))
       .toThrow(/Need at least 5 green merge_group\/push runs for arch=arm64, found 4/);
+  });
+
+  it("deduplicates plain and sha256 digest aliases in both refreshShardWeights and refreshShardWeightsFromArtifacts", () => {
+    const measuredDual = "scripts/dual-measured.test.ts";
+    const unmeasuredDual = "scripts/dual-unmeasured.test.ts";
+    const digestOnly = "scripts/digest-only.test.ts";
+    const files = new Set([measuredDual, unmeasuredDual, digestOnly]);
+    const manifest = {
+      defaultDurationMs: 18,
+      durationsMs: {
+        [measuredDual]: 100,
+        [digestKeyForPath(measuredDual)]: 400,
+        [unmeasuredDual]: 150,
+        [digestKeyForPath(unmeasuredDual)]: 500,
+        [digestKeyForPath(digestOnly)]: 250,
+      },
+    };
+
+    const log = [
+      `✓ node ${measuredDual} (2 tests) 220ms`,
+      `✓ node ${digestOnly} (1 test) 310ms`,
+    ].join("\n");
+    const logResult = refreshShardWeights(log, manifest, files);
+    expect(logResult.weights.durationsMs).toEqual({
+      [measuredDual]: 220,
+      [unmeasuredDual]: 500,
+      [digestKeyForPath(digestOnly)]: 310,
+    });
+
+    const artifactRuns = [1, 2, 3, 4, 5].map((index) => ({
+      event: index % 2 === 0 ? "push" : "merge_group",
+      conclusion: "success",
+      shards: [{
+        schemaVersion: 1,
+        arch: "arm64",
+        files: [
+          { path: measuredDual, durationMs: 200 + index * 10 },
+          { path: digestOnly, durationMs: 300 + index * 10 },
+        ],
+      }],
+    }));
+    const artifactResult = refreshShardWeightsFromArtifacts(artifactRuns, manifest, files, { minRuns: 5, arch: "arm64" });
+    expect(artifactResult.pruned).toBe(2);
+    expect(artifactResult.weights.durationsMs).toEqual({
+      [measuredDual]: 230,
+      [unmeasuredDual]: 500,
+      [digestKeyForPath(digestOnly)]: 330,
+    });
   });
 
   it("loads only metadata-backed run wrappers or run.json subdirectories and rejects malformed or bare shard JSON", () => {
