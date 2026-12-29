@@ -10,7 +10,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import {
   createUpgradeVolumesContext,
   lifecycle,
-  question,
   released,
   setupUpgradeVolumesBaseImage,
   starter,
