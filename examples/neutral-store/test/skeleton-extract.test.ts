@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { planAppUpgrade, applyAppUpgrade } from '@openlup/platform/lifecycle';
@@ -896,42 +897,120 @@ test('an edit at the place that the settings commands name changes each setting 
   await mkdir(join(starterRoot, '.context'), { recursive: true });
   const scratch = await mkdtemp(join(starterRoot, '.context/settings-places-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
+  const workerSource = `
+    import { writeSync } from 'node:fs';
+    import { registerHooks } from 'node:module';
+    import { createInterface } from 'node:readline';
+    import { pathToFileURL } from 'node:url';
+    const storeUrl = pathToFileURL(process.cwd() + '/').href;
+    let gen = 0;
+    registerHooks({
+      resolve(specifier, ctx, next) {
+        const res = next(specifier, ctx);
+        if (res.url.startsWith(storeUrl) && !res.url.includes('/node_modules/')) {
+          const url = new URL(res.url);
+          url.searchParams.set('gen', String(gen));
+          return { ...res, url: url.href };
+        }
+        return res;
+      },
+    });
+    const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    for await (const line of rl) {
+      if (!line) continue;
+      gen += 1;
+      const req = JSON.parse(line);
+      try {
+        if (req.op === 'apply') {
+          const { prepareBrief } = await import(req.managed + '/installation/brief.ts');
+          await (await prepareBrief('.', 'brief.json')).apply();
+          writeSync(3, JSON.stringify({ id: req.id, ok: true }) + '\\n');
+        } else if (req.op === 'settings') {
+          const { createSettingsBindings } = await import(req.managed + '/owned/settings-host.ts');
+          writeSync(3, JSON.stringify({ id: req.id, ok: true, value: createSettingsBindings({}).file.entries }) + '\\n');
+        } else {
+          writeSync(3, JSON.stringify({ id: req.id, ok: false, error: 'Unknown worker op: ' + String(req.op) }) + '\\n');
+        }
+      } catch (error) {
+        writeSync(3, JSON.stringify({ id: req.id, ok: false, error: error instanceof Error ? (error.stack ?? error.message) : String(error) }) + '\\n');
+      }
+    }
+  `;
   await Promise.all(['full', 'skeleton'].map(async layout => {
     const store = join(scratch, layout), managed = layout === 'skeleton' ? './_managed' : '.';
-    const node = async (source: string) => (await promisify(execFile)(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', source],
-      { cwd: store, encoding: 'utf8' })).stdout;
     await promisify(execFile)(process.execPath, [resolve(starterRoot, 'extract.mjs'), store, ...(layout === 'skeleton' ? ['--skeleton'] : [])]);
-    const noBrief = await readFile(join(store, 'owned/brief.ts'), 'utf8');
-    const apply = async (brief: ReturnType<typeof settingsBrief>) => {
-      await writeFile(join(store, 'owned/brief.ts'), noBrief);
-      await writeFile(join(store, 'brief.json'), JSON.stringify(brief));
-      await node(`const { prepareBrief } = await import('${managed}/installation/brief.ts'); await (await prepareBrief('.', 'brief.json')).apply();`);
-    };
-    interface Setting { value?: unknown; location?: { file: string; symbol: string } }
-    const settings = async () => JSON.parse(await node(`const { createSettingsBindings } = await import('${managed}/owned/settings-host.ts');
-      process.stdout.write(JSON.stringify(createSettingsBindings({}).file.entries));`)) as Record<string, Setting>;
-    await apply(settingsBrief());
-    const before = Object.entries(await settings()).filter(([, { location }]) => location);
-    assert.deepEqual(before.map(([key]) => key).sort(), [...Object.keys(settingEdits), ...settingsNotProven].sort(), 'each setting with a place has an edit');
-    for (const [key, { value, location }] of before) {
-      const edit = settingEdits[key], { file, symbol } = location!, name = `${layout} ${key}: ${file} ${symbol}`;
-      if (!edit) continue;
-      assert.equal(typeof edit === 'function', file === 'your store brief', name);
-      const path = join(store, file === 'your store brief' ? 'owned/brief.ts' : file), original = await readFile(path, 'utf8');
-      if (typeof edit === 'function') {
-        const brief = settingsBrief();
-        edit(brief);
-        await apply(brief);
-      } else {
-        // Only text of the named section may change. Without a section it is the module of that name, or the whole file.
-        const marker = `// --- ${/\(section (.+)\)$/u.exec(symbol)?.[1] ?? file} ---\n`, start = Math.max(original.indexOf(marker), 0);
-        assert.equal(symbol.includes('(section ') && !original.includes(marker), false, name);
-        const end = original.indexOf('\n// --- owned/', start + marker.length), section = original.slice(start, end < 0 ? undefined : end);
-        assert.ok(section.includes(edit[0]), `${name} has the text to edit`);
-        await writeFile(path, original.slice(0, start) + section.replace(edit[0], edit[1]) + (end < 0 ? '' : original.slice(end)));
+    const worker = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', workerSource], {
+      cwd: store,
+      stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+    });
+    let nextId = 0;
+    let stderr = '';
+    const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+    worker.stderr?.setEncoding('utf8');
+    worker.stderr?.on('data', chunk => { stderr += chunk; });
+    const ipc = createInterface({ input: worker.stdio[3] as NodeJS.ReadableStream, crlfDelay: Infinity });
+    ipc.on('line', line => {
+      if (!line) return;
+      const msg = JSON.parse(line) as { id: number; ok: boolean; value?: unknown; error?: string };
+      const waiter = pending.get(msg.id);
+      if (!waiter) return;
+      pending.delete(msg.id);
+      if (msg.ok) waiter.resolve(msg.value);
+      else waiter.reject(new Error(msg.error ?? 'settings worker failed'));
+    });
+    const failPending = (reason: string) => {
+      for (const [id, waiter] of pending) {
+        pending.delete(id);
+        waiter.reject(new Error(`${reason}${stderr ? `: ${stderr}` : ''}`));
       }
-      assert.notDeepEqual((await settings())[key]!.value, value, `${name} has an effect`);
-      await writeFile(path, original);
+    };
+    worker.once('error', error => failPending(error.message));
+    worker.once('close', (code, signal) => failPending(`settings worker exited (${signal ?? code})`));
+    const callWorker = (op: 'apply' | 'settings') => new Promise<unknown>((resolvePromise, rejectPromise) => {
+      const id = ++nextId;
+      pending.set(id, { resolve: resolvePromise, reject: rejectPromise });
+      worker.stdin?.write(JSON.stringify({ id, op, managed }) + '\n');
+    });
+    const closeWorker = () => {
+      ipc.close();
+      worker.stdin?.end();
+      if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGTERM');
+    };
+    t.after(closeWorker);
+    try {
+      const noBrief = await readFile(join(store, 'owned/brief.ts'), 'utf8');
+      const apply = async (brief: ReturnType<typeof settingsBrief>) => {
+        await writeFile(join(store, 'owned/brief.ts'), noBrief);
+        await writeFile(join(store, 'brief.json'), JSON.stringify(brief));
+        await callWorker('apply');
+      };
+      interface Setting { value?: unknown; location?: { file: string; symbol: string } }
+      const settings = async () => await callWorker('settings') as Record<string, Setting>;
+      await apply(settingsBrief());
+      const before = Object.entries(await settings()).filter(([, { location }]) => location);
+      assert.deepEqual(before.map(([key]) => key).sort(), [...Object.keys(settingEdits), ...settingsNotProven].sort(), 'each setting with a place has an edit');
+      for (const [key, { value, location }] of before) {
+        const edit = settingEdits[key], { file, symbol } = location!, name = `${layout} ${key}: ${file} ${symbol}`;
+        if (!edit) continue;
+        assert.equal(typeof edit === 'function', file === 'your store brief', name);
+        const path = join(store, file === 'your store brief' ? 'owned/brief.ts' : file), original = await readFile(path, 'utf8');
+        if (typeof edit === 'function') {
+          const brief = settingsBrief();
+          edit(brief);
+          await apply(brief);
+        } else {
+          // Only text of the named section may change. Without a section it is the module of that name, or the whole file.
+          const marker = `// --- ${/\(section (.+)\)$/u.exec(symbol)?.[1] ?? file} ---\n`, start = Math.max(original.indexOf(marker), 0);
+          assert.equal(symbol.includes('(section ') && !original.includes(marker), false, name);
+          const end = original.indexOf('\n// --- owned/', start + marker.length), section = original.slice(start, end < 0 ? undefined : end);
+          assert.ok(section.includes(edit[0]), `${name} has the text to edit`);
+          await writeFile(path, original.slice(0, start) + section.replace(edit[0], edit[1]) + (end < 0 ? '' : original.slice(end)));
+        }
+        assert.notDeepEqual((await settings())[key]!.value, value, `${name} has an effect`);
+        await writeFile(path, original);
+      }
+    } finally {
+      closeWorker();
     }
   }));
 });

@@ -232,6 +232,8 @@ const STATIC_TOOLING_INPUTS = {
   'scripts/packages/packages-check.test.ts': ['packages/', 'config/openlup-packages.json'], // Actual manifest-only check plus cold fixture builds.
   'scripts/packages/pack-manifest-input.test.ts': [], // Pure synthetic pack/hash and isolation fixtures.
   'scripts/packages/platform-cold-consumer.test.ts': ['packages/', 'tests/helpers/packWorkspaceTarball.ts'], // Actual wrapper, synthetic consumers and compiler.
+  'scripts/packages/platform-cold-consumer-domains.test.ts': ['packages/', 'tests/helpers/packWorkspaceTarball.ts'], // Actual wrapper, synthetic consumers and compiler.
+  'scripts/packages/platform-cold-consumer-rp2.test.ts': ['packages/', 'tests/helpers/packWorkspaceTarball.ts'], // Actual wrapper, synthetic consumers and compiler.
   'scripts/packages/reference-delegation-consumer.test.ts': ['packages/', 'tests/helpers/packWorkspaceTarball.ts'], // Packs core/platform tarballs and proves isolated delegation consumer.
   'scripts/packages/release-bump.test.ts': ['packages/'], // Reads packages/core/docs/guide/upgrade/v1-3-0.md plus synthetic manifests/locks/changelogs.
   'scripts/packages/release-docs-pass.test.ts': ['packages/core/scripts/'], // Synthetic Git fixtures, fixed release tags and core documentation-contract/consumer-audit helpers.

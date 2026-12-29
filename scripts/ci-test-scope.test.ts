@@ -161,6 +161,8 @@ describe('conservative tooling scope', () => {
       'scripts/packages/distribution-cli-settings.test.ts',
       'scripts/packages/outbox-consumer-proof.test.ts',
       'scripts/packages/platform-cold-consumer.test.ts',
+      'scripts/packages/platform-cold-consumer-domains.test.ts',
+      'scripts/packages/platform-cold-consumer-rp2.test.ts',
       'scripts/packages/reference-delegation-consumer.test.ts',
     ]) {
       expect(packHelperExcluded).not.toContain(consumer);
@@ -340,6 +342,8 @@ describe('conservative tooling scope', () => {
       'scripts/packages/package-tarball-gate.test.ts',
       'scripts/packages/packages-check.test.ts',
       'scripts/packages/platform-cold-consumer.test.ts',
+      'scripts/packages/platform-cold-consumer-domains.test.ts',
+      'scripts/packages/platform-cold-consumer-rp2.test.ts',
       'scripts/packages/reference-delegation-consumer.test.ts',
       'scripts/packages/release-bump.test.ts',
       'tests/postgres/reviewedBatchForwards.test.ts',
