@@ -1686,4 +1686,19 @@ describe('PostgreSQL suite closures registry', () => {
     const lines = readFileSync(outOn, 'utf8').trim().split('\n');
     expect(lines).toEqual(excludedOn);
   });
+
+  it('tracks every PostgreSQL suite in ci-postgres-suite-closures.json, CONTROL_POSTGRES_SUITES, or the explicit exclusion set', () => {
+    const INTENTIONALLY_UNLISTED_POSTGRES_SUITES = new Set([
+      'tests/postgres/catalogPublicationTaxAssignments.test.ts',
+    ]);
+    const tracked = execFileSync('git', ['ls-files', '-z', '--', 'tests/postgres/**/*.test.ts', 'tests/postgres/*.test.ts'], { encoding: 'utf8' })
+      .split('\0').filter(Boolean).sort();
+    const closures = loadPostgresSuiteClosures();
+    const accounted = new Set([
+      ...Object.keys(closures),
+      ...CONTROL_POSTGRES_SUITES,
+      ...INTENTIONALLY_UNLISTED_POSTGRES_SUITES,
+    ]);
+    expect(tracked.filter(file => !accounted.has(file))).toEqual([]);
+  });
 });
