@@ -121,28 +121,73 @@ async function hasExternalInvoiceProvider(): Promise<boolean> {
 
 function sandboxInvoiceLines(
   items: readonly { description: string; quantity: number; lineAmountMinor: number }[],
-  totalGrossMinor: number,
-  vatRateBps: number,
+  money: { totalGrossMinor: number; taxMinor: number; shippingGrossMinor: number; shippingDiscountMinor: number },
+  tax: { exclusive: boolean; vatRateBps: number },
   allocate: (totals: number[], target: number) => number[],
 ): { lines: InvoiceLine[]; totalNetMinor: number; totalTaxMinor: number } {
-  const toLine = (description: string, quantity: number, gross: number, positionKind: 'item' | 'delivery'): InvoiceLine => {
-    const net = Math.round((gross * 10_000) / (10_000 + vatRateBps));
+  const effectiveShipping = Math.max(0, money.shippingGrossMinor - money.shippingDiscountMinor);
+  const toLine = (
+    description: string, quantity: number, net: number, lineTax: number, rateBps: number,
+    positionKind: 'item' | 'delivery', shipping?: { gross: number; discount: number },
+  ): InvoiceLine => {
+    const gross = net + lineTax;
     return {
       description, quantity, unitNetMinor: Math.round(net / quantity), unitGrossMinor: Math.round(gross / quantity),
-      totalNetMinor: net, totalTaxMinor: gross - net, totalGrossMinor: gross, taxRateBps: vatRateBps,
-      positionKind, catalogTotalGrossMinor: null, discountAllocatedMinor: null, shippingGrossMinor: null, shippingDiscountMinor: null,
+      totalNetMinor: net, totalTaxMinor: lineTax, totalGrossMinor: gross, taxRateBps: rateBps,
+      positionKind, catalogTotalGrossMinor: null, discountAllocatedMinor: null,
+      shippingGrossMinor: shipping ? shipping.gross : null,
+      shippingDiscountMinor: shipping ? shipping.discount : null,
     };
   };
-  const itemsTotal = items.reduce((sum, item) => sum + item.lineAmountMinor, 0);
   const lines: InvoiceLine[] = [];
-  if (!items.length) {
-    lines.push(toLine('Order total', 1, totalGrossMinor, 'item'));
-  } else if (itemsTotal > totalGrossMinor) {
-    const allocated = allocate(items.map(item => item.lineAmountMinor), totalGrossMinor);
-    items.forEach((item, index) => lines.push(toLine(item.description, item.quantity, allocated[index]!, 'item')));
+  if (tax.exclusive) {
+    const orderNetTotal = money.totalGrossMinor - money.taxMinor;
+    const itemNetTarget = orderNetTotal - effectiveShipping;
+    const itemBaseSum = items.reduce((sum, item) => sum + item.lineAmountMinor, 0);
+    const preTax: { description: string; quantity: number; net: number; kind: 'item' | 'delivery'; shipping?: { gross: number; discount: number } }[] = [];
+    if (!items.length || itemNetTarget < 0 || itemBaseSum < itemNetTarget) {
+      preTax.push({ description: 'Order total', quantity: 1, net: Math.max(0, orderNetTotal), kind: 'item' });
+    } else {
+      const itemNets = itemBaseSum > itemNetTarget
+        ? allocate(items.map(item => item.lineAmountMinor), itemNetTarget)
+        : items.map(item => item.lineAmountMinor);
+      items.forEach((item, index) => preTax.push({ description: item.description, quantity: item.quantity, net: itemNets[index]!, kind: 'item' }));
+      if (effectiveShipping > 0) {
+        preTax.push({ description: 'Shipping', quantity: 1, net: effectiveShipping, kind: 'delivery',
+          shipping: { gross: money.shippingGrossMinor, discount: money.shippingDiscountMinor } });
+      }
+    }
+    const preTaxSum = preTax.reduce((sum, entry) => sum + entry.net, 0);
+    const taxShares = money.taxMinor > 0 && money.taxMinor <= preTaxSum
+      ? allocate(preTax.map(entry => entry.net), money.taxMinor)
+      : preTax.map((_, index) => index === 0 ? money.taxMinor : 0);
+    preTax.forEach((entry, index) => {
+      const lineTax = taxShares[index]!;
+      const rateBps = entry.net > 0 ? Math.min(10_000, Math.round((lineTax * 10_000) / entry.net)) : 0;
+      lines.push(toLine(entry.description, entry.quantity, entry.net, lineTax, rateBps, entry.kind, entry.shipping));
+    });
   } else {
-    items.forEach(item => lines.push(toLine(item.description, item.quantity, item.lineAmountMinor, 'item')));
-    if (totalGrossMinor > itemsTotal) lines.push(toLine('Shipping and adjustments', 1, totalGrossMinor - itemsTotal, 'delivery'));
+    const pushInclusive = (
+      description: string, quantity: number, gross: number, kind: 'item' | 'delivery',
+      shipping?: { gross: number; discount: number },
+    ) => {
+      const net = Math.round((gross * 10_000) / (10_000 + tax.vatRateBps));
+      lines.push(toLine(description, quantity, net, gross - net, tax.vatRateBps, kind, shipping));
+    };
+    const itemGrossTarget = money.totalGrossMinor - effectiveShipping;
+    const itemBaseSum = items.reduce((sum, item) => sum + item.lineAmountMinor, 0);
+    if (!items.length || itemGrossTarget < 0 || itemBaseSum < itemGrossTarget) {
+      pushInclusive('Order total', 1, money.totalGrossMinor, 'item');
+    } else {
+      const itemGrosses = itemBaseSum > itemGrossTarget
+        ? allocate(items.map(item => item.lineAmountMinor), itemGrossTarget)
+        : items.map(item => item.lineAmountMinor);
+      items.forEach((item, index) => pushInclusive(item.description, item.quantity, itemGrosses[index]!, 'item'));
+      if (effectiveShipping > 0) {
+        pushInclusive('Shipping', 1, effectiveShipping, 'delivery',
+          { gross: money.shippingGrossMinor, discount: money.shippingDiscountMinor });
+      }
+    }
   }
   return {
     lines,
@@ -164,12 +209,14 @@ export async function runSandboxInvoices(
   const { allocateDiscountedGrossTotals, createPostgresBillingInvoiceStore, runNativeInvoiceIssueJob } = await import('@openlup/platform/invoicing');
   const { createCapturedPostgresInvoiceProvider } = await import('@openlup/platform/invoicing/postgres');
   const { assertStoreDatabase } = await import('./demonstration-marker.ts');
-  const { admitStoreJobs, refusedJob } = await import('./job-admission.ts');
+  const { admitStoreJobs, orderOwner, otherStores, refusedJob } = await import('./job-admission.ts');
   const pool = new pg.Pool({ connectionString });
   try {
     await assertStoreDatabase(pool, config);
     const admission = await admitStoreJobs(pool, 'recurring');
     if (!admission.admitted) return refusedJob(admission);
+    const others = otherStores(config);
+    const ownOrderClause = others.length ? ` AND coalesce(${orderOwner('o')}, '') <> ALL($2::text[])` : '';
     const brand = config.brand.name.trim();
     const seller = {
       name: brand,
@@ -193,42 +240,54 @@ export async function runSandboxInvoices(
     };
     await finishLeases();
     const discovered = await store.discoverDuties(25);
-    const vatRateBps = config.purchase.taxBasis === 'tax_exclusive' ? 0 : config.purchase.tax.vatRateBps;
+    const taxExclusive = config.purchase.taxBasis === 'tax_exclusive';
+    const vatRateBps = taxExclusive ? 0 : config.purchase.tax.vatRateBps;
     for (const { dutyId, orderId } of discovered) {
-      const order = (await pool.query(
-        `SELECT o.total_amount_minor, o.currency_code, o.paid_at::text, o.created_at::text,
-          i.id AS intent_id, i.external_ref, i.channel_key, i.settled_at::text
-         FROM public.commerce_orders o
-         JOIN LATERAL (
-           SELECT id, external_ref, channel_key, settled_at FROM public.commerce_settlement_intents
-           WHERE order_id = o.id AND status = 'settled' ORDER BY settled_at DESC, id DESC LIMIT 1
-         ) i ON true WHERE o.id = $1::uuid`, [orderId],
-      )).rows[0];
-      const buyer = order ? await store.readCapturedBuyer(orderId) : null;
-      if (!order || !buyer || !(buyer.name || buyer.companyName)) continue;
-      const itemRows = (await pool.query(
-        `SELECT oi.quantity, oi.line_amount_minor, coalesce(nullif(btrim(cs.title), ''), nullif(btrim(cs.sku), ''), 'Item') AS description
-         FROM public.commerce_order_items oi LEFT JOIN public.catalog_skus cs ON cs.id = oi.sku_id
-         WHERE oi.order_id = $1::uuid ORDER BY oi.line_ordinal, oi.id`, [orderId],
-      )).rows;
-      const total = Number(order.total_amount_minor), currency = String(order.currency_code);
-      const paidAt = String(order.paid_at ?? order.settled_at ?? order.created_at), date = paidAt.slice(0, 10);
-      const { lines, totalNetMinor, totalTaxMinor } = sandboxInvoiceLines(
-        itemRows.map(row => ({ description: String(row.description), quantity: Number(row.quantity), lineAmountMinor: Number(row.line_amount_minor) })),
-        total, vatRateBps, allocateDiscountedGrossTotals,
-      );
-      const facts: InvoiceFacts = {
-        factRevision: `starter-sandbox:${orderId}`, policyVersion: 'sandbox-v1',
-        refs: { orderId, orderRef: orderId, invoiceRef: `SANDBOX/${orderId}` },
-        dates: { issueDate: date, sellDate: date, handedOverAt: null, paymentCompletedAt: paidAt },
-        documentKind: 'sandbox-document', clearanceRequired: false, currency,
-        buyer: { ...buyer, name: (buyer.name || buyer.companyName)!, taxIdentifier: buyer.taxId ? { scheme: 'sandbox', value: buyer.taxId } : null },
-        payment: { intentRef: String(order.intent_id), providerRef: order.channel_key ? String(order.channel_key) : null,
-          providerPaymentRef: order.external_ref ? String(order.external_ref) : null,
-          amountMinor: total, currency, localSettlementState: 'matched' },
-        orderMoney: null, lines, totalNetMinor, totalTaxMinor, totalGrossMinor: total, chargedTotalGrossMinor: total,
-      };
-      await store.installFacts({ dutyId, facts });
+      try {
+        const order = (await pool.query(
+          `SELECT o.total_amount_minor, o.tax_minor, o.currency_code, o.paid_at::text, o.created_at::text,
+            coalesce((SELECT sum(a.amount_minor) FROM public.commerce_order_adjustments a WHERE a.order_id = o.id AND a.kind = 'shipping_charge'), 0) AS shipping_gross_minor,
+            coalesce((SELECT sum(a.amount_minor) FROM public.commerce_order_adjustments a WHERE a.order_id = o.id AND a.kind = 'promotion_discount' AND a.scope = 'shipping'), 0) AS shipping_discount_minor,
+            i.id AS intent_id, i.external_ref, i.channel_key, i.settled_at::text
+           FROM public.commerce_orders o
+           JOIN LATERAL (
+             SELECT id, external_ref, channel_key, settled_at FROM public.commerce_settlement_intents
+             WHERE order_id = o.id AND status = 'settled' ORDER BY settled_at DESC, id DESC LIMIT 1
+           ) i ON true WHERE o.id = $1::uuid AND o.paid_at IS NOT NULL${ownOrderClause}`,
+          others.length ? [orderId, others] : [orderId],
+        )).rows[0];
+        const buyer = order ? await store.readCapturedBuyer(orderId) : null;
+        if (!order || !buyer || !(buyer.name || buyer.companyName)) continue;
+        const itemRows = (await pool.query(
+          `SELECT oi.quantity, oi.line_amount_minor, coalesce(nullif(btrim(cs.title), ''), nullif(btrim(cs.sku), ''), 'Item') AS description
+           FROM public.commerce_order_items oi LEFT JOIN public.catalog_skus cs ON cs.id = oi.sku_id
+           WHERE oi.order_id = $1::uuid ORDER BY oi.line_ordinal, oi.id`, [orderId],
+        )).rows;
+        const total = Number(order.total_amount_minor), taxMinor = Number(order.tax_minor ?? 0);
+        const shippingGrossMinor = Number(order.shipping_gross_minor ?? 0), shippingDiscountMinor = Number(order.shipping_discount_minor ?? 0);
+        const currency = String(order.currency_code);
+        const paidAt = String(order.paid_at ?? order.settled_at ?? order.created_at), date = paidAt.slice(0, 10);
+        const { lines, totalNetMinor, totalTaxMinor } = sandboxInvoiceLines(
+          itemRows.map(row => ({ description: String(row.description), quantity: Number(row.quantity), lineAmountMinor: Number(row.line_amount_minor) })),
+          { totalGrossMinor: total, taxMinor, shippingGrossMinor, shippingDiscountMinor },
+          { exclusive: taxExclusive, vatRateBps },
+          allocateDiscountedGrossTotals,
+        );
+        const facts: InvoiceFacts = {
+          factRevision: `starter-sandbox:${orderId}`, policyVersion: 'sandbox-v1',
+          refs: { orderId, orderRef: orderId, invoiceRef: `SANDBOX/${orderId}` },
+          dates: { issueDate: date, sellDate: date, handedOverAt: null, paymentCompletedAt: paidAt },
+          documentKind: 'sandbox-document', clearanceRequired: false, currency,
+          buyer: { ...buyer, name: (buyer.name || buyer.companyName)!, taxIdentifier: buyer.taxId ? { scheme: 'sandbox', value: buyer.taxId } : null },
+          payment: { intentRef: String(order.intent_id), providerRef: order.channel_key ? String(order.channel_key) : null,
+            providerPaymentRef: order.external_ref ? String(order.external_ref) : null,
+            amountMinor: total, currency, localSettlementState: 'matched' },
+          orderMoney: null, lines, totalNetMinor, totalTaxMinor, totalGrossMinor: total, chargedTotalGrossMinor: total,
+        };
+        await store.installFacts({ dutyId, facts });
+      } catch {
+        // Isolate malformed duties so the remaining batch still advances.
+      }
     }
     if (discovered.length) await finishLeases();
     const readPayment = async (intentRef: string) => {
@@ -247,12 +306,28 @@ export async function runSandboxInvoices(
       };
     };
     const captured = createCapturedPostgresInvoiceProvider(pool, config.documents.sandbox);
-    return await runNativeInvoiceIssueJob({
+    const issueArgs = {
       store, provider: captured.provider,
-      money: { read: input => readPayment(input.intentRef) },
-      readLocalPayment: claim => readPayment(claim.facts.payment.intentRef),
+      money: { read: (input: { readonly intentRef: string }) => readPayment(input.intentRef) },
+      readLocalPayment: (claim: { readonly facts: { readonly payment: { readonly intentRef: string } } }) => readPayment(claim.facts.payment.intentRef),
       providerRef: config.documents.sandbox.providerRef,
-    });
+    };
+    if (!others.length) return await runNativeInvoiceIssueJob(issueArgs);
+    const ownReady = (await pool.query<{ order_id: string }>(
+      `SELECT DISTINCT d.order_id FROM public.invoicing_duties d
+       JOIN public.commerce_orders o ON o.id = d.order_id
+       WHERE d.status IN ('ready', 'processing', 'unknown') AND d.available_at <= now()
+         AND coalesce(${orderOwner('o')}, '') <> ALL($1::text[])
+       ORDER BY d.order_id LIMIT 25`,
+      [others],
+    )).rows;
+    let checked = 0, updated = 0, failures = 0;
+    for (const { order_id: orderId } of ownReady) {
+      const step = await runNativeInvoiceIssueJob({ ...issueArgs, orderId });
+      if ('kind' in step) return step;
+      checked += step.checked; updated += step.updated; failures += step.failures;
+    }
+    return { checked, updated, failures, ok: failures === 0 };
   } finally {
     await pool.end();
   }

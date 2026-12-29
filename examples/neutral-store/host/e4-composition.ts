@@ -248,16 +248,19 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
       // The database copies the type of the port to the parcel, so an operator prepares one only on a manual port.
       const { rows: [manual] } = await db.query('SELECT provider_type FROM public.fulfillment_ports WHERE port_key=$1', [manualFulfillmentPort]);
       if (manual && manual.provider_type !== 'manual') return refused('starter_fulfillment_port_not_routable');
-      // Bind the store's observed-stock provider before opening a first manual parcel so native
-      // parcel contact capture freezes a replacement-compatible delivery selection atomically.
+      // Lock the target order FOR UPDATE before any metadata write so fulfillment_operator_create_order
+      // never upgrades a FOR NO KEY UPDATE lock, and skip writing if this commandKey already created a parcel.
+      await db.query('SELECT id FROM public.commerce_orders WHERE id = $1::uuid FOR UPDATE', [parsed.data.orderRef]);
       await db.query(`UPDATE public.commerce_orders o
         SET metadata = o.metadata || jsonb_build_object('selectedDelivery', $2::jsonb)
         WHERE o.id = $1::uuid AND o.status IN ('paid', 'fulfillment_pending')
           AND NOT (o.metadata ? 'selectedDelivery')
           AND o.metadata#>'{runtimeFinalize,selectedDelivery}' IS NULL
-          AND NOT EXISTS (SELECT 1 FROM public.fulfillment_shipments s WHERE s.order_id = o.id)`, [
+          AND NOT EXISTS (SELECT 1 FROM public.fulfillment_shipments s
+            WHERE s.order_id = o.id OR s.create_idempotency_key = $3)`, [
         parsed.data.orderRef,
         JSON.stringify({ providerKind: context.config.purchase.stock.providerRef, carrierKind: 'manual', service: 'standard', deliveryKind: 'courier' }),
+        context.commandKey,
       ]);
       const port = createPostgresFulfillmentCommerceMutationPort(db, { portKey: manualFulfillmentPort,
         providerRef: context.config.purchase.stock.providerRef, stockSourceKey: `starter-demo:${context.config.id}` });
@@ -265,8 +268,11 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
       const value = await port.createCommerceFulfillmentOrder({ actorUserId: context.actor.operatorRef,
         idempotencyKey: context.commandKey, orderId: parsed.data.orderRef });
       if (!('replayed' in value)) return refused('starter_fulfillment_conflict');
-      await db.query('COMMIT');
-      committed = true;
+      // Only commit a fresh creation; rolling back a replay guarantees zero side effects on any foreign order.
+      if (!value.replayed) {
+        await db.query('COMMIT');
+        committed = true;
+      }
       return { ok: true, value, replayed: value.replayed };
     } catch (error) {
       if (error instanceof CommerceFulfillmentConflictError) {

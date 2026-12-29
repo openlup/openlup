@@ -1354,6 +1354,15 @@ it('issues sandbox invoices from the worker job and binds manual parcel contacts
     expect(await dispatchAction(bindings, 'operator.prepareShipment', { orderRef: paid.orderRef, confirmed: true }, opCtx(prepareKey)))
       .toMatchObject({ ok: true, replayed: true, value: { fulfillmentOrderId: shipmentRef } });
 
+    // Regression: replaying Order A's commandKey against foreign Order B returns Order A's replay without mutating Order B.
+    const foreignReplay = await dispatchAction(bindings, 'operator.prepareShipment', { orderRef: secondPaid.orderRef, confirmed: true }, opCtx(prepareKey));
+    expect(foreignReplay).toMatchObject({ ok: true, replayed: true, value: { fulfillmentOrderId: shipmentRef, orderId: paid.orderRef } });
+    const secondMeta = (await db.owner.query<{ selected_delivery: unknown }>(
+      "SELECT metadata->'selectedDelivery' AS selected_delivery FROM public.commerce_orders WHERE id = $1::uuid",
+      [secondPaid.orderRef],
+    )).rows[0]!;
+    expect(secondMeta.selected_delivery).toBeNull();
+
     expect(await dispatchAction(bindings, 'operator.label', {
       shipmentRef, providerKind: 'manual', providerTrackingId: 'TRK-MANUAL-1', confirmed: true,
     }, opCtx())).toMatchObject({ ok: true });
@@ -1409,4 +1418,142 @@ it('issues sandbox invoices from the worker job and binds manual parcel contacts
     await db.close();
   }
 }, 60_000);
+
+it('projects exact sandbox invoice net, shipping, and tax facts for US tax_exclusive and EU tax_inclusive orders', async () => {
+  // 1. US tax_exclusive with $0 shipping (NY subscription) and with $5.00 shipping (NY one-time).
+  const usFreeShip = await checkedConfig(baseBrief({
+    store: { id: 'us-inv-free', mode: 'test_store' },
+    market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
+    tax: { mode: 'us_exclusive_test_table' },
+    offer: { leadingMode: 'one_time' },
+    products: [{
+      slug: 'cedar-oil', sku: 'CEDAR-OIL', name: 'Cedar Oil', description: 'Cedar oil.',
+      details: 'Details.', contents: '100 ml', price: '34.00', subscribable: true, stock: 25, netWeightG: 150,
+    }],
+    plans: { cadencesDays: [30], defaultCadenceDays: 30, discountPercent: '10' },
+    shipping: { flat: '0.00' },
+    providers: { payments: 'simulator', email: 'capture', tax: 'local-test-table', shipping: 'manual' },
+  }), '0000000000000010');
+  const usPaidShip = structuredClone(usFreeShip);
+  usPaidShip.offer.shippingMinor = 500;
+  usPaidShip.offer.freeShippingFromMinor = 999_999;
+
+  const usDb = await createStoreDatabase(usFreeShip);
+  const usFreeBindings = await composeNativeBindings(usDb.runtimeUrl, createOriginPolicy(usFreeShip, 4319), usFreeShip, acceptanceKey);
+  const usShipBindings = await composeNativeBindings(usDb.runtimeUrl, createOriginPolicy(usPaidShip, 4319), usPaidShip, acceptanceKey);
+  try {
+    const nyFree = await buyCart(usFreeBindings, usFreeShip, {
+      sku: 'CEDAR-OIL', mode: 'subscription', subdivisionCode: 'NY', city: 'New York', postalCode: '10001',
+    });
+    const nyShip = await buyCart(usShipBindings, usPaidShip, {
+      sku: 'CEDAR-OIL', mode: 'one_time', subdivisionCode: 'NY', city: 'New York', postalCode: '10001',
+    });
+    const buyerPrincipal = randomUUID();
+    const freeClient = (await usDb.owner.query<{ client_id: string }>('SELECT client_id FROM public.commerce_orders WHERE id = $1::uuid', [nyFree.orderRef])).rows[0]!.client_id;
+    await usDb.owner.query('INSERT INTO public.platform_human_principals(principal_id, email) VALUES ($1, $2)', [buyerPrincipal, nyFree.email]);
+    await usDb.owner.query('UPDATE public.clients SET principal_id = $1 WHERE id = $2', [buyerPrincipal, freeClient]);
+
+    expect(await runSandboxInvoices(usDb.runtimeUrl, usFreeShip)).toMatchObject({ failures: 0, updated: 2, ok: true });
+
+    const readFacts = async (pool: Pool, orderId: string) => (await pool.query<{
+      total_amount_minor: number; tax_minor: number;
+      facts: {
+        totalNetMinor: number; totalTaxMinor: number; totalGrossMinor: number; chargedTotalGrossMinor: number;
+        lines: Array<{ positionKind: string | null; totalNetMinor: number; totalTaxMinor: number; totalGrossMinor: number }>;
+      };
+    }>(
+      `SELECT o.total_amount_minor::int, o.tax_minor::int, f.facts
+       FROM public.commerce_orders o
+       JOIN public.invoicing_duties d ON d.order_id = o.id AND d.parent_duty_id IS NULL
+       JOIN public.invoicing_fact_revisions f ON f.duty_id = d.id
+       WHERE o.id = $1::uuid`, [orderId],
+    )).rows[0]!;
+
+    // NY $0 shipping: 3060c net + 272c tax = 3332c total, NO fabricated delivery line.
+    const freeRow = await readFacts(usDb.owner, nyFree.orderRef);
+    expect(freeRow.tax_minor).toBe(272);
+    expect(freeRow.facts).toMatchObject({
+      totalNetMinor: 3060, totalTaxMinor: 272, totalGrossMinor: 3332, chargedTotalGrossMinor: 3332,
+    });
+    expect(freeRow.facts.lines.filter(line => line.positionKind === 'delivery')).toEqual([]);
+    expect(freeRow.facts.lines).toHaveLength(1);
+
+    // NY $5.00 shipping: 3400c item net + 500c shipping net = 3900c net + tax_minor, exact 1 delivery line with net=500.
+    const shipRow = await readFacts(usDb.owner, nyShip.orderRef);
+    expect(shipRow.tax_minor).toBeGreaterThan(0);
+    expect(shipRow.facts).toMatchObject({
+      totalNetMinor: 3900,
+      totalTaxMinor: shipRow.tax_minor,
+      totalGrossMinor: shipRow.total_amount_minor,
+      chargedTotalGrossMinor: shipRow.total_amount_minor,
+    });
+    const deliveryLines = shipRow.facts.lines.filter(line => line.positionKind === 'delivery');
+    expect(deliveryLines).toHaveLength(1);
+    expect(deliveryLines[0]!.totalNetMinor).toBe(500);
+
+    // Account invoice PDF download works on the issued tax_exclusive order.
+    const usCustomerCtx = () => ({
+      config: usFreeShip, commandKey: randomUUID(),
+      actor: { customerRef: freeClient, principalRef: buyerPrincipal, operatorRef: null },
+    }) as never;
+    const usHist = await dispatchAction(usFreeBindings, 'account.invoice', { orderRef: nyFree.orderRef }, usCustomerCtx());
+    expect(usHist).toMatchObject({ ok: true, value: { documents: [expect.objectContaining({ status: 'issued' })] } });
+    const usDocRef = (usHist as { value: { documents: Array<{ documentRef: string }> } }).value.documents[0]!.documentRef;
+    const usPdf = await dispatchAction(usFreeBindings, 'account.invoice', { orderRef: nyFree.orderRef, documentRef: usDocRef }, usCustomerCtx());
+    expect(usPdf).toMatchObject({ ok: true, value: { contentType: 'application/pdf' } });
+    expect(Buffer.from((usPdf as { value: { base64: string } }).value.base64, 'base64').subarray(0, 8).toString('utf8')).toBe('%PDF-1.4');
+
+    // 2. EU tax_inclusive with 23% VAT and non-zero shipping.
+    const euConfig = structuredClone(selectConfiguration());
+    euConfig.id = 'eu-inv-inclusive';
+    euConfig.mode = 'test_store';
+    euConfig.soleStore = '0000000000000011';
+    euConfig.features.acquisition = false;
+    euConfig.features.research = false;
+    euConfig.quote.acquisition.enabled = false;
+    euConfig.purchase.taxBasis = 'tax_inclusive';
+    euConfig.purchase.tax.vatRateBps = 2300;
+    euConfig.offer.shippingMinor = 1000;
+    euConfig.offer.freeShippingFromMinor = 999_999;
+    const euDb = await createStoreDatabase(euConfig);
+    try {
+      const euBindings = await composeNativeBindings(euDb.runtimeUrl, createOriginPolicy(euConfig, 4319), euConfig, acceptanceKey);
+      try {
+        const euOrder = await buyCart(euBindings, euConfig, { sku: euConfig.offer.products[0]!.sku, mode: 'one_time' });
+        const euClient = (await euDb.owner.query<{ client_id: string }>('SELECT client_id FROM public.commerce_orders WHERE id = $1::uuid', [euOrder.orderRef])).rows[0]!.client_id;
+        const euPrincipal = randomUUID();
+        await euDb.owner.query('INSERT INTO public.platform_human_principals(principal_id, email) VALUES ($1, $2)', [euPrincipal, euOrder.email]);
+        await euDb.owner.query('UPDATE public.clients SET principal_id = $1 WHERE id = $2', [euPrincipal, euClient]);
+
+        expect(await runSandboxInvoices(euDb.runtimeUrl, euConfig)).toMatchObject({ failures: 0, updated: 1, ok: true });
+        const euRow = await readFacts(euDb.owner, euOrder.orderRef);
+        expect(euRow.facts.totalTaxMinor).toBeGreaterThan(0);
+        expect(euRow.facts.totalNetMinor + euRow.facts.totalTaxMinor).toBe(euRow.total_amount_minor);
+        expect(euRow.facts.totalGrossMinor).toBe(euRow.total_amount_minor);
+        const euDelivery = euRow.facts.lines.filter(line => line.positionKind === 'delivery');
+        expect(euDelivery).toHaveLength(1);
+        expect(euDelivery[0]!.totalGrossMinor).toBe(1000);
+
+        const euCustomerCtx = () => ({
+          config: euConfig, commandKey: randomUUID(),
+          actor: { customerRef: euClient, principalRef: euPrincipal, operatorRef: null },
+        }) as never;
+        const euHist = await dispatchAction(euBindings, 'account.invoice', { orderRef: euOrder.orderRef }, euCustomerCtx());
+        expect(euHist).toMatchObject({ ok: true, value: { documents: [expect.objectContaining({ status: 'issued' })] } });
+        const euDocRef = (euHist as { value: { documents: Array<{ documentRef: string }> } }).value.documents[0]!.documentRef;
+        const euPdf = await dispatchAction(euBindings, 'account.invoice', { orderRef: euOrder.orderRef, documentRef: euDocRef }, euCustomerCtx());
+        expect(euPdf).toMatchObject({ ok: true, value: { contentType: 'application/pdf' } });
+        expect(Buffer.from((euPdf as { value: { base64: string } }).value.base64, 'base64').subarray(0, 8).toString('utf8')).toBe('%PDF-1.4');
+      } finally {
+        await euBindings.close();
+      }
+    } finally {
+      await euDb.close();
+    }
+  } finally {
+    await usShipBindings.close();
+    await usFreeBindings.close();
+    await usDb.close();
+  }
+}, 90_000);
 });
