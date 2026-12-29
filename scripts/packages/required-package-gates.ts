@@ -134,7 +134,7 @@ export function runRequiredPackageGates(
             }
             if (subFailures.length === 1) {
               const first = subFailures[0];
-              throw first instanceof Error ? new Error(first.message, { cause: first }) : first;
+              throw first instanceof Error ? new Error(first.message) : first;
             }
             if (subFailures.length > 1) {
               throw new AggregateError(subFailures, `${name} parallel ci:required proofs failed`);

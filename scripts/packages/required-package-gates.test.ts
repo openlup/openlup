@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveNpmCli } from "../local-toolchain.mjs";
+import { compileTypeFilesBatchAsync } from "./cold-consumer/compiler.ts";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { PUBLIC_REPOSITORY_URL } from "./package-manifest-policy.ts";
 import { resolvePackageGateVitestWorkers, runRequiredPackageGates } from "./required-package-gates.ts";
@@ -410,9 +411,41 @@ if (outcome === "fail") {
 
     const failed = invoke(input, failCommit);
     expect(failed.status).not.toBe(0);
-    expect(failed.stderr).toContain("synthetic-platform-consumer-failure");
+    expect(failed.stderr.match(/synthetic-platform-consumer-failure/gu)).toHaveLength(1);
     expect(failed.stderr).toContain("Package proof @openlup/platform FAILED");
   }, 60_000);
+
+  it("settles all batched compiler invocations before throwing when a sibling fails", async () => {
+    const consumer = realpathSync(mkdtempSync(join(tmpdir(), "batch-compiler-settle-")));
+    roots.push(consumer);
+    const dummySource = join(consumer, "entry.ts");
+    const marker = join(consumer, "bundler-settled.txt");
+    const fakeCompiler = join(consumer, "fake-tsc.mjs");
+    writeFileSync(dummySource, "export {};\n");
+    writeFileSync(fakeCompiler, `
+import { readFileSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+const config = JSON.parse(readFileSync(process.argv[3], "utf8"));
+if (config.compilerOptions.moduleResolution === "NodeNext") {
+  console.error("nodenext-failed");
+  process.exit(2);
+}
+await delay(100);
+writeFileSync(${JSON.stringify(marker)}, "settled");
+if (process.env.DUAL_FAIL === "1") process.exit(3);
+`);
+
+    await expect(
+      compileTypeFilesBatchAsync(consumer, fakeCompiler, "settle", [dummySource], { env: {} }),
+    ).rejects.toThrow("nodenext-failed");
+    expect(existsSync(marker)).toBe(true);
+
+    rmSync(marker, { force: true });
+    await expect(
+      compileTypeFilesBatchAsync(consumer, fakeCompiler, "settle", [dummySource], { env: { DUAL_FAIL: "1" } }),
+    ).rejects.toBeInstanceOf(AggregateError);
+    expect(existsSync(marker)).toBe(true);
+  }, 30_000);
 
   it("resolves package gate Vitest workers from explicit overrides, percentages, or host parallelism", () => {
     const previous = processEnvironment.VITEST_MAX_WORKERS;
