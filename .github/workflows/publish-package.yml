@@ -267,6 +267,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node --experimental-strip-types scripts/packages/release-gate.ts commit "$TARGET_COMMIT"
+      - name: Seed the independent target checkout from reviewed main
+        run: |
+          # The pinned checkout still refreshes branches and tags from GitHub.
+          # An incomplete source must use the ordinary remote checkout.
+          if [ "$(git rev-parse --is-shallow-repository)" = false ] &&
+             [ ! -e .git/objects/info/alternates ] && [ ! -e target ] &&
+             GIT_NO_LAZY_FETCH=1 git cat-file -e "$TARGET_COMMIT^{commit}"; then
+            seed=$(mktemp -d "$RUNNER_TEMP/target.XXXXXX")
+            if git clone --quiet --no-checkout --no-hardlinks . "$seed" &&
+               [ ! -e "$seed/.git/objects/info/alternates" ] &&
+               git -C "$seed" remote set-url origin https://github.com/openlup/openlup; then
+              mv "$seed" target
+            fi
+          fi
       # After the gate the target is reviewed main code, checked out into its own directory.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -277,6 +291,10 @@ jobs:
       - name: Assert the target's Node and npm contract
         working-directory: target
         run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_COMMIT"
+          test "$(git rev-parse --is-shallow-repository)" = false
+          test ! -e .git/objects/info/alternates
+          test "$(git remote get-url origin)" = https://github.com/openlup/openlup
           test "$(cat .nvmrc)" = "$(node -p 'process.versions.node')"
           test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"
           test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.21.3"

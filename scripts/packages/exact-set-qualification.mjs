@@ -765,7 +765,7 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
     if (upgrade && candidateManifest) {
       // The committed snapshot is compared with a candidate extraction without provider qualification, before any upgrade proof.
       const directory = join(temporary, 'snapshot'); mkdirSync(directory);
-      const target = prepareReleasedStarter(qualificationReceipt(tag, expectedCommit), directory, run, candidateManifest, false);
+      const target = prepareCandidateStarterSnapshot(qualificationReceipt(tag, expectedCommit), directory, run, candidateManifest);
       assertCandidateStarterSnapshot(target.source, target.application, receipt.setVersion, resolve(receiptPath + '.snapshot.json'));
       rmSync(directory, { recursive: true, force: true });
     }
@@ -896,6 +896,31 @@ function validateCandidateLockfile(lock) {
 
 // A candidate keeps only its application, so its source needs no more than extraction reads.
 const candidateSourcePaths = ['config/openlup-packages.json', 'packages/*/package.json', 'examples/neutral-store'];
+
+/** Materialize only the files needed for candidate snapshot comparison, without npm lockfile generation. */
+export function prepareCandidateStarterSnapshot(receipt, temporary, run, candidateManifest) {
+  const { tagCommit: expectedCommit } = receipt;
+  const resolvedRevision = run('git', ['rev-parse', `${expectedCommit}^{commit}`]).trim();
+  assert.equal(resolvedRevision, expectedCommit, 'source commit mismatch');
+  const archive = join(temporary, 'source.tar'), source = join(temporary, 'source');
+  mkdirSync(source);
+  run('git', ['archive', '--format=tar', `--output=${archive}`, expectedCommit, ...candidateSourcePaths]);
+  run('tar', ['-xf', archive, '-C', source]);
+  const starter = join(source, 'examples/neutral-store');
+  const config = parsePackagesConfig(readFileSync(join(source, 'config/openlup-packages.json'), 'utf8'));
+  for (const { name, directory } of config.packages.filter(entry => entry.publish)) {
+    const metadata = JSON.parse(readFileSync(join(source, directory, 'package.json'), 'utf8'));
+    assert.equal(metadata.name, name, 'source package name mismatch');
+    assert.equal(metadata.version, receipt.setVersion, `${name}: source version mismatch`);
+  }
+  readCurrentPackManifest(source, candidateManifest, expectedCommit);
+  const extracted = join(temporary, 'application');
+  run(process.execPath, [join(root, 'examples/neutral-store/extract.mjs'), extracted, '--source', starter,
+    '--mode', 'snapshot', '--set-version', receipt.setVersion, '--source-revision', expectedCommit,
+    '--manifest', resolve(candidateManifest)]);
+  receipt.extraction = JSON.parse(readFileSync(join(extracted, '.starter-origin.json'), 'utf8'));
+  return { application: extracted, source };
+}
 
 export function prepareStarterCandidate(commit, manifest, scratch, run = runCandidate, role) {
   const labels = role === undefined ? [] : [role];
