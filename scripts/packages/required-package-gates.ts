@@ -132,7 +132,10 @@ export function runRequiredPackageGates(
               if (io.stderr) process.stderr.write(io.stderr);
               if (outcome.status === "rejected") subFailures.push(outcome.reason);
             }
-            if (subFailures.length === 1) throw subFailures[0];
+            if (subFailures.length === 1) {
+              const first = subFailures[0];
+              throw first instanceof Error ? new Error(first.message, { cause: first }) : first;
+            }
             if (subFailures.length > 1) {
               throw new AggregateError(subFailures, `${name} parallel ci:required proofs failed`);
             }

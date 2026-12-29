@@ -20,7 +20,7 @@ export async function compileTypeFilesBatchAsync(
 ): Promise<void> {
   const skipLibCheck = options.skipLibCheck ?? false;
   const target = options.target ?? "ES2022";
-  await Promise.all((["NodeNext", "Bundler"] as const).map(async (mode) => {
+  const outcomes = await Promise.allSettled((["NodeNext", "Bundler"] as const).map(async (mode) => {
     const configuration = join(consumer, `${profile}-${mode.toLowerCase()}-tsconfig.json`);
     writeFileSync(configuration, JSON.stringify({
       compilerOptions: {
@@ -37,9 +37,20 @@ export async function compileTypeFilesBatchAsync(
       },
       files,
     }));
-    const out = await commandAsync(process.execPath, [compiler, "-p", configuration], consumer, options.env);
-    if (out) process.stdout.write(out);
+    return await commandAsync(process.execPath, [compiler, "-p", configuration], consumer, options.env);
   }));
+  const failures: unknown[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.status === "fulfilled") {
+      if (outcome.value) process.stdout.write(outcome.value);
+    } else {
+      failures.push(outcome.reason);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `TypeScript batch ${profile} failed in multiple resolution modes`);
+  }
 }
 
 export function writeMarketingAnalyticsConsumerSource(consumer: string): string {
