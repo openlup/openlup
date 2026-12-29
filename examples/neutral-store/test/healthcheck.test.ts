@@ -1,22 +1,45 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { env } from 'node:process';
+import { promisify } from 'node:util';
 import { applicationHealthcheck } from '../host/healthcheck.ts';
 import { parseHostArguments } from '../shared/config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
 
+const execFileAsync = promisify(execFile);
 const root = new URL('../', import.meta.url).pathname;
 function execute(script: string) {
   const child = spawn(process.execPath, ['-e', script], { stdio: 'pipe' });
   return once(child, 'exit').then(([code]) => code);
 }
+
+async function runBounded<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    for (let item = queue.shift(); item !== undefined; item = queue.shift()) await fn(item);
+  }));
+}
+
+async function runNodeAsync(args: readonly string[], options: { cwd: string; env?: NodeJS.ProcessEnv }) {
+  return await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    child.stderr?.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    child.once('error', rejectRun);
+    child.once('close', status => resolveRun({ status, stdout, stderr }));
+  });
+}
+
+describe('healthcheck proofs', { concurrency: 3 }, () => {
 
 test('the direct host explains how to correct a refused port flag', { timeout: childTestTimeoutMs }, async t => {
   const children = childScope(t);
@@ -61,16 +84,16 @@ test('real lifecycle probe sends the configured Host; wrong Host and connection 
 test('Compose interpolates the listener, loopback mapping and working probe together', {
   skip: env.PATH === undefined && 'The raw extracted starter suite has an empty environment',
 }, async () => {
-  for (const value of [undefined, '', '4320']) {
+  await Promise.all(([undefined, '', '4320'] as const).map(async value => {
     const expected = value || '4319';
-    const output = execFileSync('docker', ['compose', '--env-file', '/dev/null', '-f', 'compose.yaml', 'config', '--no-env-resolution', '--format', 'json'],
-      { cwd: root, env: { ...env, OPENLUP_STARTER_PORT: value, OPENLUP_STARTER_PREFLIGHT_HANDOFF: "/dev/null" }, encoding: 'utf8' });
+    const { stdout: output } = await execFileAsync('docker', ['compose', '--env-file', '/dev/null', '-f', 'compose.yaml', 'config', '--no-env-resolution', '--format', 'json'],
+      { cwd: root, env: { ...env, OPENLUP_STARTER_PORT: value, OPENLUP_STARTER_PREFLIGHT_HANDOFF: '/dev/null' }, encoding: 'utf8' });
     const app = JSON.parse(output).services.application;
     assert.equal(app.command[app.command.indexOf('--port') + 1], expected);
     assert.deepEqual(app.ports.map(({ host_ip, published, target }: Record<string, unknown>) => [host_ip, published, target]),
       [['127.0.0.1', expected, Number(expected)]]);
     assert.equal(await execute(`globalThis.fetch = async url => ({ok: url === 'http://127.0.0.1:${expected}/api/config'});\n${app.healthcheck.test[3]}`), 0);
-  }
+  }));
 });
 
 test('lifecycle passes the resolved port to Compose and configures the probe authority separately', async () => {
@@ -96,24 +119,23 @@ if [ "$4" = run ]; then printf 'openlup-install-report:{"formatVersion":1,"state
 if [ "$9" = background-status ]; then if [ -z "${'$'}{STATUS:-}" ]; then echo private-text; exit 2; fi; printf '%s\\n' "$STATUS"; exit 0; fi
 if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_runtime_database_auth_failed\\n'; exit 2; fi
 `, { mode: 0o755 });
-    const up = (value?: string, ...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'up', ...args],
-      { cwd: directory, env: { PATH: bin, HOME: home, OPENLUP_STARTER_PORT: value }, encoding: 'utf8' });
-    for (const value of ['--bad', '1023', '65536', '1e4', '6000', '06000']) {
-      const refused = up(value);
+    const upAsync = (value?: string, ...args: string[]) => runNodeAsync(['lifecycle.mjs', 'up', ...args],
+      { cwd: directory, env: { PATH: bin, HOME: home, OPENLUP_STARTER_PORT: value } });
+    await runBounded(['--bad', '1023', '65536', '1e4', '6000', '06000'] as const, 4, async value => {
+      const [refused, structured] = await Promise.all([upAsync(value), upAsync(value, '--json')]);
       assert.equal(refused.status, 2);
       assert.match(refused.stderr, /starter_port_invalid\nFix: .*OPENLUP_STARTER_PORT.*1024 to 65535.*lifecycle up/u);
       assert.doesNotMatch(refused.stderr, /--port/u);
-      const structured = up(value, '--json');
       assert.equal(structured.status, 2);
       const { code, path, fix } = JSON.parse(structured.stdout).findings[0];
       assert.equal(code, 'starter_port_invalid');
       assert.equal(path, '/arguments');
       assert.equal(refused.stderr, `${code}\nFix: ${fix}\n`);
-      await assert.rejects(readFile(resolve(directory, 'calls')), { code: 'ENOENT' });
-      await assert.rejects(readFile(resolve(directory, '.context/compose-project')), { code: 'ENOENT' });
-    }
-    const refusal = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'],
-      { cwd: directory, env: { PATH: bin, HOME: home, PROBE_FAILURE: '1' }, encoding: 'utf8' });
+    });
+    await assert.rejects(readFile(resolve(directory, 'calls')), { code: 'ENOENT' });
+    await assert.rejects(readFile(resolve(directory, '.context/compose-project')), { code: 'ENOENT' });
+    const refusal = await runNodeAsync(['lifecycle.mjs', 'up', '--json'],
+      { cwd: directory, env: { PATH: bin, HOME: home, PROBE_FAILURE: '1' } });
     assert.equal(refusal.status, 2);
     assert.equal(JSON.parse(refusal.stdout).findings[0].code, 'starter_runtime_database_auth_failed');
     // Database startup can have changed the selected project before the fresh read fails.
@@ -121,7 +143,7 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
     for (const [value, publicOrigin] of [[undefined, undefined], ['', undefined], ['04320', undefined], ['6000', 'https://store.example.test:4443']]) {
       await writeFile(resolve(directory, 'owned/store.config.ts'), `export function selectConfiguration() { return ${JSON.stringify({ ...config, publicOrigin })}; }`);
       await writeFile(resolve(directory, 'calls'), '');
-      const result = up(value);
+      const result = await upAsync(value);
       assert.equal(result.status, 0, result.stderr);
       const port = value ? Number(value) : 4319;
       assert.deepEqual((await readFile(resolve(directory, 'calls'), 'utf8')).trim().split('\n'), Array(9).fill(String(port)));
@@ -136,36 +158,39 @@ if [ "$4" = exec ] && [ "${'$'}{PROBE_FAILURE:-}" = 1 ]; then printf 'starter_ru
     // After a successful start, one line each says what is true about the worker and about renewals.
     const log = 'Read the output of the host: docker compose --project-name healthcheck logs application\n';
     const runs = `A background worker runs for the configuration ${config.id}.\n`;
-    for (const [status, lines] of [
+    const statusExpectations: [string, string][] = [
       ['{"worker":true,"unconfirmed":0}', runs],
       ['{"worker":true,"unconfirmed":1}', `${runs}1 renewal payment has no final result. See Exceptions in the operator panel.\n`],
       ['{"worker":true,"unconfirmed":2}', `${runs}2 renewal payments have no final result. See Exceptions in the operator panel.\n`],
       ['{"worker":false,"unconfirmed":0}', `No background worker is connected for the configuration ${config.id}. ${log}`],
-      ...['', 'no json', '{}'].map(status => [status, `The background worker and the renewal payments could not be checked. ${log}`]),
+      ...['', 'no json', '{}'].map(status => [status, `The background worker and the renewal payments could not be checked. ${log}`] as [string, string]),
       ['{"worker":false,"unconfirmed":1,"hold":{"observed":"Recurring jobs are held since then.","fix":"See `./lifecycle jobs`."}}', 'Recurring jobs are held since then. See `./lifecycle jobs`.\n1 renewal payment has no final result. See Exceptions in the operator panel.\n'],
-    ] as [string, string][]) for (const file of ['owned/store.config.ts', 'owned/renewal.config.ts']) {
+    ];
+    for (const file of ['owned/store.config.ts', 'owned/renewal.config.ts']) {
       // Only the full layout has a file of its own for renewals.
       if (file === 'owned/renewal.config.ts') await writeFile(resolve(directory, file), '');
       else await rm(resolve(directory, 'owned/renewal.config.ts'), { force: true });
-      const started = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'up', ...args],
-        { cwd: directory, env: { PATH: bin, HOME: home, STATUS: status }, encoding: 'utf8' });
-      const result = started();
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout, lines + (config.renewal.enabled ? ''
-        : `Renewals are off, so no subscription is charged again. To renew subscriptions, set 'enabled: true' in ${file} and run ./lifecycle up again.\n`));
-      const structured = started('--json');
-      assert.equal(structured.status, 0);
-      assert.deepEqual(Object.keys(JSON.parse(structured.stdout)).sort(), ['command', 'configuration', 'exitCode', 'findings', 'formatVersion', 'packs', 'state']);
+      for (const [status, lines] of statusExpectations) {
+        const started = (...args: string[]) => runNodeAsync(['lifecycle.mjs', 'up', ...args],
+          { cwd: directory, env: { PATH: bin, HOME: home, STATUS: status } });
+        const result = await started();
+        const structured = await started('--json');
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, lines + (config.renewal.enabled ? ''
+          : `Renewals are off, so no subscription is charged again. To renew subscriptions, set 'enabled: true' in ${file} and run ./lifecycle up again.\n`));
+        assert.equal(structured.status, 0);
+        assert.deepEqual(Object.keys(JSON.parse(structured.stdout)).sort(), ['command', 'configuration', 'exitCode', 'findings', 'formatVersion', 'packs', 'state']);
+      }
     }
     await assert.rejects(readdir(resolve(directory, '.context/.compose-operation')), { code: 'ENOENT' });
-    const failed = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'],
-      { cwd: directory, env: { PATH: bin, HOME: home, FAIL_APP: '1', APP_CODE: 'starter_email_provider_unused' }, encoding: 'utf8' });
+    const failed = await runNodeAsync(['lifecycle.mjs', 'up', '--json'],
+      { cwd: directory, env: { PATH: bin, HOME: home, FAIL_APP: '1', APP_CODE: 'starter_email_provider_unused' } });
     const unusedSeam = JSON.parse(failed.stdout).findings[0];
     assert.equal(unusedSeam.code, 'starter_email_provider_unused');
     assert.match(unusedSeam.fix, /providerBindings\.emailTransport.*owned\/email-transport\.ts.*no order or account email would reach the provider/u);
-    for (const code of ['starter_trusted_proxy_invalid', 'starter_trusted_proxy_conflict']) {
-      const refused = spawnSync(process.execPath, ['lifecycle.mjs', 'up', '--json'],
-        { cwd: directory, env: { PATH: bin, HOME: home, FAIL_APP: '1', APP_CODE: code }, encoding: 'utf8' });
+    for (const code of ['starter_trusted_proxy_invalid', 'starter_trusted_proxy_conflict'] as const) {
+      const refused = await runNodeAsync(['lifecycle.mjs', 'up', '--json'],
+        { cwd: directory, env: { PATH: bin, HOME: home, FAIL_APP: '1', APP_CODE: code } });
       const finding = JSON.parse(refused.stdout).findings[0];
       assert.equal(finding.code, code);
       assert.match(finding.fix, /trusted proxy|OPENLUP_STARTER_TRUSTED_PROXY/u);
@@ -212,4 +237,5 @@ case " $* " in *" version "*|" ps "*) ;; *" down "*) echo down >> mutations;; *)
     assert.equal(retry.status, 0, retry.stderr);
     assert.equal(await mutations(), 'down\ndown\ndown\n');
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
 });

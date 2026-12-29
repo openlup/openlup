@@ -1,12 +1,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { env as processEnv } from 'node:process';
 import { fileURLToPath } from 'node:url';
+
+async function runBounded<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    for (let item = queue.shift(); item !== undefined; item = queue.shift()) await fn(item);
+  }));
+}
+
+async function spawnNodeAsync(cmd: string, args: readonly string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+  return await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
+    const child = spawn(cmd, args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    child.stderr?.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    child.once('error', rejectRun);
+    child.once('close', status => resolveRun({ status, stdout, stderr }));
+  });
+}
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const oneLine = (stdout: string) => {
@@ -70,7 +89,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
         }
         process.exit(0);
       }
-      appendFileSync('calls', JSON.stringify(args) + '\\n');
+      appendFileSync(env.ST1_CALLS_FILE || 'calls', JSON.stringify(args) + '\\n');
       const call = args.includes('config') ? 'config' : args[1] === '--project-name' ? args[3] : args[1];
       if (call === 'config') process.stdout.write(${JSON.stringify(JSON.stringify({ name: project }))});
       else if (args[0] === 'ps') process.exit(0);
@@ -81,7 +100,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
           || (mode === 'after' && args.at(-1) === 'application')) process.exitCode = 1;
       } else if (mode === 'signal') process.kill(process.pid, 'SIGTERM');
       else if (mode.startsWith('fake') || mode === 'after') {
-        const bytes = readFileSync('child-report');
+        const bytes = readFileSync(env.ST1_REPORT_FILE || 'child-report');
         const accent = bytes.indexOf(Buffer.from('é'));
         const split = accent < 0 ? 17 : accent + 1;
         process.stdout.write(bytes.subarray(0, split));
@@ -93,15 +112,8 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
         child.on('close', code => { process.exitCode = code ?? 1; });
       }
     `, { mode: 0o755 });
-    const up = (mode: string, args = ['--json', '--configuration', 'coffee'], bytes: string | Uint8Array = marked(accepted), status = 0) => {
-      writeFileSync(join(app, 'child-report'), bytes);
-      writeFileSync(join(app, 'calls'), '');
-      const noInstaller = mode === 'missing-installer';
-      const run = spawnSync(noInstaller ? process.execPath : './lifecycle', [...(noInstaller ? ['lifecycle.mjs'] : []), 'up', ...args],
-        { cwd: app, encoding: 'utf8', maxBuffer: 4_194_304,
-          env: { ...env, ...(noInstaller ? { PATH: app } : {}), ST1_CARRIER_CASE: mode, ST1_CARRIER_STATUS: String(status) } });
-      assert.ifError(run.error);
-      const calls: string[][] = readFileSync(join(app, 'calls'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    const verifyUpResult = (run: { status: number | null; stdout: string; stderr: string }, callsFile: string, args: string[]) => {
+      const calls: string[][] = readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       if (!args.includes('--json')) return { run, calls, report: undefined };
       const report = oneLine(run.stdout);
       assert.deepEqual(Object.keys(report).sort(), reportKeys);
@@ -109,6 +121,45 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       assert.equal(report.command, 'up');
       if (report.state === 'violated') assert.deepEqual(Object.keys(report.findings[0]).sort(), findingKeys);
       return { run, calls, report };
+    };
+    const up = (mode: string, args = ['--json', '--configuration', 'coffee'], bytes: string | Uint8Array = marked(accepted), status = 0) => {
+      const reportFile = join(app, 'child-report');
+      const callsFile = join(app, 'calls');
+      writeFileSync(reportFile, bytes);
+      writeFileSync(callsFile, '');
+      const noInstaller = mode === 'missing-installer';
+      const run = spawnSync(noInstaller ? process.execPath : './lifecycle', [...(noInstaller ? ['lifecycle.mjs'] : []), 'up', ...args],
+        { cwd: app, encoding: 'utf8', maxBuffer: 4_194_304,
+          env: { ...env, ...(noInstaller ? { PATH: app } : {}), ST1_CARRIER_CASE: mode, ST1_CARRIER_STATUS: String(status), ST1_REPORT_FILE: reportFile, ST1_CALLS_FILE: callsFile } });
+      assert.ifError(run.error);
+      return verifyUpResult(run, callsFile, args);
+    };
+    const copyIsolatedApp = (dest: string) => cpSync(app, dest, {
+      recursive: true,
+      filter: src => {
+        const rel = src.slice(app.length);
+        return !rel.startsWith('/.context') && !rel.startsWith('/child-report') && !rel.startsWith('/calls');
+      },
+    });
+    const upAsync = async (mode: string, args = ['--json', '--configuration', 'coffee'], bytes: string | Uint8Array = marked(accepted), status = 0, subApp?: string) => {
+      const ownedDir = subApp ?? mkdtempSync(join(scratch, 'lifecycle-sub-'));
+      if (!subApp) copyIsolatedApp(ownedDir);
+      const reportFile = join(ownedDir, 'child-report');
+      const callsFile = join(ownedDir, 'calls');
+      writeFileSync(reportFile, bytes);
+      writeFileSync(callsFile, '');
+      const subEnv = {
+        ...env,
+        PATH: [ownedDir, dirname(process.execPath), '/usr/bin', '/bin', processEnv.PATH ?? ''].join(delimiter),
+      };
+      try {
+        const noInstaller = mode === 'missing-installer';
+        const run = await spawnNodeAsync(noInstaller ? process.execPath : join(ownedDir, 'lifecycle'), [...(noInstaller ? ['lifecycle.mjs'] : []), 'up', ...args],
+          { cwd: ownedDir, env: { ...subEnv, ...(noInstaller ? { PATH: ownedDir } : {}), ST1_CARRIER_CASE: mode, ST1_CARRIER_STATUS: String(status), ST1_REPORT_FILE: reportFile, ST1_CALLS_FILE: callsFile } });
+        return verifyUpResult(run, callsFile, args);
+      } finally {
+        if (!subApp) rmSync(ownedDir, { recursive: true, force: true });
+      }
     };
     for (const [mode, expected] of [['missing-buildx', /docker buildx version/u], ['missing-version', /Docker daemon/u],
       ['missing-compose', /docker compose version/u]] as const) {
@@ -135,54 +186,71 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     assert.equal(refusal.calls.length, 6);
     const { command: _up, ...refusalEnvelope } = refusal.report;
     assert.equal(up('fake', undefined, marked(refusalEnvelope), 2).report.findings[0].observed, observed);
-    for (const [code, path, fix] of [
-      ['checkout_recovery_schedule_change_blocked_open_episodes', 'checkoutRecoveryReminders', 'Keep the current schedule in effect.'],
-      ['fulfillment_stock_current_idempotency_conflict', 'owned/store.config.ts', 'Restore the original stock inputs for this SKU, then rerun the demo installer.'],
-    ]) {
-      const finding = { ...refusalEnvelope.findings[0], code, path, fix };
-      const result = up('fake', undefined, marked({ ...refusalEnvelope, findings: [finding] }), 2);
-      assert.deepEqual(result.report.findings, [finding]);
-      assert.equal(result.calls.length, 6);
-    }
-    const text = up('refusal', ['--configuration', 'coffee']);
-    assert.equal(text.run.status, 2);
-    assert.match(text.run.stderr, /starter_catalogue_rules_required\nObserved: .*é\\n\\r\\t[^\n]+\nCause: /u);
-    assert.equal(text.calls.length, 6);
-    const successful = up('success', ['--configuration', 'coffee', '--json']);
-    assert.deepEqual(successful.report.packs, [summary]);
-    assert.match(successful.run.stderr, /preflight[\s\S]*build[\s\S]*database[\s\S]*install[\s\S]*application[\s\S]*runtime probe[\s\S]*ready/u);
+    await Promise.all([
+      ...([
+        ['checkout_recovery_schedule_change_blocked_open_episodes', 'checkoutRecoveryReminders', 'Keep the current schedule in effect.'],
+        ['fulfillment_stock_current_idempotency_conflict', 'owned/store.config.ts', 'Restore the original stock inputs for this SKU, then rerun the demo installer.'],
+      ] as const).map(async ([code, path, fix]) => {
+        const finding = { ...refusalEnvelope.findings[0], code, path, fix };
+        const result = await upAsync('fake', undefined, marked({ ...refusalEnvelope, findings: [finding] }), 2);
+        assert.deepEqual(result.report.findings, [finding]);
+        assert.equal(result.calls.length, 6);
+      }),
+      (async () => {
+        const text = await upAsync('refusal', ['--configuration', 'coffee']);
+        assert.equal(text.run.status, 2);
+        assert.match(text.run.stderr, /starter_catalogue_rules_required\nObserved: .*é\\n\\r\\t[^\n]+\nCause: /u);
+        assert.equal(text.calls.length, 6);
+      })(),
+      (async () => {
+        const successful = await upAsync('success', ['--configuration', 'coffee', '--json']);
+        assert.deepEqual(successful.report.packs, [summary]);
+        assert.match(successful.run.stderr, /preflight[\s\S]*build[\s\S]*database[\s\S]*install[\s\S]*application[\s\S]*runtime probe[\s\S]*ready/u);
+      })(),
+    ]);
     assert.doesNotMatch(refusal.run.stderr, /runtime probe|ready/u);
-    for (const [mode, code, fix] of [
+    await runBounded([
       ['legacy-conflict', 'starter_catalogue_build_conflict', /Restore the original declaration and rules.*new pack version/u],
       ['price-conflict', 'starter_price_seed_conflict', /owned price, discount or rounding inputs after seeding, restore the originals.*reconcile divergent seed rows with the original demo inputs.*close other active or open explicit subscription rows or withdraw pending rows.*rebuild a disposable demo.*new market\.currency needs that rebuild.*Change the currency or country/u],
       ['driver', 'starter_installation_failed', /Compose availability/u],
-    ] as const) {
-      const { report, calls } = up(mode);
-      assert.equal(report.findings[0].code, code);
-      assert.match(report.findings[0].fix, fix);
-      assert.deepEqual(report.packs, []);
-      assert.equal(calls.length, 6);
-      const privateText = spawnSync(process.execPath, ['lifecycle.mjs', 'install', '--configuration', 'coffee'],
-        { cwd: app, encoding: 'utf8', env: { ...env, ST1_CARRIER_CASE: mode } });
-      assert.equal(privateText.status, 2);
-      assert.equal(privateText.stderr, (mode === 'driver' ? 'starter_price_seed_conflict' : code) + '\n');
-    }
-    const large = up('large');
-    assert.ok(Buffer.byteLength(large.run.stdout) > 1_048_576);
-    assert.equal(large.report.packs.length, 9000);
-    assert.equal(large.calls.at(-1)?.at(-1), 'runtime-probe');
-
-    for (const [args, code] of [
-      [['--json', '--unknown'], 'starter_argument_unknown'],
-      [['--json', '--json'], 'starter_argument_duplicate'],
-      [['--configuration', '--json'], 'starter_argument_value_required'],
-      [['--configuration', 'coffee', '--configuration', 'coffee', '--json'], 'starter_argument_duplicate'],
-    ] as const) {
-      const { report, calls } = up('unused', [...args]);
-      assert.equal(report.configuration, '');
-      assert.equal(report.findings[0].code, code);
-      assert.deepEqual(calls, []);
-    }
+    ] as const, 3, async ([mode, code, fix]) => {
+      const subApp = mkdtempSync(join(scratch, 'lifecycle-sub-'));
+      copyIsolatedApp(subApp);
+      try {
+        const [{ report, calls }, privateText] = await Promise.all([
+          upAsync(mode, undefined, undefined, 0, subApp),
+          spawnNodeAsync(process.execPath, ['lifecycle.mjs', 'install', '--configuration', 'coffee'],
+            { cwd: subApp, env: { ...env, ST1_CARRIER_CASE: mode } }),
+        ]);
+        assert.equal(report.findings[0].code, code);
+        assert.match(report.findings[0].fix, fix);
+        assert.deepEqual(report.packs, []);
+        assert.equal(calls.length, 6);
+        assert.equal(privateText.status, 2);
+        assert.equal(privateText.stderr, (mode === 'driver' ? 'starter_price_seed_conflict' : code) + '\n');
+      } finally {
+        rmSync(subApp, { recursive: true, force: true });
+      }
+    });
+    await runBounded([
+      async () => {
+        const large = await upAsync('large');
+        assert.ok(Buffer.byteLength(large.run.stdout) > 1_048_576);
+        assert.equal(large.report.packs.length, 9000);
+        assert.equal(large.calls.at(-1)?.at(-1), 'runtime-probe');
+      },
+      ...([
+        [['--json', '--unknown'], 'starter_argument_unknown'],
+        [['--json', '--json'], 'starter_argument_duplicate'],
+        [['--configuration', '--json'], 'starter_argument_value_required'],
+        [['--configuration', 'coffee', '--configuration', 'coffee', '--json'], 'starter_argument_duplicate'],
+      ] as const).map(([args, code]) => async () => {
+        const { report, calls } = await upAsync('unused', [...args]);
+        assert.equal(report.configuration, '');
+        assert.equal(report.findings[0].code, code);
+        assert.deepEqual(calls, []);
+      }),
+    ], 4, fn => fn());
     writeFileSync(configFile, 'throw new Error("private-import-detail");');
     const importRefusal = up('unused');
     assert.equal(importRefusal.report.configuration, '');
@@ -210,12 +278,12 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     ];
     const unknown = { ...accepted, packs: [], exitCode: 2, state: 'violated',
       findings: [{ ...refusal.report.findings[0], code: 'starter_unknown_underscore_name' }] };
-    for (const [mode, bytes, status] of [
+    await runBounded([
       ...invalid.map(bytes => ['fake', bytes, 0] as const), ['fake', intact, 2] as const, ['signal', intact, 0] as const,
       ['fake', marked(unknown), 2] as const,
       ['before', intact, 0] as const, ['wait', intact, 0] as const, ['after', intact, 0] as const,
-    ]) {
-      const { run, report, calls } = up(mode, undefined, bytes, status);
+    ], 4, async ([mode, bytes, status]) => {
+      const { run, report, calls } = await upAsync(mode, undefined, bytes, status);
       const unreadable = mode === 'fake' && status === 0;
       assert.equal(report.findings[0].code, unreadable ? 'starter_installation_report_unreadable' : 'starter_installation_failed');
       if (unreadable) assert.match(report.findings[0].observed, /^The installer finished without an error/u);
@@ -223,7 +291,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
       assert.equal(report.findings[0].path, '/installation');
       assert.deepEqual(report.packs, mode === 'after' ? [summary] : []);
       assert.equal(calls.some(args => args.at(-1) === 'application'), mode === 'after');
-    }
+    });
     const noInstaller = up('missing-installer');
     assert.equal(noInstaller.report.findings[0].code, 'starter_installation_failed');
     assert.equal(noInstaller.calls.length, 5);
@@ -234,14 +302,14 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
     for (const directory of ['shared', 'owned']) cpSync(join(root, directory), join(app, directory), { recursive: true });
     const realConfig = readFileSync(configFile, 'utf8').replace('export function selectConfiguration', 'function fixtureConfiguration');
     const { defaultConfigurationId } = await import('../owned/store.config.ts');
-    for (const route of ['up', 'install']) {
-      const result = spawnSync(process.execPath, ['lifecycle.mjs', route, '--json', '--configuration', 'unknown-configuration'],
-        { cwd: app, encoding: 'utf8', env });
+    await Promise.all(['up', 'install'].map(async route => {
+      const result = await spawnNodeAsync(process.execPath, ['lifecycle.mjs', route, '--json', '--configuration', 'unknown-configuration'],
+        { cwd: app, env });
       assert.equal(result.status, 2);
       const report = oneLine(result.stdout);
       assert.equal(report.configuration, '');
       assert.equal(report.findings[0].code, 'starter_configuration_unknown');
-    }
+    }));
     const presentation = 'renewal.subscriptionCare.retention.offerPresentation';
     for (const [overrides, expectedId, code, path, fix] of [
       // An older owned configuration has no `mode`, so this case sets both fields.
@@ -265,8 +333,8 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
         const config = fixtureConfiguration();
         return { ...config, ${overrides} };
       }\n`);
-      for (const route of ['up', 'install']) {
-        const result = spawnSync(process.execPath, ['lifecycle.mjs', route, '--json'], { cwd: app, encoding: 'utf8', env });
+      await Promise.all(['up', 'install'].map(async route => {
+        const result = await spawnNodeAsync(process.execPath, ['lifecycle.mjs', route, '--json'], { cwd: app, env });
         const report = oneLine(result.stdout);
         assert.equal(result.status, 2, result.stderr);
         assert.equal(report.configuration, expectedId);
@@ -276,7 +344,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
         if (code === 'starter_recovery_configuration_invalid') assert.match(report.findings[0].fix, /required recovery states/u);
         assert.deepEqual(report.packs, []);
         assert.equal(result.stderr, '');
-      }
+      }));
     }
   } finally { rmSync(app, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
 });
