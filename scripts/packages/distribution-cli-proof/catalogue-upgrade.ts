@@ -100,7 +100,8 @@ export function needsStarterCareUpgrade(from: string, to: string): boolean {
     && !(existsSync(oldJourney) && readFileSync(oldJourney, "utf8").includes(starterCareWitness));
 }
 
-export function mergeStarterCareFile(directory: string, previous: Buffer, local: Buffer, candidate: Buffer) {
+export function mergeStarterCareFile(directory: string, previous: Buffer, local: Buffer, candidate: Buffer,
+  conflict = "starter_care_upgrade_manual_reconciliation_required") {
   const merge = mkdtempSync(join(directory, "care-reconcile-"));
   try {
     for (const [name, bytes] of [["local", local], ["from", previous], ["to", candidate]] as const) writeFileSync(join(merge, name), bytes);
@@ -109,9 +110,28 @@ export function mergeStarterCareFile(directory: string, previous: Buffer, local:
       env: { ...isolatedConsumerEnv(), PATH: "/usr/bin:/bin" },
     });
     assert.ifError(result.error);
-    assert.equal(result.status, 0, "starter_care_upgrade_manual_reconciliation_required");
+    assert.equal(result.status, 0, conflict);
     return result.stdout;
   } finally { rmSync(merge, { recursive: true, force: true }); }
+}
+
+// Only called on disposable, freshly extracted predecessors before fixture customization.
+export function captureBriefUpgrade(app: string, from: string, to: string) {
+  if (from !== "1.23.0" || !/^1\.24\.0(?:-candidate\.[a-f0-9]{12})?$/u.test(to)) return;
+  const baseline = ["owned/acquisition-policy.ts", "owned/brief-store.ts", "owned/store.config.ts"]
+    .map(path => ({ path, previous: readFileSync(join(app, path)) }));
+  return {
+    baseline,
+    reconcile(workspace: string, target: string) {
+      // A conflict in any file must stop the entire reconciliation before writing.
+      const changes = baseline.map(({ path, previous }) => ({
+        path, bytes: mergeStarterCareFile(workspace, previous, readFileSync(join(app, path)), readFileSync(join(target, path)),
+          `starter_brief_upgrade_manual_reconciliation_required: ${path}`),
+      }));
+      for (const { path, bytes } of changes) writeFileSync(join(app, path), bytes);
+      return changes;
+    },
+  };
 }
 
 export type CatalogueBrowser = {

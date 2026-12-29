@@ -45,7 +45,7 @@ lists what it needs. Then write `brief.json` in the new directory:
 ## Describe the products and images
 
 Leave out `plans` when no product has `subscribable: true`. Set `offer.leadingMode` to `"one_time"` or `"subscription"` to choose the default purchase mode, and set `oneTime: false` on a product to make it subscription-only. Optional `returns` configures `days` (return window) and `reasons` (`code` and `label` entries), and optional `operator.email` records the intended initial operator (it never grants access on its own). For local US tax-exclusive testing, set `tax.mode` to `"us_exclusive_test_table"` together with `providers.tax: "local-test-table"`. Add images as `brand.hero.image` and `products[].image`, with paths inside the folder of the brief. A product can also have `gtin`, `imageAlt` and `warning`. The
-[brief reference](https://github.com/openlup/openlup/blob/openlup-core-v1.23.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#store-brief)
+[brief reference](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#store-brief)
 describes every field and limit. To inspect the schema or validate a brief offline, run in the directory of the store:
 
 ```sh
