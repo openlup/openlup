@@ -1298,7 +1298,7 @@ it("admits only approved adapter tokens for all three families in assembled rele
 const retryForward = "supabase/migrations/20261219231834_managed_retry_authority.sql";
 const terminalCycleForward = "supabase/migrations/20261225095200_managed_apply_result_terminal_cycle_guard.sql";
 const renewalPauseDunningForward = "supabase/migrations/20261226120002_managed_renewal_pause_dunning_hardening.sql";
-const fullCorrectionForward = "supabase/migrations/20261227140017_managed_full_correction.sql";
+const fullCorrectionForward = "supabase/migrations/20261227140019_managed_full_correction.sql";
 
 it("admits only the reviewed managed retry forward and its exact provider counts", () => {
   const bytes = readFileSync(join(sourceRoot, retryForward));
@@ -1355,7 +1355,7 @@ it("admits only the reviewed managed renewal pause dunning hardening forward and
 
 it("binds the managed full correction to its payment reader and two legacy defaults", () => {
   const bytes = readFileSync(join(sourceRoot, fullCorrectionForward));
-  expect(hash(bytes)).toBe("6ef7460899345b94722b2adcae028f48d2e0bd0876b8bf385c1e3383e8c3516e");
+  expect(hash(bytes)).toBe("f927ad68d5cae178c1701e088dd162aed49b874dc77fab07656f2afec9e7b45b");
   const exact = new Map([[fullCorrectionForward, bytes]]);
   const path = hash(fullCorrectionForward);
   expect(scanSnapshots(exact).rows).toEqual({ [path]: { "ui-13": 1, "ui-17": 2 } });

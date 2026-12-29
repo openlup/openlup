@@ -440,7 +440,7 @@ it.each(["order_canceled", "order_refunded"] as const)("keeps one full correctio
 
 async function applyCorrectionUpgrade(db: PoolClient) {
   await db.query(readFileSync("supabase/migrations/20261024185000_provider_refund_evidence.sql", "utf8"));
-  await db.query(readFileSync("supabase/migrations/20261227140017_managed_full_correction.sql", "utf8"));
+  await db.query(readFileSync("supabase/migrations/20261227140019_managed_full_correction.sql", "utf8"));
 }
 
 it("holds all historical duplicate attempts on upgrade, including late success and failure", async () => seeded(async db => {
@@ -903,3 +903,378 @@ it("retains a late invoice and holds a historical partial reversal for finance",
     JOIN public.accounting_invoice_correction_outbox o ON o.invoice_id=i.id`)).rows)
     .toEqual([{ provider_invoice_id: "late", issue: "cancelled", correction: "pending" }]);
 }, "issue_requested"));
+
+it.each(["issued", "late", "legacy late"])("refuses to rebuild a lost %s correction after a claim", async origin => seeded(async db => {
+  await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
+  if (origin !== "legacy late") await applyCorrectionUpgrade(db);
+  if (origin !== "issued") {
+    await db.query("INSERT INTO public.accounting_invoice_issue_outbox(id,invoice_id,provider_kind,status,attempt_count) VALUES($1,$2,'test_provider','processing',1)", [ids.outbox, ids.invoice]);
+  }
+  await requestReversal(db, "order_canceled");
+  if (origin !== "issued") {
+    expect((await db.query("SELECT public.accounting_invoice_issue_outbox_succeed($1,'late','FV/1','{}',1) r", [ids.outbox])).rows[0].r)
+      .toMatchObject({ compensated: true });
+    expect((await db.query("SELECT metadata ? 'managedDutyPending' pending FROM public.accounting_invoices")).rows).toEqual([{ pending: false }]);
+  }
+  const [leased] = await claim(db);
+  const { payload, correction_reason: reason } = (await db.query("DELETE FROM public.accounting_invoice_correction_outbox RETURNING payload-'providerCreateIdentity' payload,correction_reason")).rows[0];
+  if (origin === "legacy late") await applyCorrectionUpgrade(db);
+  const before = await correctionState(db);
+  for (const write of [
+    () => requestReversal(db, "order_canceled"),
+    () => requestReversal(db, "order_refunded"),
+    ...[leased.outboxId, ids.outbox].map(id => () => db.query(`INSERT INTO public.accounting_invoice_correction_outbox(id,invoice_id,provider_kind,correction_reason,payload)
+      VALUES($1,$2,'test_provider',$3,$4)`, [id, ids.invoice, reason, payload])),
+  ]) {
+    await db.query("SAVEPOINT restore");
+    await expect(write()).rejects.toMatchObject({ code: "23505" });
+    await db.query("ROLLBACK TO restore");
+  }
+  expect(await claim(db)).toEqual([]);
+  expect(await correctionState(db)).toEqual(before);
+}, origin === "issued" ? "issued" : "issue_requested"));
+
+it("rejects a restored zero-attempt duty even under its original claimed UUID", async () => seeded(async db => {
+  await applyCorrectionUpgrade(db);
+  await db.query("SAVEPOINT old_snapshot");
+  const [leased] = await claim(db);
+  const marker = (await db.query("SELECT metadata->>'managedCorrectionClaimId' ref FROM public.accounting_invoices")).rows[0].ref;
+  expect(marker).toBe(leased.outboxId);
+  await db.query("ROLLBACK TO old_snapshot");
+  await db.query("UPDATE public.accounting_invoices SET metadata=metadata||jsonb_build_object('managedCorrectionClaimId',$1::text)", [marker]);
+  const before = await correctionState(db);
+  expect(await claim(db)).toEqual([]);
+  expect(await correctionState(db)).toEqual(before);
+}));
+
+it("rolls back a late transition when compensation cannot be persisted", async () => seeded(async db => {
+  await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
+  await applyCorrectionUpgrade(db);
+  await db.query("INSERT INTO public.accounting_invoice_issue_outbox(id,invoice_id,provider_kind,status,attempt_count) VALUES($1,$2,'test_provider','processing',1)", [ids.outbox, ids.invoice]);
+  await requestReversal(db, "order_canceled");
+  await db.query("ALTER TABLE public.accounting_invoice_correction_outbox ADD CONSTRAINT unavailable CHECK (false)");
+  const before = await correctionState(db);
+  await db.query("SAVEPOINT late");
+  await expect(db.query("SELECT public.accounting_invoice_issue_outbox_succeed($1,'late','FV/1','{}',1)", [ids.outbox]))
+    .rejects.toMatchObject({ code: "23514" });
+  await db.query("ROLLBACK TO late");
+  expect(await correctionState(db)).toEqual(before);
+}, "issue_requested"));
+
+it("holds an existing duty when a restored command names a different physical job", async () => seeded(async db => {
+  await applyCorrectionUpgrade(db);
+  await claim(db);
+  await db.query(`INSERT INTO public.accounting_invoice_operations(invoice_id,provider_kind,operation,full_correction_key,payload)
+    VALUES($1,'test_provider','reversal_requested','restored','{"reason":"order_canceled","action":"correction_requested","command":{},"outboxId":"b6400000-0000-4000-8000-000000000003"}')`, [ids.invoice]);
+  const before = await correctionState(db);
+  expect(await finish(db, 1)).toMatchObject({ ok: false, code: "accounting_invoice_correction_claim_inactive" });
+  expect((await db.query("SELECT public.accounting_invoice_correction_outbox_fail($1,'{}',60,1) r", [ids.outbox])).rows[0].r).toMatchObject({ ok: false });
+  expect(await correctionState(db)).toEqual(before);
+  await db.query("UPDATE public.accounting_invoice_correction_outbox SET next_attempt_at=now()-interval '1 second'");
+  expect(await claim(db)).toEqual([]);
+}));
+
+it("requires the original refund event proof after late issue across an upgrade", async () => seeded(async db => {
+  await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
+  await db.query("INSERT INTO public.accounting_invoice_issue_outbox(id,invoice_id,provider_kind,status,attempt_count) VALUES($1,$2,'test_provider','processing',1)", [ids.outbox, ids.invoice]);
+  expect(await managedPort(db).requestInvoiceReversalFromOrderStatus({
+    idempotencyKey: "legacy-event", orderId: ids.order, reason: "order_refunded", providerKind: "test_provider",
+    payload: { outboxEventId: "event-1", eventType: "commerce.order.refunded" },
+  })).toMatchObject({ action: "voided" });
+  await applyCorrectionUpgrade(db);
+  expect((await db.query("SELECT public.accounting_invoice_issue_outbox_succeed($1,'late','FV/1','{}',1) r", [ids.outbox])).rows[0].r)
+    .toMatchObject({ compensated: true });
+  const pending = await correctionState(db);
+  expect(await claim(db)).toEqual([]);
+  expect(await correctionState(db)).toEqual(pending);
+  const observe = (amount: number) => db.query(`INSERT INTO public.inbound_provider_events
+    (payment_intent_id,provider,provider_event_id,event_type,amount_cents,currency,signature_verified,processing_status)
+    SELECT id,'test_provider',$2,'payment.refunded',$3,'XTS',true,'processed' FROM public.commerce_payment_intents WHERE order_id=$1`,
+    [ids.order, "legacy-" + amount, amount]);
+  await observe(500);
+  expect(await claim(db)).toEqual([]);
+  await observe(580);
+  await db.query("SAVEPOINT missing_void");
+  await db.query("DELETE FROM public.accounting_invoice_operations WHERE operation='reversal_requested'");
+  expect(await claim(db)).toEqual([]);
+  await db.query("ROLLBACK TO missing_void");
+  const [job] = await claim(db);
+  await db.query("SAVEPOINT drift");
+  await db.query("DELETE FROM public.inbound_provider_events WHERE event_type='payment.refunded'");
+  const leased = await correctionState(db);
+  const settle = async () => (await db.query("SELECT public.accounting_invoice_correction_outbox_succeed($1,'credit','K/1','{}',1) r", [job.outboxId])).rows[0].r;
+  expect(await settle()).toMatchObject({ ok: false });
+  expect((await db.query("SELECT public.accounting_invoice_correction_outbox_fail($1,'{}',60,1) r", [job.outboxId])).rows[0].r).toMatchObject({ ok: false });
+  expect(await correctionState(db)).toEqual(leased);
+  await db.query("ROLLBACK TO drift");
+  expect(await settle()).toMatchObject({ ok: true, replayed: false });
+  await observe(1);
+  expect(await settle()).toMatchObject({ ok: true, replayed: true });
+}, "issue_requested"));
+
+it("parks a confirmed partial provider response without another attempt or delivery", async () => seeded(async db => {
+  await applyCorrectionUpgrade(db);
+  const provider = createTestAccountingProvider();
+  const create = vi.spyOn(provider.correctionRecovery!, "createFullCorrection")
+    .mockRejectedValueOnce(Object.assign(new Error("accounting_correction_amount_mismatch"), { kind: "blocked" }));
+  const run = () => runAccountingInvoiceCorrectionJob({ port: managedPort(db), provider, env: {},
+    config: readAccountingRuntimeConfig({ ACCOUNTING_CREATE_ENABLED: "true" }) });
+  expect(await run()).toMatchObject({ failures: 1, updated: 0 });
+  expect((await db.query(`SELECT status,last_error->>'kind' kind,next_attempt_at='infinity'::timestamptz parked
+    FROM public.accounting_invoice_correction_outbox`)).rows).toEqual([{ status: "failed", kind: "blocked", parked: true }]);
+  expect(await run()).toMatchObject({ checked: 0 });
+  expect(create).toHaveBeenCalledOnce();
+  expect((await db.query("SELECT status FROM public.accounting_invoices")).rows).toEqual([{ status: "correction_requested" }]);
+  expect((await db.query("SELECT id FROM public.accounting_invoice_delivery_outbox")).rows).toEqual([]);
+}));
+
+it.each(["seller", "direct", "leased direct"])("holds a missing legacy sibling for %s reversals", async mode => seeded(async db => {
+  await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
+  const port = managedPort(db);
+  const request = (reason: "order_canceled" | "order_refunded") => mode === "seller"
+    ? requestReversal(db, reason)
+    : db.query("SELECT public.accounting_invoice_request_reversal_from_order_status($1,$2,$3,'{}','test_provider')",
+        ["legacy-" + reason, ids.order, reason]);
+  await request("order_canceled");
+  const [lost] = await port.claimInvoiceCorrections(1);
+  await request("order_refunded");
+  await db.query("DELETE FROM public.accounting_invoice_correction_outbox WHERE id=$1", [lost!.outboxId]);
+  if (mode === "seller") {
+    await db.query("DELETE FROM public.accounting_invoice_operations WHERE payload->>'reason'='order_canceled'");
+  }
+  const survivor = mode === "leased direct" ? (await claim(db))[0] : null;
+  await applyCorrectionUpgrade(db);
+  const before = await correctionState(db);
+  if (survivor) {
+    expect((await db.query("SELECT public.accounting_invoice_correction_outbox_succeed($1,'credit','K/1','{}',1) r", [survivor.outboxId])).rows[0].r).toMatchObject({ ok: false });
+    expect((await db.query("SELECT public.accounting_invoice_correction_outbox_fail($1,'{}',60,1) r", [survivor.outboxId])).rows[0].r).toMatchObject({ ok: false });
+  }
+  expect(await claim(db)).toEqual([]);
+  expect(await correctionState(db)).toEqual(before);
+}, "issued"));
+
+it.each(["orphan", "reset", "matching", "incomplete", "metadata", "delivery"] as const)(
+  "reconciles %s correction evidence before restarting an older installation", async mode => seeded(async db => {
+    await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
+    const port = managedPort(db);
+    await db.query("SAVEPOINT initial_invoice");
+    await requestReversal(db, "order_canceled");
+    const [job] = await port.claimInvoiceCorrections(1);
+    expect(job).toMatchObject({ sellerMode: "frozen", attemptCount: 1 });
+    if (mode === "matching" || mode === "incomplete" || mode === "reset") {
+      if (mode === "reset") {
+        await db.query("UPDATE public.accounting_invoice_correction_outbox SET status='pending',attempt_count=0,payload=payload-'providerCreateIdentity'");
+      } else {
+        await db.query("UPDATE public.accounting_invoice_correction_outbox SET next_attempt_at=now()-interval '1 second'");
+        if (mode === "incomplete") await db.query("UPDATE public.invoicing_managed_seller_revisions SET seller_facts=NULL");
+      }
+      await applyCorrectionUpgrade(db);
+      const retries = await port.claimInvoiceCorrections(1);
+      expect(retries).toMatchObject(mode === "matching"
+        ? [{ outboxId: job!.outboxId, attemptCount: 2, sellerMode: "frozen", sellerRevision: "managed-first" }] : []);
+      return;
+    }
+    if (mode === "delivery") {
+      await port.markInvoiceCorrectionSucceeded({ outboxId: job!.outboxId, claimAttemptCount: 1,
+        providerInvoiceId: "credit", providerInvoiceNumber: "K/1", providerRaw: {} });
+    }
+    if (mode === "metadata") {
+      await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
+      await db.query("DELETE FROM public.accounting_invoice_operations");
+      await db.query("DELETE FROM public.invoicing_managed_seller_revisions");
+    } else {
+      const table = mode === "delivery" ? "accounting_invoice_delivery_outbox" : "invoicing_managed_seller_revisions";
+      const retained = (await db.query(`SELECT to_jsonb(row_data) body FROM public.${table} row_data`)).rows[0].body;
+      await db.query("ROLLBACK TO initial_invoice");
+      await db.query(`INSERT INTO public.${table} SELECT * FROM jsonb_populate_record(NULL::public.${table},$1)`, [retained]);
+    }
+    await applyCorrectionUpgrade(db);
+    const before = await correctionState(db);
+    await db.query("SAVEPOINT replay");
+    await expect(requestReversal(db, "order_refunded")).rejects.toMatchObject({ code: "23505" });
+    await db.query("ROLLBACK TO replay");
+    expect(await claim(db)).toEqual([]);
+    expect(await correctionState(db)).toEqual(before);
+  }, "issued"),
+);
+
+it.each(["job", "operation"])("keeps a retained late %s receipt when the parent was restored to void", async source => seeded(async db => {
+  await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
+  await db.query("INSERT INTO public.accounting_invoice_issue_outbox(id,invoice_id,provider_kind,status,attempt_count) VALUES($1,$2,'test_provider','processing',1)", [ids.outbox, ids.invoice]);
+  await requestReversal(db, "order_canceled");
+  const invoke = () => db.query("SELECT public.accounting_invoice_issue_outbox_succeed($1,'late','FV/1','{}',1)", [ids.outbox]);
+  await db.query("SAVEPOINT prior_issue");
+  await invoke();
+  await claim(db);
+  const receipt = (await db.query("SELECT last_error FROM public.accounting_invoice_issue_outbox")).rows[0].last_error;
+  const late = (await db.query("SELECT payload FROM public.accounting_invoice_operations WHERE operation='provider_invoice_created_after_reversal'")).rows[0].payload;
+  await db.query("ROLLBACK TO prior_issue");
+  if (source === "job") {
+    await db.query("UPDATE public.accounting_invoice_issue_outbox SET last_error=$1", [receipt]);
+  } else {
+    await db.query(`INSERT INTO public.accounting_invoice_operations(invoice_id,operation,provider_kind,provider_ref,payload)
+      VALUES($1,'provider_invoice_created_after_reversal','test_provider','late',$2)`, [ids.invoice, late]);
+  }
+  await applyCorrectionUpgrade(db);
+  const before = await correctionState(db);
+  await db.query("SAVEPOINT late");
+  await expect(invoke()).rejects.toMatchObject({ code: "23505" });
+  await db.query("ROLLBACK TO late");
+  expect(await claim(db)).toEqual([]);
+  expect(await correctionState(db)).toEqual(before);
+}, "issue_requested"));
+
+it.each(["issued", "manual", "pending", "leased", "conflict", "intact"])(
+  "binds a retained correction sync operation to its processed event for %s", async mode => seeded(async db => {
+    const fresh = mode === "issued" || mode === "manual";
+    if (fresh) await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
+    if (mode === "manual") await db.query("SELECT public.accounting_invoice_request_correction($1,'order_canceled')", [ids.invoice]);
+    const leased = ["leased", "conflict", "intact"].includes(mode);
+    if (leased) await claim(db);
+    const eventType = leased ? "correction.accepted" : "correction.issued";
+    if (mode === "issued" || mode === "leased") {
+      await db.query(`SELECT public.accounting_record_provider_sync_event(
+        'sync-restore',$1,'test_provider','restore',$2,NULL,NULL,NULL,NULL,'provider_webhook',NULL,NULL,now(),'evidence','{}')`, [ids.invoice, eventType]);
+    } else {
+      await db.query(`SELECT public.accounting_record_provider_sync_event(
+        'sync-restore',$1,'test_provider','restore',$2,NULL,NULL,NULL,NULL,'provider_webhook',NULL,NULL,'receipt',now(),'evidence','{}')`, [ids.invoice, eventType]);
+    }
+    if (mode === "conflict") await db.query("UPDATE public.accounting_provider_sync_events SET provider_upo_ref=NULL");
+    else if (mode !== "intact") await db.query("DELETE FROM public.accounting_provider_sync_events");
+    await applyCorrectionUpgrade(db);
+    const before = await correctionState(db);
+    if (fresh) {
+      await db.query("SAVEPOINT request");
+      await expect(requestReversal(db, "order_canceled")).rejects.toMatchObject({ code: "23505" });
+      await db.query("ROLLBACK TO request");
+      if (mode === "manual") {
+        await db.query("SAVEPOINT insert_job");
+        await expect(db.query(`INSERT INTO public.accounting_invoice_correction_outbox(invoice_id,provider_kind,correction_reason)
+          VALUES($1,'test_provider','order_canceled')`, [ids.invoice])).rejects.toMatchObject({ code: "23505" });
+        await db.query("ROLLBACK TO insert_job");
+      }
+    }
+    if (leased) {
+      await db.query("SAVEPOINT failure");
+      expect((await db.query("SELECT public.accounting_invoice_correction_outbox_fail($1,'{}',60,1) r", [ids.outbox])).rows[0].r)
+        .toMatchObject({ ok: mode === "intact" });
+      await db.query("ROLLBACK TO failure");
+      expect(await finish(db, 1)).toMatchObject({ ok: mode === "intact" });
+      if (mode === "intact") {
+        const settled = await correctionState(db);
+        expect(await finish(db, 1)).toMatchObject({ ok: true, replayed: true });
+        expect(await correctionState(db)).toEqual(settled);
+        return;
+      }
+    }
+    expect(await claim(db)).toEqual([]);
+    expect(await correctionState(db)).toEqual(before);
+  }, mode === "issued" ? "issued" : mode === "manual" ? "accepted" : "correction_requested"),
+);
+
+it.each(["original", "alias only", "lost original during lease"])(
+  "requires the original void despite an event-free alias with the same reason (%s)", async mode => seeded(async db => {
+    await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
+    await db.query("INSERT INTO public.accounting_invoice_issue_outbox(id,invoice_id,provider_kind,status,attempt_count) VALUES($1,$2,'test_provider','processing',1)", [ids.outbox, ids.invoice]);
+    const reverse = managedPort(db).requestInvoiceReversalFromOrderStatus;
+    const original = { idempotencyKey: "original-void", orderId: ids.order, reason: "order_refunded" as const, providerKind: "test_provider" };
+    expect(await reverse({ ...original, payload: mode === "original" ? {} : { outboxEventId: "refund" } })).toMatchObject({ action: "voided" });
+    if (mode === "alias only") await db.query("DELETE FROM public.accounting_invoice_operations WHERE operation='reversal_requested'");
+    await applyCorrectionUpgrade(db);
+    expect(await reverse({ ...original, idempotencyKey: "alias-void" })).toMatchObject({ action: "voided" });
+    expect((await db.query("SELECT public.accounting_invoice_issue_outbox_succeed($1,'late','FV/1','{}',1) r", [ids.outbox])).rows[0].r)
+      .toMatchObject({ compensated: true });
+    if (mode === "alias only") {
+      const pending = await correctionState(db);
+      expect(await claim(db)).toEqual([]);
+      expect(await correctionState(db)).toEqual(pending);
+      return;
+    }
+    if (mode === "lost original during lease") {
+      await db.query(`INSERT INTO public.inbound_provider_events
+        (payment_intent_id,provider,provider_event_id,event_type,amount_cents,currency,signature_verified,processing_status)
+        SELECT id,'test_provider','refund','payment.refunded',1080,'XTS',true,'processed' FROM public.commerce_payment_intents WHERE order_id=$1`, [ids.order]);
+    }
+    const [job] = await claim(db);
+    if (mode === "lost original during lease") {
+      await db.query("DELETE FROM public.accounting_invoice_operations WHERE operation='reversal_requested' AND full_correction_key IS NULL");
+      await db.query("DELETE FROM public.inbound_provider_events WHERE event_type='payment.refunded'");
+    }
+    const before = await correctionState(db);
+    expect((await db.query("SELECT public.accounting_invoice_correction_outbox_succeed($1,'credit','K/1','{}',1) r", [job.outboxId])).rows[0].r)
+      .toMatchObject({ ok: mode === "original" });
+    if (mode !== "original") {
+      expect((await db.query("SELECT public.accounting_invoice_correction_outbox_fail($1,'{}',60,1) r", [job.outboxId])).rows[0].r).toMatchObject({ ok: false });
+      expect(await correctionState(db)).toEqual(before);
+    }
+  }, "issue_requested"),
+);
+
+it.each(["scaffold","legacy scaffold","automatic","direct first","bare claim"])(
+  "keeps the original seller authority after restore for %s", async mode => seeded(async db => {
+    await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
+    if (mode !== "legacy scaffold") await applyCorrectionUpgrade(db);
+    const port = managedPort(db);
+    const manual = { invoiceId: ids.invoice, providerKind: "test_provider", reason: "finance full", payload: { manualAuthorization: "saved" } };
+    if (mode === "automatic") await requestReversal(db, "order_canceled");
+    else if (mode === "direct first") {
+      await db.query("SELECT public.accounting_invoice_request_reversal_from_order_status($1,$2,'order_canceled',$3,'test_provider')",
+        ["direct-first", ids.order, { sellerObligationId: "untrusted" }]);
+      await port.requestCorrectionScaffold(manual);
+    } else await port.requestCorrectionScaffold(manual);
+    const [job] = mode === "bare claim" ? await claim(db) : await port.claimInvoiceCorrections(1);
+    expect(job).toMatchObject({ attemptCount: 1 });
+    if (mode === "legacy scaffold") await applyCorrectionUpgrade(db);
+    if (mode === "bare claim" || mode === "direct first") {
+      await db.query("UPDATE public.accounting_invoice_correction_outbox SET next_attempt_at=now()-interval '1 second'");
+      expect(await port.claimInvoiceCorrections(1)).toMatchObject([{ sellerMode: "legacy_fallback", attemptCount: 2 }]);
+      return;
+    }
+    expect(job).toMatchObject({ sellerMode: "frozen" });
+    await db.query("DELETE FROM public.invoicing_managed_seller_revisions WHERE obligation_kind='correction'");
+    const before = await correctionState(db);
+    await db.query("SAVEPOINT request");
+    await expect(requestReversal(db, "order_refunded")).rejects.toMatchObject({ code: "23505" });
+    await db.query("ROLLBACK TO request");
+    expect((await db.query("SELECT public.accounting_invoice_correction_outbox_succeed($1,'credit','K/1','{}',1) r", [job.outboxId])).rows[0].r).toMatchObject({ ok: false });
+    expect((await db.query("SELECT public.accounting_invoice_correction_outbox_fail($1,'{}',60,1) r", [job.outboxId])).rows[0].r).toMatchObject({ ok: false });
+    expect(await correctionState(db)).toEqual(before);
+    await db.query("UPDATE public.accounting_invoice_correction_outbox SET next_attempt_at=now()-interval '1 second'");
+    expect(await port.claimInvoiceCorrections(1)).toEqual([]);
+  }, "issued"),
+);
+
+it.each(["legacy parked","legacy retry","parked","second parked","second retry","ordinary retry","mixed retry"])(
+  "distinguishes a consumed lease from a real retry for %s", async mode => seeded(async db => {
+    const legacy = mode.startsWith("legacy") || mode === "mixed retry";
+    const expire = () => db.query("UPDATE public.accounting_invoice_correction_outbox SET next_attempt_at=now()-interval '1 second'");
+    if (!legacy) await applyCorrectionUpgrade(db);
+    await claim(db);
+    const generation = mode.startsWith("second") ? 2 : 1;
+    if (generation === 2) {
+      await expire();
+      expect(await claim(db)).toMatchObject([{ attemptCount: 2 }]);
+    }
+    const error = mode.includes("parked") ? { kind: "blocked", retryable: false } : { attempt: 9, correctionAttempt: 12, message: "lost reply" };
+    const fail = async (attempt: number) => (await db.query("SELECT public.accounting_invoice_correction_outbox_fail($1,$2,60,$3) r", [ids.outbox, error, attempt])).rows[0].r;
+    expect(await fail(generation)).toMatchObject({ ok: true });
+    if (legacy) await applyCorrectionUpgrade(db);
+    if (mode === "ordinary retry" || mode === "mixed retry") {
+      await expire();
+      expect(await claim(db)).toMatchObject([{ attemptCount: 2 }]);
+      expect(await fail(2)).toMatchObject({ ok: true });
+      await expire();
+      expect(await claim(db)).toMatchObject([{ attemptCount: 3 }]);
+      expect(await finish(db, 3)).toMatchObject({ ok: true, replayed: false });
+      expect(await finish(db, 3)).toMatchObject({ ok: true, replayed: true });
+      return;
+    }
+    await db.query(`UPDATE public.accounting_invoice_correction_outbox SET status='processing',last_error='{}',next_attempt_at=now()+interval '5 minutes'`);
+    const before = await correctionState(db);
+    expect(await finish(db, generation)).toMatchObject({ ok: false, code: "accounting_invoice_correction_claim_inactive" });
+    expect(await fail(generation)).toMatchObject({ ok: false, code: "accounting_invoice_correction_claim_inactive" });
+    expect(await correctionState(db)).toEqual(before);
+    await expire();
+    expect(await claim(db)).toEqual([]);
+  }),
+);

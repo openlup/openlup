@@ -31622,7 +31622,7 @@
       "class": "public-output"
     },
     {
-      "path": "supabase/migrations/20261227140017_managed_full_correction.sql",
+      "path": "supabase/migrations/20261227140019_managed_full_correction.sql",
       "class": "public-output"
     },
     {

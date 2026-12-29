@@ -33,10 +33,10 @@ export function createFakturowniaAccountingDocumentProvider(client: FakturowniaC
           for (const oid of lookupRefs) {
             const existing = await client.findInvoiceByOid(oid);
             if (existing) {
-              assertCorrectionParentMatches(existing.raw, options.correctedProviderInvoiceId);
+              checkCorrectionReceipt(existing, snapshot, options.correctedProviderInvoiceId, oid, true);
               if (recovered && (recovered.providerInvoiceId !== existing.providerInvoiceId
                 || recovered.providerInvoiceNumber !== existing.providerInvoiceNumber)) {
-                throw new Error("accounting_correction_recovery_unknown");
+                correctionConflict("accounting_correction_recovery_unknown");
               }
               recovered = existing;
             }
@@ -45,18 +45,18 @@ export function createFakturowniaAccountingDocumentProvider(client: FakturowniaC
           if (!recovered) throw new Error("accounting_correction_recovery_unknown");
           return recovered;
         }
-        return client.createCorrection(buildCorrectionPayload(snapshot, {
+        return createCorrection(client, snapshot, {
           correctionReason: options.correctionReason,
           correctedProviderInvoiceId: options.correctedProviderInvoiceId,
           oid: shortOid,
-        }));
+        });
       },
     },
     async createFullCorrection(
       snapshot: AccountingDocumentProviderInvoiceSnapshot,
       options: { correctionReason: string; correctedProviderInvoiceId: string },
     ) {
-      return client.createCorrection(buildCorrectionPayload(snapshot, options));
+      return createCorrection(client, snapshot, options);
     },
     async downloadInvoicePdf(providerInvoiceId: string) {
       return client.downloadInvoicePdf(providerInvoiceId);
@@ -92,11 +92,12 @@ function mapSnapshot(snapshot: AccountingDocumentProviderInvoiceSnapshot): Faktu
   };
 }
 
-function buildCorrectionPayload(
+async function createCorrection(
+  client: FakturowniaClient,
   snapshot: AccountingDocumentProviderInvoiceSnapshot,
   options: { correctionReason: string; correctedProviderInvoiceId: string; oid?: string },
 ) {
-  return buildFakturowniaCorrectionRequest({
+  const payload = buildFakturowniaCorrectionRequest({
     providerInvoiceId: options.correctedProviderInvoiceId,
     orderRef: snapshot.orderRef,
     reason: options.correctionReason,
@@ -109,11 +110,18 @@ function buildCorrectionPayload(
       quantityBefore: line.quantity,
       quantityAfter: 0,
       quantityUnit: line.quantityUnit,
-      totalGrossBeforeMinor: line.totalGrossMinor ?? (line.unitGrossMinor ?? line.unitNetMinor) * line.quantity,
+      totalGrossBeforeMinor: lineGrossMinor(line),
       totalGrossAfterMinor: 0,
       vatRate: line.vatRate,
     })),
   });
+  const result = await client.createCorrection(payload);
+  checkCorrectionReceipt(result, snapshot, options.correctedProviderInvoiceId, options.oid, false);
+  return result;
+}
+
+function lineGrossMinor(line: AccountingDocumentProviderInvoiceSnapshot["lines"][number]) {
+  return line.totalGrossMinor ?? (line.unitGrossMinor ?? line.unitNetMinor) * line.quantity;
 }
 
 function deriveFakturowniaCorrectionOid(correctionRef: string): string {
@@ -121,12 +129,44 @@ function deriveFakturowniaCorrectionOid(correctionRef: string): string {
   return `cor-${digest}`.slice(0, FAKTUROWNIA_MAX_OID_LENGTH);
 }
 
-function assertCorrectionParentMatches(raw: Record<string, unknown>, expectedParentId: string): void {
-  if (raw.kind !== "correction") {
-    throw new Error("accounting_correction_parent_mismatch");
+function correctionConflict(message: string): never {
+  throw Object.assign(new Error(message), { kind: "blocked" });
+}
+
+function checkCorrectionReceipt(
+  { raw, providerInvoiceId }: Awaited<ReturnType<FakturowniaClient["createCorrection"]>>,
+  snapshot: AccountingDocumentProviderInvoiceSnapshot,
+  parent: string,
+  oid: string | undefined,
+  recovery: boolean,
+): void {
+  // A sparse create receipt is valid. Lookup must identify the original
+  // document, and neither path may discard a conflicting second parent.
+  const parents = ["from_invoice_id", "invoice_id"].filter(key => key in raw);
+  if (((recovery || "kind" in raw) && raw.kind !== "correction")
+    || (recovery && !parents.length)
+    || parents.some(key => !matchesId(raw[key], parent))) {
+    correctionConflict("accounting_correction_parent_mismatch");
   }
-  const parentId = raw.from_invoice_id ?? raw.invoice_id;
-  if ((typeof parentId !== "string" && typeof parentId !== "number") || String(parentId) !== expectedParentId) {
-    throw new Error("accounting_correction_parent_mismatch");
+  if (!providerInvoiceId.trim() || providerInvoiceId === parent
+    || ("id" in raw && !matchesId(raw.id, providerInvoiceId))
+    || (oid !== undefined && (recovery || "oid" in raw) && raw.oid !== oid)) {
+    correctionConflict("accounting_correction_recovery_unknown");
   }
+  if ("currency" in raw && raw.currency !== snapshot.currency) correctionConflict("accounting_correction_currency_mismatch");
+  if ("price_gross" in raw) {
+    // The correction zeroes all positions. Parse the signed decimal without
+    // rounding a fractional cent or multiplying a floating-point amount.
+    const value = raw.price_gross;
+    const match = (typeof value === "number" || typeof value === "string")
+      ? /^-(\d+)(?:\.(\d{1,2})0*)?$/u.exec(String(value)) : null;
+    const gross = snapshot.lines.reduce((sum, line) => sum + lineGrossMinor(line), 0);
+    if (!match || !Number.isSafeInteger(gross) || Number(match[1] + (match[2] ?? "").padEnd(2, "0")) !== gross) {
+      correctionConflict("accounting_correction_amount_mismatch");
+    }
+  }
+}
+
+function matchesId(value: unknown, expected: string): boolean {
+  return (typeof value === "string" || Number.isSafeInteger(value)) && String(value) === expected;
 }

@@ -130,7 +130,11 @@ export async function runAccountingInvoiceCorrectionJob({
       return typeof code === "string" && code.startsWith("accounting_invoice_correction_claim_");
     },
     fail: (claim, error, retrySeconds) => port.markInvoiceCorrectionFailed({
-      outboxId: claim.outboxId, claimAttemptCount: claim.attemptCount, error: sanitizeAccountingError(error), retrySeconds,
+      outboxId: claim.outboxId, claimAttemptCount: claim.attemptCount, retrySeconds,
+      error: {
+        ...sanitizeAccountingError(error),
+        ...(error instanceof Error && "kind" in error && error.kind === "blocked" ? { kind: "blocked" } : {}),
+      },
     }),
   });
 }

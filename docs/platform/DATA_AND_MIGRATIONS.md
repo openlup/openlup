@@ -2624,14 +2624,14 @@ finalizers lock invoice before outbox. Fenced finalizers also accept a parent
 already `corrected` by an earlier acceptance sync when its `correctionOutboxId`
 is absent or matches the claim; success still records `correction_issued` and
 the delivery outbox. `correctionOutboxId` is written only on successful finalization.
-For classifying hosts only, blocked, unsupported or explicitly non-retryable
-`p_error` values retain `failed` with `next_attempt_at=infinity`; ordinary failures
-keep their retry delay. The reference host sends `{message}`, so its failures
-keep ordinary retry timing.
+Blocked, unsupported or explicitly non-retryable `p_error` values retain
+`failed` with `next_attempt_at=infinity`. The reference worker marks an
+inconsistent line total or contradictory provider evidence as `blocked`.
+A timeout or empty lookup keeps its retry delay. Retry uses lookup only.
 
 **Managed full corrections.** The original M09 prefix allowed more than one
 full correction when cancellation and refund arrived separately. Apply
-`20261227140017_managed_full_correction.sql` before restarting the correction
+`20261227140019_managed_full_correction.sql` before restarting the correction
 worker. Stop old workers first and let active calls settle. Deploy the matching
 recovery adapter. Keep the forward installed on rollback and pause corrections
 if the old adapter would create after an inconclusive lookup.
@@ -2676,6 +2676,44 @@ existing settlement and delivery evidence. The hold blocks correction
 claims and completion callbacks. It does not recall a queued delivery.
 Reconciliation does not unlock this history. Do not edit the evidence,
 reset a lease, submit another key or create another credit to clear it.
+
+After a restore, compare the command's non-null `outboxId` and the invoice's
+`managedCorrectionClaimId` with the stored duty. The latter records the first
+claim under this migration, separately from the successful settlement. If the
+job is missing, its ID differs or its attempts have been reset, stop and give
+the records to finance. A void can legitimately precede the duty. A late
+issue needs its original void history and, for a refund event, full payment
+proof before the worker can claim it or record a new settlement. Restore a
+consistent database snapshot before restarting workers.
+
+On older installations, also check correction seller revisions and their
+capture generation. A different obligation ID, a missing frozen seller or
+a reset attempt count can identify an incomplete restore. Distinct physical
+reasons in the old reversal and scaffold operations can identify a missing
+second job. A cancelled issue job, the earlier late issue operation or a
+delivery record for a credit can survive even if the credit itself is
+missing. Preserve each record for finance and pause the affected invoice.
+Match each correction synchronization entry in the operation history to
+its processed provider event. A later void with the same reason cannot
+replace the original authorization. A manual review request by itself is
+still eligible for later authorization.
+A seller-authorized scaffold needs its original seller revision record.
+An uncaptured record after a direct first claim can still use the existing
+fallback. On older automatic reversals, a lost revision without a separate
+seller marker can be indistinguishable from a direct request.
+
+Check each recorded failure against the job ID and attempt. New failure
+operations keep these values independently of the error supplied by the
+worker. Old failures have no attempt field. A failed attempt cannot settle
+or be reused as an active lease. A job that has already been parked cannot
+restart from an older snapshot. Never infer a generation from an error
+message. Missing history in every copy cannot be detected from the remaining rows.
+
+Compare the gross of every stored position, including delivery, with the
+original invoice total. A missing position must be reconciled before issuing
+a credit. For a disputed response, retain both references, each supplied
+parent ID, the currency and the signed gross. A partial credit cannot settle
+the full invoice, even if a later lookup omits the amount.
 
 Before resuming, group `accounting_invoice_correction_outbox` by invoice.
 For multiple rows, an existing child correction, a mismatched provider or a

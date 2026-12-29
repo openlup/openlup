@@ -617,3 +617,22 @@ it("keys preview correction identities and numbers by correctionRef independentl
   expect(first.providerInvoiceId).toContain(options.correctionRef);
   expect(first.providerInvoiceNumber).toContain(options.correctionRef);
 });
+
+it("parks a correction missing the original delivery amount before provider work", async () => {
+  const port = portStub();
+  const provider = providerStub();
+  const createFullCorrection = vi.fn();
+  port.claimInvoiceCorrections.mockResolvedValueOnce([{
+    outboxId: "saved", attemptCount: 1, providerKind: claim.providerKind, invoiceId: claim.invoice.id,
+    providerInvoiceId: "parent", correctionReason: "full refund", payload: { providerCreateIdentity: "accounting-correction:saved" },
+    invoice: { ...claim.invoice, providerInvoiceId: "parent", providerInvoiceNumber: null, totalGrossCents: 2990,
+      linesSnapshot: [{ name: "Item", quantity: 1, totalGrossMinor: 1490, vatRate: "8" }] },
+  }]);
+  expect(await runAccountingInvoiceCorrectionJob({ port, provider: { ...provider, correctionRecovery: { createFullCorrection } },
+    config: config({ createEnabled: true }), env: {} })).toMatchObject({ failures: 1, updated: 0 });
+  expect(createFullCorrection).not.toHaveBeenCalled();
+  expect(port.markInvoiceCorrectionSucceeded).not.toHaveBeenCalled();
+  expect(port.markInvoiceCorrectionFailed).toHaveBeenCalledWith(expect.objectContaining({
+    error: { message: "accounting_correction_amount_mismatch", kind: "blocked" },
+  }));
+});

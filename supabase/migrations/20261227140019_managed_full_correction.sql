@@ -6,7 +6,17 @@ CREATE INDEX accounting_legacy_reversal_key ON public.accounting_invoices
   USING hash ((metadata->>'reversalIdempotencyKey')) WHERE metadata ? 'reversalIdempotencyKey';
 CREATE INDEX accounting_legacy_scaffold_key ON public.accounting_invoice_correction_outbox
   USING hash ((payload->>'sellerRequestKey')) WHERE payload ? 'sellerRequestKey';
-ALTER TABLE public.accounting_invoice_operations ADD COLUMN full_correction_key text;
+CREATE INDEX invoicing_managed_correction_seller_invoice ON public.invoicing_managed_seller_revisions (invoice_id)
+WHERE obligation_kind='correction';
+ALTER TABLE public.accounting_invoice_operations
+  ADD COLUMN full_correction_key text,
+  ADD COLUMN correction_duty_id uuid,
+  ADD COLUMN correction_attempt integer,
+  ADD CONSTRAINT accounting_correction_failure_identity CHECK (
+    (correction_duty_id IS NULL AND correction_attempt IS NULL)
+    OR (operation='correction_failed' AND correction_duty_id IS NOT NULL AND correction_attempt IS NOT NULL AND correction_attempt>0));
+CREATE UNIQUE INDEX accounting_correction_failed_attempt ON public.accounting_invoice_operations(correction_duty_id,correction_attempt)
+WHERE correction_duty_id IS NOT NULL;
 CREATE UNIQUE INDEX accounting_full_correction_command ON public.accounting_invoice_operations (full_correction_key)
 WHERE full_correction_key IS NOT NULL;
 
@@ -69,20 +79,60 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.invoicing_managed_full_evidence(public.accounting_invoices,text,jsonb,boolean) FROM PUBLIC, anon, authenticated;
 
+-- Both synchronization writers record the event and its operation together.
+-- A surviving receipt without its exact source is not proof of absence.
+CREATE FUNCTION public.invoicing_managed_sync_clear(parent public.accounting_invoices, fresh boolean)
+RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT NOT EXISTS (SELECT 1 FROM public.accounting_invoice_operations op WHERE op.invoice_id=parent.id
+      AND op.operation='provider_sync_event_recorded'
+      AND op.payload->>'eventType' IN ('correction.requested','correction.issued','correction.accepted')
+      AND NOT EXISTS (SELECT 1 FROM public.accounting_provider_sync_events e
+        WHERE e.provider_kind=op.provider_kind AND e.provider_event_id=op.payload->>'providerEventId'
+          AND e.invoice_id=parent.id AND e.event_type=op.payload->>'eventType' AND e.processing_status='processed'
+          AND e.status_source=op.payload->>'statusSource' AND e.provider_invoice_id IS NOT DISTINCT FROM op.provider_ref
+          AND e.ksef_status IS NOT DISTINCT FROM op.ksef_status
+          AND (NOT op.payload ? 'providerUpoRefPresent'
+            OR op.payload->'providerUpoRefPresent'=to_jsonb(e.provider_upo_ref IS NOT NULL))))
+    AND NOT EXISTS (SELECT 1 FROM public.accounting_provider_sync_events e WHERE e.invoice_id=parent.id
+      AND e.event_type IN ('correction.requested','correction.issued','correction.accepted')
+      AND ((fresh AND e.event_type IN ('correction.issued','correction.accepted'))
+        OR e.provider_kind IS DISTINCT FROM parent.provider_kind
+        OR NOT public.invoicing_managed_full_evidence(parent,'sync',e.payload)))
+$$;
+REVOKE ALL ON FUNCTION public.invoicing_managed_sync_clear(public.accounting_invoices,boolean) FROM PUBLIC, anon, authenticated;
+
 -- Prior commands could overwrite the visible amount on the first duty.
 -- Always inspect retained authorizations, even for a completed correction.
 -- Historical operations are flat. Only new receipts own a command field.
-CREATE FUNCTION public.invoicing_managed_full_history(parent public.accounting_invoices, duty jsonb)
+CREATE FUNCTION public.invoicing_managed_full_history(parent public.accounting_invoices, duty jsonb, unsettled boolean)
 RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT (NOT duty ? 'sellerRequestEvidence'
       OR public.invoicing_managed_full_evidence(parent,'history',duty->'sellerRequestEvidence'))
+    -- A late duty contains the provider receipt, not the void authorization.
+    AND (NOT (parent.metadata @> '{"lateProviderIssueAfterReversal":true}'
+         OR EXISTS (SELECT 1 FROM public.accounting_invoice_issue_outbox j WHERE j.invoice_id=parent.id
+           AND j.status='cancelled' AND j.last_error->>'code'='accounting_invoice_provider_created_after_reversal')
+         OR duty->>'source' IS NOT DISTINCT FROM 'provider_issue_after_order_status_reversal'
+         OR EXISTS (SELECT 1 FROM public.accounting_invoice_operations WHERE invoice_id=parent.id
+           AND operation='provider_invoice_created_after_reversal'))
+      OR (public.invoicing_managed_late_issue(parent) AND EXISTS (
+        SELECT 1 FROM public.accounting_invoice_operations WHERE invoice_id=parent.id AND operation='reversal_requested'
+          -- The old writer returned on an already voided parent without logging
+          -- aliases. A new keyed alias cannot replace the original command.
+          AND provider_kind=parent.provider_kind AND (full_correction_key IS NULL
+            OR full_correction_key=parent.metadata->>'reversalIdempotencyKey')
+          AND payload->>'action'='voided' AND payload->>'reason'=parent.metadata->>'reversalReason')))
     AND NOT EXISTS (
       SELECT 1 FROM public.accounting_invoice_operations op
       WHERE op.invoice_id=parent.id
         AND op.operation IN ('reversal_requested','correction_requested_scaffold','correction_issued')
         AND (op.provider_kind IS DISTINCT FROM parent.provider_kind
           OR NOT public.invoicing_managed_full_evidence(parent,
-            CASE WHEN op.operation<>'correction_issued' THEN 'history' END,
+            CASE WHEN op.operation='correction_issued' THEN NULL
+              WHEN unsettled AND op.payload->>'reason'='order_refunded'
+                AND (CASE WHEN op.full_correction_key IS NULL THEN op.payload ELSE op.payload->'command' END)
+                  ?| ARRAY['outboxEventId','eventType','sourceEvent'] THEN 'order_refunded'
+              ELSE 'history' END,
             CASE WHEN op.full_correction_key IS NULL THEN op.payload ELSE op.payload->'command' END,
             op.operation='reversal_requested' AND op.payload->>'action'='voided')
           OR (op.operation='reversal_requested' AND op.full_correction_key IS NULL AND (
@@ -95,15 +145,24 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
                 AND first_request.operation='correction_requested_scaffold'
                 AND first_request.payload->>'reason'=op.payload->>'reason'))))))
 $$;
-REVOKE ALL ON FUNCTION public.invoicing_managed_full_history(public.accounting_invoices,jsonb) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.invoicing_managed_full_history(public.accounting_invoices,jsonb,boolean) FROM PUBLIC, anon, authenticated;
 
 CREATE FUNCTION public.invoicing_managed_correction_guard()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   parent public.accounting_invoices%ROWTYPE;
 BEGIN
+  IF TG_TABLE_NAME = 'accounting_invoice_issue_outbox' THEN
+    -- A cancelled job can retain a real late receipt even if the invoice
+    -- was restored to its earlier void state.
+    IF EXISTS (SELECT 1 FROM public.accounting_invoices WHERE id=OLD.invoice_id AND status='voided') THEN
+      RAISE EXCEPTION 'accounting_correction_requires_finance_review' USING ERRCODE='23505';
+    END IF;
+    RETURN NEW;
+  END IF;
   IF TG_TABLE_NAME = 'accounting_invoice_operations' THEN
-    IF OLD.full_correction_key IS NOT NULL OR (TG_OP='UPDATE' AND NEW.full_correction_key IS NOT NULL) THEN
+    IF OLD.full_correction_key IS NOT NULL OR OLD.correction_duty_id IS NOT NULL
+       OR (TG_OP='UPDATE' AND (NEW.full_correction_key IS NOT NULL OR NEW.correction_duty_id IS NOT NULL)) THEN
       RAISE EXCEPTION 'accounting_correction_evidence_immutable' USING ERRCODE='55000';
     END IF;
     IF TG_OP='DELETE' THEN RETURN OLD; END IF;
@@ -117,6 +176,15 @@ BEGIN
          AND EXISTS (SELECT 1 FROM public.accounting_invoice_issue_outbox j WHERE j.invoice_id=OLD.id AND j.status='cancelled'
            AND j.last_error->>'providerInvoiceId'=NEW.provider_invoice_id))
     THEN RAISE EXCEPTION 'accounting_retry_after_late_issue_receipt' USING ERRCODE='40001'; END IF;
+    -- The existing late writer inserts the duty in this same transaction.
+    IF OLD.status='voided' AND NEW.status='correction_requested'
+       AND NEW.metadata @> '{"lateProviderIssueAfterReversal":true}' THEN
+      IF EXISTS (SELECT 1 FROM public.accounting_invoice_operations WHERE invoice_id=NEW.id
+        AND operation='provider_invoice_created_after_reversal') THEN
+        RAISE EXCEPTION 'accounting_correction_requires_finance_review' USING ERRCODE='23505';
+      END IF;
+      NEW.metadata := NEW.metadata || '{"managedDutyPending":true}'::jsonb;
+    END IF;
     RETURN NEW;
   END IF;
   IF TG_TABLE_NAME = 'accounting_invoices' THEN
@@ -144,10 +212,24 @@ BEGIN
   IF NOT FOUND OR current_setting('transaction_isolation') IN ('repeatable read','serializable')
     OR parent.correction_of_invoice_id IS NOT NULL OR parent.provider_kind IS DISTINCT FROM NEW.provider_kind
     OR parent.status <> 'correction_requested' OR nullif(btrim(parent.provider_invoice_id),'') IS NULL
+    OR NOT public.invoicing_managed_sync_clear(parent,true)
+    -- Never reconstruct missing work, even under the same UUID with a reset lease.
+    OR EXISTS (SELECT 1 FROM public.accounting_invoice_operations WHERE correction_duty_id=NEW.id)
+    OR EXISTS (SELECT 1 FROM public.invoicing_managed_seller_revisions s WHERE s.obligation_kind='correction'
+      AND (s.invoice_id=NEW.invoice_id OR s.obligation_id=NEW.id))
+    OR EXISTS (SELECT 1 FROM public.accounting_invoice_delivery_outbox d WHERE d.invoice_id=NEW.invoice_id
+      AND d.metadata->>'source'='correction_issued')
+    OR (NOT parent.metadata @> '{"managedDutyPending":true}' AND parent.metadata ?| ARRAY['correctionReason','reversalIdempotencyKey'])
+    OR parent.metadata ?| ARRAY['managedCorrectionClaimId','correctionOutboxId','correctionProviderInvoiceId']
+    OR EXISTS (SELECT 1 FROM public.accounting_invoice_operations op WHERE op.invoice_id=NEW.invoice_id AND (
+      (op.full_correction_key IS NOT NULL AND op.payload->>'outboxId' IS NOT NULL)
+      OR op.operation IN ('correction_requested_scaffold','correction_failed','correction_issued')
+      OR (op.operation='reversal_requested' AND op.payload->>'action'='correction_requested')
+      OR (op.operation='provider_invoice_created_after_reversal' AND NOT parent.metadata @> '{"managedDutyPending":true}')))
     -- A late provider write is a fact even if payment evidence changed
     -- after void. Persist the duty now, check eligibility again at claim.
     OR NOT public.invoicing_managed_full_evidence(parent,'history',NEW.payload)
-    OR ((NOT public.invoicing_managed_full_history(parent,NEW.payload)
+    OR ((NOT public.invoicing_managed_full_history(parent,NEW.payload,true)
          OR NOT public.invoicing_managed_full_evidence(parent,NEW.correction_reason,NEW.payload))
       AND NOT (public.invoicing_managed_late_issue(parent)
         AND NEW.correction_reason IS NOT DISTINCT FROM parent.metadata->>'reversalReason'
@@ -156,12 +238,19 @@ BEGIN
     OR EXISTS (SELECT 1 FROM public.accounting_invoice_correction_outbox WHERE invoice_id=NEW.invoice_id)
     OR EXISTS (SELECT 1 FROM public.accounting_invoices WHERE correction_of_invoice_id=NEW.invoice_id)
   THEN RAISE EXCEPTION 'accounting_correction_requires_finance_review' USING ERRCODE='23505'; END IF;
+  IF parent.metadata @> '{"managedDutyPending":true}' THEN
+    UPDATE public.accounting_invoices SET metadata=metadata-'managedDutyPending' WHERE id=NEW.invoice_id;
+  END IF;
   RETURN NEW;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.invoicing_managed_correction_guard() FROM PUBLIC, anon, authenticated;
 CREATE TRIGGER accounting_correction_identity BEFORE INSERT OR UPDATE ON public.accounting_invoice_correction_outbox
 FOR EACH ROW EXECUTE FUNCTION public.invoicing_managed_correction_guard();
+CREATE TRIGGER accounting_late_receipt BEFORE UPDATE OF last_error ON public.accounting_invoice_issue_outbox
+FOR EACH ROW WHEN (OLD.status='cancelled' AND OLD.last_error->>'code'='accounting_invoice_provider_created_after_reversal'
+  AND NEW.last_error->>'code'='accounting_invoice_provider_created_after_reversal')
+EXECUTE FUNCTION public.invoicing_managed_correction_guard();
 CREATE TRIGGER accounting_correction_sync BEFORE UPDATE OF status, provider_invoice_id ON public.accounting_invoices
 FOR EACH ROW WHEN (OLD.correction_of_invoice_id IS NULL AND OLD.status='voided')
 EXECUTE FUNCTION public.invoicing_managed_correction_guard();
@@ -169,6 +258,35 @@ CREATE TRIGGER accounting_correction_child BEFORE INSERT ON public.accounting_in
 FOR EACH ROW EXECUTE FUNCTION public.invoicing_managed_correction_guard();
 CREATE TRIGGER accounting_correction_command BEFORE UPDATE OR DELETE ON public.accounting_invoice_operations
 FOR EACH ROW EXECUTE FUNCTION public.invoicing_managed_correction_guard();
+
+-- A recorded failure consumes its lease. Legacy receipts have no generation,
+-- so count only physically possible failures before the first tagged one.
+-- The caller's raw error is evidence, never authority over a generation.
+CREATE FUNCTION public.invoicing_managed_failures_clear(duty public.accounting_invoice_correction_outbox)
+RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  WITH failures AS (
+    SELECT op.*, (op.payload->>'kind' IN ('blocked','unsupported') OR op.payload->>'retryable'='false') IS TRUE parked
+    FROM public.accounting_invoice_operations op WHERE op.operation='correction_failed'
+      AND (op.invoice_id=duty.invoice_id OR op.correction_duty_id=duty.id)
+  )
+  SELECT count(*) <= CASE duty.status WHEN 'pending' THEN 0 WHEN 'failed' THEN duty.attempt_count
+            ELSE greatest(0,duty.attempt_count-1) END
+    AND count(*) FILTER (WHERE correction_attempt IS NULL) < coalesce(min(correction_attempt)::bigint, duty.attempt_count::bigint+1)
+    AND count(*) FILTER (WHERE parked) <= 1
+    AND NOT EXISTS (SELECT 1 FROM failures f WHERE f.invoice_id<>duty.invoice_id OR f.provider_kind IS DISTINCT FROM duty.provider_kind
+      OR (f.correction_duty_id IS NOT NULL AND (f.correction_duty_id<>duty.id OR f.correction_attempt>duty.attempt_count
+        OR (f.correction_attempt=duty.attempt_count AND duty.status<>'failed')))
+      OR (f.parked AND (duty.status<>'failed' OR duty.next_attempt_at IS DISTINCT FROM 'infinity'::timestamptz
+        OR f.payload IS DISTINCT FROM duty.last_error OR (f.correction_attempt IS NULL AND EXISTS (
+          SELECT 1 FROM failures WHERE correction_attempt IS NOT NULL)))))
+    AND (duty.status<>'failed' OR (duty.next_attempt_at IS NOT NULL AND
+      bool_or(payload=duty.last_error AND parked=(duty.next_attempt_at='infinity'::timestamptz)
+        AND correction_attempt=duty.attempt_count) IS TRUE
+      OR (count(correction_attempt)=0 AND bool_or(payload=duty.last_error
+        AND parked=(duty.next_attempt_at='infinity'::timestamptz)) IS TRUE)))
+  FROM failures
+$$;
+REVOKE ALL ON FUNCTION public.invoicing_managed_failures_clear(public.accounting_invoice_correction_outbox) FROM PUBLIC, anon, authenticated;
 
 -- Call under the base invoice lock. A new snapshot is necessary even when
 -- candidate selection saw only one obligation. Never choose a historical winner.
@@ -178,25 +296,54 @@ RETURNS boolean LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $
     AND EXISTS (SELECT 1 FROM public.accounting_invoices i WHERE i.id=p_invoice AND i.correction_of_invoice_id IS NULL
       AND i.provider_kind=p_provider AND nullif(btrim(i.provider_invoice_id),'') IS NOT NULL
       AND (NOT p_claim OR (i.status='correction_requested' AND NOT i.metadata ? 'correctionProviderInvoiceId'
-        AND NOT EXISTS (SELECT 1 FROM public.accounting_provider_sync_events e WHERE e.invoice_id=i.id
-          AND e.event_type IN ('correction.issued','correction.accepted'))
         AND NOT EXISTS (SELECT 1 FROM public.accounting_invoice_operations op WHERE op.invoice_id=i.id AND op.operation='correction_issued')))
-      AND NOT EXISTS (SELECT 1 FROM public.accounting_provider_sync_events e WHERE e.invoice_id=i.id
-        AND e.event_type IN ('correction.requested','correction.issued','correction.accepted')
-        AND (e.provider_kind IS DISTINCT FROM p_provider
-          OR NOT public.invoicing_managed_full_evidence(i,'sync',e.payload)))
+      AND public.invoicing_managed_sync_clear(i,p_claim OR p_id IS NULL)
+      -- Manual review can precede a first authorization. It creates no job.
+      AND (p_id IS NOT NULL OR (NOT i.metadata ? 'reversalIdempotencyKey' AND (
+        NOT i.metadata ? 'correctionReason' OR EXISTS (
+          SELECT 1 FROM public.accounting_invoice_operations op WHERE op.invoice_id=i.id
+            AND op.operation='correction_requested' AND op.payload->>'reason'=i.metadata->>'correctionReason'))))
+      AND NOT EXISTS (SELECT 1 FROM public.invoicing_managed_seller_revisions s
+        WHERE s.obligation_kind='correction' AND (s.invoice_id=i.id OR s.obligation_id=p_id)
+          AND (s.invoice_id<>i.id OR s.obligation_id IS DISTINCT FROM p_id
+            OR (s.capture_generation IS NOT NULL AND (
+              s.capture_generation<>1 OR jsonb_typeof(s.seller_facts) IS DISTINCT FROM 'object'
+              OR nullif(btrim(s.revision_ref),'') IS NULL OR NOT EXISTS (
+                SELECT 1 FROM public.accounting_invoice_correction_outbox c WHERE c.id=p_id
+                  AND c.attempt_count>=s.capture_generation AND c.payload->>'providerCreateIdentity'='accounting-correction:'||c.id::text)))))
       AND (i.metadata->>'correctionOutboxId' IS NULL OR i.metadata->>'correctionOutboxId'=p_id::text)
+      AND (NOT i.metadata ? 'managedCorrectionClaimId' OR i.metadata->>'managedCorrectionClaimId'=p_id::text)
+      AND NOT EXISTS (SELECT 1 FROM public.accounting_invoice_operations op WHERE op.invoice_id=i.id
+        AND op.full_correction_key IS NOT NULL AND (
+          (op.payload->>'outboxId' IS NOT NULL AND op.payload->>'outboxId' IS DISTINCT FROM p_id::text)
+          OR (op.payload->>'sellerObligationId' IS NOT NULL AND op.payload->>'sellerObligationId' IS DISTINCT FROM p_id::text)))
       AND NOT EXISTS (SELECT 1 FROM public.accounting_invoices WHERE correction_of_invoice_id=i.id)
       AND NOT EXISTS (SELECT 1 FROM public.accounting_invoice_correction_outbox o WHERE o.invoice_id=i.id
         AND (o.id IS DISTINCT FROM p_id OR o.provider_kind IS DISTINCT FROM p_provider
+          OR (o.attempt_count=0 AND (i.metadata ? 'managedCorrectionClaimId' OR o.payload ? 'providerCreateIdentity'))
+          OR NOT public.invoicing_managed_failures_clear(o)
+          OR ((o.payload ?| ARRAY['sellerRequestKey','sellerRequestEvidence'] OR EXISTS (
+              SELECT 1 FROM public.accounting_invoice_operations op WHERE op.invoice_id=i.id AND op.full_correction_key IS NOT NULL
+                AND op.payload->>'sellerObligationId' IS NOT NULL))
+            AND NOT EXISTS (SELECT 1 FROM public.invoicing_managed_seller_revisions s
+              WHERE s.obligation_kind='correction' AND s.invoice_id=i.id AND s.obligation_id=o.id))
+          OR (i.metadata ? 'correctionReason' AND i.metadata->>'correctionReason' IS DISTINCT FROM o.correction_reason)
+          OR (i.metadata @> '{"lateProviderIssueAfterReversal":true}' AND i.metadata->>'reversalReason' IS DISTINCT FROM o.correction_reason)
+          -- Before this forward a different physical reason meant a different UUID.
+          OR EXISTS (SELECT 1 FROM public.accounting_invoice_operations op WHERE op.invoice_id=i.id AND op.full_correction_key IS NULL
+            AND (op.operation='correction_requested_scaffold'
+              OR (op.operation='reversal_requested' AND op.payload->>'action'='correction_requested'))
+            AND op.payload->>'reason' IS DISTINCT FROM o.correction_reason)
           OR (o.payload ? 'providerCreateIdentity' AND o.payload->>'providerCreateIdentity' IS DISTINCT FROM 'accounting-correction:'||o.id::text)
-          OR NOT public.invoicing_managed_full_history(i,o.payload)
+          OR NOT public.invoicing_managed_full_history(i,o.payload,o.status<>'succeeded')
           OR NOT public.invoicing_managed_full_evidence(i,
             CASE WHEN o.status='succeeded' THEN 'history' ELSE o.correction_reason END,o.payload)))
       AND NOT EXISTS (SELECT 1 FROM public.accounting_invoice_delivery_outbox d WHERE d.invoice_id=i.id
-        AND d.delivery_kind='provider_email' AND d.status IN ('processing','uncertain')
-        AND (d.metadata->>'source' IS DISTINCT FROM 'correction_issued'
-          OR d.metadata->>'providerInvoiceId' IS DISTINCT FROM i.metadata->>'correctionProviderInvoiceId')))
+        AND d.delivery_kind='provider_email' AND CASE WHEN d.metadata->>'source'='correction_issued' THEN
+          d.provider_kind IS DISTINCT FROM i.provider_kind
+          OR d.metadata->>'providerInvoiceId' IS DISTINCT FROM i.metadata->>'correctionProviderInvoiceId'
+          OR NOT EXISTS (SELECT 1 FROM public.accounting_invoice_correction_outbox c WHERE c.id=p_id AND c.status='succeeded')
+        ELSE d.status IN ('processing','uncertain') END))
 $$;
 REVOKE ALL ON FUNCTION public.invoicing_managed_correction_clear(uuid,uuid,text,boolean) FROM PUBLIC, anon, authenticated;
 
@@ -327,13 +474,12 @@ BEGIN
        OR parent.status='rejected'
        OR (NOT replay AND parent.status NOT IN ('issued','accepted','correction_requested'))
        OR (NOT replay AND (parent.metadata ? 'correctionProviderInvoiceId'
-         OR EXISTS (SELECT 1 FROM public.accounting_invoice_operations WHERE invoice_id=parent.id AND operation='correction_issued')
-         OR EXISTS (SELECT 1 FROM public.accounting_provider_sync_events WHERE invoice_id=parent.id
-           AND event_type IN ('correction.issued','correction.accepted'))))
+         OR parent.metadata @> '{"lateProviderIssueAfterReversal":true}'
+         OR EXISTS (SELECT 1 FROM public.accounting_invoice_operations WHERE invoice_id=parent.id AND operation='correction_issued')))
     THEN RAISE EXCEPTION 'accounting_correction_requires_finance_review' USING ERRCODE='23505'; END IF;
     IF NOT replay THEN
       UPDATE public.accounting_invoices SET status='correction_requested',correction_status='requested',
-        metadata=metadata||jsonb_build_object('correctionReason',p_reason)
+        metadata=metadata||jsonb_build_object('correctionReason',p_reason,'managedDutyPending',true)
           || CASE WHEN reversal THEN jsonb_build_object('reversalIdempotencyKey',p_key) ELSE '{}'::jsonb END,updated_at=now()
         WHERE id=parent.id RETURNING * INTO parent;
       INSERT INTO public.accounting_invoice_correction_outbox(invoice_id,provider_kind,correction_reason,payload)
@@ -350,7 +496,8 @@ BEGIN
   IF NOT known_command THEN
     INSERT INTO public.accounting_invoice_operations(full_correction_key,invoice_id,operation,provider_kind,payload)
     VALUES(p_key,parent.id,CASE WHEN reversal THEN 'reversal_requested' ELSE 'correction_requested_scaffold' END,p_provider,
-      body||jsonb_build_object('reason',p_reason,'action',action,'command',body,'outboxId',duty.id));
+      body||jsonb_build_object('reason',p_reason,'action',action,'command',body,'outboxId',duty.id,
+        'sellerObligationId',CASE WHEN p_seller AND NOT replay THEN duty.id END));
   END IF;
   IF reversal THEN
     RETURN jsonb_build_object('invoice',jsonb_build_object('id',parent.id,'status',parent.status,
@@ -467,6 +614,12 @@ BEGIN
      WHERE outbox.id = candidates.id
        AND public.invoicing_managed_correction_clear(outbox.invoice_id,outbox.id,outbox.provider_kind,true)
      RETURNING outbox.*
+  ), remember_claim AS (
+    -- Unlike the optional settlement receipt this survives a lost acknowledgement,
+    -- including a late issue whose original void legitimately had no duty ID.
+    UPDATE public.accounting_invoices i
+       SET metadata=i.metadata||jsonb_build_object('managedCorrectionClaimId',c.id)
+      FROM claimed c WHERE i.id=c.invoice_id AND NOT i.metadata ? 'managedCorrectionClaimId'
   )
   SELECT coalesce(jsonb_agg(jsonb_build_object(
     'outboxId', claimed.id,
@@ -622,8 +775,8 @@ BEGIN
            OR p_error->>'retryable' = 'false' THEN 'infinity'::timestamptz
            ELSE now() + make_interval(secs => greatest(coalesce(p_retry_seconds, 900), 60)) END
    WHERE id = p_outbox_id RETURNING * INTO v_outbox;
-  INSERT INTO public.accounting_invoice_operations (invoice_id, operation, provider_kind, payload)
-  VALUES (v_outbox.invoice_id, 'correction_failed', v_outbox.provider_kind, coalesce(p_error, '{}'::jsonb));
+  INSERT INTO public.accounting_invoice_operations (invoice_id, operation, provider_kind, payload, correction_duty_id, correction_attempt)
+  VALUES (v_outbox.invoice_id, 'correction_failed', v_outbox.provider_kind, coalesce(p_error, '{}'::jsonb), v_outbox.id, v_outbox.attempt_count);
   RETURN jsonb_build_object('ok', true, 'outbox', jsonb_build_object('id', v_outbox.id, 'status', v_outbox.status));
 END;
 $$;

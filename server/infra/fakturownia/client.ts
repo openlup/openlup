@@ -87,8 +87,8 @@ export function createFakturowniaClient(
       const matches = body.filter((entry) => (
         entry !== null && typeof entry === "object" && (entry as Record<string, unknown>).oid === oid
       ));
-      if (matches.length === 0) throw new Error("fakturownia_invoice_lookup_oid_mismatch");
-      if (matches.length > 1) throw new Error("fakturownia_invoice_lookup_ambiguous");
+      if (matches.length === 0) throw Object.assign(new Error("fakturownia_invoice_lookup_oid_mismatch"), { kind: "blocked" });
+      if (matches.length > 1) throw Object.assign(new Error("fakturownia_invoice_lookup_ambiguous"), { kind: "blocked" });
       return mapInvoiceResult(matches[0]);
     },
 
