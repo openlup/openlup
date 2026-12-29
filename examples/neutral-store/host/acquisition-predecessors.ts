@@ -59,7 +59,7 @@ export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: str
       ARRAY(SELECT to_jsonb(facts) FROM (
         SELECT c.id,c.obligation_id,c.attempt_sequence,c.net_fixed,c.state,c.failure_code,c.updated_at,
           c.amount_minor::text,c.currency_code,c.observed_at,c.eligible_at,
-          ${installed ? 'c.sale_enabled,c.enrolled,c.held,c.withdrawn,c.lease_expired,c.sale_step,c.sale_revision,c.paid_review' : 'c.sale_supported'}
+          ${installed ? 'c.sale_enabled,c.enrolled,c.held,c.withdrawn,c.lease_exhausted,c.sale_step,c.sale_revision,c.paid_review' : 'c.sale_supported'}
         FROM cases c JOIN linked USING(subscription_id)
          WHERE c.client_id=t.client_id AND c.net_fixed AND c.currency_code='USD' AND c.obligation_id IS NOT NULL
          ORDER BY c.updated_at DESC,c.id LIMIT 101

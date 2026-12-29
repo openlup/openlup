@@ -96,9 +96,12 @@ describe.sequential('binds a mixed test card capture to its original card and re
 
   it('reconciles an unconfirmed renewal after withdrawal', () => isolatedSale('job', 'uncertain'), 120_000);
 
+  it.each(['pagination', 'conflict'] as const)('holds incomplete renewal evidence before cancellation: %s',
+    reason => isolatedSale('job', reason), 120_000);
+
   it('only reconciles a sale after another worker takes over readback', () => isolatedSale('job', 'takeover'), 120_000);
 
-  async function isolatedSale(scenario: 'retry' | 'job', interruption?: 'uncertain' | 'takeover') {
+  async function isolatedSale(scenario: 'retry' | 'job', interruption?: 'uncertain' | 'takeover' | 'pagination' | 'conflict') {
     const database = interruption ?? scenario;
     await bootstrap!.query(`CREATE DATABASE ${database} TEMPLATE recovery OWNER starter_install`);
     const store = connectCopy(runtimeUrl, database);
@@ -143,7 +146,7 @@ function connectCopy(source: string, name: string) {
 }
 
 async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 'retry' | 'job', first?: 'read' | 'event',
-  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict', store = { installer, runtime, runtimeUrl }, interruption?: 'uncertain' | 'takeover') {
+  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict', store = { installer, runtime, runtimeUrl }, interruption?: 'uncertain' | 'takeover' | 'pagination' | 'conflict') {
   const { installer, runtime, runtimeUrl } = store;
   const setPrice = (sku: string, price: number) => setSkuOneTimePrice(installer!, sku, price);
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
@@ -220,18 +223,20 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
             const charge = { id: 'ch_test', amount: request.amount, currency: request.currency, livemode: false,
               status: 'failed', customer: request.customer, payment_intent: id, payment_method: request.payment_method,
               payment_method_details: { type: 'card' }, amount_captured: 0, amount_refunded: 0, paid: false, captured: false, refunded: false };
-            return { id, amount: request.amount, currency: request.currency, customer: request.customer, payment_method: null,
+            return { id, amount: request.amount, currency: request.currency, customer: request.customer,
+              payment_method: interruption === 'conflict' ? { id: request.payment_method, type: 'us_bank_account' } : null,
               next_action: null, amount_capturable: 0, amount_received: 0, capture_method: 'automatic', livemode: false,
               metadata: request.metadata, latest_charge: charge, status: cancelled.has(id) ? 'canceled' : 'requires_payment_method',
               last_payment_error: cancelled.has(id) ? null : { ...cardFailure, type: 'card_error', charge: charge.id,
-                payment_method: { id: request.payment_method, type: 'card' } } };
+                payment_method: { id: request.payment_method, type: 'card', livemode: false, customer: request.customer } } };
           }
           return { id, status: request.off_session && !request.declined ? 'processing' : 'requires_payment_method', amount: request.amount,
             currency: request.currency, client_secret: request.off_session ? null : 'synthetic_handoff', metadata: request.metadata,
             ...(checkoutDeclined || request.declined ? { amount_received: 0, latest_charge: { id: 'ch_test' }, last_payment_error: scenario === 'retry' ? { ...cardFailure, type: 'card_error' } : cardFailure } : {}) };
         },
         async intents({ customer }: { customer: string }) {
-          return { data: attempts.filter(row => row.customer === customer).map(({ id, metadata }) => ({ id, metadata })), has_more: false };
+          return { data: attempts.filter(row => row.customer === customer).map(({ id, metadata }) => ({ id, metadata })),
+            ...(interruption === 'pagination' ? {} : { has_more: false }) };
         },
       },
     }),
@@ -805,6 +810,14 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       expect((await orderEvidence(runtime, config, orderRef)).saleReviews[0]).toMatchObject({action:'verify', actor:'worker'});
       const { reviewFor, renewalReview }: typeof import('../../examples/neutral-store/host/renewal-review.js') =
         await installed('host/renewal-review.ts');
+      if (interruption === 'pagination' || interruption === 'conflict') {
+        await job();
+        expect(await state()).toMatchObject({ held: true, state: 'waiting', versions: 0 });
+        await job();
+        expect(cancelled.size).toBe(0);
+        expect(attempts).toHaveLength(2);
+        return;
+      }
       if (interruption === 'uncertain') {
         let reads = 0;
         paymentAdapter.readbackPort.closeDeclinedRenewal = async () => { reads++; return 'unknown'; };
@@ -1137,6 +1150,10 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const expireLease = () => installer!.query(`UPDATE public.tax_transactions
         SET renewal_retry=jsonb_set(renewal_retry,'{claim,leaseUntil}',to_jsonb(now()-interval '1 second')) WHERE order_id=$1`, [row.order_id]);
       await expireLease();
+      const { reviewFor, renewalReview } = await installed('host/renewal-review.ts');
+      const available = await runtime!.query(`${renewalReview(false, 72, true, true)}
+        SELECT * FROM cases WHERE obligation_id=$1`, [row.id]);
+      expect(reviewFor(available.rows[0]).sale).toMatchObject({ action:'verify', actor:'worker' });
       const { claim } = await saleAction('claim');
       expect(claim.taxDate).toBe(firstClaim.claim.taxDate);
       expect(claim.generation).not.toBe(firstClaim.claim.generation);

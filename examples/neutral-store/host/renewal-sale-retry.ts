@@ -67,7 +67,7 @@ export async function createSaleRetry(db: Pool, rail: PostgresProviderPaymentRai
     }
     const remote = await list!({ intentRef: row.intent, customerRef: row.customer });
     const ids = payments.map(p => p.ref);
-    if (!remote.complete || new Set(ids).size !== ids.length
+    if (remote.complete !== true || new Set(ids).size !== ids.length
       || !isDeepStrictEqual([...remote.providerPaymentRefs].sort(), ids.sort())) return;
     for (const { id, failure, ref } of payments) {
       const closed = await close!({

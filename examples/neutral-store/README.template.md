@@ -86,7 +86,9 @@ the same facts in `operator.dunningList` under `sale`. Refresh stale data.
 - Only the scheduled worker can verify an enrolled test renewal. A time
   or a revision never gives permission to charge. Keep `renewal.usSaleRetry`
   off unless the test payment and tax owners meet every prerequisite in
-  the platform guide under **Check a declined US renewal**.
+  the platform guide under **Check a declined US renewal**. Find the
+  owner contract in `host/renewal-sale-policy.ts` and the setting in
+  `owned/settings-host.ts`.
 - For `inspect`, have the operator check the binding and tax evidence.
   For `reconcile`, confirm the exact attempt in the original payment account.
   Never create another payment to find out what happened.

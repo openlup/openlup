@@ -882,14 +882,14 @@ test('renewal sale exposes only scoped review facts and never an action to charg
   assert.equal(disabled.sale?.action, 'inspect');
   assert.equal(disabled.sale?.actor, 'operator');
   assert.equal(disabled.sale?.nextEligibleAt, null);
-  assert.equal(reviewFor({ ...row, lease_expired: false, sale_step: 'verify' }).sale?.reason, 'verification_pending');
+  assert.equal(reviewFor({ ...row, lease_exhausted: false, sale_step: 'verify' }).sale?.reason, 'verification_pending');
   assert.equal(verification.sale?.amountMinor, 1205);
   assert.equal(verification.sale?.action, 'verify');
   assert.equal(verification.nextRetryAt, null);
   assert.equal(verification.sale?.revision, reviewFor({ ...row, sale_step: 'verify', observed_at: '2040-01-03T01:00:00Z' }).sale?.revision);
   for (const [extra, expected] of [
     [{ sale_supported: false }, 'unsupported'], [{ enrolled: false }, 'missing_binding'], [{ held: true }, 'evidence_unverified'],
-    [{ withdrawn: true }, 'withdrawn'], [{ lease_expired: true }, 'verification_failed'], [{ state: 'retry_processing' }, 'payment_unconfirmed'],
+    [{ withdrawn: true }, 'withdrawn'], [{ lease_exhausted: true }, 'verification_failed'], [{ state: 'retry_processing' }, 'payment_unconfirmed'],
     [{ paid_review: true }, 'posting_pending'],
   ] as const) {
     const current = reviewFor({ ...row, ...extra });
@@ -900,8 +900,15 @@ test('renewal sale exposes only scoped review facts and never an action to charg
     assert.doesNotMatch(JSON.stringify(current), /hidden/);
   }
   const received = reviewFor({ ...row, paid_review: true });
-  const lines = renewalFacts({ status: 'active', editCutoffAt: null, nextCharge: null, review: received }, 'en');
-  assert.match(lines.join(' '), /Payment received, tax review pending/);
-  assert.doesNotMatch(lines.join(' '), /new order|new card|next eligible/i);
+  for (const locale of Object.values(configurations)[0]!.market.locales) {
+    const facts = { status: 'active', editCutoffAt: null, nextCharge: null } as const;
+    const advice = renewalFacts({ ...facts, review: disabled }, locale).join(' ');
+    const lines = renewalFacts({ ...facts, review: received }, locale).join(' ');
+    assert.match(advice, String(locale) === 'pl' ? /Nie płać ponownie/ : /Do not pay again/);
+    assert.match(lines, String(locale) === 'pl' ? /Płatność przyjęta. Sklep sprawdza podatek/ : /Payment received, tax review pending/);
+    for (const message of [lines, advice]) {
+      assert.doesNotMatch(message, /new order|another card|new card|next eligible|nowe zamówienie|inną kart|nową kart|najbliższa możliwa próba/i);
+    }
+  }
   assert.equal(reviewFor({ ...row, net_fixed: false }).sale, undefined);
 });

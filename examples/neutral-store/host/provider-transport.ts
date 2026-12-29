@@ -443,11 +443,18 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
     const charge = payment.latest_charge;
     const metadata = payment.metadata;
     const error = payment.last_payment_error;
+    const method = payment.payment_method;
+    if (!charge || typeof charge !== 'object') return {};
+    const sameCard = (card: ReadIntent['payment_method'] | undefined) => !!card && typeof card === 'object'
+      && card.type === 'card' && card.livemode === false && card.id === charge.payment_method
+      && (card.customer === undefined || card.customer === payment.customer);
     if (metadata?.mode !== 'subscription_cycle' || metadata.providerFlow !== 'off_session_payment'
       || metadata.source !== 'openlup.payment-control' || !metadata.orderRef || !metadata.providerRequestFingerprint
       || payment.livemode !== false || payment.capture_method !== 'automatic' || payment.next_action !== null
-      || payment.amount_capturable !== 0 || payment.payment_method === undefined || !charge || typeof charge !== 'object'
-      || charge.livemode !== false || charge.status !== 'failed' || !charge.payment_method
+      || payment.amount_capturable !== 0
+      || charge.livemode !== false || charge.status !== 'failed' || !reference('pm')(charge.payment_method)
+      || (method !== null && method !== charge.payment_method && !sameCard(method))
+      || (error !== null && !sameCard(error?.payment_method))
       || charge.payment_method_details?.type !== 'card' || charge.payment_intent !== payment.id
       || typeof charge.customer !== 'string' || typeof payment.customer !== 'string'
       || charge.customer !== payment.customer || charge.amount_captured !== 0 || charge.amount_refunded !== 0
@@ -533,8 +540,8 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
         const last = payments.at(-1)?.id;
         const { data, has_more } = await provider.card.intents({ customer, limit: 100, ...(last ? { starting_after: last } : {}) });
         payments.push(...data.map(payment => ({ id: payment.id, localIntentId: payment.metadata?.paymentIntentId ?? null })));
-        if (!has_more) return { payments, complete: true };
-        if (!data.length) break;
+        if (has_more === false) return { payments, complete: true };
+        if (has_more !== true || !data.length) break;
       }
       return { payments, complete: false };
     },

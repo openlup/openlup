@@ -391,7 +391,7 @@ function renewalGuidance(review: NonNullable<PortalSubscription['review']>, loca
   if (review.sale?.collection === 'received') return [
     t('Payment received, tax review pending.', 'Płatność przyjęta. Sklep sprawdza podatek.'),
     t('Do not pay again.', 'Nie płać ponownie.'), review.operationId];
-  if (review.sale && !['unsupported', 'missing_binding', 'withdrawn'].includes(review.sale.reason)) return [
+  if (review.sale && !['unsupported', 'missing_binding'].includes(review.sale.reason)) return [
     t('The store is checking this renewal.', 'Sklep sprawdza to odnowienie.'),
     t('Do not pay again. Contact the store with this reference.', 'Nie płać ponownie. Podaj sklepowi ten numer sprawy.'), review.operationId];
   const issue = review.nextRetryAt && ['confirmation', 'method', 'final'].includes(review.issue)

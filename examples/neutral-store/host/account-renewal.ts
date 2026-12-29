@@ -225,10 +225,11 @@ export async function readAccountRenewal(executor: Executor, scope: { principalI
       JOIN public.clients c ON c.id=s.client_id WHERE s.id=ANY($1::uuid[]) AND c.id=$2::uuid
         AND c.principal_id=$3::uuid AND i.kind='winback' ORDER BY i.subscription_id,i.created_at DESC,i.id DESC`,
     [ids, clientId, scope.principalId]),
-    executor.query(`${renewalReview(scope.sandboxRetriesOnly, scope.retryMaxAgeHours, await saleReviewAvailable(executor), scope.usSaleRetry)}
+    saleReviewAvailable(executor).then(installed => executor.query(
+      `${renewalReview(scope.sandboxRetriesOnly, scope.retryMaxAgeHours, installed, scope.usSaleRetry)}
       SELECT DISTINCT ON (subscription_id) * FROM cases
        WHERE subscription_id=ANY($1::uuid[]) AND client_id=$2::uuid AND principal_id=$3::uuid
-       ORDER BY subscription_id, (cycle_id IS NOT NULL) DESC, updated_at DESC, id`, [ids, clientId, scope.principalId]),
+       ORDER BY subscription_id, (cycle_id IS NOT NULL) DESC, updated_at DESC, id`, [ids, clientId, scope.principalId])),
   ]);
   const bySubscription = new Map(reviews.rows.map(item => [String(item.subscription_id), reviewFor(item)]));
   return { subscriptions: rows.map(row => {

@@ -538,6 +538,9 @@ shows the reason and the next step with `--diagnostics`.
 
 ### Check a declined US renewal
 
+This check needs the starter change after 1.24.0. Look for the test renewal
+instructions in your starter README. If absent, keep manual handling.
+
 Keep `renewal.usSaleRetry` false in `owned/renewal.config.ts` unless testing
 the path below. The setting is optional. Leaving it out keeps manual handling.
 The basic check uses the Apache-2.0 platform, the installed database and the
@@ -550,12 +553,12 @@ existing scheduled renewal job. It needs no hosted service from OpenLup.
    On upgrade from 1.23.0, follow the owned-file migration in the release
    notes. Keep customized schedules and settings. Copy only missing entries
    for `renewal.enabled` and `renewal.usSaleRetry` from the target
-   `owned/settings-host.ts`. Leave `usSaleRetry` absent or false in
+   starter’s settings host. Leave `usSaleRetry` absent or false in
    `owned/renewal.config.ts`. Before restart, run
    `./lifecycle settings check --configuration <id>`.
 2. In your server composition, pass `saleOwner` to `runScheduledRenewal`
    alongside the test payment adapter and tax lifecycle. Implement
-   `RenewalSaleOwner` in `host/renewal-sale-policy.ts` against your trusted
+   the starter’s `RenewalSaleOwner` contract against your trusted
    server policy. Bind one installation, US dollars, one test card account
    and one test tax account. Use the same installation reference in
    `composeProviderTaxClient` or `composeProviderTax` for retries, posting

@@ -548,14 +548,14 @@ export function composeAdminPortalActions(input: {
       const result = supportFor
         ? await readRecoveryCase(pool, actor, supportFor, input.sandboxRetriesOnly, retryMaxAgeHours(context.config.renewal))
           .then(row => ({ rows: row ? [row] : [] })).catch(() => null)
-        : await pool.query(
-        `${renewalReview(input.sandboxRetriesOnly, retryMaxAgeHours(context.config.renewal), await saleReviewAvailable(pool),
+        : await saleReviewAvailable(pool).then(installed => pool.query(
+        `${renewalReview(input.sandboxRetriesOnly, retryMaxAgeHours(context.config.renewal), installed,
           context.config.renewal.enabled && context.config.renewal.usSaleRetry === true)}
          SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now() AS retry_eligible, totals.total_count FROM (SELECT count(*)::int AS total_count FROM cases) totals
          LEFT JOIN (SELECT * FROM cases ORDER BY updated_at DESC, id LIMIT $1 OFFSET $2) page ON true
          ORDER BY page.updated_at DESC, page.id`,
         [pageSize, (page - 1) * pageSize],
-      ).catch(() => null);
+      )).catch(() => null);
       const hours = await retryHours(pool, context.config).catch(() => null);
       if (!result || !hours) return refused('operator_dunning_unavailable');
       return success({

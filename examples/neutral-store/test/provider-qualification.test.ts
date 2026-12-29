@@ -773,11 +773,22 @@ test('card retrieval preserves the presence of a decline but only exposes an all
   }
 });
 
+test('renewal history requires an explicit last page', async () => {
+  const data = [{ id: 'pi_test', metadata: { paymentIntentId: 'local' } }];
+  let page: object = { data };
+  const client = createCardPaymentIntentClient(await open(async (...request) =>
+    request[2].startsWith('/v1/payment_intents?') ? reply(page) : health(...request)));
+  for (const has_more of [undefined, null, 0, 'false', false]) {
+    page = has_more === undefined ? { data } : { data, has_more };
+    assert.equal((await client.listCustomerPaymentIntents('cus_test')).complete, has_more === false);
+  }
+});
+
 test('renewal closure facts come only from an expanded test card decline', async () => {
   const metadata = { mode: 'subscription_cycle', providerFlow: 'off_session_payment', source: 'openlup.payment-control',
     orderRef: 'order', paymentIntentId: 'local', providerRequestFingerprint: 'fingerprint', note: sentinel };
   const error = { type: 'card_error', code: 'card_declined', decline_code: 'insufficient_funds',
-    charge: 'ch_test', payment_method: { id: 'pm_test', type: 'card' }, message: sentinel };
+    charge: 'ch_test', payment_method: { id: 'pm_test', type: 'card', livemode: false, customer: 'cus_test' }, message: sentinel };
   const charge = { id: 'ch_test', status: 'failed', livemode: false, customer: 'cus_test', payment_intent: 'pi_test',
     payment_method: 'pm_test', payment_method_details: { type: 'card' }, amount: 4719, currency: 'usd', paid: false,
     captured: false, refunded: false, amount_captured: 0, amount_refunded: 0, description: sentinel };
@@ -793,7 +804,17 @@ test('renewal closure facts come only from an expanded test card decline', async
   assert.equal(result.renewal?.errorCharge, 'ch_test');
   assert.equal(result.renewal?.errorMethod, 'pm_test');
   assert.equal(JSON.stringify(result).includes(sentinel), false);
+  for (const payment_method of ['pm_test', { id: 'pm_test', type: 'card', livemode: false }]) {
+    facts = { ...intent, payment_method };
+    assert.equal((await read()).renewal?.charge.method, 'pm_test');
+  }
   for (const change of [{ livemode: true }, { next_action: undefined }, { amount_capturable: 1 }, { latest_charge: 'ch_test' },
+    { payment_method: { ...error.payment_method, customer: 'cus_other' } },
+    { last_payment_error: { ...error, payment_method: { ...error.payment_method, customer: 'cus_other' } } },
+    { last_payment_error: { ...error, payment_method: { ...error.payment_method, livemode: true } } },
+    { last_payment_error: { ...error, payment_method: { id: 'pm_test' } } },
+    { payment_method: {} }, { payment_method: { id: 'pm_test' } }, { payment_method: { id: 'pm_test', type: 'us_bank_account' } },
+    { payment_method: { type: 'card' } }, { payment_method: { id: 'pm_test', type: 'card', livemode: true } },
     { latest_charge: { ...charge, amount_captured: 1 } }, { latest_charge: { ...charge, payment_intent: 'pi_other' } }]) {
     facts = { ...intent, ...change };
     assert.equal((await read()).renewal, undefined);

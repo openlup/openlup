@@ -45,7 +45,10 @@ export function renewalReview(sandboxOnly = false, maxAgeHours?: number, sales?:
     AND sale->'versions'->-1 IS NOT NULL AND public.tax_transaction_read(i.order_id)->>'status'='pending')` : 'false';
   const details = sales === undefined ? '' : `now() AS observed_at, ${sales ? `
     ${enabled === true ? 'true' : 'false'} AS sale_enabled, sale IS NOT NULL AS enrolled, sale->>'held'='true' AS held, sale->>'withdrawn'='true' AS withdrawn,
-    (sale#>>'{claim,leaseUntil}')::timestamptz<=now() AS lease_expired, decision#>>'{saleRetry,step}' AS sale_step,
+    (sale#>>'{claim,leaseUntil}')::timestamptz<=now()
+      AND sale#>'{claim,token,attempt}'=decision#>'{saleRetry,attempt}'
+      AND (sale#>>'{claim,tries}')::int >= (sale#>>'{policy,probeLimit}')::int AS lease_exhausted,
+    decision#>>'{saleRetry,step}' AS sale_step,
     encode(sha256(convert_to(sale::text,'UTF8')),'hex') AS sale_revision,
     ${paidReview} AS paid_review,` : 'false AS sale_supported,'}`;
   return `WITH cases AS (
@@ -183,7 +186,7 @@ export function saleReview(row: Record<string, unknown>): Review['sale'] {
     : collection === 'unconfirmed' ? 'payment_unconfirmed'
     : row.sale_supported === false ? 'unsupported' : !row.enrolled ? 'missing_binding'
     : row.withdrawn || row.sale_enabled !== true ? 'withdrawn' : row.held ? 'evidence_unverified'
-    : row.lease_expired && row.sale_step !== 'bound' ? 'verification_failed'
+    : row.lease_exhausted && row.sale_step !== 'bound' ? 'verification_failed'
     : row.sale_step ? 'verification_pending' : 'evidence_unverified';
   const action = collection === 'received' ? 'review_tax' : collection === 'unconfirmed' ? 'reconcile'
     : reason === 'verification_pending' ? 'verify' : 'inspect';
