@@ -215,7 +215,11 @@ export async function resolveDatabasePolicyConfig(db: SubscriptionQueryExecutor,
     renewal: { ...config.renewal, retryBackoffHours: [...retrySchedule.backoffHours] },
     returns: { ...config.returns, reasons },
     subscriptionOffers: {
-      classic: { ...config.subscriptionOffers.classic, minimumBaseUnits },
+      classic: {
+        ...config.subscriptionOffers.classic,
+        checkoutMinimumBaseUnits: config.subscriptionOffers.classic.checkoutMinimumBaseUnits ?? config.subscriptionOffers.classic.minimumBaseUnits,
+        minimumBaseUnits,
+      },
       sized: { ...config.subscriptionOffers.sized, minimumBaseUnits },
     },
     subscriptionEditing: {

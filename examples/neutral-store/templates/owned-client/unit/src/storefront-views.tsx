@@ -49,22 +49,28 @@ export function NotFoundView({ locale, alert }: { locale: Locale; alert?: boolea
 const offerPrice = (offer: PageOffer, locale: Locale) =>
   new Intl.NumberFormat(locale, { style: 'currency', currency: offer.priceCurrency }).format(Number(offer.price));
 
+const leadSubscription = (config: StoreConfig, product: StarterCatalogueItem) =>
+  product.permittedPurchaseModes.includes('subscription')
+  && (config.offer.leadingMode === 'subscription' || !product.permittedPurchaseModes.includes('one_time'));
+
 /** With `offer`, the price that the server's quote accepted for this page. */
 function UnitPrice({ config, product, locale, offer }: { config: StoreConfig; product: StarterCatalogueItem; locale: Locale; offer?: PageOffer | undefined }) {
-  const [amount, setAmount] = useState<number | null>(product.unitPrice.amountMinor);
+  const leadRecurring = leadSubscription(config, product);
+  const [amount, setAmount] = useState<number | null>(leadRecurring && product.recurring?.unitPrice
+    ? product.recurring.unitPrice.amountMinor : product.unitPrice.amountMinor);
   useEffect(() => {
     // Published variants already carry the price from the catalogue reader.
     // Seeded products carry a configured reference price that can be superseded.
     if (offer || product.minQuantity !== undefined) return;
     let active = true;
-    const mode = !product.permittedPurchaseModes.includes('one_time') ? 'subscription' : 'one_time';
+    const mode = leadRecurring ? 'subscription' : 'one_time';
     void requestLiveQuote({ schemaVersion: 1, configuration: config.id, mode,
       cadenceDays: mode === 'subscription' ? config.offer.defaultCadenceDays : null,
       lines: [{ sku: product.sku, quantity: config.offer.minUnits }] }, config.market.currency, locale).then(result => {
       if (active) setAmount(result.ok ? result.quote.lines[0]!.unitMinor : null);
     });
     return () => { active = false; };
-  }, [config, product, locale, offer]);
+  }, [config, product, locale, offer, leadRecurring]);
   return <p className="price" aria-live="polite" {...{ [attribute.value]: 'unit_price' }}>
     {offer ? offerPrice(offer, locale) : amount === null ? (isPolish(locale) ? 'Cena niedostępna' : 'Price unavailable')
       : formatAmount(toDisplayAmount(amount, product.unitPrice.currency), { locale })}
@@ -221,7 +227,7 @@ export function ProductView({ config, locale, products, slug, selections, catalo
         {product.details[locale] ? <p>{product.details[locale]}</p> : null}
         {product.contents ? <p className="small">{t.packContents}: {product.contents}</p> : null}
         <Prop65Warnings products={[product]} locale={locale} />
-        <UnitPrice config={config} product={product} locale={locale} offer={product.permittedPurchaseModes.includes('one_time') ? oneTimeOffer : subOffer} />
+        <UnitPrice config={config} product={product} locale={locale} offer={leadSubscription(config, product) ? (subOffer ?? oneTimeOffer) : (oneTimeOffer ?? subOffer)} />
         {oneTimeOffer?.units ? <p className="small">{isPolish(locale) ? 'Zakup jednorazowy' : 'One-time purchase'} {from(oneTimeOffer.units)}</p> : null}
         {product.permittedPurchaseModes.includes('subscription') && subscriptionPrice && (
           <p className="small">

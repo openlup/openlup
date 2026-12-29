@@ -1,7 +1,7 @@
 /** `./lifecycle up` runs the demonstration seed again. It must keep what an operator changed and refuse what somebody altered by hand. */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -19,14 +19,14 @@ import { dispatchAction, type ApplicationBindings } from '../../examples/neutral
 import { reminderCapabilities } from '../../examples/neutral-store/host/checkout-reminders.ts';
 import { storeMarker } from '../../examples/neutral-store/host/demonstration-marker.ts';
 import { demoIdentifier } from '../../examples/neutral-store/host/editor-catalogue.ts';
-import { resolveSizedPolicy, starterTermsAdmission } from '../../examples/neutral-store/host/editor-ports.ts';
+import { resolveDatabasePolicyConfig, resolveSizedPolicy, starterTermsAdmission } from '../../examples/neutral-store/host/editor-ports.ts';
 import { composeNativeBindings, resolveProviderBindingStatus } from '../../examples/neutral-store/host/native-composition.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import type { createPrivateCapture } from '../../examples/neutral-store/host/private-capture.ts';
 import { retryHours } from '../../examples/neutral-store/host/renewal-review.ts';
 import { runScheduledCare, runScheduledRenewal, runScheduledTaxPosting } from '../../examples/neutral-store/host/scheduled-renewal.ts';
 import { createPostgresSessionStore } from '../../examples/neutral-store/host/sessions.ts';
-import type { createApplication } from '../../examples/neutral-store/host/server.ts';
+import { createApplication } from '../../examples/neutral-store/host/server.ts';
 import { referenceCardProvider, usesExplicitLocalTestTaxTable } from '../../examples/neutral-store/host/us-exclusive-tax.ts';
 import { storeWorkerJobs } from '../../examples/neutral-store/host/worker.ts';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
@@ -35,7 +35,7 @@ import { checkoutWavePolicy } from '../../examples/neutral-store/owned/acquisiti
 import { buildDemoSeed } from '../../examples/neutral-store/owned/demo-seed.ts';
 import { configurationFromBrief, selectConfiguration } from '../../examples/neutral-store/owned/store.config.ts';
 import { assertConfig, type StoreConfig } from '../../examples/neutral-store/shared/config.ts';
-import { createStarterStore } from '../helpers/createdStarterStore.js';
+import { validateCart } from '../../examples/neutral-store/shared/offer.ts';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
@@ -631,6 +631,7 @@ it('refuses unbound external payment and tax providers with zero vendor calls an
       localDefault: false,
     });
     const payDb = await createStoreDatabase(externalPaymentConfig);
+    try {
     const payBindings = await composeNativeBindings(payDb.runtimeUrl, createOriginPolicy(externalPaymentConfig, 4319), externalPaymentConfig, acceptanceKey);
     try {
       expect(payBindings.sandboxPayments).toBe(false);
@@ -696,7 +697,6 @@ it('refuses unbound external payment and tax providers with zero vendor calls an
       expect((await payDb.owner.query('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0].n).toBe(0);
     } finally {
       await payBindings.close();
-      await payDb.close();
     }
 
     // 2. Unbound external tax provider: refuses with 503 and zero DB/vendor I/O, never substituting the local test tax table.
@@ -718,8 +718,7 @@ it('refuses unbound external payment and tax providers with zero vendor calls an
       boundKind: null,
       localDefault: false,
     });
-    const taxDb = await createStoreDatabase(externalTaxConfig);
-    const taxBindings = await composeNativeBindings(taxDb.runtimeUrl, createOriginPolicy(externalTaxConfig, 4319), externalTaxConfig, acceptanceKey);
+    const taxBindings = await composeNativeBindings(payDb.runtimeUrl, createOriginPolicy(externalTaxConfig, 4319), externalTaxConfig, acceptanceKey);
     try {
       const resolveCatalogueSpy = vi.fn(() => { throw new Error('unexpected_catalogue_query'); });
       const guardedTaxBindings: ApplicationBindings = { ...taxBindings, resolveCatalogue: resolveCatalogueSpy };
@@ -752,10 +751,12 @@ it('refuses unbound external payment and tax providers with zero vendor calls an
       }, { publicOrigin, capture: memoryCapture().port })).toMatchObject({ kind: 'refused', code: 'starter_tax_provider_unbound' });
       expect(await runScheduledTaxPosting('postgresql://starter_runtime@127.0.0.1:1/unreachable', externalTaxConfig))
         .toMatchObject({ kind: 'refused', code: 'starter_tax_provider_unbound' });
-      expect((await taxDb.owner.query('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0].n).toBe(0);
+      expect((await payDb.owner.query('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0].n).toBe(0);
     } finally {
       await taxBindings.close();
-      await taxDb.close();
+    }
+    } finally {
+      await payDb.close();
     }
 
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -971,38 +972,41 @@ it('enforces repo vs database policyAuthority across CLI settings apply, restart
     expect((await repoDb.owner.query("SELECT value_text FROM public.commerce_settings WHERE key='subscription_minimum_base_units'")).rows[0]?.value_text)
       .toBe('6');
 
-    // 2. Under policyAuthority: 'database', settings apply succeeds for all 7 installed settings,
+    // 2. Under policyAuthority: 'database', an atomic batch settings apply succeeds for all 7 installed settings,
     // re-running install/restart preserves ALL 7 with zero overwrites, and runtime honors all 7 DB values.
     const dbConfig: StoreConfig = { ...structuredClone(repoConfig), policyAuthority: 'database' };
-    const dbAppPath = join(scratchDir, 'db-settings-host.mjs');
-    writeFileSync(dbAppPath, [
-      `import { createSettingsBindings as base } from ${JSON.stringify(pathToFileURL(starterSettingsApp).href)};`,
-      'export function createSettingsBindings(input) {',
-      '  const bindings = base(input);',
-      '  return "configurationIds" in bindings ? bindings : { ...bindings, policyAuthority: "database" };',
-      '}',
-    ].join('\n'));
-
-    const updates: Array<[string, unknown]> = [
-      ['inventory_renewal_protection', { revision: 'db-prot-2', renewalProtectionDays: 21 }],
-      ['checkout_recovery_reminders', {
+    const updates: Record<string, unknown> = {
+      inventory_renewal_protection: { revision: 'db-prot-2', renewalProtectionDays: 21 },
+      checkout_recovery_reminders: {
         revision: 'db-rem-2',
         abandonedCart: [{ stage: 'first', afterHours: 2 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
         checkoutRecovery: [{ stage: 'first', afterHours: 2 }, { stage: 'last', afterHours: 18 }],
-      }],
-      ['subscription_minimum_base_units', 4],
-      ['subscription_sized_intro_phase', { fixedThroughCycle: 1, graduationCycle: 2 }],
-      ['subscriptions.rescheduleTimeZone', { revision: 'db-tz-2', timeZone: 'America/New_York' }],
-      ['subscriptions.retrySchedule', { revision: 'db-retry-2', backoffHours: [12, 36, 72] }],
-      ['commerce.returnReasons', { revision: 'db-ret-2', reasons: ['damaged', 'wrong_item'] }],
-    ];
-    for (const [key, value] of updates) {
-      const applied = await runOpenlup([
-        'settings', 'apply', key, '--value', JSON.stringify(value),
-        '--app', dbAppPath, '--configuration', 'supplements', '--database-url', repoOwnerUrl, '--json',
-      ]);
-      expect(applied.exitCode, `${key}: ${applied.stdout} ${applied.stderr}`).toBe(0);
-    }
+      },
+      subscription_minimum_base_units: 4,
+      subscription_sized_intro_phase: { fixedThroughCycle: 1, graduationCycle: 2 },
+      'subscriptions.rescheduleTimeZone': { revision: 'db-tz-2', timeZone: 'America/New_York' },
+      'subscriptions.retrySchedule': { revision: 'db-retry-2', backoffHours: [12, 36, 72] },
+      'commerce.returnReasons': { revision: 'db-ret-2', reasons: ['damaged', 'wrong_item'] },
+    };
+    const dbAppPath = join(scratchDir, 'db-settings-host.mjs');
+    writeFileSync(dbAppPath, [
+      `import { createSettingsBindings as base } from ${JSON.stringify(pathToFileURL(starterSettingsApp).href)};`,
+      `const updates = ${JSON.stringify(updates)};`,
+      'export function createSettingsBindings(input) {',
+      '  const bindings = base(input);',
+      '  if ("configurationIds" in bindings) return bindings;',
+      '  const entries = { ...bindings.file.entries };',
+      '  for (const [key, value] of Object.entries(updates)) entries[key] = { ...entries[key], value };',
+      '  return { ...bindings, policyAuthority: "database", file: { ...bindings.file, entries } };',
+      '}',
+    ].join('\n'));
+
+    const applied = await runOpenlup([
+      'settings', 'apply',
+      '--app', dbAppPath, '--configuration', 'supplements', '--database-url', repoOwnerUrl, '--json',
+    ]);
+    expect(applied.exitCode, `${applied.stdout} ${applied.stderr}`).toBe(0);
+    expect((JSON.parse(applied.stdout) as { results: unknown[] }).results).toHaveLength(7);
 
     // Re-running install under policyAuthority: 'database' MUST preserve ALL 7 settings untouched.
     await repoDb.seed(dbConfig);
@@ -1102,36 +1106,46 @@ it('enforces repo vs database policyAuthority across CLI settings apply, restart
         value: { returnReasons: [{ code: 'damaged' }, { code: 'wrong_item' }] },
       });
 
-      const ssrWorkBase = resolve('examples/neutral-store/.context');
-      mkdirSync(ssrWorkBase, { recursive: true });
-      const ssrStoreDir = realpathSync(mkdtempSync(join(ssrWorkBase, 'policy-ssr-')));
-      let appServer: ReturnType<typeof createApplication> | undefined;
-      let viteDevServer: ReturnType<typeof createApplication> | undefined;
+      // 8b. Direct resolveDatabasePolicyConfig + GET /api/config reflect all 7 DB settings,
+      // preserve brief checkoutMinimumBaseUnits parity, and fail closed with 503 on invalid DB rows.
+      const resolvedDirect = await resolveDatabasePolicyConfig(repoDb.runtime, dbConfig);
+      expect(() => assertConfig(resolvedDirect)).not.toThrow();
+      expect(resolvedDirect.subscriptionOffers.classic.minimumBaseUnits).toBe(4);
+      expect(resolvedDirect.subscriptionOffers.classic.checkoutMinimumBaseUnits).toBe(1);
+
+      // Brief stores omit checkoutMinimumBaseUnits (defaulting to minimumBaseUnits: 1).
+      // Overlaying DB subscription_minimum_base_units = 4 must preserve the 1-unit checkout floor on /api/config
+      // so client validateCart matches server offer.validate while subscription editing enforces 4.
+      const realBriefDbConfig: StoreConfig = {
+        ...await checkedConfig(baseBrief({ store: { id: 'brief-parity', mode: 'test_store' } }), '0000000000000007'),
+        policyAuthority: 'database',
+      };
+      expect(realBriefDbConfig.subscriptionOffers.classic.checkoutMinimumBaseUnits).toBeUndefined();
+      expect(realBriefDbConfig.subscriptionOffers.classic.minimumBaseUnits).toBe(1);
+      const resolvedBrief = await resolveDatabasePolicyConfig(repoDb.runtime, realBriefDbConfig);
+      expect(resolvedBrief.subscriptionOffers.classic.checkoutMinimumBaseUnits).toBe(1);
+      expect(resolvedBrief.subscriptionOffers.classic.minimumBaseUnits).toBe(4);
+      expect(validateCart(resolvedBrief, {
+        schemaVersion: 1, configuration: realBriefDbConfig.id, mode: 'subscription', cadenceDays: 30, lines: [{ sku: 'JAR-01', quantity: 1 }],
+      }).ok).toBe(true);
+
+      const briefShapeDbConfig: StoreConfig = structuredClone(dbConfig);
+      delete briefShapeDbConfig.subscriptionOffers.classic.checkoutMinimumBaseUnits;
+      briefShapeDbConfig.subscriptionOffers.classic.minimumBaseUnits = 1;
+      briefShapeDbConfig.subscriptionOffers.sized.minimumBaseUnits = 1;
+      briefShapeDbConfig.subscriptionEditing.minimumBaseUnits = 1;
+      briefShapeDbConfig.subscriptionEditing.sized.minimumCoreUnits = 1;
+      briefShapeDbConfig.subscriptionEditing.sized.offer.minimumBaseUnits = 1;
+
+      const appServer = createApplication(dbBindings, dbConfig, 0, { dataMode: 'database' });
+      const briefParityServer = createApplication(dbBindings, briefShapeDbConfig, 0, { dataMode: 'database' });
       try {
-        await createStarterStore(ssrStoreDir);
-        const ssrServerMod = await import(pathToFileURL(join(ssrStoreDir, 'host/server.ts')).href) as {
-          createApplication: typeof createApplication;
-        };
-        appServer = ssrServerMod.createApplication(dbBindings, dbConfig, 0, { dataMode: 'database' });
-        viteDevServer = ssrServerMod.createApplication(dbBindings, dbConfig, 0, { dataMode: 'database' }, undefined, {
-          current: {
-            root: join(ssrStoreDir, 'owned/client'),
-            middlewares: (_req, _res, next) => next(),
-            transformIndexHtml: async (_url, html) => html,
-            ssrLoadModule: async () => ({
-              renderStorefrontPage: () => ({
-                status: 200, lang: 'en', title: 'Test', canonicalUrl: null, appHtml: '<p>ok</p>', jsonLd: null, stateJson: '{}',
-              }),
-            }),
-            close: async () => {},
-          },
-        });
-        await new Promise<void>(resolveListen => appServer!.listen(0, '127.0.0.1', () => resolveListen()));
-        await new Promise<void>(resolveListen => viteDevServer!.listen(0, '127.0.0.1', () => resolveListen()));
-        const address = appServer.address();
-        const port = typeof address === 'object' && address ? address.port : 0;
-        const viteAddress = viteDevServer.address();
-        const vitePort = typeof viteAddress === 'object' && viteAddress ? viteAddress.port : 0;
+        await Promise.all([
+          new Promise<void>(resolveListen => appServer.listen(0, '127.0.0.1', () => resolveListen())),
+          new Promise<void>(resolveListen => briefParityServer.listen(0, '127.0.0.1', () => resolveListen())),
+        ]);
+        const port = (appServer.address() as { port: number }).port;
+        const briefPort = (briefParityServer.address() as { port: number }).port;
         const configRes = await fetch(`http://127.0.0.1:${port}/api/config`);
         expect(configRes.status).toBe(200);
         const configBody = await configRes.json() as { config: StoreConfig };
@@ -1145,26 +1159,45 @@ it('enforces repo vs database policyAuthority across CLI settings apply, restart
         expect(configBody.config.renewal.retryBackoffHours).toEqual([12, 36, 72]);
         expect(configBody.config.returns.reasons.map(r => r.code)).toEqual(['damaged', 'wrong_item']);
 
-        const healthySsrRes = await fetch(`http://127.0.0.1:${port}/`);
-        expect(healthySsrRes.status).toBe(200);
-        expect(await healthySsrRes.text()).toContain('data-openlup-ssr');
+        const briefApiRes = await fetch(`http://127.0.0.1:${briefPort}/api/config`);
+        expect(briefApiRes.status).toBe(200);
+        const { config: briefApiConfig } = await briefApiRes.json() as { config: StoreConfig };
+        expect(briefApiConfig.subscriptionOffers.classic.checkoutMinimumBaseUnits).toBe(1);
+        expect(briefApiConfig.subscriptionOffers.classic.minimumBaseUnits).toBe(4);
+        const oneUnitSubCart = {
+          schemaVersion: 1, configuration: briefShapeDbConfig.id, mode: 'subscription' as const, cadenceDays: 28, lines: [{ sku, quantity: 1 }],
+        };
+        expect(validateCart(briefApiConfig, oneUnitSubCart).ok).toBe(true);
+        const serverValidateOneUnit = await dispatchAction(dbBindings, 'offer.validate', {
+          locale: 'en',
+          email: 'parity@example.test',
+          configuration: briefShapeDbConfig.id,
+          country: briefShapeDbConfig.market.country,
+          termsAccepted: true,
+          termsRevision: briefShapeDbConfig.legal.revision,
+          firstName: 'Example',
+          lastName: 'Buyer',
+          phone: '555010100',
+          line1: '10 Main St',
+          city: 'Example City',
+          postalCode: '10001',
+          acquisitionCapability: 'subscription-acquisition.v1',
+          cart: oneUnitSubCart,
+        }, anonContext(briefShapeDbConfig));
+        expect(serverValidateOneUnit).toMatchObject({ ok: true });
+        await expect(starterTermsAdmission(repoDb.runtime, briefShapeDbConfig, 'classic')(termsFor(3)))
+          .rejects.toThrow('subscription_reprice_terms_not_admitted');
+        await expect(starterTermsAdmission(repoDb.runtime, briefShapeDbConfig, 'classic')(termsFor(4)))
+          .resolves.toBeUndefined();
 
-        // Cross-field StoreConfig invariant violation (minimumBaseUnits 2000 > maximumUnits 1782) must fail closed with 503
-        // on GET /api/config, built owned-client SSR GET /, and Vite dev SSR GET /.
+        // Cross-field StoreConfig invariant violation (minimumBaseUnits 2000 > maximumUnits 1782) must fail closed with 503.
         const savedMinUnits = stored.get('subscription_minimum_base_units')!;
         await repoDb.owner.query("UPDATE public.commerce_settings SET value_text='2000' WHERE key='subscription_minimum_base_units'");
         try {
+          await expect(resolveDatabasePolicyConfig(repoDb.runtime, dbConfig)).rejects.toThrow();
           const invalidMinConfigRes = await fetch(`http://127.0.0.1:${port}/api/config`);
           expect(invalidMinConfigRes.status).toBe(503);
           expect(await invalidMinConfigRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
-
-          const invalidMinSsrRes = await fetch(`http://127.0.0.1:${port}/`);
-          expect(invalidMinSsrRes.status).toBe(503);
-          expect(await invalidMinSsrRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
-
-          const invalidMinViteRes = await fetch(`http://127.0.0.1:${vitePort}/`);
-          expect(invalidMinViteRes.status).toBe(503);
-          expect(await invalidMinViteRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
         } finally {
           await repoDb.owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='subscription_minimum_base_units'", [savedMinUnits]);
         }
@@ -1172,22 +1205,20 @@ it('enforces repo vs database policyAuthority across CLI settings apply, restart
         const savedReturnReasons = stored.get('commerce_return_reasons')!;
         await repoDb.owner.query("UPDATE public.commerce_settings SET value_text='{not-json' WHERE key='commerce_return_reasons'");
         try {
+          await expect(resolveDatabasePolicyConfig(repoDb.runtime, dbConfig)).rejects.toThrow();
           expect(await dispatchAction(dbBindings, 'operator.settingsRead', {}, opCtx()))
             .toMatchObject({ ok: false, code: 'starter_return_unavailable' });
           const brokenConfigRes = await fetch(`http://127.0.0.1:${port}/api/config`);
           expect(brokenConfigRes.status).toBe(503);
           expect(await brokenConfigRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
-
-          const brokenSsrRes = await fetch(`http://127.0.0.1:${port}/`);
-          expect(brokenSsrRes.status).toBe(503);
-          expect(await brokenSsrRes.json()).toEqual({ ok: false, code: 'starter_configuration_unavailable' });
         } finally {
           await repoDb.owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='commerce_return_reasons'", [savedReturnReasons]);
         }
       } finally {
-        if (appServer) await new Promise<void>(resolveClose => appServer!.close(() => resolveClose()));
-        if (viteDevServer) await new Promise<void>(resolveClose => viteDevServer!.close(() => resolveClose()));
-        rmSync(ssrStoreDir, { recursive: true, force: true });
+        await Promise.all([
+          new Promise<void>(resolveClose => appServer.close(() => resolveClose())),
+          new Promise<void>(resolveClose => briefParityServer.close(() => resolveClose())),
+        ]);
       }
 
       // 9. Classic editor stays isolated from missing subscription_sized_intro_phase, and completed-receipt

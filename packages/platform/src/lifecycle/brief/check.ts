@@ -74,8 +74,9 @@ function contrast(left: string, right: string): number {
 
 function normalizeOffer(parsed: z.infer<typeof briefSchema>): StoreBrief["offer"] {
   const hasOneTime = parsed.products.some(item => item.oneTime);
+  const allOneTime = parsed.products.every(item => item.oneTime);
   const hasSubscription = parsed.products.some(item => item.subscribable);
-  const leadingMode: StoreBriefPurchaseMode = parsed.offer?.leadingMode ?? (hasOneTime ? "one_time" : "subscription");
+  const leadingMode: StoreBriefPurchaseMode = parsed.offer?.leadingMode ?? (allOneTime ? "one_time" : "subscription");
   const permittedPurchaseModes: StoreBriefPurchaseMode[] = [
     ...(hasOneTime ? ["one_time" as const] : []),
     ...(hasSubscription ? ["subscription" as const] : []),
@@ -350,12 +351,15 @@ export async function checkStoreBrief({ briefPath, recheck }: { briefPath: strin
         cause: "A subscription-first store requires at least one subscribable product.",
         fix: "Set subscribable to true for a product, or set leadingMode to one_time",
       });
-    } else if (leadingMode === "one_time" && oneTimeFlags.length > 0 && oneTimeFlags.every(flag => flag === false)) {
+    } else if (leadingMode === "one_time" && oneTimeFlags.some(flag => flag === false)) {
+      const noneOneTime = oneTimeFlags.every(flag => flag === false);
       add(["offer", "leadingMode"], {
         code: "brief_offer_invalid",
-        observed: "The store leads with one-time purchases, but no product allows one-time purchases.",
-        cause: "A one-time-leading store requires at least one product with oneTime enabled.",
-        fix: "Set oneTime to true for a product, or set leadingMode to subscription",
+        observed: noneOneTime
+          ? "The store leads with one-time purchases, but no product allows one-time purchases."
+          : "The store leads with one-time purchases, but at least one product disables one-time purchases.",
+        cause: "A one-time-leading store requires every product to allow one-time purchases.",
+        fix: "Set oneTime to true on every product, or set leadingMode to subscription",
       });
     }
     const reasons = get<unknown[]>("returns", "reasons") ?? [];
