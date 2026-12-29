@@ -29,13 +29,21 @@ export function createFakturowniaAccountingDocumentProvider(client: FakturowniaC
         const shortOid = options.correctionOid ?? deriveFakturowniaCorrectionOid(options.correctionRef);
         if (options.recoveryLookupRequired) {
           const lookupRefs = shortOid === options.correctionRef ? [shortOid] : [shortOid, options.correctionRef];
+          let recovered: Awaited<ReturnType<typeof client.findInvoiceByOid>> = null;
           for (const oid of lookupRefs) {
             const existing = await client.findInvoiceByOid(oid);
             if (existing) {
               assertCorrectionParentMatches(existing.raw, options.correctedProviderInvoiceId);
-              return existing;
+              if (recovered && (recovered.providerInvoiceId !== existing.providerInvoiceId
+                || recovered.providerInvoiceNumber !== existing.providerInvoiceNumber)) {
+                throw new Error("accounting_correction_recovery_unknown");
+              }
+              recovered = existing;
             }
           }
+          // Neither lookup proves that a prior write failed.
+          if (!recovered) throw new Error("accounting_correction_recovery_unknown");
+          return recovered;
         }
         return client.createCorrection(buildCorrectionPayload(snapshot, {
           correctionReason: options.correctionReason,
@@ -114,11 +122,11 @@ function deriveFakturowniaCorrectionOid(correctionRef: string): string {
 }
 
 function assertCorrectionParentMatches(raw: Record<string, unknown>, expectedParentId: string): void {
-  if (raw.kind !== undefined && raw.kind !== null && raw.kind !== "correction") {
+  if (raw.kind !== "correction") {
     throw new Error("accounting_correction_parent_mismatch");
   }
   const parentId = raw.from_invoice_id ?? raw.invoice_id;
-  if (parentId !== undefined && parentId !== null && String(parentId) !== String(expectedParentId)) {
+  if ((typeof parentId !== "string" && typeof parentId !== "number") || String(parentId) !== expectedParentId) {
     throw new Error("accounting_correction_parent_mismatch");
   }
 }

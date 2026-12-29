@@ -93,12 +93,14 @@ export async function runAccountingInvoiceCorrectionJob({
   provider,
   config,
   env,
+  expectedProviderKind,
   limit = 10,
 }: {
   port: AccountingInvoiceRuntimePort;
   provider: AccountingDocumentProviderPort | null;
   config: AccountingRuntimeConfig;
   env: Record<string, string | undefined>;
+  expectedProviderKind?: string;
   limit?: number;
 }): Promise<AccountingJobResult> {
   if (config.createEnabled && provider && !provider.correctionRecovery) return skipped("correction_recovery_unsupported");
@@ -106,7 +108,15 @@ export async function runAccountingInvoiceCorrectionJob({
     createEnabled: config.createEnabled,
     providerEnabled: Boolean(provider?.correctionRecovery),
     claim: () => port.claimInvoiceCorrections(limit),
-    project: (claim) => mapCorrectionClaimToProviderSnapshot(claim, env),
+    project: (claim) => {
+      if (expectedProviderKind !== undefined && claim.providerKind !== expectedProviderKind) {
+        throw new Error("accounting_correction_provider_mismatch");
+      }
+      if (claim.invoice.providerInvoiceId !== claim.providerInvoiceId || claim.invoice.id !== claim.invoiceId) {
+        throw new Error("accounting_correction_parent_mismatch");
+      }
+      return mapCorrectionClaimToProviderSnapshot(claim, env);
+    },
     create: async (snapshot, options) => {
       const receipt = await provider!.correctionRecovery!.createFullCorrection(snapshot, options);
       return { providerDocumentRef: receipt.providerInvoiceId, providerDocumentNumber: receipt.providerInvoiceNumber, receipt };

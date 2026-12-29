@@ -1618,7 +1618,7 @@ Host artifact persistence, clearance observation and M04 acceptance are separate
 proofs. The [invoicing contract reference](../../packages/core/docs/guide/how-to/build/invoicing.md#select-the-ports)
 retains source witnesses.
 
-See the [M09 forward owner](DATA_AND_MIGRATIONS.md#m09-invoicing-forward-design-and-control-approval) for the registered managed-correction limit and follow-up.
+See the [M09 forward owner](DATA_AND_MIGRATIONS.md#m09-invoicing-forward-design-and-control-approval) for the Managed full correction upgrade, replay identity and finance holds.
 
 Offline conformance checks stable
 identity, recovery without a second write and parent mismatch before another

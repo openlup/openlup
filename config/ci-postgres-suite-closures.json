@@ -600,6 +600,7 @@
     ],
     "tests/postgres/invoicingDelivery.test.ts": [],
     "tests/postgres/invoicingManagedCorrection.test.ts": [
+      "@api",
       "@managedCompat",
       "@src"
     ],

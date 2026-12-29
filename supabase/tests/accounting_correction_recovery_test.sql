@@ -10,6 +10,7 @@ INSERT INTO public.commerce_orders (id, client_id, order_number, status, currenc
 VALUES
   ('a6200000-0000-4000-8000-000000000001', 'a6100000-0000-4000-8000-000000000001', 'COR-RECOVERY', 'paid', 'XTS', 1080, 80, 1080),
   ('a6200000-0000-4000-8000-000000000002', 'a6100000-0000-4000-8000-000000000001', 'COR-LEGACY', 'paid', 'XTS', 1080, 80, 1080),
+  ('a6200000-0000-4000-8000-000000000004', 'a6100000-0000-4000-8000-000000000001', 'COR-FAILED', 'paid', 'XTS', 1080, 80, 1080),
   ('a6200000-0000-4000-8000-000000000003', 'a6100000-0000-4000-8000-000000000001', 'COR-RESPONSE-LOST', 'paid', 'XTS', 1080, 80, 1080);
 INSERT INTO public.accounting_invoices (
   id, order_id, order_ref, invoice_ref, status, currency, buyer_snapshot, order_snapshot, tax_snapshot,
@@ -18,13 +19,15 @@ INSERT INTO public.accounting_invoices (
 ) VALUES
   ('a6300000-0000-4000-8000-000000000001', 'a6200000-0000-4000-8000-000000000001', 'COR-RECOVERY', 'COR-RECOVERY:base', 'correction_requested', 'XTS', '{"name":"Frozen Buyer"}', '{}', '{}', '[{"name":"Saved item","quantity":1,"totalGrossMinor":1080,"vatRate":"8"}]', 1000, 1080, 'test_provider', 'provider-base-1', 'FV/1', 'b2c_named', false, 'not_required', 'sent', 'requested'),
   ('a6300000-0000-4000-8000-000000000002', 'a6200000-0000-4000-8000-000000000002', 'COR-LEGACY', 'COR-LEGACY:base', 'correction_requested', 'XTS', '{"name":"Frozen Buyer"}', '{}', '{}', '[]', 1000, 1080, 'test_provider', 'provider-base-2', 'FV/2', 'b2c_named', false, 'not_required', 'sent', 'requested'),
+  ('a6300000-0000-4000-8000-000000000004', 'a6200000-0000-4000-8000-000000000004', 'COR-FAILED', 'COR-FAILED:base', 'correction_requested', 'XTS', '{"name":"Frozen Buyer"}', '{}', '{}', '[]', 1000, 1080, 'test_provider', 'provider-base-4', 'FV/4', 'b2c_named', false, 'not_required', 'sent', 'requested'),
   ('a6300000-0000-4000-8000-000000000003', 'a6200000-0000-4000-8000-000000000003', 'COR-RESPONSE-LOST', 'COR-RESPONSE-LOST:base', 'correction_requested', 'XTS', '{"name":"Frozen Buyer"}', '{}', '{}', '[]', 1000, 1080, 'test_provider', 'provider-base-3', 'FV/3', 'b2c_named', false, 'not_required', 'sent', 'requested');
+-- New inserts require distinct parents. The upgrade suite separately preserves pre-existing duplicates.
 INSERT INTO public.accounting_invoice_correction_outbox (
   id, invoice_id, provider_kind, status, attempt_count, next_attempt_at, correction_reason, payload
 ) VALUES
   ('a6400000-0000-4000-8000-000000000001', 'a6300000-0000-4000-8000-000000000001', 'test_provider', 'pending', 0, NULL, 'full refund', '{"manualAuthorization":"fixture"}'),
   ('a6400000-0000-4000-8000-000000000002', 'a6300000-0000-4000-8000-000000000002', 'test_provider', 'processing', 1, now() - interval '1 minute', 'legacy in flight', '{}'),
-  ('a6400000-0000-4000-8000-000000000003', 'a6300000-0000-4000-8000-000000000002', 'test_provider', 'failed', 1, now() - interval '1 minute', 'legacy unknown acceptance', '{}');
+  ('a6400000-0000-4000-8000-000000000003', 'a6300000-0000-4000-8000-000000000004', 'test_provider', 'failed', 1, now() - interval '1 minute', 'legacy unknown acceptance', '{}');
 INSERT INTO public.accounting_invoice_delivery_outbox (invoice_id, provider_kind, delivery_kind, status, processed_at, metadata)
 VALUES ('a6300000-0000-4000-8000-000000000001', 'test_provider', 'provider_email', 'succeeded', now(), '{"source":"invoice_issue_succeeded"}');
 
@@ -112,7 +115,7 @@ SELECT is((SELECT count(*)::int FROM public.accounting_invoice_operations WHERE 
 SELECT is((SELECT count(*)::int FROM public.accounting_invoice_operations WHERE invoice_id = 'a6300000-0000-4000-8000-000000000001' AND operation = 'correction_failed'), 0, 'stale catches add no misleading failure audit');
 SELECT is(public.accounting_invoice_correction_outbox_succeed('a6400000-0000-4000-8000-000000000001', 'legacy-late-provider', 'CORR/OLD', '{}')->>'code', 'accounting_invoice_correction_claim_fence_required', 'late old success cannot overwrite committed identity');
 SELECT is(public.accounting_invoice_correction_outbox_fail('a6400000-0000-4000-8000-000000000001', '{}', 60)->>'code', 'accounting_invoice_correction_claim_fence_required', 'late old catch cannot reopen committed completion');
-SELECT is((SELECT count(*)::int FROM public.accounting_invoice_correction_outbox WHERE invoice_id = 'a6300000-0000-4000-8000-000000000002' AND attempt_count = 1 AND payload = '{}'), 2, 'legacy attempted rows remain unresolved without guessed identity or backfill');
+SELECT is((SELECT count(*)::int FROM public.accounting_invoice_correction_outbox WHERE invoice_id IN ('a6300000-0000-4000-8000-000000000002','a6300000-0000-4000-8000-000000000004') AND attempt_count = 1 AND payload = '{}'), 2, 'legacy attempted rows remain unresolved without guessed identity or backfill');
 
 -- Lost provider response is a failed current attempt, not a local committed
 -- success. Reclaiming it keeps the identity used by its protected provider POST.

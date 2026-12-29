@@ -2629,12 +2629,64 @@ For classifying hosts only, blocked, unsupported or explicitly non-retryable
 keep their retry delay. The reference host sends `{message}`, so its failures
 keep ordinary retry timing.
 
-Registered managed-correction limit: multi-reason / late-issue compensation can
-yield more than one full correction per invoice, as the incumbent does today.
-The follow-up is a separately designed control change enumerating
-`order_status_reversal`, `provider_issue_after_order_status_reversal` and
-manual/scaffold interplay. After the `20261022193000` forward lands it must be a replacement forward;
-this follow-up is outside M09.
+**Managed full corrections.** The original M09 prefix allowed more than one
+full correction when cancellation and refund arrived separately. Apply
+`20261227140017_managed_full_correction.sql` before restarting the correction
+worker. Stop old workers first and let active calls settle. Deploy the matching
+recovery adapter. Keep the forward installed on rollback and pause corrections
+if the old adapter would create after an inconclusive lookup.
+
+The original invoice now owns one full correction. Cancellation, a confirmed
+full refund, compensation for late issue and an authorized full scaffold share
+the first obligation. The scaffold authorizes a full reversal of the original
+lines. Never use it to enter a partial credit. A manual review marker or a
+customer request alone cannot issue a document. Before issue, reversal still
+voids locally. A late issue result retains the provider identity and establishes
+compensation without reopening the issue job.
+
+Inspect `accounting_invoice_operations` for the separate causes and their
+`full_correction_key` values. Keep the same key and body on retry. For refund
+events, verify payment evidence in the original currency up to the exact
+invoice total. A partial observation leaves the event retryable. If attempts
+are exhausted, reconcile the original event before replay. Direct trusted
+commands without a payment observation remain available. Neither path settles
+a payment or changes the tax or item allocation.
+
+After an upgrade, an exact retry can use the retained seller authorization,
+direct request or reversal history. A settled retry keeps the original
+scope checks. A new refund command still needs current payment evidence.
+For a void followed by late issue, compare the cancelled issue job and
+the provider receipt. An absent provider ID at the time of the void can
+coexist with the later document. Keep both records for reconciliation.
+
+If a pre-upgrade reversal ran again after late issue, check for both a
+`voided` and a `correction_requested` operation, a real provider reference
+on the invoice and an explicit null `providerInvoiceId` on the correction
+job. The old writer could replace the first command key as well as that ID.
+Equal payloads cannot prove the same key. SQL reports
+`invoicing_managed_parent_conflict` on the original null request. An adapter
+may expose only `23505`. Use the records above to distinguish this case
+from other conflicts.
+
+Stop automatic retries for this invoice. Give finance the original invoice,
+last recorded key, issue and correction histories, provider references,
+payment evidence and delivery status. Reconcile the original and any credit
+with the provider's records before deciding what remains due. Preserve any
+existing settlement and delivery evidence. The hold blocks correction
+claims and completion callbacks. It does not recall a queued delivery.
+Reconciliation does not unlock this history. Do not edit the evidence,
+reset a lease, submit another key or create another credit to clear it.
+
+Before resuming, group `accounting_invoice_correction_outbox` by invoice.
+For multiple rows, an existing child correction, a mismatched provider or a
+partial document, hold the invoice for finance. Compare the original parent,
+all provider receipts, prior amounts and the seller revision. No historical
+winner is selected. Keep uncertain original delivery evidence for review.
+An empty claim or an empty provider lookup cannot certify absence. Reconcile
+both the stored correction reference and its short form against the original
+provider document. A missing or contradictory recovery result cannot authorize
+another create. Do not clear an attempt count or replace the first key.
+
 No transaction spans provider I/O. The
 existing managed order-reversal transaction still couples order and accounting
 locks; these forwards do not prove the later native money/parcel isolation.

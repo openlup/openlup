@@ -216,6 +216,20 @@ describe("accounting document provider adapter", () => {
     expect(findInvoiceByOid).toHaveBeenNthCalledWith(2, correctionRef);
     expect(createCorrection).not.toHaveBeenCalled();
 
+    const recover = () => provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
+      correctionReason: "order_refunded", correctedProviderInvoiceId: "fv-1", correctionRef, correctionOid, recoveryLookupRequired: true,
+    });
+    await expect(recover()).rejects.toThrow("accounting_correction_recovery_unknown");
+    findInvoiceByOid.mockResolvedValueOnce({ ...recoveredFullRef, raw: { kind: "correction" } });
+    await expect(recover()).rejects.toThrow("accounting_correction_parent_mismatch");
+    findInvoiceByOid.mockResolvedValueOnce(recoveredFullRef)
+      .mockResolvedValueOnce({ ...recoveredFullRef, providerInvoiceId: "conflicting" });
+    await expect(recover()).rejects.toThrow("accounting_correction_recovery_unknown");
+    findInvoiceByOid.mockResolvedValueOnce(recoveredFullRef)
+      .mockResolvedValueOnce({ ...recoveredFullRef, providerInvoiceNumber: "different" });
+    await expect(recover()).rejects.toThrow("accounting_correction_recovery_unknown");
+    expect(createCorrection).not.toHaveBeenCalled();
+
     findInvoiceByOid.mockResolvedValueOnce({
       providerInvoiceId: "corr-wrong-parent",
       providerInvoiceNumber: "KOR/WRONG/2024",
