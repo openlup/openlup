@@ -10,7 +10,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
-import { dispatchAction, type ApplicationBindings } from '../../examples/neutral-store/host/bindings.ts';
+import { dispatchAction, prepareActionSuccess, type ApplicationBindings } from '../../examples/neutral-store/host/bindings.ts';
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
 import { createApplication } from '../../examples/neutral-store/host/server.ts';
@@ -405,11 +405,29 @@ it('enforces manual-only return stock authority, restocks once with storefront v
       .toMatchObject({ receivedCondition: 'intact', receivedAt: expect.any(String) });
     expect((await dispatchAction(bindings, 'operator.workspaceMetadata', {}, opCtx())))
       .toMatchObject({ ok: true, value: { capabilities: { returnDecideStock: true } } });
-    expect((await dispatchAction(bindings, 'operator.returnsList', { page: 1, pageSize: 10 }, opCtx())).ok).toBe(true);
-    expect((await dispatchAction(bindings, 'account.orders', { orderRef: intact.orderId, includeItems: true }, {
+    const returnsListInput = { page: 1, pageSize: 10 };
+    const returnsList = await dispatchAction(bindings, 'operator.returnsList', returnsListInput, opCtx());
+    expect(returnsList.ok, JSON.stringify(returnsList)).toBe(true);
+    if (returnsList.ok) {
+      expect(prepareActionSuccess('operator.returnsList', returnsList, returnsListInput).ok).toBe(true);
+      const listed = (returnsList.value as { returns: Array<Record<string, unknown>> }).returns
+        .find(item => item.returnRequestId === intact.returnRequestId);
+      expect(listed).toBeDefined();
+      expect('receivedCondition' in listed!).toBe(false);
+    }
+    const accountOrdersInput = { orderRef: intact.orderId, includeItems: true };
+    const buyerOrders = await dispatchAction(bindings, 'account.orders', accountOrdersInput, {
       config: storeConfig, commandKey: randomUUID(),
       actor: { customerRef: intact.clientId, principalRef: intact.buyerPrincipal, operatorRef: null },
-    } as never)).ok).toBe(true);
+    } as never);
+    expect(buyerOrders.ok, JSON.stringify(buyerOrders)).toBe(true);
+    if (buyerOrders.ok) {
+      expect(prepareActionSuccess('account.orders', buyerOrders, accountOrdersInput).ok).toBe(true);
+      const buyerReturn = (buyerOrders.value as { order: { returns: Array<Record<string, unknown>> } }).order.returns
+        .find(item => item.returnRequestId === intact.returnRequestId);
+      expect(buyerReturn).toBeDefined();
+      expect('receivedCondition' in buyerReturn!).toBe(false);
+    }
     expect(await bindings.readAvailability!(storeConfig, sku)).toBe(0);
     const offersExhausted = await bindings.resolvePublishedOffers!(storeConfig, products => products.find(p => p.sku === sku));
     expect(offersExhausted.ok).toBe(true);
@@ -486,8 +504,13 @@ it('enforces manual-only return stock authority, restocks once with storefront v
     expect(catalogStock.ok).toBe(true);
     expect((catalogStock as { ok: true; value: { items: Array<{ sku: string; availableQuantity: number | null }> } })
       .value.items.find(item => item.sku === sku)?.availableQuantity).toBe(units);
-    expect(await dispatchAction(bindings, 'operator.returnInspect', { returnRef: intact.returnRequestId, includeReceiptAndHandoff: true }, opCtx()))
-      .toMatchObject({ ok: true, value: { review: { receivedCondition: 'intact', positions: [{ orderItemId: intact.orderItemId, stock: { disposition: 'restock', movement: 'confirmed' } }] } } });
+    const inspectInput = { returnRef: intact.returnRequestId, includeReceiptAndHandoff: true };
+    const inspected = await dispatchAction(bindings, 'operator.returnInspect', inspectInput, opCtx());
+    expect(inspected).toMatchObject({ ok: true, value: { review: { receivedCondition: 'intact', positions: [{ orderItemId: intact.orderItemId, stock: { disposition: 'restock', movement: 'confirmed' } }] } } });
+    if (inspected.ok) {
+      expect(prepareActionSuccess('operator.returnInspect', inspected, inspectInput).ok).toBe(true);
+      expect('receivedCondition' in (inspected.value as Record<string, unknown>)).toBe(false);
+    }
     const offersRestored = await bindings.resolvePublishedOffers!(storeConfig, products => products.find(p => p.sku === sku));
     expect(offersRestored.ok).toBe(true);
     if (offersRestored.ok) expect(offersRestored.offers.get(sku)?.published?.one_time?.inStock).toBe(true);

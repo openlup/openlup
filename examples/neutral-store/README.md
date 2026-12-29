@@ -407,17 +407,23 @@ workspace. Check that the corresponding control explains why it is unavailable.
 The fixture simulates these integrations.
 
 In Returns, receiving all approved items records a physical receipt. Handle a
-short shipment separately. Connect `decideReturnStock` in `composeNativeBindings`
-to offer a stock decision for each received item. Without it, use the warehouse
-directly. Supply `readCondition` from an authorized receipt reader. Look up
-`received_condition` by `return_request_id` in `commerce_return_receipts` and
-return null if unknown. Keep that access separate from the runtime connection.
-The [stock owner](host/return-stock.ts) in `decide` must resolve the original order
-item to an eligible stock unit and commit the supplied key, decision and effect
-together. Replay the same decision and refuse a conflicting one even after restart.
-Only intact goods can return to sale. Check the original key at the warehouse
-after a lost response. Removing the binding stops new decisions. Receipts and
-stock decisions leave refunds and tax unchanged.
+short shipment separately. When `owned/fulfillment-adapter.ts` positively
+declares `stockAuthority: 'manual'`, `composeNativeBindings` defaults
+`decideReturnStock` to the manual [stock owner](host/return-stock.ts), which
+reads `receivedCondition` through `public.commerce_return_contents(uuid)` over
+the runtime connection without direct table `SELECT` access on
+`public.commerce_return_receipts`. On non-manual hosts (provider-owned,
+unmarked, or absent adapter seam), `operator.returnDecideStock` stays disabled
+and refuses with `return_stock_owner_required`; use the warehouse directly or
+mount a custom `decideReturnStock` binding in `owned/host-mount.ts` (or pass
+`decideReturnStock` to `composeNativeBindings`). A custom `{ mode: 'manual' }`
+mount may omit `readCondition` to use `public.commerce_return_contents(uuid)`,
+while a custom stock owner supplies `readCondition` and `decide` to resolve the
+original order item to an eligible stock unit and commit the supplied key,
+decision and effect together. Replay the same decision and refuse a conflicting
+one even after restart. Only intact goods can return to sale. Check the original
+key at the warehouse after a lost response. Removing the binding stops new
+decisions. Receipts and stock decisions leave refunds and tax unchanged.
 
 In Communications, [inspect message history](docs/message-history.md) and
 request one copy of an eligible parcel notice. Shared events remain read-only.
