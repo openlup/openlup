@@ -15,7 +15,8 @@ import * as intakeSchemas from '../shared/intake-operation-schemas.ts';
 import * as catalogueSchemas from '../shared/operator-catalogue-operation-schemas.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { checkedRequesterKey, dispatchAction, customerOperations, pendingBindings, prepareActionSuccess, prepareWireRefusal, requesterKeyFor, type ActionContext } from '../host/bindings.ts';
-import { fixtureActions } from '../host/fixture-actions.ts';
+import { env } from 'node:process';
+import { applyFixtureLiveStock, fixtureActions } from '../host/fixture-actions.ts';
 import { createApplication } from '../host/server.ts';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
@@ -1061,7 +1062,9 @@ test('HTTP status and early acceptance use the same success path and preserve re
   const port = (server.address() as { port: number }).port;
   const status = await actionOn(port, 'application.status', {});
   assert.equal(status.status, 200);
-  assert.deepEqual(JSON.parse(status.bytes).value.bindings.slice(0, operations.length).map((binding: { operation: string }) => binding.operation), operations);
+  const statusBody = JSON.parse(status.bytes).value;
+  assert.equal(statusBody.configuration, config.id);
+  assert.deepEqual(statusBody.bindings.slice(0, operations.length).map((binding: { operation: string }) => binding.operation), operations);
   assert.equal(authenticated, 0);
   assert.equal((await actionOn(port, '__proto__', null)).status, 404);
   assert.equal(JSON.parse((await actionOn(port, 'checkout.recoveryStart', { orderRef: false })).bytes).code, 'customer_session_required');
@@ -1607,6 +1610,30 @@ test('scripted operator previews label simulated access and never invent missing
   assert.ok(diagnostics.ok);
   assert.deepEqual(operatorSchemas.systemDiagnosticsResult.parse(diagnostics.value).access,
     { mode: 'fixture', omsAddNote: true, customerCorrectEmail: true, notificationOperator: false });
+
+  // Verified live stock override applies strictly to known SKUs in fixture mode and ignores invalid payloads.
+  const emptyOwned = structuredClone(config);
+  const firstSku = emptyOwned.offer.products[0]!.sku;
+  emptyOwned.purchase.stock.quantities[firstSku] = 0;
+  const overridden = applyFixtureLiveStock(emptyOwned, JSON.stringify({ [firstSku]: 25, UNKNOWN_SKU: 99 }));
+  assert.equal(overridden.purchase.stock.quantities[firstSku], 25);
+  assert.equal(Object.hasOwn(overridden.purchase.stock.quantities, 'UNKNOWN_SKU'), false);
+  assert.equal(emptyOwned.purchase.stock.quantities[firstSku], 0);
+  for (const invalid of ['', 'not-json', '[]', '{}', JSON.stringify({ [firstSku]: -1 }), JSON.stringify({ [firstSku]: 1.5 })]) {
+    assert.equal(applyFixtureLiveStock(emptyOwned, invalid), emptyOwned);
+  }
+  const previousLive = env.OPENLUP_STOREFRONT_LIVE_STOCK;
+  env.OPENLUP_STOREFRONT_LIVE_STOCK = JSON.stringify({ [firstSku]: 25 });
+  try {
+    const liveFixture = fixtureActions(script, reference, emptyOwned, clock, false);
+    const liveStockReply = await dispatchAction(liveFixture.bindings, 'operator.catalogStockList', {}, operator);
+    assert.ok(liveStockReply.ok);
+    const liveRow = operatorSchemas.catalogStockListResult.parse(liveStockReply.value).items.find(item => item.sku === firstSku);
+    assert.equal(liveRow?.availableQuantity, 25);
+  } finally {
+    if (previousLive === undefined) delete env.OPENLUP_STOREFRONT_LIVE_STOCK;
+    else env.OPENLUP_STOREFRONT_LIVE_STOCK = previousLive;
+  }
 });
 
 test('admin metadata and dunning read failures cannot stand in for an active admin or an empty queue', async t => {

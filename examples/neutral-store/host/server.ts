@@ -35,6 +35,7 @@ import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import { handleAuthHttpRequest } from './auth-routes.ts';
 import { hostRequesterKey } from './requester.ts';
 import type { createFixtureHost } from './fixture-mode.ts';
+import { applyFixtureLiveStock } from './fixture-actions.ts';
 import { superviseWorker } from './background-work.ts';
 
 const paymentElementPath = '/api/payment-element.js';
@@ -287,7 +288,7 @@ function unexpectedFailure(url: string | undefined, error: unknown): string {
 
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
   mode: ApplicationMode = { dataMode: 'preview' }, mount: unknown = ownedStoreMount, viteDevSlot?: ViteDevSlot) {
-  const activeConfig = overrideConfig ?? config;
+  const activeConfig = mode.dataMode === 'fixture' ? applyFixtureLiveStock(overrideConfig ?? config) : (overrideConfig ?? config);
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
   const { operations: mountOperations, providerBindings, providerWebhookRoutes, storeJobs } = resolveStoreMountInput(mount);
@@ -657,6 +658,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       }
       sendActionSuccess({ ok: true, value: {
         artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: mode.dataMode,
+        configuration: activeConfig.id,
         clients: clientBuilds.map(({ name, digest }) => ({ name, digest })),
         bindings: [
           ...operations.map(name => ({ operation: name, declared: true,
@@ -928,7 +930,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   let worker: ReturnType<typeof superviseWorker> | undefined;
   if (options.dataMode === 'fixture') {
     const { createFixtureHost } = await import('./fixture-mode.ts');
-    mode = { dataMode: 'fixture', fixture: await createFixtureHost(config, options.fixtureDefaultState, undefined,
+    mode = { dataMode: 'fixture', fixture: await createFixtureHost(applyFixtureLiveStock(config), options.fixtureDefaultState, undefined,
       { ...(frameAncestor ? { frameAncestor } : {}), separateOriginCookies: origins.length > 1 || Boolean(options.devOrigin) }) };
   } else {
     const publicationPasswordFile = options.cataloguePublicationPasswordFile;

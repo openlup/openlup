@@ -304,11 +304,24 @@ const minimalShippedProof: StorefrontProofFile = deepFreeze({
   recheck: 'npm run proof:postgres -- --scenario {scenario}',
 });
 
-function stockOf(config: StoreConfig | undefined): Readonly<Record<string, number>> | undefined {
+function parseLiveStock(raw: string | undefined): Readonly<Record<string, number>> | undefined {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return undefined; }
+  if (!isRecord(parsed)) return undefined;
+  const entries = Object.entries(parsed);
+  if (!entries.length || entries.some(([, qty]) => typeof qty !== 'number' || !Number.isInteger(qty) || qty < 0 || qty > 2_147_483_647)) {
+    return undefined;
+  }
+  return Object.fromEntries(entries) as Readonly<Record<string, number>>;
+}
+
+function stockOf(config: StoreConfig | undefined, liveStock?: Readonly<Record<string, number>>): Readonly<Record<string, number>> | undefined {
   const purchase = config && isRecord(config.purchase) ? config.purchase : undefined;
   const stock = purchase && isRecord(purchase.stock) ? purchase.stock : undefined;
-  const quantities = stock && isRecord(stock.quantities) ? stock.quantities : undefined;
-  return quantities as Readonly<Record<string, number>> | undefined;
+  const quantities = stock && isRecord(stock.quantities) ? (stock.quantities as Readonly<Record<string, number>>) : undefined;
+  if (!liveStock || !Object.keys(liveStock).length) return quantities;
+  return quantities ? { ...quantities, ...liveStock } : liveStock;
 }
 
 const isOutOfStock = (quantities: Readonly<Record<string, number>>, sku: string) =>
@@ -332,6 +345,7 @@ function selectionEntrySkus(entryPath: string): string[] {
 export async function buildShippedProofFromConfigurations(
   configurations: Record<string, StoreConfig>,
   tier: ProofTier = defaultTier,
+  liveStock?: Readonly<Record<string, number>>,
 ): Promise<StorefrontProofFile> {
   const id = Object.keys(configurations)[0]!;
   const config = configurations[id]!;
@@ -342,7 +356,7 @@ export async function buildShippedProofFromConfigurations(
   const offers: unknown = config.subscriptionOffers;
   const plan = isRecord(offers) && isRecord(offers.classic) && isRecord(offers.classic.days) && isRecord(offers.classic.bySku)
     ? config.subscriptionOffers.classic : undefined;
-  const stockQuantities = stockOf(config);
+  const stockQuantities = stockOf(config, liveStock);
   const sellableProducts = stockQuantities
     ? products.filter(product => !isOutOfStock(stockQuantities, product.sku))
     : products;
@@ -385,7 +399,7 @@ export async function checkoutProofFile(file: StorefrontProofFile, config: Store
   const entries = file.routes?.selectionEntry;
   // A store that sells one mode has no mixed cart to prove, so its declared links stay.
   if (!entries?.per_line && soldModes(config).length < 2) return file;
-  const stockQuantities = stockOf(config);
+  const stockQuantities = stockOf(config, !env.OPENLUP_STOREFRONT_TARGET_URL ? parseLiveStock(env.OPENLUP_STOREFRONT_LIVE_STOCK) : undefined);
   const sellable = stockQuantities
     ? config.offer.products.filter(product => !isOutOfStock(stockQuantities, product.sku))
     : config.offer.products;
@@ -621,7 +635,9 @@ export async function readStorefrontProof(
   tier: ProofTier = defaultTier,
   selected?: string,
   targetUrl: string | undefined = env.OPENLUP_STOREFRONT_TARGET_URL,
+  liveStock?: Readonly<Record<string, number>>,
 ): Promise<StorefrontProof> {
+  const resolvedLiveStock = liveStock ?? (!targetUrl ? parseLiveStock(env.OPENLUP_STOREFRONT_LIVE_STOCK) : undefined);
   const path = join(root, proofPath);
   let bytes: Buffer;
   try {
@@ -630,7 +646,7 @@ export async function readStorefrontProof(
     // Only a path with no entry at all is absent; a dangling link or any other entry that cannot be read refuses.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !await lstat(path).then(() => true, () => false)) {
       const configurations = await loadProofConfigurations(root, targetUrl);
-      const proofFile = await buildShippedProofFromConfigurations(configurations, tier);
+      const proofFile = await buildShippedProofFromConfigurations(configurations, tier, resolvedLiveStock);
       return { source: 'shipped', proofFile, digest: null, configuration: proofFile.configurations[0]!, configurations };
     }
     throw refusal('starter_storefront_proof_file_unreadable', proofPath, `${proofPath} exists but cannot be read as a file (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
@@ -667,7 +683,7 @@ export async function readStorefrontProof(
       'The proof installs the configuration it names, so it must be one of the store configurations.',
       `Name one of ${known.join(', ')}.`, tierRecheck(tier));
   }
-  const stockQuantities = stockOf(configurations[configuration]);
+  const stockQuantities = stockOf(configurations[configuration], resolvedLiveStock);
   if (stockQuantities) {
     for (const [mode, entryPath] of Object.entries(proofFile.routes?.selectionEntry ?? {})) {
       const empty = [...new Set(selectionEntrySkus(entryPath).filter(sku => isOutOfStock(stockQuantities, sku)))];
@@ -1326,8 +1342,8 @@ export type StorefrontProofResult = {
   findings: ProofFinding[];
 };
 
-function emptyStockNextAction(config: StoreConfig | undefined, tier: ProofTier, occupied = false): ProofNextAction | null {
-  const quantities = stockOf(config);
+function emptyStockNextAction(config: StoreConfig | undefined, tier: ProofTier, occupied = false, liveStock?: Readonly<Record<string, number>>): ProofNextAction | null {
+  const quantities = stockOf(config, liveStock);
   if (!config || !quantities || !config.offer.products.length || config.offer.products.some(p => !isOutOfStock(quantities, p.sku))) return null;
   const emptySkus = config.offer.products.map(p => p.sku);
   return {
@@ -1366,7 +1382,7 @@ export function storefrontConfigDigest(configs: readonly StoreConfig[], proofDig
  */
 export async function storefrontProofReport(root: string, tag: string, options: {
   proof: StorefrontProof; identity?: BuildIdentity; staticRoot?: string; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
-  tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean; checkout?: boolean; origin?: string | null;
+  tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean; checkout?: boolean; origin?: string | null; liveStock?: Readonly<Record<string, number>>;
 }): Promise<StorefrontProofResult> {
   const { proof, tier = defaultTier, widths = storefrontProofWidths(tier, proof.proofFile.widths) } = options;
   const manifest = await readStorefrontRunManifest(root, tag, tier);
@@ -1376,7 +1392,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   const build = options.identity ? { identity: options.identity } : await finalStorefrontBuild(root, proof, options.staticRoot, tier);
   if (build.finding) problem(`${build.finding.code}: observed ${build.finding.observed} cause ${build.finding.cause} fix ${build.finding.fix} recheck ${build.finding.recheck}`, proof.client?.outputPath ?? clientRoot, build.finding);
   const occupied = await lstat(join(root, '.context/compose-project')).then(() => true, () => false);
-  const activeConfig = proof.configurations?.[proof.configuration], emptyStock = emptyStockNextAction(activeConfig, tier, occupied);
+  const activeConfig = proof.configurations?.[proof.configuration], emptyStock = emptyStockNextAction(activeConfig, tier, occupied, options.liveStock);
   if (emptyStock) problem(`storefront proof: ${emptyStock.code}: observed ${emptyStock.observed} cause ${emptyStock.cause} fix Replenish stock above 0 for at least one offered SKU. recheck ${emptyStock.recheck}`, emptyStock.file ?? proofPath, { code: emptyStock.code, observed: emptyStock.observed, cause: emptyStock.cause, fix: 'Replenish stock above 0 for at least one offered SKU.', recheck: emptyStock.recheck });
   const scenarios = options.scenarios.flatMap(item => storeScenario(item, activeConfig) ?? []);
   if (!scenarios.length) problem('storefront proof: no requested scenario applies to this store. Choose a scenario for one-time purchases, or permit subscription purchases of a product.', '--scenario', { code: 'starter_storefront_scenario_not_applicable', observed: 'No requested scenario applies to this store.', cause: 'The store sells no subscriptions, and the scenario needs one.', fix: 'Choose a scenario for one-time purchases, or permit subscription purchases of a product.', recheck: tierRecheck(tier) });

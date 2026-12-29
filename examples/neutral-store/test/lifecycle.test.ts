@@ -13,7 +13,11 @@ import { env as processEnv } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { catalogueUpgradeFixture } from './catalogue-upgrade-fixture.ts';
 import { childScope, childTestTimeoutMs } from './child-signal.ts';
-import { shippedStorefrontProof } from '../browser/storefront-proof-kit.ts';
+import { buildShippedProofFromConfigurations, expectedStorefrontResult, fixtureOutcomes, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes, storeScenario, storefrontBuildIdentity, storefrontConfigDigest, writeStorefrontVerdict } from '../browser/storefront-proof-kit.ts';
+import { createApplication } from '../host/server.ts';
+import type { ApplicationBindings } from '../host/bindings.ts';
+import { storefrontFlows } from '@openlup/platform/lifecycle';
+import { storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { configurations, demoModeSource, selectConfiguration } from './fixtures/demo-mode.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -2210,5 +2214,161 @@ test('up --operator validates before Docker, bootstraps idempotently, refuses re
   } finally {
     rmSync(app, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('CLI readiness --json observes real application.status bindings to exit 0, respects running-configuration and keeps unreplenished stock-0 proofs refused', async t => {
+  const { app, invoke } = proofApplication('cli-live-bound-');
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  const installedModules = join(dirname(findPackageJSON('pg', import.meta.url)!), '..');
+  symlinkSync(installedModules, join(app, 'node_modules'), 'dir');
+  cpSync(join(root, 'verification-input.ts'), join(app, 'verification-input.ts'));
+  mkdirSync(join(app, 'dist'), { recursive: true });
+  writeFileSync(join(app, 'dist/index.html'), '<!doctype html><script type="module" src="/assets/app.js"></script>');
+
+  const cfg = structuredClone(selectConfiguration());
+  cfg.briefProviders = { payments: 'simulator', tax: cfg.purchase.taxBasis === 'tax_exclusive' ? 'local-test-table' : 'none', email: 'capture', shipping: 'manual' };
+  delete cfg.publicOrigin;
+  cfg.renewal.enabled = true;
+  appendFileSync(join(app, 'owned/store.config.ts'), `
+    for (const c of Object.values(configurations)) {
+      c.briefProviders = { payments: 'simulator', tax: c.purchase.taxBasis === 'tax_exclusive' ? 'local-test-table' : 'none', email: 'capture', shipping: 'manual' };
+      delete c.publicOrigin;
+      c.renewal.enabled = true;
+    }
+  `);
+  const shippedForCfg = await buildShippedProofFromConfigurations({ [cfg.id]: cfg });
+  const proofFile = { ...shippedForCfg, configurations: [cfg.id] as [string, ...string[]], widths: [1280] as [number, ...number[]] };
+  writeFileSync(join(app, 'owned/storefront-proof.json'), JSON.stringify(proofFile));
+  const proofDef = await readStorefrontProof(app, undefined, undefined, '');
+  const currentId = await storefrontBuildIdentity(app, { ...proofDef, configuration: cfg.id, configurations: { [cfg.id]: cfg } }, undefined, 'postgres_sandbox');
+  const digest = storefrontConfigDigest([cfg], proofDef.digest);
+  const declared = Object.keys(starterSandboxOutcomes);
+  const applicableScenarios = storefrontScenarios.flatMap(s => storeScenario(s, cfg) ?? []);
+  for (const flow of storefrontFlows) {
+    for (const tier of flow.tiers) {
+      for (const req of tier.scenarios) {
+        const scenario = applicableScenarios.find(s => s.id === req.id);
+        if (!scenario) continue;
+        const expected = expectedStorefrontResult(scenario, tier.id === 'fixture_preview' ? fixtureOutcomes : declared);
+        for (const width of tier.widths ?? [320, 1280]) {
+          const runId = `cli-${tier.id}-${scenario.id}-${width}`;
+          await writeStorefrontVerdict(app, {
+            formatVersion: 1, scenario: scenario.id, result: req.result,
+            tier: tier.id as 'fixture_preview' | 'postgres_sandbox', profile: cfg.id, channel: 'browser_ui', width,
+            runId, completedAt: '2030-05-01T10:00:00.000Z', build: currentId.build,
+            harness: { ...currentId.harness, catalogueVersion: 1, adapter: { kind: 'default', fields: [], digest: null }, autoProgress: [], observer: tier.id === 'fixture_preview' ? 'fixture' : 'package', declaredOutcomes: expected.declared },
+            control: {
+              kind: scenario.control.kind,
+              applied: scenario.control.kind !== 'none',
+              negates: scenario.control.kind === 'other_policy' ? 'awaiting_payment' : scenario.control.negates,
+              ...(scenario.control.action ? { action: scenario.control.action } : {}),
+            },
+            stimulus: { create: 1 },
+            steps: [{ index: 0, run: 'clean', phase: 'arrange', action: null, expectedAnchor: null, observedAnchors: [], path: '/cart',
+              elapsedMs: 5, commands: [], ledger: { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 } }],
+            durations: { totalMs: 10, byPhase: {} },
+            findings: [],
+          });
+          await recordStorefrontRun(app, 'cli-live-run', { runId, scenario: scenario.id, width, configuration: cfg.id, tier: tier.id as 'fixture_preview' | 'postgres_sandbox', configDigest: digest });
+        }
+      }
+    }
+  }
+
+  // Start a real starter HTTP server exposing real POST /api/actions/application.status with all 6 checkout ops bound.
+  const allOps = ['offer.validate', 'checkout.create', 'checkout.read', 'checkout.continuation', 'checkout.payment', 'checkout.recovery'];
+  const liveBindings: ApplicationBindings = {
+    actions: Object.fromEntries(allOps.map(op => [op, async () => ({ ok: true, value: {} })])) as unknown as ApplicationBindings['actions'],
+    authenticate: async () => ({ customerRef: null, operatorRef: null }),
+    close: async () => {},
+  };
+  const liveServer = createApplication(liveBindings, cfg, 0);
+  await new Promise<void>(resolve => liveServer.listen(0, '127.0.0.1', resolve));
+  let serverClosed = false;
+  const closeServer = () => serverClosed ? Promise.resolve() : new Promise<void>(resolve => { serverClosed = true; liveServer.close(() => resolve()); });
+  t.after(closeServer);
+  const addr = liveServer.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const stockAvailability = Object.fromEntries(cfg.offer.products.map(p => [p.sku, 10]));
+
+  mkdirSync(join(app, '.context'), { recursive: true });
+  writeFileSync(join(app, '.context/compose-project'), 'cli-live-bound\n');
+  writeFileSync(join(app, 'docker'), `#!${process.execPath}
+    const line = process.argv.slice(2).join(' ');
+    if (line.includes('background-status') && line.includes('--no-wait')) {
+      process.stdout.write(JSON.stringify({ configuration: ${JSON.stringify(cfg.id)}, worker: true, unconfirmed: 0, stockAvailability: ${JSON.stringify(stockAvailability)} }) + '\\n');
+      process.exit(0);
+    }
+    if (line.includes('ps --format json application')) {
+      process.stdout.write(JSON.stringify({ Publishers: [{ PublishedPort: ${addr.port} }] }) + '\\n');
+      process.exit(0);
+    }
+    process.exit(1);
+  `, { mode: 0o755 });
+
+  // Positive control: ./lifecycle readiness --json exits 0 with status satisfied using real application.status and NO injected bindings.
+  const invokeAsync = (...argv: string[]) => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveResult, reject) => {
+    const child = spawn(process.execPath, ['lifecycle.mjs', ...argv], {
+      cwd: app, env: { ...processEnv, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += String(chunk); });
+    child.stderr.on('data', chunk => { stderr += String(chunk); });
+    child.on('error', reject);
+    child.on('close', status => resolveResult({ status, stdout, stderr }));
+  });
+  const ok = await invokeAsync('readiness', '--json');
+  assert.equal(ok.status, 0, ok.stdout || ok.stderr);
+  assert.equal(ok.stderr, '');
+  const okDoc = oneLine(ok.stdout);
+  assert.equal(okDoc.command, 'readiness');
+  assert.equal(okDoc.status, 'satisfied');
+  assert.equal(okDoc.state, 'ready');
+  assert.equal(okDoc.nextAction, null);
+
+  // Negative control: once the real HTTP host stops, ./lifecycle readiness --json drops back to unknown (exit 2).
+  await closeServer();
+  const down = await invokeAsync('readiness', '--json');
+  assert.equal(down.status, 2, down.stdout || down.stderr);
+  const downDoc = oneLine(down.stdout);
+  assert.equal(downDoc.status, 'unknown');
+  assert.ok(downDoc.storefront?.flows?.some((f: { bound: { state: string } }) => f.bound.state === 'unmet'));
+
+  // background-status respects .context/running-configuration when omitted and refuses mismatched --configuration.
+  const configIds = Object.keys(configurations);
+  if (configIds.length >= 2) {
+    const [firstId, secondId] = configIds;
+    writeFileSync(join(app, '.context/running-configuration'), `${secondId}\n`);
+    const rtPath = join(app, 'host/runtime-database.ts');
+    writeFileSync(rtPath, readFileSync(rtPath, 'utf8').replace('export function runtimeConnectionString(explicit?: string) {',
+      "export function runtimeConnectionString(explicit?: string) { return explicit ?? 'postgresql://stub/neutral_store'; } function _unused2(explicit?: string) {"));
+    const mismatch = spawnSync(process.execPath, ['lifecycle.mjs', 'background-status', '--no-wait', '--configuration', firstId!], {
+      cwd: app, encoding: 'utf8', timeout: 5_000, env: { ...processEnv, OPENLUP_STARTER_RUNTIME_CREDENTIAL: '0' },
+    });
+    assert.equal(mismatch.status, 0, mismatch.stderr);
+    assert.deepEqual(oneLine(mismatch.stdout), { worker: false, unconfirmed: 0, configuration: secondId });
+  }
+
+  // Unreplenished stock-0 store still refuses both proof fixture and proof postgres even when running with live stock 0.
+  const zeroStock = Object.fromEntries(cfg.offer.products.map(p => [p.sku, 0]));
+  appendFileSync(join(app, 'owned/store.config.ts'), `
+    for (const c of Object.values(configurations)) {
+      for (const sku of Object.keys(c.purchase.stock.quantities)) c.purchase.stock.quantities[sku] = 0;
+    }
+  `);
+  writeFileSync(join(app, 'docker'), `#!${process.execPath}
+    const line = process.argv.slice(2).join(' ');
+    if (line.includes('background-status') && line.includes('--no-wait')) {
+      process.stdout.write(JSON.stringify({ configuration: ${JSON.stringify(cfg.id)}, worker: true, unconfirmed: 0, stockAvailability: ${JSON.stringify(zeroStock)} }) + '\\n');
+      process.exit(0);
+    }
+    process.exit(1);
+  `, { mode: 0o755 });
+  for (const proofCmd of [['proof', 'fixture', '--json'], ['proof', 'postgres', '--json']] as const) {
+    const refused = invoke(...proofCmd);
+    assert.equal(refused.status, 2, refused.stdout || refused.stderr);
+    assert.equal(oneLine(refused.stdout).findings[0].code, 'starter_storefront_selection_unsellable');
   }
 });

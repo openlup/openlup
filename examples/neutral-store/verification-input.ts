@@ -208,27 +208,53 @@ async function observeProviders(root: string, config: StoreConfig, requested: Pa
   });
 }
 
-const bgStatusSchema = z.object({ configuration: z.string(), project: z.string(), worker: z.boolean(), hold: z.object({ observed: z.string(), fix: z.string() }).optional(), stockAvailability: z.record(z.string(), z.number().int().min(0)).optional() });
+const bgStatusSchema = z.object({
+  configuration: z.string(), project: z.string(), worker: z.boolean().optional(),
+  hold: z.object({ observed: z.string(), fix: z.string() }).optional(),
+  stockAvailability: z.record(z.string(), z.number().int().min(0)).optional(),
+  boundOperations: z.array(z.string()).optional(),
+});
 type BackgroundStatus = z.infer<typeof bgStatusSchema>;
+
+async function fetchStatusOrigin(origin: string, expectedProject: string | undefined): Promise<BackgroundStatus | undefined> {
+  try {
+    const res = await fetch(origin.replace(/\/+$/u, '') + actionPath('application.status'), {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(1500),
+      headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'Idempotency-Key': randomUUID() }, body: '{}',
+    });
+    if (!res.ok) return undefined;
+    const body = await res.json() as { ok?: boolean; replayed?: boolean; value?: { configuration?: string; worker?: boolean; background?: unknown; bindings?: Array<{ operation?: unknown; bound?: unknown }> } };
+    if (body?.ok !== true || body?.replayed === true || !body.value) return undefined;
+    const boundOperations = Array.isArray(body.value.bindings)
+      ? [...new Set(body.value.bindings.filter(b => b?.bound === true && typeof b.operation === 'string').map(b => b.operation as string))]
+      : undefined;
+    const raw = body.value.background ?? (typeof body.value.configuration === 'string'
+      ? { configuration: body.value.configuration, project: expectedProject ?? 'running', ...(typeof body.value.worker === 'boolean' ? { worker: body.value.worker } : {}) }
+      : null);
+    const parsed = bgStatusSchema.safeParse(raw);
+    if (!parsed.success) return undefined;
+    return { ...parsed.data, ...(parsed.data.boundOperations === undefined && boundOperations !== undefined ? { boundOperations } : {}) };
+  } catch { return undefined; }
+}
 
 async function readWorkerStatus(root: string, activeConfigs: readonly StoreConfig[], options: VerificationInputOptions | undefined, runtimeEnv: Readonly<Record<string, string | undefined>>): Promise<BackgroundStatus | undefined> {
   const recorded = await readFile(join(root, '.context/compose-project'), 'utf8').then(t => (/^[a-z0-9][a-z0-9_-]*\n$/u.test(t) ? t.trim() : undefined), () => undefined);
   const expectedProject = recorded ?? (runtimeEnv.COMPOSE_PROJECT_NAME?.trim() || undefined);
   const matchesStore = (data: BackgroundStatus) => (!expectedProject || data.project === expectedProject) && (!activeConfigs.length || activeConfigs.some(c => c.id === data.configuration));
+  const origin = options?.statusOrigin ?? runtimeEnv.OPENLUP_STARTER_STATUS_URL;
   let raw: unknown = options?.backgroundStatus;
   if (raw === undefined) { try { raw = JSON.parse(runtimeEnv.OPENLUP_STARTER_BACKGROUND_STATUS ?? 'null'); } catch { raw = null; } }
   const direct = bgStatusSchema.safeParse(raw);
-  if (direct.success) return matchesStore(direct.data) ? direct.data : undefined;
-  const origin = options?.statusOrigin ?? runtimeEnv.OPENLUP_STARTER_STATUS_URL;
+  if (direct.success) {
+    if (!matchesStore(direct.data)) return undefined;
+    if (direct.data.boundOperations !== undefined || !origin) return direct.data;
+    const live = await fetchStatusOrigin(origin, expectedProject);
+    return live && live.configuration === direct.data.configuration && live.boundOperations !== undefined
+      ? { ...direct.data, boundOperations: live.boundOperations } : direct.data;
+  }
   if (!origin) return undefined;
-  try {
-    const res = await fetch(origin.replace(/\/+$/u, '') + actionPath('application.status'), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(1500), headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'Idempotency-Key': randomUUID() }, body: '{}' });
-    if (!res.ok) return undefined;
-    const body = await res.json() as { value?: { configuration?: string; worker?: boolean; background?: unknown } };
-    const parsed = bgStatusSchema.safeParse(body?.value?.background ?? (typeof body?.value?.worker === 'boolean' && typeof body?.value?.configuration === 'string'
-      ? { configuration: body.value.configuration, project: expectedProject ?? 'running', worker: body.value.worker } : null)).data;
-    return parsed && matchesStore(parsed) ? parsed : undefined;
-  } catch { return undefined; }
+  const live = await fetchStatusOrigin(origin, expectedProject);
+  return live && matchesStore(live) ? live : undefined;
 }
 
 function observeRecurringWork(root: string, activeConfigs: readonly StoreConfig[], status: BackgroundStatus | undefined): ProviderRow[] {
@@ -239,7 +265,7 @@ function observeRecurringWork(root: string, activeConfigs: readonly StoreConfig[
     ...(subConfigs.length ? [off.length
       ? { kind: 'renewals', schedule: true, requested: 'on', effective: 'off', file, bound: false, passed: false, recheck: verifyRecheck, observed: `Renewals are off for ${off.join(', ')}, which ${off.length === 1 ? 'sells' : 'sell'} subscriptions. No subscription is charged again.`, cause: 'Renewals stay off until the owner turns them on, because a renewal charges a customer who is not present.', fix: `Set enabled to true in ${file} and run ./lifecycle up.` }
       : { kind: 'renewals', schedule: true, requested: 'on', effective: 'on', file, bound: true, passed: true, observed: 'Renewals are enabled.', cause: '', fix: '', recheck: verifyRecheck }] : []),
-    !status ? { ...w, effective: 'unknown', bound: false, passed: null, observed: 'It is not known whether a worker runs. The running store was not asked, or it did not answer.', cause: 'Only a reachable running store can confirm its background worker without starting one.', fix: 'Run ./lifecycle up and recheck with ./lifecycle verify --json.' }
+    !status || typeof status.worker !== 'boolean' ? { ...w, effective: 'unknown', bound: false, passed: null, observed: 'It is not known whether a worker runs. The running store was not asked, or it did not answer.', cause: 'Only a reachable running store can confirm its background worker without starting one.', fix: 'Run ./lifecycle up and recheck with ./lifecycle verify --json.' }
       : status.hold ? { ...w, effective: 'held', bound: false, passed: false, observed: status.hold.observed, cause: 'Recurring jobs stay held until a person releases them.', fix: status.hold.fix }
         : status.worker ? { ...w, effective: 'running', bound: true, passed: true, observed: `Background worker is running for ${status.configuration}.`, cause: '', fix: '' }
           : { ...w, effective: 'stopped', bound: false, passed: false, observed: `No background worker is connected for the configuration ${status.configuration}.`, cause: 'The worker ended, or it could not start.', fix: `Run docker compose --project-name ${status.project} logs application, correct what it names and start the store again with ./lifecycle up.` },
@@ -247,9 +273,14 @@ function observeRecurringWork(root: string, activeConfigs: readonly StoreConfig[
 }
 
 async function observeInventory(activeConfigs: readonly StoreConfig[], bindings: ApplicationBindings, liveStock: Readonly<Record<string, number>> | undefined, hasBriefFile: boolean, isLiveStore: boolean) {
-  const occupied = isLiveStore || Boolean(bindings.readAvailability) || Boolean(liveStock && Object.keys(liveStock).length > 0);
+  const occupied = isLiveStore || Boolean(bindings.readAvailability) || liveStock !== undefined;
   const products = await Promise.all(activeConfigs.flatMap(c => c.offer.products.map(async p => ({
-    sku: p.sku, qty: bindings.readAvailability ? (await bindings.readAvailability(c, p.sku)) ?? 0 : liveStock && Object.hasOwn(liveStock, p.sku) ? (liveStock[p.sku] ?? 0) : (c.purchase.stock.quantities[p.sku] ?? 0),
+    sku: p.sku,
+    qty: bindings.readAvailability
+      ? (await bindings.readAvailability(c, p.sku)) ?? 0
+      : occupied
+        ? (liveStock && Object.hasOwn(liveStock, p.sku) ? (liveStock[p.sku] ?? 0) : 0)
+        : (c.purchase.stock.quantities[p.sku] ?? 0),
   }))));
   return { sellableCount: products.filter(p => p.qty > 0).length, totalCount: products.length, emptySkus: products.filter(p => p.qty <= 0).map(p => p.sku), file: occupied ? 'operator panel (/admin)' : hasBriefFile ? 'owned/brief.ts' : 'owned/store.config.ts', field: occupied ? 'operator.stockCount' : hasBriefFile ? 'products[].stock' : 'purchase.stock.quantities', recheck: occupied ? './lifecycle readiness --json' : verifyRecheck };
 }
@@ -258,10 +289,20 @@ async function observeInventory(activeConfigs: readonly StoreConfig[], bindings:
 export async function createVerificationInput(root = appRoot, bindings: ApplicationBindings = pendingBindings(),
   goal?: CheckoutGoal, options?: VerificationInputOptions): Promise<ReadinessInput> {
   const configurations = options?.configurations ?? ownedConfigurations;
+  const runtimeEnv = options?.env ?? env;
+  const selectedId = goal?.configuration ?? options?.configuration ?? runtimeEnv.OPENLUP_VERIFY_CONFIGURATION?.trim() ?? undefined;
+  const selectedConfig = selectedId && Object.hasOwn(configurations, selectedId) ? configurations[selectedId] : undefined;
+  const profile = goal ? selectedConfig : undefined;
+  const candidateConfigs = selectedId ? (selectedConfig ? [selectedConfig] : []) : Object.values(configurations);
+  const workerStatus = goal ? undefined : await readWorkerStatus(root, candidateConfigs, options, runtimeEnv);
+  const runningConfig = !selectedId && workerStatus?.configuration && Object.hasOwn(configurations, workerStatus.configuration)
+    ? configurations[workerStatus.configuration] : undefined;
+  const activeConfigs = runningConfig ? [runningConfig] : candidateConfigs;
+  const liveStock = options?.stockAvailability ?? workerStatus?.stockAvailability;
   const declaration: {
     proof?: Awaited<ReturnType<typeof readStorefrontProof>>;
     proofFileRefusal?: StorefrontReadinessObservation['proofFileRefusal'];
-  } = await readStorefrontProof(root, undefined, undefined, '').then(proof => ({ proof }), (error: unknown) => {
+  } = await readStorefrontProof(root, undefined, undefined, '', liveStock ?? {}).then(proof => ({ proof }), (error: unknown) => {
     const refusal = installationFinding(error);
     if (!refusal || refusal.code === 'starter_storefront_proof_file_unreadable') throw error;
     if (refusal.code === 'starter_storefront_selection_unsellable') return {};
@@ -285,12 +326,7 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     requestedProviders(pathToFileURL(join(root, 'owned/brief.ts'))),
   ]);
   const { build } = identity;
-  const runtimeEnv = options?.env ?? env;
-  const selectedId = goal?.configuration ?? options?.configuration ?? runtimeEnv.OPENLUP_VERIFY_CONFIGURATION?.trim() ?? undefined;
-  const selectedConfig = selectedId && Object.hasOwn(configurations, selectedId) ? configurations[selectedId] : undefined;
-  const profile = goal ? selectedConfig : undefined;
-  const activeConfigs = selectedId ? (selectedConfig ? [selectedConfig] : []) : Object.values(configurations);
-  const primaryConfig = selectedConfig ?? configurations[proof?.configuration ?? defaultConfigurationId] ?? activeConfigs[0];
+  const primaryConfig = selectedConfig ?? runningConfig ?? configurations[proof?.configuration ?? defaultConfigurationId] ?? activeConfigs[0];
   const target = (options?.target ?? runtimeEnv.OPENLUP_VERIFY_TARGET ?? '').trim() || 'local', mode = target === 'local' ? 'local' as const : 'external' as const;
   const declaredConfigs = proof ? declaredProofConfigs(proof, configurations) : [];
   const proofConfigs = declaredConfigs.length ? declaredConfigs : activeConfigs;
@@ -322,8 +358,6 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
   const loadedPackages: ReadinessInput['loadedPackages'] = build.packages.map(({ name, version }) => ({
     name, version, kind: name === '@openlup/core' ? 'kernel' : 'rail', modules: [],
   }));
-  const workerStatus = goal ? undefined : await readWorkerStatus(root, activeConfigs, options, runtimeEnv);
-  const liveStock = options?.stockAvailability ?? workerStatus?.stockAvailability;
   const hasBriefFile = existsSync(join(root, 'owned/brief.ts')) && Boolean(primaryConfig?.briefProviders || requested);
   const isLiveStore = existsSync(join(root, '.context/compose-project'));
   const inventory = activeConfigs.length ? await observeInventory(activeConfigs, bindings, liveStock, hasBriefFile, isLiveStore) : undefined;
@@ -347,6 +381,11 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
   const proofObserved = options?.proofObserved !== undefined ? options.proofObserved : manifestProof;
   const expectedOriginForProof = compareOrigin ? (expectedOrigin ?? (mismatchedOrigin ? 'local' : null)) : null;
   const inventoryComplete = !goal && ['@openlup/core', '@openlup/outbox', '@openlup/platform'].every(name => loadedPackages.some(pkg => pkg.name === name));
+  const directBound = Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function');
+  const liveBound = workerStatus?.boundOperations
+    ? Object.keys(declaredOperations).filter(operation => workerStatus.boundOperations!.includes(operation))
+    : [];
+  const boundOperations = directBound.length > 0 ? directBound : liveBound;
   return {
     candidate, inventoryComplete, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
     bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
@@ -354,7 +393,7 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     storefront: {
       configurations: proof?.proofFile.configurations ?? Object.keys(configurations), declaredOperations, bindingFile,
       purchaseModes: Object.fromEntries(Object.entries(configurations).map(([id, config]) => [id, soldModes(config)])),
-      boundOperations: Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function'),
+      boundOperations,
       ...(goal && proof ? { checkoutClient: proofOwnsCheckout(proof) ? 'owned' : 'managed' } : {}),
       ...(profile && goal ? { checkoutSelection: observeSelection(profile, goal) } : {}),
       conditions: starterSellingConditions(activeConfigs, requested?.payments ?? primaryConfig?.briefProviders?.payments), providers,

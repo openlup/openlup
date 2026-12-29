@@ -30,6 +30,7 @@ import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { validateCart, validateCheckoutCart } from '../shared/offer.ts';
 import { dispatchAction, type ApplicationBindings } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
+import { createApplication } from '../host/server.ts';
 import { minimumCart, sellsMode, set, type SubscriptionOffer } from '../shared/subscription-offer.ts';
 import { pick } from '../templates/configure-box.ts';
 import { routes } from '../shared/routes.ts';
@@ -3323,4 +3324,262 @@ test('createVerificationInput sets inventoryComplete from installed @openlup/* p
   const unreadableInput = await createVerificationInput(unreadableApp, undefined, undefined, { configurations: { [cfg.id]: cfg } });
   assert.equal(unreadableInput.storefront?.providers?.find(p => p.kind === 'tax')?.file, 'brief.json');
   assert.equal(unreadableInput.storefront?.providers?.find(p => p.kind === 'payments')?.file, 'owned/host-mount.ts');
+});
+
+test('readiness observes live bound operations from real application.status without injected bindings and rejects partial, stopped or foreign hosts', async t => {
+  const { profile } = useDemoConfiguration(t);
+  const cfg = structuredClone(profile);
+  cfg.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
+  for (const p of cfg.offer.products) Object.assign(p, { permittedPurchaseModes: ['one_time'] });
+  const proofFile = { ...shippedStorefrontProof, configurations: [cfg.id] as [string, ...string[]], widths: [1280] as [number, ...number[]] };
+  const app = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': JSON.stringify(proofFile),
+    '.context/compose-project': 'live-bound-store\n',
+  });
+  const proofDef = await readStorefrontProof(app, undefined, undefined, '');
+  const fullProof: StorefrontProof = { ...proofDef, configuration: cfg.id, configurations: { [cfg.id]: cfg } };
+  const currentId = await storefrontBuildIdentity(app, fullProof, undefined, 'postgres_sandbox');
+  const digest = storefrontConfigDigest([cfg], proofDef.digest);
+  const oneTimeScenarios = storefrontScenarios.filter(s => s.purchaseMode !== 'subscription');
+  for (const flow of storefrontFlows) {
+    for (const tier of flow.tiers) {
+      for (const req of tier.scenarios) {
+        const scenario = oneTimeScenarios.find(s => s.id === req.id);
+        if (!scenario) continue;
+        const expected = expectedStorefrontResult(scenario, tier.id === 'fixture_preview' ? fixtureOutcomes : declared);
+        for (const width of tier.widths ?? [320, 1280]) {
+          const runId = `live-bound-${tier.id}-${scenario.id}-${width}`;
+          const v = verdictFor(scenario, req.result, [], row => {
+            Object.assign(row, { runId, tier: tier.id, width, profile: cfg.id, build: currentId.build });
+            row.control.applied = scenario.control.kind !== 'none';
+            if (scenario.control.action) row.control.action = scenario.control.action;
+            if (scenario.control.kind === 'other_policy') row.control.negates = 'awaiting_payment';
+            row.harness.observer = tier.id === 'fixture_preview' ? 'fixture' : 'package';
+            row.harness.declaredOutcomes = expected.declared;
+          });
+          await writeStorefrontVerdict(app, v);
+          await recordStorefrontRun(app, 'live-bound-run', { runId, scenario: scenario.id, width, configuration: cfg.id, tier: tier.id as 'fixture_preview' | 'postgres_sandbox', configDigest: digest });
+        }
+      }
+    }
+  }
+  const stockAvailability = Object.fromEntries(cfg.offer.products.map(p => [p.sku, 10]));
+  const allOps = ['offer.validate', 'checkout.create', 'checkout.read', 'checkout.continuation', 'checkout.payment', 'checkout.recovery'] as const;
+  const makeServer = async (ops: readonly string[], serverCfg: StoreConfig) => {
+    const serverBindings: ApplicationBindings = {
+      actions: Object.fromEntries(ops.map(op => [op, async () => ({ ok: true, value: {} })])) as unknown as ApplicationBindings['actions'],
+      authenticate: async () => ({ customerRef: null, operatorRef: null }),
+      close: async () => {},
+    };
+    const srv = createApplication(serverBindings, serverCfg, 0);
+    await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise<void>(resolve => srv.close(() => resolve())));
+    const addr = srv.address();
+    assert.ok(addr && typeof addr !== 'string');
+    return `http://127.0.0.1:${addr.port}`;
+  };
+
+  // Positive control: real createApplication host with all 6 checkout ops bound, NO injected bindings in createVerificationInput.
+  const liveOrigin = await makeServer(allOps, cfg);
+  const liveInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [cfg.id]: cfg },
+    backgroundStatus: { configuration: cfg.id, project: 'live-bound-store', worker: true, stockAvailability },
+    statusOrigin: liveOrigin,
+  });
+  assert.deepEqual(liveInput.storefront?.boundOperations, [...allOps]);
+  const liveReport = await verifyApp(liveInput);
+  assert.equal(liveReport.status, 'satisfied');
+  assert.equal(liveReport.state, 'ready');
+  assert.equal(liveReport.nextAction, null);
+  assert.ok(liveReport.storefront?.flows.every(f => f.bound.state === 'met' && f.proven.state === 'met'));
+
+  // Negative control 1: stopped/unreachable host without live boundOperations keeps bound unmet.
+  const stoppedInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [cfg.id]: cfg },
+    backgroundStatus: { configuration: cfg.id, project: 'live-bound-store', worker: true, stockAvailability },
+  });
+  assert.deepEqual(stoppedInput.storefront?.boundOperations, []);
+  const stoppedReport = await verifyApp(stoppedInput);
+  assert.equal(stoppedReport.status, 'unknown');
+  assert.ok(stoppedReport.storefront?.flows.some(f => f.bound.state === 'unmet'));
+
+  // Negative control 2: running host missing checkout.create (5 of 6) keeps bound unmet.
+  const partialOrigin = await makeServer(allOps.filter(op => op !== 'checkout.create'), cfg);
+  const partialInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [cfg.id]: cfg },
+    backgroundStatus: { configuration: cfg.id, project: 'live-bound-store', worker: true, stockAvailability },
+    statusOrigin: partialOrigin,
+  });
+  assert.equal(partialInput.storefront?.boundOperations?.length, 5);
+  const partialReport = await verifyApp(partialInput);
+  assert.equal(partialReport.status, 'unknown');
+  assert.ok(partialReport.storefront?.flows.some(f => f.bound.state === 'unmet'));
+
+  // Negative control 3: foreign project or mismatched configuration rejects boundOperations.
+  const foreignInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [cfg.id]: cfg },
+    backgroundStatus: { configuration: cfg.id, project: 'other-project', worker: true, stockAvailability, boundOperations: [...allOps] },
+  });
+  assert.deepEqual(foreignInput.storefront?.boundOperations, []);
+  assert.equal((await verifyApp(foreignInput)).status, 'unknown');
+});
+
+test('running-configuration isolation prevents sibling stock contamination and missing or partial live stock never falls back to seed', async t => {
+  const { profile } = useDemoConfiguration(t);
+  const configIds = Object.keys(configurations);
+  const firstId = configIds[0]!;
+  const runningCfg = structuredClone(configurations[firstId]!);
+  const siblingCfg = structuredClone(configIds[1] ? configurations[configIds[1]!]! : runningCfg);
+  if (!configIds[1]) siblingCfg.id = `${firstId}-sibling`;
+  for (const cfg of [runningCfg, siblingCfg]) {
+    cfg.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
+    for (const p of cfg.offer.products) Object.assign(p, { permittedPurchaseModes: ['one_time'] });
+  }
+  const siblingStock = Object.fromEntries(siblingCfg.offer.products.map(p => [p.sku, 10]));
+  siblingCfg.purchase.stock.quantities = siblingStock;
+  runningCfg.purchase.stock.quantities = Object.fromEntries(runningCfg.offer.products.map(p => [p.sku, 10]));
+  const app = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': await shippedText(),
+    '.context/compose-project': 'multi-store\n',
+  });
+  const emptyRunningStock = Object.fromEntries(runningCfg.offer.products.map(p => [p.sku, 0]));
+  assert.ok(siblingCfg.offer.products.every(p => (siblingCfg.purchase.stock.quantities[p.sku] ?? 0) > 0));
+
+  // Without --configuration, readiness scopes to the running configuration (0/3) and never counts sibling stock (3/3).
+  const isolatedInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [runningCfg.id]: runningCfg, [siblingCfg.id]: siblingCfg },
+    backgroundStatus: { configuration: runningCfg.id, project: 'multi-store', worker: true, stockAvailability: emptyRunningStock },
+  });
+  assert.equal(isolatedInput.candidate.configuration, runningCfg.id);
+  assert.equal(isolatedInput.storefront?.readinessMeta?.inventory?.sellableCount, 0);
+  assert.equal(isolatedInput.storefront?.readinessMeta?.inventory?.totalCount, runningCfg.offer.products.length);
+  const isolatedReport = await verifyApp(isolatedInput);
+  assert.ok(isolatedReport.items.some(i => i.id === 'inventory:sellable-stock' && i.passed === null && i.code === 'OPENLUP_E_INVENTORY_EMPTY'));
+
+  // Explicit --configuration for the unstarted sibling rejects the running store's worker and stock.
+  const siblingInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [runningCfg.id]: runningCfg, [siblingCfg.id]: siblingCfg },
+    configuration: siblingCfg.id,
+    backgroundStatus: { configuration: runningCfg.id, project: 'multi-store', worker: true, stockAvailability: emptyRunningStock, boundOperations: ['offer.validate'] },
+  });
+  assert.deepEqual(siblingInput.storefront?.boundOperations, []);
+  const siblingReport = await verifyApp(siblingInput);
+  assert.ok(siblingReport.items.some(i => i.id === 'worker:worker' && i.passed === null));
+
+  // Missing, empty, partial liveStock or null readAvailability on a live store never fall back to static positive seed stock.
+  assert.ok(profile.offer.products.length >= 2);
+  const firstSku = runningCfg.offer.products[0]!.sku;
+  for (const bg of [
+    { configuration: runningCfg.id, project: 'multi-store', worker: true },
+    { configuration: runningCfg.id, project: 'multi-store', worker: true, stockAvailability: {} },
+    { configuration: runningCfg.id, project: 'multi-store', worker: true, stockAvailability: { [firstSku]: 0 } },
+  ]) {
+    const report = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+      configurations: { [runningCfg.id]: runningCfg },
+      backgroundStatus: bg,
+    }));
+    assert.ok(report.items.some(i => i.id === 'inventory:sellable-stock' && i.passed === null && i.code === 'OPENLUP_E_INVENTORY_EMPTY'), JSON.stringify(bg));
+  }
+  const nullAvailabilityBindings: ApplicationBindings = {
+    actions: {}, authenticate: async () => ({ customerRef: null, operatorRef: null }), close: async () => {},
+    readAvailability: async () => null,
+  };
+  const nullAvailReport = await verifyApp(await createVerificationInput(app, nullAvailabilityBindings, undefined, {
+    configurations: { [runningCfg.id]: runningCfg },
+    backgroundStatus: { configuration: runningCfg.id, project: 'multi-store', worker: true },
+  }));
+  assert.ok(nullAvailReport.items.some(i => i.id === 'inventory:sellable-stock' && i.passed === null && i.code === 'OPENLUP_E_INVENTORY_EMPTY'));
+});
+
+test('replenished live stock unlocks proof admission, proof report and satisfied readiness on a stock-0 store without mutating config', async t => {
+  const [firstId] = Object.keys(configurations);
+  assert.ok(firstId);
+  const zeroCfg = structuredClone(configurations[firstId]!);
+  delete zeroCfg.briefProviders;
+  delete zeroCfg.publicOrigin;
+  zeroCfg.renewal.enabled = true;
+  for (const sku of Object.keys(zeroCfg.purchase.stock.quantities)) zeroCfg.purchase.stock.quantities[sku] = 0;
+  const firstSku = zeroCfg.offer.products[0]!.sku;
+  const originalStock = structuredClone(configurations[zeroCfg.id]!.purchase.stock.quantities);
+  configurations[zeroCfg.id]!.purchase.stock.quantities = structuredClone(zeroCfg.purchase.stock.quantities);
+  t.after(() => { configurations[zeroCfg.id]!.purchase.stock.quantities = originalStock; });
+
+  const liveStock = Object.fromEntries(zeroCfg.offer.products.map(p => [p.sku, 25]));
+  const shippedForLive = await buildShippedProofFromConfigurations({ [zeroCfg.id]: zeroCfg }, 'fixture_preview', liveStock);
+  const proofFile = { ...shippedForLive, configurations: [zeroCfg.id] as [string, ...string[]], widths: [1280] as [number, ...number[]] };
+  const app = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': JSON.stringify(proofFile),
+    '.context/compose-project': 'zero-stock-store\n',
+  });
+
+  // Unreplenished stock-0 (absent liveStock or live stock 0) still refuses starter_storefront_selection_unsellable.
+  assertFourParts(await refusalOf(() => readStorefrontProof(app, 'fixture_preview', undefined, '', {})), 'starter_storefront_selection_unsellable');
+  assertFourParts(await refusalOf(() => readStorefrontProof(app, 'fixture_preview', undefined, '', { [firstSku]: 0 })), 'starter_storefront_selection_unsellable');
+
+  // Replenished live stock admits readStorefrontProof without mutating config and keeps configDigest stable.
+  const admitted = await readStorefrontProof(app, 'fixture_preview', undefined, '', liveStock);
+  assert.equal(admitted.configuration, zeroCfg.id);
+  assert.equal(zeroCfg.purchase.stock.quantities[firstSku], 0);
+  const fullProof: StorefrontProof = { ...admitted, configuration: zeroCfg.id, configurations: { [zeroCfg.id]: zeroCfg } };
+  const currentId = await storefrontBuildIdentity(app, fullProof, undefined, 'postgres_sandbox');
+  const digest = storefrontConfigDigest([zeroCfg], admitted.digest);
+  const applicableScenarios = storefrontScenarios.flatMap(s => storeScenario(s, zeroCfg) ?? []);
+  for (const flow of storefrontFlows) {
+    for (const tier of flow.tiers) {
+      for (const req of tier.scenarios) {
+        const scenario = applicableScenarios.find(s => s.id === req.id);
+        if (!scenario) continue;
+        const expected = expectedStorefrontResult(scenario, tier.id === 'fixture_preview' ? fixtureOutcomes : declared);
+        for (const width of tier.widths ?? [320, 1280]) {
+          const runId = `replenished-${tier.id}-${scenario.id}-${width}`;
+          const v = verdictFor(scenario, req.result, [], row => {
+            Object.assign(row, { runId, tier: tier.id, width, profile: zeroCfg.id, build: currentId.build });
+            row.control.applied = scenario.control.kind !== 'none';
+            if (scenario.control.action) row.control.action = scenario.control.action;
+            if (scenario.control.kind === 'other_policy') row.control.negates = 'awaiting_payment';
+            row.harness = { ...row.harness, ...currentId.harness, observer: tier.id === 'fixture_preview' ? 'fixture' : 'package', declaredOutcomes: expected.declared };
+          });
+          await writeStorefrontVerdict(app, v);
+          const tag = tier.id === 'fixture_preview' ? 'replenished-fixture' : 'replenished-postgres';
+          await recordStorefrontRun(app, tag, { runId, scenario: scenario.id, width, configuration: zeroCfg.id, tier: tier.id as 'fixture_preview' | 'postgres_sandbox', configDigest: digest });
+        }
+      }
+    }
+  }
+
+  // storefrontProofReport passes with liveStock and still fails with OPENLUP_E_INVENTORY_EMPTY without liveStock.
+  const firstScenario = storefrontFlows.flatMap(f => f.tiers)
+    .filter(t => t.id === 'fixture_preview')
+    .flatMap(t => t.scenarios)
+    .map(req => applicableScenarios.find(s => s.id === req.id))
+    .find(Boolean)!;
+  const reportWithLive = await storefrontProofReport(app, 'replenished-fixture', {
+    proof: fullProof, identity: currentId, scenarios: [firstScenario], widths: [1280], playwrightExit: 0, tier: 'fixture_preview', liveStock,
+  });
+  assert.equal(reportWithLive.passed, true, JSON.stringify(reportWithLive.findings));
+  assert.equal(reportWithLive.exitCode, 0);
+  assert.equal(reportWithLive.nextAction, null);
+  assert.equal(reportWithLive.proof.configDigest, digest);
+
+  const reportWithoutLive = await storefrontProofReport(app, 'replenished-fixture', {
+    proof: fullProof, identity: currentId, scenarios: [firstScenario], widths: [1280], playwrightExit: 0, tier: 'fixture_preview',
+  });
+  assert.equal(reportWithoutLive.passed, null);
+  assert.equal(reportWithoutLive.nextAction?.code, 'OPENLUP_E_INVENTORY_EMPTY');
+
+  // Readiness reaches satisfied after replenishment without mutating owned config.
+  const allOps = ['offer.validate', 'checkout.create', 'checkout.read', 'checkout.continuation', 'checkout.payment', 'checkout.recovery'];
+  const readinessReport = await verifyApp(await createVerificationInput(app, undefined, undefined, {
+    configurations: { [zeroCfg.id]: zeroCfg },
+    backgroundStatus: { configuration: zeroCfg.id, project: 'zero-stock-store', worker: true, stockAvailability: liveStock, boundOperations: allOps },
+  }));
+  assert.equal(readinessReport.status, 'satisfied');
+  assert.equal(readinessReport.state, 'ready');
+  assert.equal(readinessReport.nextAction, null);
 });
