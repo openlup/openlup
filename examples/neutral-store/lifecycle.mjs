@@ -1200,10 +1200,12 @@ async function probeApplicationStatus(project, configId) {
       req.end('{}');
     });
     if (body?.ok !== true || body?.replayed === true || !body.value || !Array.isArray(body.value.bindings)) return undefined;
+    if (body.value.dataMode !== 'database' && body.value.dataMode !== 'preview') return undefined;
+    const configuration = typeof body.value.configuration === 'string' && body.value.configuration ? body.value.configuration : undefined;
+    if (!configuration) return undefined;
     const boundOperations = [...new Set(body.value.bindings
       .filter(b => b && typeof b === 'object' && b.bound === true && typeof b.operation === 'string')
       .map(b => b.operation))];
-    const configuration = typeof body.value.configuration === 'string' && body.value.configuration ? body.value.configuration : undefined;
     return { configuration, boundOperations };
   } catch { return undefined; }
 }
@@ -1226,17 +1228,19 @@ async function probeLocalBackgroundStatus(configId) {
     let configuration = typeof parsed.configuration === 'string' ? parsed.configuration : configId ?? '';
     if (configId && configuration && configuration !== configId) return { configuration, project, worker: false };
     const liveStatus = await probeApplicationStatus(project, configuration || configId);
-    if (liveStatus?.configuration && configuration && liveStatus.configuration !== configuration) {
+    if (liveStatus && configuration && liveStatus.configuration !== configuration) {
       if (configId) return { configuration: liveStatus.configuration, project, worker: false };
       const rechecked = execBackgroundStatus(project, liveStatus.configuration);
-      if (!rechecked) return undefined;
-      parsed = rechecked;
-      configuration = liveStatus.configuration;
+      if (rechecked && rechecked.configuration === liveStatus.configuration) {
+        parsed = rechecked;
+        configuration = liveStatus.configuration;
+      }
     }
-    const boundOperations = liveStatus && (!liveStatus.configuration || !configuration || liveStatus.configuration === configuration)
+    const effectiveConfig = configuration || liveStatus?.configuration || '';
+    const boundOperations = liveStatus && effectiveConfig && liveStatus.configuration === effectiveConfig
       ? liveStatus.boundOperations : undefined;
     return {
-      configuration: configuration || liveStatus?.configuration || '',
+      configuration: effectiveConfig,
       project, worker: parsed.worker,
       ...(parsed.hold ? { hold: parsed.hold } : {}),
       ...(parsed.stockAvailability ? { stockAvailability: parsed.stockAvailability } : {}),
@@ -1246,27 +1250,29 @@ async function probeLocalBackgroundStatus(configId) {
 }
 
 async function readLocalProofWithLiveStock(kit, tier, targetUrl) {
-  const allStaticEmpty = p => {
+  const anyStaticEmpty = p => {
     const c = p.configurations?.[p.configuration], q = c?.purchase?.stock?.quantities;
-    return Boolean(c && q && c.offer.products.length && c.offer.products.every(item => !(q[item.sku] > 0)));
+    return Boolean(c && q && c.offer.products.some(item => !(q[item.sku] > 0)));
   };
+  let proof;
   try {
-    const proof = await kit.readStorefrontProof(root, tier, undefined, targetUrl, {});
-    if (!targetUrl && allStaticEmpty(proof)) {
-      const bg = await probeLocalBackgroundStatus(proof.configuration);
-      if (bg?.configuration === proof.configuration && bg.stockAvailability && Object.keys(bg.stockAvailability).length) {
-        return { proof, liveStock: bg.stockAvailability };
-      }
-    }
-    return { proof, liveStock: undefined };
+    proof = await kit.readStorefrontProof(root, tier, undefined, targetUrl, {});
   } catch (error) {
     if (targetUrl || installationFinding(error)?.code !== 'starter_storefront_selection_unsellable') throw error;
     const bg = await probeLocalBackgroundStatus();
     if (!bg?.configuration || !bg.stockAvailability || !Object.keys(bg.stockAvailability).length) throw error;
-    const proof = await kit.readStorefrontProof(root, tier, undefined, targetUrl, bg.stockAvailability);
-    if (proof.configuration !== bg.configuration) throw error;
-    return { proof, liveStock: bg.stockAvailability };
+    const recovered = await kit.readStorefrontProof(root, tier, undefined, targetUrl, bg.stockAvailability);
+    if (recovered.configuration !== bg.configuration) throw error;
+    return { proof: recovered, liveStock: bg.stockAvailability };
   }
+  if (!targetUrl && anyStaticEmpty(proof)) {
+    const bg = await probeLocalBackgroundStatus(proof.configuration);
+    if (bg?.configuration === proof.configuration && bg.stockAvailability && Object.keys(bg.stockAvailability).length) {
+      const validated = await kit.readStorefrontProof(root, tier, undefined, targetUrl, bg.stockAvailability);
+      return { proof: validated, liveStock: bg.stockAvailability };
+    }
+  }
+  return { proof, liveStock: undefined };
 }
 
 async function runReadinessCommand(cmd, argv) {

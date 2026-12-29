@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { env } from 'node:process';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
@@ -30,6 +31,7 @@ import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { validateCart, validateCheckoutCart } from '../shared/offer.ts';
 import { dispatchAction, type ApplicationBindings } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
+import { createFixtureHost } from '../host/fixture-mode.ts';
 import { createApplication } from '../host/server.ts';
 import { minimumCart, sellsMode, set, type SubscriptionOffer } from '../shared/subscription-offer.ts';
 import { pick } from '../templates/configure-box.ts';
@@ -3242,7 +3244,8 @@ test('createVerificationInput sets inventoryComplete from installed @openlup/* p
   const cfg = structuredClone(profile);
   cfg.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
   for (const p of cfg.offer.products) Object.assign(p, { permittedPurchaseModes: ['one_time'] });
-  const proofFile = { ...shippedStorefrontProof, configurations: [cfg.id] as [string, ...string[]], widths: [1280] as [number, ...number[]] };
+  const shippedForCfg = await buildShippedProofFromConfigurations({ [cfg.id]: cfg });
+  const proofFile = { ...shippedForCfg, configurations: [cfg.id] as [string, ...string[]], widths: [1280] as [number, ...number[]] };
   const app = await application({
     ...verificationPackages,
     'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
@@ -3331,7 +3334,8 @@ test('readiness observes live bound operations from real application.status with
   const cfg = structuredClone(profile);
   cfg.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
   for (const p of cfg.offer.products) Object.assign(p, { permittedPurchaseModes: ['one_time'] });
-  const proofFile = { ...shippedStorefrontProof, configurations: [cfg.id] as [string, ...string[]], widths: [1280] as [number, ...number[]] };
+  const shippedForCfg = await buildShippedProofFromConfigurations({ [cfg.id]: cfg });
+  const proofFile = { ...shippedForCfg, configurations: [cfg.id] as [string, ...string[]], widths: [1280] as [number, ...number[]] };
   const app = await application({
     ...verificationPackages,
     'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
@@ -3381,12 +3385,12 @@ test('readiness observes live bound operations from real application.status with
     return `http://127.0.0.1:${addr.port}`;
   };
 
-  // Positive control: real createApplication host with all 6 checkout ops bound, NO injected bindings in createVerificationInput.
+  // Positive control: real createApplication host with all 6 checkout ops bound, NO injected bindings in createVerificationInput (including trailing slash).
   const liveOrigin = await makeServer(allOps, cfg);
   const liveInput = await createVerificationInput(app, undefined, undefined, {
     configurations: { [cfg.id]: cfg },
     backgroundStatus: { configuration: cfg.id, project: 'live-bound-store', worker: true, stockAvailability },
-    statusOrigin: liveOrigin,
+    statusOrigin: `${liveOrigin}/`,
   });
   assert.deepEqual(liveInput.storefront?.boundOperations, [...allOps]);
   const liveReport = await verifyApp(liveInput);
@@ -3394,6 +3398,23 @@ test('readiness observes live bound operations from real application.status with
   assert.equal(liveReport.state, 'ready');
   assert.equal(liveReport.nextAction, null);
   assert.ok(liveReport.storefront?.flows.every(f => f.bound.state === 'met' && f.proven.state === 'met'));
+
+  // Negative control 0: a real fixture host (dataMode: 'fixture') must NEVER satisfy boundOperations.
+  const fixtureHost = await createFixtureHost(cfg, undefined, pathToFileURL(join(app, 'owned/storefront-proof.json')));
+  const fixtureServer = createApplication(undefined, cfg, 0, { dataMode: 'fixture', fixture: fixtureHost });
+  await new Promise<void>(resolve => fixtureServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => fixtureServer.close(() => resolve())));
+  const fixtureAddr = fixtureServer.address();
+  assert.ok(fixtureAddr && typeof fixtureAddr !== 'string');
+  const fixtureInput = await createVerificationInput(app, undefined, undefined, {
+    configurations: { [cfg.id]: cfg },
+    backgroundStatus: { configuration: cfg.id, project: 'live-bound-store', worker: true, stockAvailability },
+    statusOrigin: `http://127.0.0.1:${fixtureAddr.port}`,
+  });
+  assert.deepEqual(fixtureInput.storefront?.boundOperations, []);
+  const fixtureReport = await verifyApp(fixtureInput);
+  assert.equal(fixtureReport.status, 'unknown');
+  assert.ok(fixtureReport.storefront?.flows.some(f => f.bound.state === 'unmet'));
 
   // Negative control 1: stopped/unreachable host without live boundOperations keeps bound unmet.
   const stoppedInput = await createVerificationInput(app, undefined, undefined, {
@@ -3424,6 +3445,35 @@ test('readiness observes live bound operations from real application.status with
   });
   assert.deepEqual(foreignInput.storefront?.boundOperations, []);
   assert.equal((await verifyApp(foreignInput)).status, 'unknown');
+
+  // Negative control 4: fetchStatusOrigin rejects foreign background.project on merge, replayed: true, and non-200 HTTP responses.
+  let stubStatus = 200;
+  let stubPayload: unknown = {};
+  const stubServer = createServer((_req, res) => {
+    res.writeHead(stubStatus, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(stubPayload));
+  });
+  await new Promise<void>(resolve => stubServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => stubServer.close(() => resolve())));
+  const stubAddr = stubServer.address();
+  assert.ok(stubAddr && typeof stubAddr !== 'string');
+  const stubOrigin = `http://127.0.0.1:${stubAddr.port}`;
+  const fullBindings = allOps.map(operation => ({ operation, declared: true, bound: true, checked: false }));
+  for (const [status, payload] of [
+    [200, { ok: true, value: { dataMode: 'database', configuration: cfg.id, background: { configuration: cfg.id, project: 'foreign-project', worker: true }, bindings: fullBindings } }],
+    [200, { ok: true, replayed: true, value: { dataMode: 'database', configuration: cfg.id, bindings: fullBindings } }],
+    [503, { ok: true, value: { dataMode: 'database', configuration: cfg.id, bindings: fullBindings } }],
+  ] as const) {
+    stubStatus = status;
+    stubPayload = payload;
+    const rejectedInput = await createVerificationInput(app, undefined, undefined, {
+      configurations: { [cfg.id]: cfg },
+      backgroundStatus: { configuration: cfg.id, project: 'live-bound-store', worker: true, stockAvailability },
+      statusOrigin: stubOrigin,
+    });
+    assert.deepEqual(rejectedInput.storefront?.boundOperations, [], JSON.stringify({ status, payload }));
+    assert.equal((await verifyApp(rejectedInput)).status, 'unknown');
+  }
 });
 
 test('running-configuration isolation prevents sibling stock contamination and missing or partial live stock never falls back to seed', async t => {
@@ -3582,4 +3632,25 @@ test('replenished live stock unlocks proof admission, proof report and satisfied
   assert.equal(readinessReport.status, 'satisfied');
   assert.equal(readinessReport.state, 'ready');
   assert.equal(readinessReport.nextAction, null);
+
+  // Partial-zero v2 mixed checkout proof recovers when replenished live stock is supplied via OPENLUP_STOREFRONT_LIVE_STOCK.
+  if (zeroCfg.offer.products.length >= 2) {
+    const partialCfg = structuredClone(zeroCfg);
+    partialCfg.offer.purchaseSelectionVersion = 2;
+    const [prodA, prodB] = partialCfg.offer.products;
+    Object.assign(prodA!, { permittedPurchaseModes: ['one_time', 'subscription'] });
+    Object.assign(prodB!, { permittedPurchaseModes: ['one_time'] });
+    partialCfg.purchase.stock.quantities = Object.fromEntries(partialCfg.offer.products.map(p => [p.sku, p.sku === prodA!.sku ? 10 : 0]));
+    const previousLive = env.OPENLUP_STOREFRONT_LIVE_STOCK;
+    delete env.OPENLUP_STOREFRONT_LIVE_STOCK;
+    try {
+      assertFourParts(await refusalOf(() => checkoutProofFile(proofFile, partialCfg)), 'starter_storefront_selection_unsellable');
+      env.OPENLUP_STOREFRONT_LIVE_STOCK = JSON.stringify({ [prodA!.sku]: 10, [prodB!.sku]: 25 });
+      const recoveredCheckout = await checkoutProofFile(proofFile, partialCfg);
+      assert.ok(recoveredCheckout.routes?.selectionEntry?.subscription?.includes(encodeURIComponent(prodB!.sku)));
+    } finally {
+      if (previousLive === undefined) delete env.OPENLUP_STOREFRONT_LIVE_STOCK;
+      else env.OPENLUP_STOREFRONT_LIVE_STOCK = previousLive;
+    }
+  }
 });

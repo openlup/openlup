@@ -218,14 +218,18 @@ type BackgroundStatus = z.infer<typeof bgStatusSchema>;
 
 async function fetchStatusOrigin(origin: string, expectedProject: string | undefined): Promise<BackgroundStatus | undefined> {
   try {
-    const res = await fetch(origin.replace(/\/+$/u, '') + actionPath('application.status'), {
+    const target = origin.replace(/\/+$/u, '');
+    const res = await fetch(target + actionPath('application.status'), {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(1500),
-      headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'Idempotency-Key': randomUUID() }, body: '{}',
+      headers: { origin: target, 'content-type': 'application/json', 'x-starter-request': '1', 'Idempotency-Key': randomUUID() }, body: '{}',
     });
     if (!res.ok) return undefined;
-    const body = await res.json() as { ok?: boolean; replayed?: boolean; value?: { configuration?: string; worker?: boolean; background?: unknown; bindings?: Array<{ operation?: unknown; bound?: unknown }> } };
+    const body = await res.json() as { ok?: boolean; replayed?: boolean; value?: { dataMode?: unknown; configuration?: string; worker?: boolean; background?: unknown; bindings?: Array<{ operation?: unknown; bound?: unknown }> } };
     if (body?.ok !== true || body?.replayed === true || !body.value) return undefined;
-    const boundOperations = Array.isArray(body.value.bindings)
+    const dataMode = body.value.dataMode;
+    if (dataMode === 'fixture' || (dataMode !== undefined && dataMode !== 'database' && dataMode !== 'preview')) return undefined;
+    const realHost = dataMode === 'database' || dataMode === 'preview';
+    const boundOperations = realHost && Array.isArray(body.value.bindings)
       ? [...new Set(body.value.bindings.filter(b => b?.bound === true && typeof b.operation === 'string').map(b => b.operation as string))]
       : undefined;
     const raw = body.value.background ?? (typeof body.value.configuration === 'string'
@@ -248,8 +252,8 @@ async function readWorkerStatus(root: string, activeConfigs: readonly StoreConfi
   if (direct.success) {
     if (!matchesStore(direct.data)) return undefined;
     if (direct.data.boundOperations !== undefined || !origin) return direct.data;
-    const live = await fetchStatusOrigin(origin, expectedProject);
-    return live && live.configuration === direct.data.configuration && live.boundOperations !== undefined
+    const live = await fetchStatusOrigin(origin, expectedProject ?? direct.data.project);
+    return live && matchesStore(live) && live.project === direct.data.project && live.configuration === direct.data.configuration && live.boundOperations !== undefined
       ? { ...direct.data, boundOperations: live.boundOperations } : direct.data;
   }
   if (!origin) return undefined;
@@ -282,7 +286,7 @@ async function observeInventory(activeConfigs: readonly StoreConfig[], bindings:
         ? (liveStock && Object.hasOwn(liveStock, p.sku) ? (liveStock[p.sku] ?? 0) : 0)
         : (c.purchase.stock.quantities[p.sku] ?? 0),
   }))));
-  return { sellableCount: products.filter(p => p.qty > 0).length, totalCount: products.length, emptySkus: products.filter(p => p.qty <= 0).map(p => p.sku), file: occupied ? 'operator panel (/admin)' : hasBriefFile ? 'owned/brief.ts' : 'owned/store.config.ts', field: occupied ? 'operator.stockCount' : hasBriefFile ? 'products[].stock' : 'purchase.stock.quantities', recheck: occupied ? './lifecycle readiness --json' : verifyRecheck };
+  return { sellableCount: products.filter(p => p.qty > 0).length, totalCount: products.length, emptySkus: products.filter(p => !(p.qty > 0)).map(p => p.sku), file: occupied ? 'operator panel (/admin)' : hasBriefFile ? 'owned/brief.ts' : 'owned/store.config.ts', field: occupied ? 'operator.stockCount' : hasBriefFile ? 'products[].stock' : 'purchase.stock.quantities', recheck: occupied ? './lifecycle readiness --json' : verifyRecheck };
 }
 
 /** Reports the local database-less composition by default. A host can supply its already composed bindings. */
