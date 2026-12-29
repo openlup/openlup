@@ -12722,6 +12722,30 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "renewal-attempt-isolation",
+        "path": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e"
+          },
+          {
+            "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e"
+          },
+          {
+            "signature": "public.payment_provider_attempt_record(text,uuid,text,text,text,text,text,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "84e6d27fb13736c0ab9624a24bdb7d67e79b24240b24b8d8b198b97a273b8dc4"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19686,6 +19710,27 @@
           "signature": "public.commerce_check_return_amount()",
           "beforeSha256": "82ad71c71ce0dbbc218bb4f4e4758125ce7f2715423fed3625bb6c2f115d5121",
           "afterSha256": "2ab48605208dc21c39e51c038a3af123845e6f1e4237e44702a13fd5e501429d"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
+      "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39",
+      "functions": [
+        {
+          "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+          "beforeSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e",
+          "afterSha256": "167c4dc7ecbac9c55594dccb41f36ddf5d291ead7f0899efa7aff231f3bf8c5d"
+        },
+        {
+          "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+          "beforeSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e",
+          "afterSha256": "2f60b6a0146f2b316d70b6fac76f2393f4e462329d2c26cf20b532ae32cf981c"
+        },
+        {
+          "signature": "public.payment_provider_attempt_record(text,uuid,text,text,text,text,text,jsonb,jsonb)",
+          "beforeSha256": "84e6d27fb13736c0ab9624a24bdb7d67e79b24240b24b8d8b198b97a273b8dc4",
+          "afterSha256": "0cd70e491b885ce012f2a3a49a745202a681bbf15d1f87ed30ba2ceb26fdc013"
         }
       ]
     }
