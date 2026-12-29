@@ -177,6 +177,7 @@ jobs:
           image="$(node --input-type=module -e 'import { readCiImage, pullWithRetry } from "./scripts/ci-image-pull.mjs"; const image = readCiImage("test-postgres"); image.sources = image.sources.slice(0, 1); console.log(await pullWithRetry(image));')"
           container="$(docker run --pull=never --detach --name exact-set-schema-postgres --env POSTGRES_HOST_AUTH_METHOD=trust --publish 127.0.0.1::5432 "$image")"
           trap 'docker rm -fv "$container"' EXIT
+          docker exec "$container" sh -c 'for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -U postgres -t 1 && exit 0; sleep 1; done; exit 1'
           OPENLUP_QUALIFICATION_DATABASE_URL="postgresql://postgres@127.0.0.1:$(docker port "$container" 5432/tcp | cut -d: -f2)/postgres"
           export OPENLUP_QUALIFICATION_DATABASE_URL
           node scripts/packages/exact-set-qualification.mjs "$RELEASE_TAG" "$TAG_COMMIT" "$RUNNER_TEMP/exact-set-qualification.json" --schema-upgrade

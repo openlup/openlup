@@ -26,6 +26,7 @@ const SETUP_NODE = "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0
 // Only this repository's successful release runs, with this repository as the head repository.
 // A release has no pull-request context; checkout keeps the trusted default branch.
 const REGISTRY_GATE = "if: ${{ github.repository == 'openlup/openlup' && ((github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'workflow_run' && github.event.workflow_run.repository.full_name == 'openlup/openlup' && github.event.workflow_run.head_repository.full_name == 'openlup/openlup' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release' && startsWith(github.event.workflow_run.head_branch, 'openlup-core-v'))) }}";
+const readiness = "for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -U postgres -t 1 && exit 0; sleep 1; done; exit 1";
 const REGISTRY_READY = "        if: steps.registry.outputs.ready == 'true'";
 const REGISTRY_CLEANUP = "        if: always() && steps.postgres.outcome != 'skipped'";
 const REGISTRY_STEP = "Guide tutorial against the npm registry";
@@ -165,7 +166,6 @@ describe("the blocking registry tutorial after publication", () => {
     expect(start).toContain('pullWithRetry(readCiImage("install-proof-postgres"))');
     // The database lifecycle is the candidate's, with public pull fallback because this job has no credentials.
     for (const line of script(step(candidateWorkflow, startName)).split("\n").filter(line => /^(?:container=|echo )/u.test(line))) expect(start).toContain(line);
-    const readiness = "for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -U postgres -t 1 && exit 0; sleep 1; done; exit 1";
     expect(readFileSync(join(ROOT, "scripts/packages/platform-cold-consumer.ts"), "utf8")).toContain(readiness);
     expect(start).toContain(`docker exec "$container" sh -c '${readiness}'`);
     expect(step(tutorial, "Remove the package-proof PostgreSQL service").trimEnd()).toBe(`${REGISTRY_CLEANUP}\n        run: docker rm -f install-proof-postgres`);
@@ -426,7 +426,11 @@ describe("exact published-set qualification", () => {
     expect(qualification).toContain('retention-days: 90');
     expect(step(qualification, "Qualify the exact published set")).toContain("timeout-minutes: 38\n");
     expect(step(qualification, "Qualify the exact published set")).toContain('"$RUNNER_TEMP/exact-set-qualification.json" --published-upgrade');
-    expect(qualification).not.toMatch(/secrets\.|continue-on-error|sleep|while|npm publish|release upload/);
+    const schema = step(qualification, "Qualify released-pair schema compatibility and code rollback");
+    const probe = `          docker exec "$container" sh -c '${readiness}'\n`;
+    expect(schema).toContain(probe);
+    // Only the pinned schema readiness probe may wait. No retries of qualification itself.
+    expect(qualification.replace(probe, "")).not.toMatch(/secrets\.|continue-on-error|sleep|while|npm publish|release upload/);
     expect(step(qualification, "Retain the qualification receipt")).toContain('if: always()');
     const cleanup = step(qualification, 'Remove qualification PostgreSQL');
     expect(cleanup).toContain('if: always()\n');
@@ -464,6 +468,48 @@ describe("exact published-set qualification", () => {
       if (qualificationReceipt(${JSON.stringify(tag)}, ${JSON.stringify(commit)}).result !== 'FAIL') throw Error('receipt missing');
     `], { cwd: ROOT, encoding: 'utf8' });
     expect(initialization.status, initialization.stderr).toBe(0);
+  });
+
+  it.each([1, 3, 31])("waits for schema PostgreSQL before proof, ready on probe %i", readyOn => {
+    const directory = mkdtempSync(join(tmpdir(), "schema-ready-"));
+    const path = join(directory, "exact-set-qualification.json");
+    const schema = step(qualification, "Qualify released-pair schema compatibility and code rollback");
+    const setup = script(schema).replace(/^image=.*$/mu, "image=fixture");
+    const commands = `
+      docker() {
+        case "$1" in
+          run) echo fixture ;;
+          port) echo 127.0.0.1:5432 ;;
+          exec)
+            [[ "$2 $3 $4" == "fixture sh -c" ]] || return 2
+            sh -c 'n=0
+              pg_isready() {
+                echo probe
+                n=$((n+1))
+                [ "$*" = "-h 127.0.0.1 -U postgres -t 1" ] && [ "$n" -ge ${readyOn} ]
+              }
+              sleep() { :; }
+            '"$5" ;;
+          rm) [[ "$2 $3" == "-fv fixture" ]] && echo cleanup ;;
+          *) return 2 ;;
+        esac
+      }
+      node() {
+        if [[ "$*" == *--schema-upgrade ]]; then echo proof; else command node "$@"; fi
+      }
+    `;
+    try {
+      writeFileSync(path, JSON.stringify({ result: "PASS" }));
+      const run = spawnSync("bash", ["-e", "-c", commands + setup], {
+        env: { ...Reflect.get(process, "env"), RUNNER_TEMP: directory }, encoding: "utf8", timeout: 5000,
+      });
+      const ready = readyOn <= 30;
+      expect(run.status, run.stderr).toBe(ready ? 0 : 1);
+      expect(run.stdout.trim().split("\n")).toEqual([
+        ...Array(Math.min(readyOn, 30)).fill("probe"), ...(ready ? ["proof"] : []), "cleanup",
+      ]);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ result: "FAIL", schemaUpgrade: { result: "FAIL" } });
+    } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
   it.each([
