@@ -470,7 +470,6 @@ it("moves qualification, schema upgrade, package SBOM and release BOM together o
   write("bin/npm", `#!/bin/sh
 case "$1" in
   --version) printf '%s\n' '${updatedNpm}' ;;
-  ci) printf '%s\n' 'schema install reached' >&2; exit 42 ;;
   sbom) printf '%s\n' '{}' ;;
   *) exit 2 ;;
 esac
@@ -517,7 +516,7 @@ esac
   // Each deliberately incomplete input reaches the next check only after the version passes.
   // The candidate snapshot check runs first and needs the fixture's missing Git revision.
   expectRefusal(qualify(), `Command failed: git rev-parse ${commit}^{commit}`);
-  expectRefusal(schema(), "schema install reached");
+  expectRefusal(schema(), "receipt.json.applications");
   expectRefusal(sbom(), "sbom_image_digest_mismatch");
   expect(readFileSync(receipt + ".packages.cdx.json", "utf8")).toBe("{}\n");
   expectRefusal(bom(), "set_identity_mismatch");

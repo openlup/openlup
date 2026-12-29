@@ -77,51 +77,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.event.workflow_run.head_branch }}
           EVENT_NAME: ${{ github.event_name }}
-        run: |
-          version="${RELEASE_TAG##*-v}"
-          # The publishable package set is stable, so use the trusted default-branch inventory.
-          packages="$(node -p 'require("./config/openlup-packages.json").packages.filter(entry => entry.publish).map(entry => entry.name).join(" ")')"
-          specs=""
-          for package in $packages; do specs="$specs $package@$version"; done
-          if [ "$EVENT_NAME" != workflow_dispatch ]; then specs="$specs @openlup/core"; fi
-          # npm processes large packages asynchronously after accepting a publish; 0.43.0 platform became visible ~12.5 min later (run 43691774952).
-          visibility_seconds=1800
-          deadline=$((SECONDS + visibility_seconds))
-          delay=5
-          while (( SECONDS < deadline )); do
-            ready=true
-            # Automatic tutorial runs also require core's latest dist-tag to catch up.
-            for spec in $specs; do
-              remaining=$((deadline - SECONDS))
-              if (( remaining <= 0 )); then ready=false; break; fi
-              if ! observed="$(timeout "$remaining" npm view "$spec" version --registry=https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=10000)" || [ "$observed" != "$version" ]; then
-                ready=false
-                break
-              fi
-              if [ "$spec" != @openlup/core ]; then
-                remaining=$((deadline - SECONDS))
-                if (( remaining <= 0 )) || ! tarball="$(timeout "$remaining" npm view "$spec" dist.tarball --registry=https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=10000)" ||
-                  (( (remaining = deadline - SECONDS) <= 0 )) ||
-                  ! code="$(timeout "$remaining" curl -sSIL --proto =https --proto-redir =https --max-time 10 -o /dev/null -w '%{http_code}' -- "$tarball")" || [[ "$code" != 2?? ]]; then
-                  ready=false
-                  break
-                fi
-              fi
-            done
-            if [ "$ready" = true ] && (( SECONDS < deadline )); then
-              echo 'ready=true' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            remaining=$((deadline - SECONDS))
-            if (( remaining <= 0 )); then break; fi
-            wait_seconds=$delay
-            if (( wait_seconds > remaining )); then wait_seconds=$remaining; fi
-            sleep "$wait_seconds"
-            if (( delay < 30 )); then delay=$((delay + 5)); fi
-          done
-          echo "::warning title=Guide tutorial::Published set not visible on npm within $((visibility_seconds / 60)) minutes; registry tutorial deferred."
-          echo '### Guide tutorial: deferred' >> "$GITHUB_STEP_SUMMARY"
-          echo "The published set $version was not visible on npm within $((visibility_seconds / 60)) minutes." >> "$GITHUB_STEP_SUMMARY"
+        run: node scripts/packages/wait-npm-release-set.mjs
       - name: Verify published npm package presentation
         if: steps.registry.outputs.ready == 'true'
         timeout-minutes: 5
