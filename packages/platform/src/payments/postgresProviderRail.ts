@@ -121,7 +121,11 @@ export function createPostgresProviderPaymentRail(input: {
         if (!lease || (await input.executor.query(
           "SELECT public.renewal_sale_dispatch($1::uuid,$2::uuid,$3::uuid,$4::text,$5::timestamptz) AS allowed",
           [request.intentRef, prepared.paymentAttemptId, generation, lease.digest, lease.deadline],
-        )).rows[0]?.allowed !== true) throw new Error("subscription_retry_recovery_not_authorized");
+        )).rows[0]?.allowed !== true || !(Date.now() < Date.parse(lease.deadline))) {
+          // A delayed database reply must not outlive the readback lease.
+          // Leave its durable stamp consumed. Only reconciliation may follow.
+          throw new Error("subscription_retry_recovery_not_authorized");
+        }
       }
       const execution = await input.adapter.attemptPort.execute({ ...request, attemptId: prepared.paymentAttemptId });
       const facts = execution.persistence;

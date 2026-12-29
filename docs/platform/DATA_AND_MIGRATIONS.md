@@ -368,6 +368,24 @@ applies. The SQL alone runs no worker and sends no payment.
   workers. Never send again from a prepared receipt or downgrade through
   an unresolved payment or tax operation.
 
+Only the invocation that won both preparations can send. After the provider
+marker commits, recheck current host policy. Then call
+`public.renewal_sale_dispatch(intent, attempt, generation, digest, deadline)`
+with the exact readback lease returned by preparation. Require fresh stock
+through the lease and enough time for capture and posting even at its end.
+Commit before the provider call. Only a confirmed true result received before
+lease expiry grants one send. If the reply is late or lost, or the worker
+restarts, reconcile the original payment. Never renew a
+dispatch right by claiming a new lease.
+
+For posting and reversal, check `public.renewal_sale_capture(order)` first.
+Null keeps the original path. A verified result binds the actual signed
+capture time to the dispatched calculation and installation. Require the
+finalized attempt and the signed capture to identify the same provider
+payment. Otherwise hold posting for review. Check the posting deadline
+separately. A review result holds fiscal work without changing payment truth.
+Never use the original calculation as a fallback after a replacement.
+
 `public.subscription_read_frozen_renewal_generation(uuid,uuid)` reads the original UTC anchor
 and frozen agreement by operation and commercial generation. Existing operations use their
 row UUID for both coordinates. The [projection contract](../../tests/postgres/subscriptionPublicRenewalFixture.ts)
