@@ -10,6 +10,122 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.24.0]
+
+- Publishable on the npm `latest` dist-tag as `1.24.0`, from tag
+  `openlup-platform-v1.24.0`.
+
+- Configure custom validation messages through `BillingProfileTaxPolicy.errorCodes`.
+  Set `rejectClientVerification` to reject client verification fields before
+  writes. Existing callers retain the default sanitization behavior.
+
+Make `StoreBrief.offer`, `StoreBriefProduct.oneTime`, and `StoreBriefProduct.permittedPurchaseModes` optional in `@openlup/platform/lifecycle` so `owned/brief.ts` files written on `1.23.0` continue to typecheck cleanly across upgrades while `checkStoreBrief()` still emits all three normalized fields at runtime. Also guard `openlup settings apply` pre-connection when an older starter `owned/settings-host.ts` omits `policyAuthority`, checking sibling `owned/store.config.ts` and defaulting to `"repo"` without changing independent non-starter hosts.
+
+Migration: no action required for existing `1.23.0` stores or independent hosts. Consumers that read `brief.offer`, `product.oneTime`, or `product.permittedPurchaseModes` from a typed `StoreBrief` value outside `checkStoreBrief()` should guard optional access (for example `brief.offer?.leadingMode` and `product.oneTime ?? true`).
+
+- Reconcile `checkStoreBrief` commercial profile validation so an explicit `offer.leadingMode: "one_time"` is refused with `brief_offer_invalid` at `/offer/leadingMode` whenever any product disables `oneTime` (`oneTime: false` in JSON or `one_time: false` in CSV), and derive `subscription_first` (`leadingMode: "subscription"`) when `offer.leadingMode` is omitted and at least one product is subscription-only.
+
+- Extend `openlup.brief/v1` with commercial profiles (`one_time_only`, `one_time_with_subscriptions`, `subscription_first`), per-SKU `oneTime` eligibility (JSON and CSV `one_time`), optional `offer.leadingMode`, optional `returns` (`days` and `reasons`), explicit `us_exclusive_test_table` tax mode paired with `providers.tax: "local-test-table"`, optional intended initial `operator.email`, and `openlup brief schema`, `openlup brief check`, and `openlup create --brief` CLI commands.
+
+  Migration: `StoreBrief["tax"]["mode"]` now accepts `"us_exclusive_test_table"` in addition to `"not_calculated_test_only"`, and normalized briefs now include `offer` (`profile`, `leadingMode`, `permittedPurchaseModes`) and per-product `oneTime` / `permittedPurchaseModes`. Narrow `brief.tax.mode` if your code previously assumed only `"not_calculated_test_only"`:
+
+  Before:
+  ```ts
+  const mode: "not_calculated_test_only" = brief.tax.mode;
+  ```
+
+  After:
+  ```ts
+  const mode: "not_calculated_test_only" | "us_exclusive_test_table" = brief.tax.mode;
+  ```
+
+- Add optional `readbackPort.closeDeclinedRenewal` for one failed test card payment in USD. The adapter in `@openlup/platform/payments/stripe` checks the saved method and failed charge before cancellation and confirms zero collected afterward.
+
+Migration: Existing clients need no change. To use the optional operation, supply verified `renewal` facts on the recovery read and recheck permission in `stillAuthorized`. Missing facts leave the payment for reconciliation. This does not enable automatic collection.
+
+- The email adapter accepts custom message headers, including `List-Unsubscribe` and `List-Unsubscribe-Post`. Invalid or reserved headers fail before sending. Set `includeBlockedReason` to expose the validated block code on the outcome. A policy drop remains a terminal skip.
+- Webhooks accept a per-request `createPort` instead of a fixed port. Optional `recordAttempt` records ignored signed events without opening a send port. Audit failures leave the acknowledgement unchanged.
+
+- `@openlup/platform/fulfillment` adds `redactSkuRefs: true` to
+  `runFulfillmentProductSyncWorker`. Enable it before logging push or pull
+  results to set each failure's `skuRef` and `code` to `null` and its `reason`
+  to `product_sync_operation_failed`. This prevents provider fields from
+  echoing a SKU. The default keeps existing diagnostics. Use an opaque
+  `syncRunId` since the worker returns that caller-supplied value unchanged.
+
+- Pass `requireReadbackId` to `readInvoicePaymentEvidence` to require a payment ID or an explicit provider binding. Use `verifyReference` to compare the expected claim with the returned identifier or title. A failed comparison returns unknown without monetary evidence.
+- Map the final ordered history with a second argument to `resolveInvoiceDocumentHistory`. Observe typed PDF validation errors through `onPdfError` on `runInvoiceDeliveryJob`. Delivery retries and finalization are unchanged.
+
+- Apply managed migration `20261227140012_managed_renewal_predecessor.sql`
+  to keep a competing preflight refusal from closing an automatic renewal
+  charge. Diagnostics recognize `payment_control_preflight_attempt_changed`
+  when the failure belongs to a different attempt. Reconcile the active
+  attempt before retrying.
+
+- Add opt-in `reconcileTpayMandateDecline` with durable cancellation receipts and a single deadline. A confirmed terminal zero capture carries no automatic retry advice.
+
+  Migration: The HTTP factory adds optional `cancelTransaction(transactionId, signal?, beforeDispatch?)`. Existing clients and readbacks keep their behavior. A client without cancellation support leaves the attempt open.
+
+  Use `reconcileTpayMandateDecline` with a durable receipt store for unattended renewals.
+  Existing `getTransaction` calls keep their single argument. A read may outlast the
+  decision budget but a late result cannot start cancellation. Custom clients must
+  run the supplied guard synchronously just before sending and propagate any
+  exception without sending or retrying.
+
+- Opt into `multiParcel` on `runCarrierTrackingSweep` with the complete `trackingNumbers` for one carrier. Map each returned number to a distinct replacement in `replacements`. Include timestamped return evidence. The sweep records one arrival at the latest delivery only when every active parcel arrived. Never wire this callback to operator replacement confirmation.
+- Use `buildIdempotencyKey` to retain existing delivery keys. With a stable listing order, pass `offset` and persist `nextOffset`. Optional `budgetMs` bounds reads and stops new work. Started writes still finish. Set `maxConsecutiveErrors` to stop on repeated lookup errors. `onSilent` reports unknown tracking with no checkpoints for check-in only.
+
+Add optional `policyAuthority?: "repo" | "database"` to `SettingsAppBindings` (`@openlup/platform/operations/server`) so `openlup settings apply` refuses live database writes before connecting when an application declares repository policy authority (`policyAuthority: "repo"`).
+
+Extend `AppVerificationReport` and `openlup verify --json` with a truthful readiness JSON contract (`formatVersion`, `mode`, `target`, `status`, `notForLive`, `profileExclusions`, `items`, `proof`, and `nextAction`), distinguishing supported, bound, and witnessed proof states (`true`, `false`, and `null`), blocking `satisfied` on unbound requested providers, disabled required renewals, absent or unanswered workers, empty stock, or missing/stale/mismatched proof, and emitting single-document JSON output with deterministic exit codes (`0` satisfied, `1` unsatisfied, `2` unknown).
+
+Migration: all new fields on `AppVerificationReport` and `AppVerificationFinding` are additive. Stores previously reporting `ready` while naming unbound providers, disabled renewals, unanswered workers, or missing/stale/mismatched proof will now report `unsatisfied` or `unknown` until repaired.
+
+- Keep an open payer session from authorizing a second charge on the same renewal cycle. Exclude failed payer sessions from automatic retry decisions. Apply native PostgreSQL migration `20261227140011_renewal_attempt_isolation.sql`. Reconcile the open session before retrying. Use the separate payment method setup flow for customer repairs. Existing retry dates and active subscriptions stay in place.
+
+- Add optional server callbacks for a verified US test sale to the native retry job and payment rail. A prepared retry cannot be sent again through the job.
+
+Migration: Leave `saleRetry` and `saleRetryLease` unset for existing installations. The new declaration members are optional. The experimental hooks require matching sale and dispatch migrations, a scoped test card adapter and independent payment and tax evidence. Missing evidence keeps the default manual route.
+
+A trusted worker can recover the address-free request and final tax evidence for comparison after restart. Run the native migrations before using the optional reader. Existing stores keep manual handling.
+
+The native migrations can now fence a replacement tax calculation for one enrolled US test renewal. Existing orders stay manual. Upgrade every reader and writer before opting in. The database changes alone send no payments.
+
+- Add experimental `verifyRenewalTaxProbe` to `@openlup/platform/tax/stripe` for checking a US test renewal against an independently attested tax interval. The check cannot schedule or charge a payment.
+
+Migration: Keep existing calls to `compareTaxRecalculationProbe` unchanged. The declaration reports now include the internal comparison result shared by both checks. To check a separately attested renewal window, import `verifyRenewalTaxProbe` from `@openlup/platform/tax/stripe`. No database or configuration changes are required.
+
+- Pass `allowHistoricalCadence` to `createClassicPackageRepricer` to opt into
+  standalone quotes that retain an above-limit stored cadence on an unchanged
+  nominal plan. The default limit and PostgreSQL editor stay unchanged.
+
+- Check full and partial return approvals against the same order balance. Apply native `20261227140005_return_approval.sql` or managed `20261227140006_managed_return_approval.sql`. Managed human administrator checks require an explicit admin role.
+
+- Set `acceptUncollectedInvalidRequest: true` on `createStripePaymentAdapter`
+  or the standalone verifier and reconciliation provider to record a
+  signed `payment_intent.payment_failed` or matching readback with
+  `invalid_request_error` as failed without issuer retry advice. The intent
+  must require a payment method, report zero received and explicitly have no
+  attached method. Accept an absent code, `payment_intent_authentication_failure`,
+  `payment_method_provider_timeout` or `processing_error`. Conflicting charge,
+  network decline, advice or action evidence prevents this decision.
+  If your client uses `mapStripeIntent`, also pass the option to
+  `mapStripeIntent(intent, false, "readback", { acceptUncollectedInvalidRequest: true })`
+  so it verifies the original response before reducing provider fields.
+  Omit the option for existing behavior. This decision does not cancel the intent.
+
+- Keep accounting assigned to uncertain document deliveries and active retries until every fault clears. Apply native `20261227140013_support_document_delivery.sql` before updating the starter. Check the original transport evidence before taking action. Never send the document again on an unknown result.
+
+- The bank payment adapter rejects repeated transaction and verification fields in form notifications. The normalizer raises a dedicated ambiguity error and the verifier keeps the existing `malformed` refusal class.
+- For staging with production signing certificates, use `mode: "test"`, your production certificate trust configuration and `requireVerifiedTestMode: true`. Only notifications with an explicit signed `test_mode=1` qualify. Keep staging receipts separate from live receipts.
+- Set `resolveRefundTruth` on the standalone verifier or adapter notification configuration to return a verified reversal, cumulative snapshot or event delta. Bind the provider reference and original money to an authoritative operation. Supply a stable, distinct operation ID per observation. The operation ID becomes part of the event key. Reconcile existing receipts before switching. Return null on ambiguity. Without a resolver the previous full reversal mapping and keys remain.
+
+### Starter application (examples/neutral-store)
+
+Report `state: "skipped"`, `reason: "not_configured"`, and exit `0` with `OPENLUP_JOBS_NOT_MOUNTED` from `openlup jobs doctor --app <module> --json` when `createJobsInput()` throws `starter_store_jobs_not_mounted` on an extracted store with no `storeJobs` mount.
+
+Refuse incompatible `openlupPlatformRange` manifests in `openlup recipe add` with exit `1` and `OPENLUP_E_RECIPE_PLATFORM_RANGE` before reading remaining recipe files or mutating the destination directory, matching `openlup recipe plan` and `openlup recipe verify`.
+
 ## [1.23.0]
 
 - Publishable on the npm `latest` dist-tag as `1.23.0`, from tag
@@ -57,21 +173,3 @@ Harden `@openlup/platform` customer-read governance, operator removal, PostgREST
 - Strip ASCII and Unicode control characters from email subjects in `renderEmail`, and export `escapeEmailMarkdown` from `@openlup/platform/communications/contracts`.
 - Reject nested `returnTo` query parameters in `normalizeMagicLinkReturnPath`.
 - Cap total quote units at `500` and reject duplicate SKUs (after trim/case normalization) in `createCommerceQuoteSchemas`.
-
-## [1.21.0]
-
-- Publishable on the npm `latest` dist-tag as `1.21.0`, from tag
-  `openlup-platform-v1.21.0`.
-
-### Require explicit opt-in for card-adapter absence search and track renewal progress gaps
-
-- Require explicit `allowEventuallyConsistentAbsenceSearch: true` opt-in on `@openlup/platform/payments/stripe` reconciliation provider construction before exposing `findPaymentByLocalIntent`, keeping stranded prepared attempts in operator review by default instead of relying on eventually consistent PaymentIntent search results.
-- Surface overdue stalled renewals without progressed attempts via `collectRenewalProgressGaps` and the flag-independent `renewal_progress_gaps` observability alert.
-
-Migration: Calls passing `searchPaymentIntentsByMetadata` to `@openlup/platform/payments/stripe` previously exposed `findPaymentByLocalIntent` automatically. Keep the omitted default unless you explicitly want search-based absence reopening by passing `{ allowEventuallyConsistentAbsenceSearch: true }` as the second argument.
-
-### Harden subscription pause, auto-resume, renewal fairness, and retry escalation boundaries
-
-- **Portable PostgreSQL & adapters:** Eliminate head-of-line `LIMIT` starvation in pause reminder dispatch and `subscription_auto_resume_due` (`blockReasons`/`skippedRows` reporting), apply two-lane fairness to due renewals, surface `hasScheduledCycle` in `accountReadModels` / `AccountSubscription`, and surface timed-out prepared retry escalations in read-path retry decisions and `createPostgresSubscriptionAutoResume` (`db/platform/migrations/20261226120001_portable_renewal_pause_fairness_and_escalation.sql`).
-- **Managed PostgreSQL & renewal orchestration:** Harden pause reminder/auto-resume fairness and payment-method checks, two-lane due renewal ordering with `retry_attempt` and operator-cleared absence re-admission, cycle-wide moved-money and recovery-authority guards in `commerce_payment_control_prepare_provider_attempt`, orphaned failed cycle repair (`subscription_repair_orphaned_failed_cycles`), drift-immune cycle snapshot replay (`subscription_read_cycle_snapshots`), and unified renewal `createIntent` metadata across preflight blocks and off-session charges (`supabase/migrations/20261226120002_managed_renewal_pause_dunning_hardening.sql`).
-- **Account UI & starter verification:** Guard Account v2 schedule display on `hasScheduledCycle` with dated pause resume projection (`pauseResumePreview`), surface operator retry escalations, and verify owned `package.json` `@openlup/*` pins in `assertCompleteStarter`.

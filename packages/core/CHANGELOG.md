@@ -10,6 +10,23 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.24.0]
+
+- Publishable on the npm `latest` dist-tag as `1.24.0`, from tag
+  `openlup-core-v1.24.0`.
+
+Extend `StorefrontReadinessObservation` in `@openlup/core/readiness` with optional `providers` and `readinessMeta` fields so hosts can report requested vs effective providers, recurring work, target qualification, commercial profile exclusions, digest-bound proof metadata, and sellable stock observations.
+
+Migration: no action required; all added fields on `StorefrontReadinessObservation` are optional.
+
+Preserve `1.23.0` brief-store `owned/` files (`owned/brief.ts`, `owned/brief-store.ts`, `owned/store.config.ts`, `owned/settings-host.ts`) across upgrades without overwriting store-owned edits. Existing `1.23.0` briefs continue to typecheck, reapply, and enforce unbound external provider refusals automatically in both full-starter and thin-skeleton (`_managed/`) layouts.
+
+Migration: optional when staying on existing `1.23.0` brief fields. If you later adopt newer brief fields (`offer.leadingMode: "subscription"`, per-product `oneTime: false`, `tax.mode: "us_exclusive_test_table"`, custom `returns`, or `operator.email`), update `storeFromBrief()` in `owned/brief-store.ts` (full starter) or the merged `storeFromBrief()` / `store.config.ts` configuration in `owned/store.config.ts` alongside `owned/policies.ts` and root `owned/brief.ts` (thin skeleton) to project them onto `StoreConfig`. To manage policies directly in PostgreSQL with `openlup settings apply`, set `policyAuthority: 'database'` in `owned/store.config.ts` and (in full-starter layouts) forward `policyAuthority: resolvePolicyAuthority(config)` from `owned/settings-host.ts`.
+
+### Starter application (examples/neutral-store)
+
+Unify the managed `AGENTS.md` rules block across `@openlup/core`, the adopter kit, the starter template, and the thin skeleton extractor; add a one-page goal-to-command map (`docs/guide/start/goal-to-command-map.md`) and bundled store configuration skill (`skills/openlup-configure-store/SKILL.md`); emit `.mcp.json` on starter extraction with the three read-only MCP servers (`openlup-context`, `openlup-settings`, `openlup-recipe`); print the absolute target path when `extract.mjs` writes outside the working directory; and report unmounted `storeJobs` clearly in `openlup jobs doctor`.
+
 ## [1.23.0]
 
 - Publishable on the npm `latest` dist-tag as `1.23.0`, from tag
@@ -30,9 +47,3 @@ Migration: If an upgraded starter store uses manual operator stock counts and ke
 - Publishable on the npm `latest` dist-tag as `1.22.0`, from tag
   `openlup-core-v1.22.0`.
 - The Core runtime, contracts, and exports are unchanged from `1.21.0`. Updated bundled reader guide, `v1-22-0.md` upgrade notes, and release index.
-
-## [1.21.0]
-
-- Publishable on the npm `latest` dist-tag as `1.21.0`, from tag
-  `openlup-core-v1.21.0`.
-- The Core runtime, contracts, and exports are unchanged from `1.20.0`. Updated bundled reader guide, `v1-21-0.md` upgrade notes, and release index.
