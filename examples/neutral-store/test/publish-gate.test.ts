@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { env } from 'node:process';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { checkRequiredStoreOperations, loadProofConfigurations, readStorefrontProof, startFixtureHost, storefrontBuildIdentity } from '../browser/storefront-proof-kit.ts';
@@ -15,6 +15,20 @@ import { configurations, selectConfiguration } from '../owned/store.config.ts';
 import { sellsMode } from '../shared/subscription-offer.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+
+async function runNodeAsync(args: readonly string[], options: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }) {
+  return await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    child.stderr?.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    const timer = options.timeoutMs ? setTimeout(() => child.kill('SIGKILL'), options.timeoutMs) : undefined;
+    timer?.unref();
+    child.once('error', error => { clearTimeout(timer); rejectRun(error); });
+    child.once('close', status => { clearTimeout(timer); resolveRun({ status, stdout, stderr }); });
+  });
+}
 
 function hasPlaywrightChromium(): boolean {
   try {
@@ -92,53 +106,54 @@ async function linkRunnerNodeModules(rootModules: string, runnerApp: string, bro
   await writeBrowserlessPlaywrightCliShim(join(targetModules, '@playwright', 'test', 'cli.js'));
 }
 
-test('external publish gate CLI refuses malformed --target-url and missing --database-url', () => {
-  for (const invalid of ['ftp://127.0.0.1:4321', 'http://user:pass@127.0.0.1:4321', 'https://preview.example.com/path?a=1']) {
-    const fixtureRefusal = spawnSync(process.execPath, ['lifecycle.mjs', 'proof', 'fixture', '--target-url', invalid], {
-      cwd: root, encoding: 'utf8', timeout: 10_000,
-    });
-    assert.equal(fixtureRefusal.status, 2, fixtureRefusal.stderr);
-    assert.match(fixtureRefusal.stderr, /^starter_proof_target_url_invalid/u);
-
-    const pgRefusal = spawnSync(process.execPath, [
-      'lifecycle.mjs', 'proof', 'postgres', '--target-url', invalid, '--database-url', 'postgresql://u@127.0.0.1:5432/db',
-    ], { cwd: root, encoding: 'utf8', timeout: 10_000 });
-    assert.equal(pgRefusal.status, 2, pgRefusal.stderr);
-    assert.match(pgRefusal.stderr, /^starter_proof_target_url_invalid/u);
-  }
-
-  const missingDb = spawnSync(process.execPath, ['lifecycle.mjs', 'proof', 'postgres', '--target-url', 'http://127.0.0.1:4321'], {
-    cwd: root, encoding: 'utf8', timeout: 10_000,
-  });
-  assert.equal(missingDb.status, 2, missingDb.stderr);
-  assert.match(missingDb.stderr, /^starter_proof_database_url_invalid/u);
-
-  for (const privateOrigin of [
-    'http://127.0.0.1:4321',
-    'http://localhost:4321',
-    'http://169.254.169.254',
-    'http://10.0.0.1:8080',
-    'http://172.16.0.5',
-    'http://192.168.1.10',
-    'http://[::1]:4321',
-    'http://[::ffff:127.0.0.1]:4321',
-  ]) {
-    const fixturePrivate = spawnSync(process.execPath, ['lifecycle.mjs', 'proof', 'fixture', '--target-url', privateOrigin], {
-      cwd: root, encoding: 'utf8', timeout: 10_000,
-    });
-    assert.equal(fixturePrivate.status, 2, `${privateOrigin}: ${fixturePrivate.stderr}`);
-    assert.match(fixturePrivate.stderr, /^starter_proof_target_url_private/u, privateOrigin);
-
-    const pgPrivate = spawnSync(process.execPath, [
-      'lifecycle.mjs', 'proof', 'postgres', '--target-url', privateOrigin, '--database-url', 'postgresql://u@127.0.0.1:5432/db',
-    ], { cwd: root, encoding: 'utf8', timeout: 10_000 });
-    assert.equal(pgPrivate.status, 2, `${privateOrigin}: ${pgPrivate.stderr}`);
-    assert.match(pgPrivate.stderr, /^starter_proof_target_url_private/u, privateOrigin);
-  }
+describe('publish gate fixture proofs', { concurrency: 2 }, () => {
+test('external publish gate CLI refuses malformed --target-url and missing --database-url', async () => {
+  await Promise.all([
+    ...(['ftp://127.0.0.1:4321', 'http://user:pass@127.0.0.1:4321', 'https://preview.example.com/path?a=1'] as const).map(async invalid => {
+      const [fixtureRefusal, pgRefusal] = await Promise.all([
+        runNodeAsync(['lifecycle.mjs', 'proof', 'fixture', '--target-url', invalid], { cwd: root, timeoutMs: 10_000 }),
+        runNodeAsync([
+          'lifecycle.mjs', 'proof', 'postgres', '--target-url', invalid, '--database-url', 'postgresql://u@127.0.0.1:5432/db',
+        ], { cwd: root, timeoutMs: 10_000 }),
+      ]);
+      assert.equal(fixtureRefusal.status, 2, fixtureRefusal.stderr);
+      assert.match(fixtureRefusal.stderr, /^starter_proof_target_url_invalid/u);
+      assert.equal(pgRefusal.status, 2, pgRefusal.stderr);
+      assert.match(pgRefusal.stderr, /^starter_proof_target_url_invalid/u);
+    }),
+    (async () => {
+      const missingDb = await runNodeAsync(['lifecycle.mjs', 'proof', 'postgres', '--target-url', 'http://127.0.0.1:4321'], {
+        cwd: root, timeoutMs: 10_000,
+      });
+      assert.equal(missingDb.status, 2, missingDb.stderr);
+      assert.match(missingDb.stderr, /^starter_proof_database_url_invalid/u);
+    })(),
+    ...([
+      'http://127.0.0.1:4321',
+      'http://localhost:4321',
+      'http://169.254.169.254',
+      'http://10.0.0.1:8080',
+      'http://172.16.0.5',
+      'http://192.168.1.10',
+      'http://[::1]:4321',
+      'http://[::ffff:127.0.0.1]:4321',
+    ] as const).map(async privateOrigin => {
+      const [fixturePrivate, pgPrivate] = await Promise.all([
+        runNodeAsync(['lifecycle.mjs', 'proof', 'fixture', '--target-url', privateOrigin], { cwd: root, timeoutMs: 10_000 }),
+        runNodeAsync([
+          'lifecycle.mjs', 'proof', 'postgres', '--target-url', privateOrigin, '--database-url', 'postgresql://u@127.0.0.1:5432/db',
+        ], { cwd: root, timeoutMs: 10_000 }),
+      ]);
+      assert.equal(fixturePrivate.status, 2, `${privateOrigin}: ${fixturePrivate.stderr}`);
+      assert.match(fixturePrivate.stderr, /^starter_proof_target_url_private/u, privateOrigin);
+      assert.equal(pgPrivate.status, 2, `${privateOrigin}: ${pgPrivate.stderr}`);
+      assert.match(pgPrivate.stderr, /^starter_proof_target_url_private/u, privateOrigin);
+    }),
+  ]);
 });
 
-test('external gate V8 loader guard blocks ESM and CJS merchant imports when OPENLUP_STOREFRONT_TARGET_URL is set', () => {
-  const probe = spawnSync(process.execPath, [
+test('external gate V8 loader guard blocks ESM and CJS merchant imports when OPENLUP_STOREFRONT_TARGET_URL is set', async () => {
+  const probe = await runNodeAsync([
     '--experimental-strip-types', '--input-type=module', '--eval', `
       import assert from 'node:assert/strict';
       import { createRequire } from 'node:module';
@@ -151,25 +166,28 @@ test('external gate V8 loader guard blocks ESM and CJS merchant imports when OPE
   ], {
     cwd: root,
     env: { ...env, OPENLUP_STOREFRONT_TARGET_URL: 'http://127.0.0.1:4321' },
-    encoding: 'utf8',
-    timeout: 15_000,
+    timeoutMs: 15_000,
   });
   assert.equal(probe.status, 0, `${probe.stdout}\n${probe.stderr}`);
 });
 
 const inheritedTarget = { ...env, OPENLUP_STOREFRONT_TARGET_URL: 'http://127.0.0.1:4321', OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET: '0' };
 
-test('the stock verification input stays local when the CLI inherits a proof target', () => {
+test('the stock verification input stays local when the CLI inherits a proof target', async () => {
   const cli = existsSync(join(root, 'node_modules/.bin/openlup')) ? 'node_modules/.bin/openlup' : '../../node_modules/.bin/openlup';
   const hasDisabledRenewal = Object.values(configurations).some(config => sellsMode(config, 'subscription') && !config.renewal.enabled);
-  const verify = (environment: NodeJS.ProcessEnv) => {
-    const result = spawnSync(process.execPath, [cli, 'verify', '--json', '--app', './verification-input.ts'],
-      { cwd: root, env: environment, encoding: 'utf8', timeout: 15_000 });
+  const verify = async (environment: NodeJS.ProcessEnv) => {
+    const result = await runNodeAsync([cli, 'verify', '--json', '--app', './verification-input.ts'],
+      { cwd: root, env: environment, timeoutMs: 15_000 });
     assert.equal(result.status, hasDisabledRenewal ? 1 : 2, result.stderr);
     assert.equal(JSON.parse(result.stdout).state, hasDisabledRenewal ? 'unsatisfied' : 'unknown');
     return result.stdout;
   };
-  assert.equal(verify(inheritedTarget), verify({ ...env, OPENLUP_STOREFRONT_TARGET_URL: undefined }));
+  const [withTarget, withoutTarget] = await Promise.all([
+    verify(inheritedTarget),
+    verify({ ...env, OPENLUP_STOREFRONT_TARGET_URL: undefined }),
+  ]);
+  assert.equal(withTarget, withoutTarget);
 });
 
 test('registration checks distinguish missing actions from an invalid declaration or inconclusive status', async t => {
@@ -377,18 +395,30 @@ test('external --target-url fixture gate proves a live running host even when ru
       assert.match(claimedRun.stderr, /^starter_publish_gate_refused/u);
       await rm(join(runnerApp, '.context/storefront-verdicts'), { recursive: true, force: true });
 
-      const run = spawnSync(process.execPath, [
-        'lifecycle.mjs', 'proof', 'fixture',
-        '--scenario', 'stale_quote',
-        '--width', '1280',
-        '--target-url', host.origin,
-        '--allow-local-target',
-      ], {
-        cwd: runnerApp,
-        env: ciEnv,
-        encoding: 'utf8',
-        timeout: 120_000,
-      });
+      const [run, nonFlowRun] = await Promise.all([
+        runNodeAsync([
+          'lifecycle.mjs', 'proof', 'fixture',
+          '--scenario', 'stale_quote',
+          '--width', '1280',
+          '--target-url', host.origin,
+          '--allow-local-target',
+        ], {
+          cwd: runnerApp,
+          env: ciEnv,
+          timeoutMs: 120_000,
+        }),
+        runNodeAsync([
+          'lifecycle.mjs', 'proof', 'fixture',
+          '--scenario', 'client_action_pending_reload_return',
+          '--width', '1280',
+          '--target-url', host.origin,
+          '--allow-local-target',
+        ], {
+          cwd: runnerApp,
+          env: ciEnv,
+          timeoutMs: 120_000,
+        }),
+      ]);
       assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
       assert.match(run.stdout, /Publish gate \(fixture_preview\): admitted \(supplements\)/u);
       const list = await readdir(join(runnerApp, '.context/storefront-verdicts'));
@@ -400,18 +430,6 @@ test('external --target-url fixture gate proves a live running host even when ru
       assert.equal(verdict.harness.observer, 'fixture');
 
       // Single-scenario proof outside the required flow tier also completes the publish gate cleanly.
-      const nonFlowRun = spawnSync(process.execPath, [
-        'lifecycle.mjs', 'proof', 'fixture',
-        '--scenario', 'client_action_pending_reload_return',
-        '--width', '1280',
-        '--target-url', host.origin,
-        '--allow-local-target',
-      ], {
-        cwd: runnerApp,
-        env: ciEnv,
-        encoding: 'utf8',
-        timeout: 120_000,
-      });
       assert.equal(nonFlowRun.status, 0, `${nonFlowRun.stdout}\n${nonFlowRun.stderr}`);
       assert.match(nonFlowRun.stdout, /Publish gate \(fixture_preview\): admitted \(supplements\)/u);
 
@@ -461,6 +479,7 @@ test('external --target-url fixture gate proves a live running host even when ru
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+});
 });
 
 test('external proof postgres creates .context when absent and ships full routes without storefront-proof.json', async () => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -9,7 +9,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env } from 'node:process';
-import { after, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { request as playwrightRequest } from '@playwright/test';
 import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
@@ -133,6 +133,30 @@ function defaultFixtureHost() {
   return defaultFixture ??= start({ after(close) { closeDefaultFixture = close; } }, fixtureArgs);
 }
 
+async function runProcessAsync(
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv; timeoutMs?: number },
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const child = spawn(process.execPath, args, {
+    cwd: root,
+    env: options.env ?? env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout?.on('data', chunk => { stdout += String(chunk); });
+  child.stderr?.on('data', chunk => { stderr += String(chunk); });
+  const timer = options.timeoutMs
+    ? setTimeout(() => { child.kill('SIGKILL'); }, options.timeoutMs)
+    : undefined;
+  try {
+    const [status] = await once(child, 'close') as [number | null];
+    return { status, stdout, stderr };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   const entry = proof.routes?.selectionEntry?.[mode];
   assert.ok(entry, `The proof file needs a selection entry for ${mode}.`);
@@ -142,6 +166,7 @@ function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   return { cart: parsed.candidate, email: subject, termsAccepted: true, termsRevision: config.legal.revision };
 }
 
+describe('fixture host proofs', { concurrency: 4 }, () => {
 test('demo journey: default fixture journeys share one listener and open isolated sessions', async () => {
   const first = await defaultFixtureHost();
   const second = await defaultFixtureHost();
@@ -238,7 +263,7 @@ test('demo journey: HTTP admission refusals explain the remedy before action dis
 });
 
 test('demo journey: the offline state list matches the catalogue and its addresses resolve', async () => {
-  const command = spawnSync(process.execPath, ['lifecycle.mjs', 'preview', '--states', '--json'], { cwd: root, encoding: 'utf8' });
+  const command = await runProcessAsync(['lifecycle.mjs', 'preview', '--states', '--json'], {});
   assert.equal(command.status, 0, command.stderr);
   const states: ReturnType<typeof import('../host/fixture-mode.ts').fixtureStateList> = JSON.parse(command.stdout);
   assert.deepEqual(states, storefrontFixtureStates.map(({ clock: _clock, seed: _seed, ...state }) =>
@@ -2051,17 +2076,23 @@ test('demo journey: non-Vite host SIGTERM drains an active in-flight HTTP reques
   assert.equal(exited.status, 0);
 });
 
-test('the watched dev host entry keeps the mounted-credential refusals of the direct host entry', () => {
-  for (const args of [['--data-mode', 'fixture', '--port', '4393'], ['--port', '0']]) {
-    const direct = spawnSync(process.execPath, ['--experimental-strip-types', 'host/server.ts', ...args],
-      { cwd: root, encoding: 'utf8', env: { ...env, OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1' }, timeout: 30_000 });
-    const watched = spawnSync(process.execPath, ['--experimental-strip-types', 'dev.mjs', '--serve-host', ...args],
-      { cwd: root, encoding: 'utf8', env: { ...env, OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1' }, timeout: 30_000 });
+test('the watched dev host entry keeps the mounted-credential refusals of the direct host entry', async () => {
+  await Promise.all([['--data-mode', 'fixture', '--port', '4393'], ['--port', '0']].map(async args => {
+    const [direct, watched] = await Promise.all([
+      runProcessAsync(['--experimental-strip-types', 'host/server.ts', ...args], {
+        env: { ...env, OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1' },
+        timeoutMs: 30_000,
+      }),
+      runProcessAsync(['--experimental-strip-types', 'dev.mjs', '--serve-host', ...args], {
+        env: { ...env, OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1' },
+        timeoutMs: 30_000,
+      }),
+    ]);
     assert.notEqual(direct.status, 0, `direct entry must refuse ${args.join(' ')}`);
     assert.equal(watched.status, direct.status, `watched entry must refuse ${args.join(' ')} like the direct entry: ${watched.stderr}`);
     const code = /starter_[a-z_]+/u.exec(direct.stderr)?.[0];
     assert.ok(code && watched.stderr.includes(code), `same refusal code expected (${code}): ${watched.stderr}`);
-  }
+  }));
 });
 
 test('demo journey: interactive fixture simulate refuses expired recovery links, declined attempts, and embedded actions', async t => {
@@ -2079,14 +2110,13 @@ test('demo journey: interactive fixture simulate refuses expired recovery links,
   }
 });
 
-test('dev host entry logs named starter_dev_host_crash diagnostic on uncaught errors (R-28)', () => {
+test('dev host entry logs named starter_dev_host_crash diagnostic on uncaught errors (R-28)', async () => {
   const source = readFileSync(join(root, 'dev.mjs'), 'utf8');
   assert.match(source, /starter_dev_host_crash:/u);
   assert.match(source, /starter_dev_client_exit: code=\$\{code \?\? 'null'\} signal=\$\{signal \?\? 'null'\}/u);
-  const crashed = spawnSync(
-    process.execPath,
+  const crashed = await runProcessAsync(
     ['--experimental-strip-types', 'dev.mjs', '--serve-host', '--unknown-flag'],
-    { cwd: root, encoding: 'utf8', timeout: 15_000 },
+    { timeoutMs: 15_000 },
   );
   assert.notEqual(crashed.status, 0);
   assert.match(crashed.stderr, /\S/u);
@@ -2199,4 +2229,5 @@ test('planning projects fixture orders before generation and never silently spli
   assert.deepEqual((await preview()).options, []);
   cart.subscription.cadenceDays = -1;
   assert.deepEqual((await preview()).options, []);
+});
 });

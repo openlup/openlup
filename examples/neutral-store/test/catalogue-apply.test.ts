@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { env } from 'node:process';
 import { join } from 'node:path';
 import readline from 'node:readline/promises';
 import { text } from 'node:stream/consumers';
-import { after, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { catalogInternalGtin, type CatalogProductInput } from '@openlup/platform/catalog';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog/contracts';
@@ -313,6 +314,38 @@ function invoke(options: Options = {}, npmArgs?: string[]): Output {
   return { ...observation, report, status: result.status!, stdout: result.stdout, stderr: result.stderr };
 }
 
+async function invokeAsync(options: Options = {}, npmArgs?: string[]): Promise<Output> {
+  compileCache ??= mkdtempSync(join(tmpdir(), 'catalogue-apply-cache-'));
+  const preload = '--import=' + import.meta.url;
+  const child = spawn(npmArgs ? 'npm' : process.execPath,
+    npmArgs ?? [preload, 'lifecycle.mjs', 'catalogue', 'apply', ...(options.textOutput ? [] : ['--json']), ...options.args ?? []],
+    {
+      cwd: root,
+      env: {
+        ...env,
+        NODE_COMPILE_CACHE: compileCache,
+        OPENLUP_STARTER_PORT: options.port,
+        npm_config_loglevel: undefined,
+        [workerFlag]: '1',
+        ...(npmArgs && { npm_config_node_options: preload }),
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  child.stdin.end(JSON.stringify(options));
+  const [status] = await once(child, 'close') as [number | null];
+  assert.ok(stderr.includes('\nfixture: '), stderr);
+  const observation: Observation = JSON.parse(stderr.split('\nfixture: ').at(-1)!);
+  const report = options.textOutput ? { exitCode: status, findings: [],
+    receipts: stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) } : JSON.parse(stdout);
+  assert.equal(status, report.exitCode);
+  assert.ok(!stderr.includes('fixture-token'));
+  return { ...observation, report, status: status!, stdout, stderr };
+}
+
 function finding(result: Output, code: string, remedy: RegExp): Finding {
   assert.equal(result.status, 2, JSON.stringify(result.report));
   assert.equal(result.report.findings.length, 1);
@@ -357,11 +390,13 @@ function unverified(out: Output) {
 }
 
 if (!env[workerFlag]) {
+  compileCache ??= mkdtempSync(join(tmpdir(), 'catalogue-apply-cache-'));
   after(() => {
     if (compileCache) rmSync(compileCache, { recursive: true, force: true });
   });
 
-  test('catalogue apply validates authored input and resumes after each local refusal', { skip: nestedSkip }, async context => {
+  describe('catalogue apply CLI proofs', { skip: nestedSkip, concurrency: 2 }, () => {
+  test('catalogue apply validates authored input and resumes after each local refusal', { skip: nestedSkip, concurrency: 3 }, async context => {
     const media = (mediaRef: string) => ({ ...authored, product: { ...authored.product, presentation: { title: 'Notebook', mediaRef } } });
     const cases: [Options, string, RegExp, string[]][] = [
       [{ missingProduct: true }, 'OPENLUP_E_CATALOGUE_PRODUCT_REQUIRED', /Add the documented product/u, []],
@@ -387,25 +422,25 @@ if (!env[workerFlag]) {
       [{ declineAt: 1 }, 'OPENLUP_E_CATALOGUE_CONFIRMATION_INVALID', /type approve only if you intend it/u, ordered.slice(0, 11)],
       [{ wrongTarget: true }, 'starter_seed_demonstration_database_required', /Use the database that belongs to this configuration/u, ['marker']],
     ];
-    for (const [options, code, remedy, steps] of cases) await context.test(code, () => {
-      const refused = invoke(options);
+    await Promise.all(cases.map(([options, code, remedy, steps]) => context.test(code, async () => {
+      const refused = await invokeAsync(options);
       finding(refused, code, remedy);
       assert.deepEqual(refused.trace, steps);
       assert.deepEqual(Object.keys(refused.state.publications), []);
       const corrected = options.mediaIoError ? { declaration: media('/media/light.svg') } : {};
-      complete(invoke({ ...corrected, state: refused.state }));
-    });
+      complete(await invokeAsync({ ...corrected, state: refused.state }));
+    })));
   });
 
-  test('catalogue apply orders previews before initial prices, issues two revisions and then verifies', { skip: nestedSkip }, () => {
-    const first = invoke();
+  test('catalogue apply orders previews before initial prices, issues two revisions and then verifies', { skip: nestedSkip }, async () => {
+    const first = await invokeAsync();
     complete(first);
     assert.deepEqual(first.trace, ordered);
     assert.deepEqual(Object.keys(first.state.drafts), ['1', '2']);
     assert.equal(Object.keys(first.state.decisions).length, 2);
     assert.equal(Object.keys(first.state.publications).length, 2);
     assert.equal(Object.keys(first.state.prices).length, 2);
-    const verified = invoke({ state: first.state });
+    const verified = await invokeAsync({ state: first.state });
     complete(verified);
     noWrites(verified, first.state);
     assert.deepEqual(verified.trace, observed);
@@ -414,15 +449,15 @@ if (!env[workerFlag]) {
     assert.deepEqual(verified.report.receipts.slice(2).map(row => row.prices[0]?.subscriptionUnitPriceMinor), [1800, 2560]);
   });
 
-  test('initial sign-in refusals give the same safe guidance in JSON and human output', { skip: nestedSkip }, () => {
+  test('initial sign-in refusals give the same safe guidance in JSON and human output', { skip: nestedSkip }, async () => {
     const cases = [['email', 'challenge', 'starter_input_invalid'], ['token', 'redeem', 'starter_input_invalid'],
       ['token', 'redeem', 'starter_auth_invalid']] as const;
-    const results = cases.map(([invalidInput, step, code]) => {
+    const results = await Promise.all(cases.map(async ([invalidInput, step, code]) => {
       const options = { invalidInput, failAt: ordered.indexOf(step) + 1, refusal: { code } };
-      const result = invoke(options);
+      const result = await invokeAsync(options);
       const row = finding(result, code, /active administrator account or its current invitation.*If a new matching message appears.*ten minutes/u);
       assert.equal(row.path, 'auth.operator');
-      const human = invoke({ ...options, textOutput: true });
+      const human = await invokeAsync({ ...options, textOutput: true });
       const block = `${code}\nObserved: ${row.observed}\nCause: ${row.cause}\nFix: ${row.fix}\nRecheck: ${row.recheck}\n`;
       assert.equal(human.status, 2);
       const refusalStarts = human.stderr.indexOf(`${code}\n`);
@@ -436,29 +471,29 @@ if (!env[workerFlag]) {
         assert.deepEqual(output.report.receipts, []);
       }
       return { stdout: result.stdout, guidance: block.slice(code.length) };
-    });
+    }));
     assert.equal(results[0]!.stdout, results[1]!.stdout);
     assert.equal(results[0]!.guidance, results[1]!.guidance);
     assert.equal(results[0]!.guidance, results[2]!.guidance);
   });
 
-  test('prepare-only uses the configured origin or local port and stops after writing the draft', { skip: nestedSkip }, () => {
+  test('prepare-only uses the configured origin or local port and stops after writing the draft', { skip: nestedSkip }, async () => {
     for (const options of [{ port: '' }, { port: '04320' }, { port: '6000', publicOrigin: 'https://store.example.test:4443' }]) {
-      const result = invoke({ ...options, args: ['--prepare-only'] });
+      const result = await invokeAsync({ ...options, args: ['--prepare-only'] });
       assert.equal(result.status, 0, result.stdout);
       assert.deepEqual(result.trace, ordered.slice(0, 10));
       assert.deepEqual(result.report.receipts.map(row => row.stage), ['release.save', 'release.prepare']);
       assert.deepEqual(writes(result), ['save:1', 'prepare:1']);
     }
     for (const port of ['--invalid', '1023', '65536', '1e4', '6000']) {
-      const refused = invoke({ port });
+      const refused = await invokeAsync({ port });
       finding(refused, 'starter_port_invalid', /OPENLUP_STARTER_PORT.*1024 to 65535.*same catalogue apply command/u);
       assert.deepEqual(refused.trace, []);
       assert.deepEqual(refused.report.receipts, []);
     }
   });
 
-  test('catalogue apply stops and resumes at each refused host stage', { skip: nestedSkip }, async context => {
+  test('catalogue apply stops and resumes at each refused host stage', { skip: nestedSkip, concurrency: 3 }, async context => {
     const owners: [string, string, RegExp, 'last'?][] = [
       ['challenge', 'operator_required', /Restart catalogue apply with the same flags under an active administrator/u],
       ['redeem', 'starter_auth_invalid', /Use the email for the active administrator account or its current invitation/u],
@@ -489,48 +524,50 @@ if (!env[workerFlag]) {
       ['publish:2', 'publication_price_readiness', /Use the native readiness remedy/u],
       ['exact:2', 'catalog_publication_receipt_invalid', /Reload the current draft and head/u],
     ];
-    await context.test('transport unavailable before marker', () => {
-      const denied = invoke({ failAt: 1 });
-      finding(denied, 'OPENLUP_E_CATALOGUE_APPLY_UNAVAILABLE', /Check the running demo/u);
-      assert.deepEqual(denied.trace, ['marker']);
-      complete(invoke({ state: denied.state }));
-    });
     owners.push(['price-apply:SECOND', 'expected_state_mismatch', /restore the declared amount to it and resume/u]);
     owners.push(['price-apply:FIRST', 'starter_catalogue_derived_price_zero', /Choose a base that derives a positive/u]);
-    for (const [stage, code, remedy, occurrence] of owners) await context.test(stage + ' ' + code + (occurrence ? ' readback' : ''), () => {
-      const failAt = (occurrence ? ordered.lastIndexOf(stage) : ordered.indexOf(stage)) + 1;
-      assert.ok(failAt > 0);
-      const issues = [{ code: 'fixture_owner_issue', path: 'basePrices' }];
-      const refused = invoke({ failAt, refusal: { code, issues } });
-      const row = finding(refused, code, remedy);
-      assert.deepEqual(refused.trace, ordered.slice(0, failAt));
-      assert.deepEqual(row.issues, issues);
-      if (code === 'operator_mismatch') assert.match(row.fix, /npm run catalogue:apply -- --json/u);
-      if (occurrence && stage.startsWith('price-preview:'))
-        assert.ok(refused.report.receipts.some(receipt => receipt.stage === 'price.apply' && receipt.prices.some(item =>
-          item.entryId === price(refused.state, stage.endsWith('FIRST') ? 0 : 1).entryId)));
-      if (stage.startsWith('price-apply:')) {
-        assert.equal(row.subject, stage.split(':')[1]);
-        assert.equal(row.reason, code);
-        assert.equal(row.path, 'basePrices');
-      }
-      complete(invoke({ state: refused.state }));
-    });
-    await context.test('Activation approval declined', () => {
-      const refused = invoke({ declineAt: 2 });
-      finding(refused, 'OPENLUP_E_CATALOGUE_CONFIRMATION_INVALID', /type approve only if you intend it/u);
-      assert.deepEqual(refused.trace, ordered.slice(0, ordered.lastIndexOf('approval') + 1));
-      assert.equal(refused.state.head?.revision, 1);
-      complete(invoke({ state: refused.state }));
-    });
+    await Promise.all([
+      context.test('transport unavailable before marker', async () => {
+        const denied = await invokeAsync({ failAt: 1 });
+        finding(denied, 'OPENLUP_E_CATALOGUE_APPLY_UNAVAILABLE', /Check the running demo/u);
+        assert.deepEqual(denied.trace, ['marker']);
+        complete(await invokeAsync({ state: denied.state }));
+      }),
+      ...owners.map(([stage, code, remedy, occurrence]) => context.test(stage + ' ' + code + (occurrence ? ' readback' : ''), async () => {
+        const failAt = (occurrence ? ordered.lastIndexOf(stage) : ordered.indexOf(stage)) + 1;
+        assert.ok(failAt > 0);
+        const issues = [{ code: 'fixture_owner_issue', path: 'basePrices' }];
+        const refused = await invokeAsync({ failAt, refusal: { code, issues } });
+        const row = finding(refused, code, remedy);
+        assert.deepEqual(refused.trace, ordered.slice(0, failAt));
+        assert.deepEqual(row.issues, issues);
+        if (code === 'operator_mismatch') assert.match(row.fix, /npm run catalogue:apply -- --json/u);
+        if (occurrence && stage.startsWith('price-preview:'))
+          assert.ok(refused.report.receipts.some(receipt => receipt.stage === 'price.apply' && receipt.prices.some(item =>
+            item.entryId === price(refused.state, stage.endsWith('FIRST') ? 0 : 1).entryId)));
+        if (stage.startsWith('price-apply:')) {
+          assert.equal(row.subject, stage.split(':')[1]);
+          assert.equal(row.reason, code);
+          assert.equal(row.path, 'basePrices');
+        }
+        complete(await invokeAsync({ state: refused.state }));
+      })),
+      context.test('Activation approval declined', async () => {
+        const refused = await invokeAsync({ declineAt: 2 });
+        finding(refused, 'OPENLUP_E_CATALOGUE_CONFIRMATION_INVALID', /type approve only if you intend it/u);
+        assert.deepEqual(refused.trace, ordered.slice(0, ordered.lastIndexOf('approval') + 1));
+        assert.equal(refused.state.head?.revision, 1);
+        complete(await invokeAsync({ state: refused.state }));
+      }),
+    ]);
   });
 
-  test('catalogue apply stops at a startup Publish refusal and retains native guidance', { skip: nestedSkip }, () => {
+  test('catalogue apply stops at a startup Publish refusal and retains native guidance', { skip: nestedSkip }, async () => {
     const failAt = ordered.indexOf('publish:2') + 1;
     const message = 'Observed: Job unready Cause: Startup Fix: Check the promotion job Recheck: Retry the original request';
     const refusal = { code: 'publication_price_readiness', reason: 'promotion_watchdog_not_ready', path: 'pricing.readiness',
       subject: 'promotion_watchdog_not_ready', issues: [{ code: 'publication_price_readiness' }], message };
-    const refused = invoke({ failAt, refusal });
+    const refused = await invokeAsync({ failAt, refusal });
     const row = finding(refused, refusal.code, /Check the promotion job/u);
     assert.equal(row.path, refusal.path);
     assert.equal(row.reason, refusal.reason);
@@ -538,10 +575,10 @@ if (!env[workerFlag]) {
     assert.deepEqual(row.issues, refusal.issues);
     assert.equal(row.recheck, 'Retry the original request');
     assert.deepEqual(refused.trace, ordered.slice(0, failAt));
-    complete(invoke({ state: refused.state }));
+    complete(await invokeAsync({ state: refused.state }));
   });
 
-  test('catalogue apply stops at a hard publication authority refusal and preserves owner guidance', { skip: nestedSkip }, () => {
+  test('catalogue apply stops at a hard publication authority refusal and preserves owner guidance', { skip: nestedSkip }, async () => {
     const failAt = ordered.indexOf('publish:2') + 1;
     const code = 'publication_authority_unavailable';
     const path = 'pricing.readiness';
@@ -553,46 +590,46 @@ if (!env[workerFlag]) {
     const message = `Observed: ${observed} Cause: ${cause} Fix: ${fix} Recheck: ${recheck}`;
     const issues = [{ code, path, message, subject }];
     const refusal = { code, path, subject, message, issues };
-    const result = invoke({ failAt, refusal });
+    const result = await invokeAsync({ failAt, refusal });
     assert.deepEqual(finding(result, code, /verify the revision and provenance/u),
       { code, path, subject, issues, observed, cause, fix, recheck });
     assert.deepEqual(result.trace, ordered.slice(0, failAt));
     assert.equal(result.state.head?.revision, 1);
   });
 
-  test('catalogue copy requires Release and Activation, then refuses unchanged presentation with a recoverable remedy', { skip: nestedSkip }, () => {
+  test('catalogue copy requires Release and Activation, then refuses unchanged presentation with a recoverable remedy', { skip: nestedSkip }, async () => {
     const args = ['--copy'];
-    const beforeRelease = invoke({ args });
+    const beforeRelease = await invokeAsync({ args });
     finding(beforeRelease, 'starter_catalogue_copy_requires_published', /npm run catalogue:apply without --copy or --reprice/u);
     assert.deepEqual(beforeRelease.trace, ordered.slice(0, 7));
-    const first = invoke({ failAt: ordered.indexOf('lookup:2') + 1 });
+    const first = await invokeAsync({ failAt: ordered.indexOf('lookup:2') + 1 });
     assert.equal(first.state.head?.revision, 1);
-    const beforeActivation = invoke({ args, state: first.state });
+    const beforeActivation = await invokeAsync({ args, state: first.state });
     finding(beforeActivation, 'starter_catalogue_copy_requires_published', /npm run catalogue:apply without --copy or --reprice/u);
     assert.deepEqual(beforeActivation.trace, [...ordered.slice(0, 7), 'exact:1', 'lookup:2']);
-    const active = invoke({ state: beforeActivation.state });
+    const active = await invokeAsync({ state: beforeActivation.state });
     complete(active);
-    const unchanged = invoke({ args, state: active.state,
+    const unchanged = await invokeAsync({ args, state: active.state,
       declaration: { ...authored, copyPresentation: authored.product.presentation } });
     finding(unchanged, 'starter_catalogue_copy_unchanged', /Edit the intended presentation in copyPresentation/u);
     assert.deepEqual(unchanged.trace.slice(-3), ['lookup:2', 'exact:2', 'get']);
     assert.deepEqual(unchanged.state, active.state);
-    const copied = invoke({ args, state: unchanged.state });
+    const copied = await invokeAsync({ args, state: unchanged.state });
     assert.equal(copied.status, 0, JSON.stringify(copied.report.findings));
     assert.equal(copied.state.head?.revision, 3);
   });
 
-  test('reprice reviews the live base and estimate before approval and verifies each committed price', { skip: nestedSkip }, () => {
+  test('reprice reviews the live base and estimate before approval and verifies each committed price', { skip: nestedSkip }, async () => {
     for (const subscription of [false, true]) {
       const first = authored.product.skus[0]!;
       const product = { ...authored.product, skus: [{ ...first, sell: { oneTime: !subscription, subscription } }, authored.product.skus[1]!] };
-      const initial = invoke({ declaration: { ...authored, product } });
+      const initial = await invokeAsync({ declaration: { ...authored, product } });
       complete(initial);
       const options = { args: repriceArgs, declaration: { ...replacement, product }, state: initial.state };
-      const declined = invoke({ ...options, declineAt: 1 });
+      const declined = await invokeAsync({ ...options, declineAt: 1 });
       finding(declined, 'OPENLUP_E_CATALOGUE_CONFIRMATION_INVALID', /type approve only if you intend it/u);
       noWrites(declined, initial.state);
-      const changed = invoke(options);
+      const changed = await invokeAsync(options);
       complete(changed);
       assert.deepEqual(changed.trace.slice(-5), ['price-preview:FIRST:amount', 'price-preview:SECOND', 'approval',
         'price-apply:FIRST', 'price-preview:FIRST']);
@@ -608,7 +645,7 @@ if (!env[workerFlag]) {
       assert.deepEqual(committed(changed)[0], { stage: 'price.reprice', outcome: 'committed',
         productId: initial.state.drafts[1]!.productId, draftId: authored.draftId, draftRevision: 2, head: initial.state.head, currency,
         prices: [{ ...price(changed.state), skuId, currency, previous, policyRevisionId: policy.revisionId, subscriptionUnitPriceMinor: 2090 }] });
-      const rerun = invoke({ ...options, state: changed.state });
+      const rerun = await invokeAsync({ ...options, state: changed.state });
       complete(rerun);
       noWrites(rerun, changed.state);
       assert.deepEqual(rerun.trace, observed);
@@ -617,45 +654,45 @@ if (!env[workerFlag]) {
     }
   });
 
-  test('another administrator can reprice and verify after a presentation successor', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('another administrator can reprice and verify after a presentation successor', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
-    const changed = invoke({ args: repriceArgs, actor: alternate, state: initial.state, declaration: replacement });
+    const changed = await invokeAsync({ args: repriceArgs, actor: alternate, state: initial.state, declaration: replacement });
     complete(changed);
     assert.equal(changed.state.priceReceipts[changed.changes[0]!.key]!.actorId, alternate);
-    const copied = invoke({ args: ['--copy'], state: changed.state, declaration: replacement });
+    const copied = await invokeAsync({ args: ['--copy'], state: changed.state, declaration: replacement });
     assert.equal(copied.state.head?.revision, 3);
     for (const state of [changed.state, copied.state]) {
-      const verified = invoke({ actor: alternate, state, declaration: replacement });
+      const verified = await invokeAsync({ actor: alternate, state, declaration: replacement });
       assert.equal(verified.status, 0, JSON.stringify(verified.report.findings));
       noWrites(verified, state);
       assert.deepEqual(verified.trace, observed);
       assert.equal(verified.report.receipts[2]!.prices[0]!.subscriptionUnitPriceMinor, 2090);
     }
-    const copy = invoke({ args: ['--copy'], actor: alternate, state: changed.state, declaration: replacement });
+    const copy = await invokeAsync({ args: ['--copy'], actor: alternate, state: changed.state, declaration: replacement });
     const mismatch = finding(copy, 'starter_catalogue_publication_actor_mismatch', /^Have the original issuing administrator sign in/u);
     assert.match(mismatch.fix, /npm run catalogue:apply -- --json --copy/u);
     assert.equal(copy.trace.at(-1), 'exact:1');
     noWrites(copy, changed.state);
-    const release = invoke({ failAt: ordered.indexOf('lookup:2') + 1 });
+    const release = await invokeAsync({ failAt: ordered.indexOf('lookup:2') + 1 });
     for (const args of [[], ['--prepare-only']]) {
-      const resume = invoke({ args, actor: alternate, state: release.state });
+      const resume = await invokeAsync({ args, actor: alternate, state: release.state });
       finding(resume, 'starter_catalogue_publication_actor_mismatch', /^Have the original issuing administrator sign in/u);
       noWrites(resume, release.state);
     }
     for (const state of [undefined, release.state]) {
-      const unpublished = invoke({ args: repriceArgs, ...(state && { state }) });
+      const unpublished = await invokeAsync({ args: repriceArgs, ...(state && { state }) });
       const row = finding(unpublished, 'starter_catalogue_copy_requires_published', /without --copy or --reprice first/u);
       assert.equal(row.recheck, 'Check that Activation is published before using --copy or --reprice.');
       assert.deepEqual(writes(unpublished), []);
     }
   });
 
-  test('concurrent reviews use distinct administrator keys and stop the stale attempt', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('concurrent reviews use distinct administrator keys and stop the stale attempt', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     const options = { args: repriceArgs, declaration: replacement, state: initial.state };
-    const raced = invoke({ ...options, actor: alternate, approveAfter: options });
+    const raced = await invokeAsync({ ...options, actor: alternate, approveAfter: options });
     const row = finding(raced, 'expected_state_mismatch', recovery);
     assert.equal(row.reason, 'expected_state_mismatch');
     assert.equal(row.subject, 'FIRST');
@@ -668,14 +705,14 @@ if (!env[workerFlag]) {
     assert.equal(winner.actorId, actorId);
     assert.deepEqual(winner.previous, raced.changes[0]!.expected);
     assert.notEqual(winner.key, raced.changes[0]!.key);
-    const rerun = invoke({ ...options, actor: alternate, state: raced.state });
+    const rerun = await invokeAsync({ ...options, actor: alternate, state: raced.state });
     complete(rerun);
     noWrites(rerun, raced.state);
     assert.deepEqual(rerun.prompts, []);
   });
 
-  test('published price checks distinguish replacements, missing bases, schedules and ambiguity', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('published price checks distinguish replacements, missing bases, schedules and ambiguity', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     const state = initial.state;
     const skuId = state.drafts[1]!.payload.skus[0]!.id;
@@ -691,7 +728,7 @@ if (!env[workerFlag]) {
         [{ ambiguous: ['FIRST'] }, 'base_price_ambiguous', /Route the duplicate to the pricing owner/u],
         [{ ineligible: ['FIRST'] }, 'starter_catalogue_reprice_requires_active', /Publish Activation for a draft product/u],
       ] as const) {
-        const result = invoke({ ...options, ...extra } as Options);
+        const result = await invokeAsync({ ...options, ...extra } as Options);
         const row = finding(result, code, remedy);
         assert.equal(row.subject, 'FIRST');
         assert.equal(row.path, 'basePrices');
@@ -701,18 +738,18 @@ if (!env[workerFlag]) {
           ? (args === repriceArgs ? 'price-preview:FIRST:amount' : 'price-preview:FIRST') : 'price-preview:SECOND');
       }
       if (args !== repriceArgs) {
-        const required = invoke(options);
+        const required = await invokeAsync(options);
         assert.ok(!required.trace.some(step => step.endsWith(':amount')));
         const row = finding(required, 'starter_catalogue_reprice_required', /set the declared amount to the live price/u);
         assert.equal(row.subject, 'FIRST');
         assert.equal(required.trace.at(-1), 'price-preview:SECOND');
         noWrites(required, state);
       }
-      const matchedSchedule = invoke({ args, state, pending: ['FIRST'] });
+      const matchedSchedule = await invokeAsync({ args, state, pending: ['FIRST'] });
       finding(matchedSchedule, 'starter_catalogue_price_scheduled', /clear the scheduled base price first/u);
       noWrites(matchedSchedule, state);
       assert.ok(!matchedSchedule.trace.some(step => step.endsWith(':amount')));
-      const restored = invoke({ args, state });
+      const restored = await invokeAsync({ args, state });
       assert.equal(restored.status, 0, JSON.stringify(restored.report.findings));
     }
     const repaired = structuredClone(missing);
@@ -720,23 +757,23 @@ if (!env[workerFlag]) {
       expected: { entryId: null, unitPriceMinor: null } });
     assert.equal(repair.outcome, 'committed');
     assert.equal(repair.receipt?.previous, null);
-    const verified = invoke({ state: repaired });
+    const verified = await invokeAsync({ state: repaired });
     complete(verified);
     noWrites(verified, repaired);
     assert.equal(verified.report.receipts[2]!.prices[0]!.entryId, repair.receipt?.current.entryId);
-    const changed = invoke({ state, args: repriceArgs, declaration: replacement });
+    const changed = await invokeAsync({ state, args: repriceArgs, declaration: replacement });
     complete(changed);
     for (const args of [[], ['--copy']]) {
-      const verified = invoke({ args, state: changed.state, declaration: replacement });
+      const verified = await invokeAsync({ args, state: changed.state, declaration: replacement });
       assert.equal(verified.status, 0, JSON.stringify(verified.report.findings));
       assert.ok(!writes(verified).some(step => step.startsWith('price-apply')));
     }
   });
 
-  test('a stale second SKU leaves the first receipt and immediate verification intact', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('a stale second SKU leaves the first receipt and immediate verification intact', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
-    const result = invoke({ args: repriceArgs, state: initial.state, stale: 'SECOND',
+    const result = await invokeAsync({ args: repriceArgs, state: initial.state, stale: 'SECOND',
       declaration: { ...replacement, basePrices: { ...replacement.basePrices, SECOND: 3000 } } });
     const row = finding(result, 'expected_state_mismatch', recovery);
     assert.equal(row.subject, 'SECOND');
@@ -748,30 +785,30 @@ if (!env[workerFlag]) {
     assert.equal(Object.keys(result.state.priceReceipts).length, Object.keys(initial.state.priceReceipts).length + 1);
   });
 
-  test('a schedule reported in the amount review or added after approval prevents a write', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('a schedule reported in the amount review or added after approval prevents a write', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     const options = { args: repriceArgs, state: initial.state, declaration: replacement };
-    const reviewed = invoke({ ...options, pendingOnAmount: 'FIRST' });
+    const reviewed = await invokeAsync({ ...options, pendingOnAmount: 'FIRST' });
     finding(reviewed, 'starter_catalogue_price_scheduled', /clear the scheduled base price first/u);
     assert.deepEqual(reviewed.trace.slice(-2), ['price-preview:FIRST:amount', 'price-preview:SECOND']);
     assert.deepEqual(reviewed.prompts, []);
     noWrites(reviewed, initial.state);
-    const refused = invoke({ ...options, pendingAfterReview: 'FIRST' });
+    const refused = await invokeAsync({ ...options, pendingAfterReview: 'FIRST' });
     finding(refused, 'expected_state_mismatch', recovery);
     assert.deepEqual(refused.trace.slice(-2), ['approval', 'price-apply:FIRST']);
     assert.deepEqual(refused.state, initial.state);
   });
 
-  test('a preview policy rollover stops every mode before a schedule can continue the scan', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('a preview policy rollover stops every mode before a schedule can continue the scan', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     const cases: Options[] = [
       ...[[], ['--copy'], repriceArgs].map(args => ({ args, pending: ['FIRST'], rollPolicyAtPreview: 'price-preview:FIRST' })),
       { args: repriceArgs, declaration: replacement, pendingOnAmount: 'FIRST', rollPolicyAtPreview: 'price-preview:FIRST:amount' },
     ];
     for (const options of cases) {
-      const result = invoke({ ...options, state: initial.state });
+      const result = await invokeAsync({ ...options, state: initial.state });
       const row = finding(result, 'starter_catalogue_d2c_policy_required', /Restore one valid effective D2C policy/u);
       assert.equal(row.subject, 'FIRST');
       assert.equal(result.trace.at(-1), options.rollPolicyAtPreview);
@@ -781,18 +818,18 @@ if (!env[workerFlag]) {
     }
   });
 
-  test('reprice preserves its receipt and stops when readback cannot verify', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('reprice preserves its receipt and stops when readback cannot verify', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     const options = { args: repriceArgs, state: initial.state, declaration: replacement };
     const declaration = { ...replacement, basePrices: { ...replacement.basePrices, SECOND: 3000 } };
     for (const refresh of ['actor', 'list'] as const) {
-      const refused = invoke({ ...options, refresh, refreshBeforeApply: true });
+      const refused = await invokeAsync({ ...options, refresh, refreshBeforeApply: true });
       const code = refresh === 'actor' ? 'operator_required' : 'starter_catalogue_reprice_review_required';
       finding(refused, code, refresh === 'actor'
         ? /Restart --reprice with the same flags under an active administrator/u : /Start a fresh --reprice/u);
       noWrites(refused, initial.state);
-      const result = invoke({ ...options, refresh });
+      const result = await invokeAsync({ ...options, refresh });
       const row = unverified(result);
       assert.equal(row.reason, code);
       assert.match(row.fix, refresh === 'actor' ? /Use an active administrator/u : /the effective list for the next review/u);
@@ -800,7 +837,7 @@ if (!env[workerFlag]) {
       assert.equal(result.trace.at(-1), 'price-target');
     }
     for (const readback of ['list', 'missing', 'entry', 'amount', 'figure', 'policy', 'pending', 'rolled-policy'] as const) {
-      const result = invoke({ ...options, readback, declaration });
+      const result = await invokeAsync({ ...options, readback, declaration });
       const row = unverified(result);
       assert.equal(row.reason, readback === 'policy' || readback === 'rolled-policy' ? 'starter_catalogue_d2c_policy_required' :
         readback === 'pending' ? 'starter_catalogue_price_scheduled' : readback === 'list' ? 'price_list_not_active' : undefined);
@@ -808,7 +845,7 @@ if (!env[workerFlag]) {
       assert.equal(result.trace.at(-1), 'price-preview:FIRST');
       assert.deepEqual(writes(result), ['price-apply:FIRST']);
       assert.deepEqual(price(result.state, 1), price(initial.state, 1));
-      const verified = invoke({ state: result.state, declaration });
+      const verified = await invokeAsync({ state: result.state, declaration });
       const remaining = finding(verified, 'starter_catalogue_reprice_required', /set the declared amount to the live price/u);
       assert.equal(remaining.subject, 'SECOND');
       assert.ok(!verified.trace.some(step => step.endsWith(':amount')));
@@ -818,14 +855,14 @@ if (!env[workerFlag]) {
     }
   });
 
-  test('a policy, list or amount refusal stops on the second SKU with only the first receipt', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('a policy, list or amount refusal stops on the second SKU with only the first receipt', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     const declaration = { ...replacement, basePrices: { ...replacement.basePrices, SECOND: 3000 } };
     assert.equal(deriveSubscriptionUnitPrice(price(initial.state, 1).unitPriceMinor, coarsePolicy), 0);
     assert.ok(deriveSubscriptionUnitPrice(declaration.basePrices.SECOND, coarsePolicy) > 0);
     for (const stopSecond of ['policy', 'expired', 'zero-old', 'derived-zero', 'list'] as const) {
-      const result = invoke({ args: repriceArgs, state: initial.state, declaration, stopSecond });
+      const result = await invokeAsync({ args: repriceArgs, state: initial.state, declaration, stopSecond });
       const code = stopSecond === 'list' ? 'price_list_not_active' : stopSecond === 'derived-zero'
         ? 'starter_catalogue_derived_price_zero' : 'starter_catalogue_d2c_policy_required';
       const row = finding(result, code, recovery);
@@ -839,18 +876,18 @@ if (!env[workerFlag]) {
     }
   });
 
-  test('default observes a committed entry before refusing an unapplied amount after policy rollover', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('default observes a committed entry before refusing an unapplied amount after policy rollover', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     const declaration = { ...replacement, basePrices: { FIRST: 3200, SECOND: 2900 } };
-    const result = invoke({ args: repriceArgs, state: initial.state, declaration, loseRepriceReply: true });
+    const result = await invokeAsync({ args: repriceArgs, state: initial.state, declaration, loseRepriceReply: true });
     const lost = finding(result, 'OPENLUP_E_CATALOGUE_APPLY_UNAVAILABLE', recovery);
     assert.notEqual(lost.observed, 'committed; figure not verified');
     assert.deepEqual(result.trace.slice(-2), ['approval', 'price-apply:FIRST']);
     assert.deepEqual(committed(result), []);
     assert.equal(price(result.state).unitPriceMinor, 3200);
     assert.deepEqual(price(result.state, 1), price(initial.state, 1));
-    const verified = invoke({ state: result.state, declaration, rolledPolicy: true });
+    const verified = await invokeAsync({ state: result.state, declaration, rolledPolicy: true });
     const rejected = finding(verified, 'starter_catalogue_derived_price_zero', /Choose a base that derives a positive/u);
     assert.equal(rejected.subject, 'SECOND');
     noWrites(verified, result.state);
@@ -860,11 +897,11 @@ if (!env[workerFlag]) {
       policyRevisionId: coarsePolicy.revisionId, subscriptionUnitPriceMinor: 3000 });
   });
 
-  test('default observes a later committed price despite refusals on earlier SKUs', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('default observes a later committed price despite refusals on earlier SKUs', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     const declaration = { ...authored, basePrices: { ...authored.basePrices, SECOND: 3200 } };
-    const lost = invoke({ args: repriceArgs, state: initial.state, declaration, loseRepriceReply: true });
+    const lost = await invokeAsync({ args: repriceArgs, state: initial.state, declaration, loseRepriceReply: true });
     assert.deepEqual(writes(lost), ['price-apply:SECOND']);
     assert.deepEqual(committed(lost), []);
     assert.equal(price(lost.state, 1).unitPriceMinor, 3200);
@@ -872,7 +909,7 @@ if (!env[workerFlag]) {
       [{ pending: ['FIRST'] }, 'starter_catalogue_price_scheduled', policy.revisionId, 3040],
       [{ rolledPolicy: true }, 'starter_catalogue_derived_price_zero', coarsePolicy.revisionId, 3000],
     ] as const) {
-      const result = invoke({ ...extra, state: lost.state, declaration });
+      const result = await invokeAsync({ ...extra, state: lost.state, declaration });
       assert.equal(result.status, 2);
       assert.deepEqual(result.trace, observed);
       noWrites(result, lost.state);
@@ -884,18 +921,18 @@ if (!env[workerFlag]) {
       const rejected = finding(result, code, 'rolledPolicy' in extra ? /positive subscription price/u : /clear the scheduled base price first/u);
       assert.equal(rejected.subject, 'FIRST');
     }
-    const refused = invoke({ state: lost.state, declaration, pending: ['FIRST'], ambiguous: ['SECOND'] });
+    const refused = await invokeAsync({ state: lost.state, declaration, pending: ['FIRST'], ambiguous: ['SECOND'] });
     noWrites(refused, lost.state);
     assert.deepEqual(refused.report.findings.map(({ code, subject }) => [code, subject]), [
       ['starter_catalogue_price_scheduled', 'FIRST'], ['base_price_ambiguous', 'SECOND'],
     ]);
   });
 
-  test('a list switch during preview asks for a fresh reprice before approval', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('a list switch during preview asks for a fresh reprice before approval', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     for (const pending of [[], ['FIRST']]) {
-      const result = invoke({ args: repriceArgs, state: initial.state, declaration: replacement, listSwitched: true, pending });
+      const result = await invokeAsync({ args: repriceArgs, state: initial.state, declaration: replacement, listSwitched: true, pending });
       const row = finding(result, 'starter_catalogue_reprice_review_required', /Start a fresh --reprice/u);
       assert.doesNotMatch(row.fix, /restore the effective list/iu);
       assert.equal(result.trace.at(-1), 'price-preview:FIRST');
@@ -903,19 +940,19 @@ if (!env[workerFlag]) {
       noWrites(result, initial.state);
     }
     for (const args of [[], ['--copy']]) {
-      const result = invoke({ args, state: initial.state, listSwitched: true, pending: ['FIRST'] });
+      const result = await invokeAsync({ args, state: initial.state, listSwitched: true, pending: ['FIRST'] });
       finding(result, 'price_list_not_active', /effective list/u);
       assert.equal(result.trace.at(-1), 'price-preview:FIRST');
       noWrites(result, initial.state);
     }
   });
 
-  test('amount preview list refusal asks for a fresh reprice with the original flags', { skip: nestedSkip }, () => {
+  test('amount preview list refusal asks for a fresh reprice with the original flags', { skip: nestedSkip }, async () => {
     const args = ['--configuration', 'coffee'];
     const configurationId = 'coffee';
-    const initial = invoke({ args, configurationId });
+    const initial = await invokeAsync({ args, configurationId });
     complete(initial);
-    const result = invoke({ args: [...args, '--reprice'], configurationId, state: initial.state, declaration: replacement,
+    const result = await invokeAsync({ args: [...args, '--reprice'], configurationId, state: initial.state, declaration: replacement,
       failAt: observed.indexOf('price-preview:FIRST') + 2, refusal: { code: 'price_list_not_active' } });
     const row = finding(result, 'starter_catalogue_reprice_review_required', /Start a fresh --reprice/u);
     assert.match(row.fix, /npm run catalogue:apply -- --json --configuration coffee --reprice/u);
@@ -930,16 +967,16 @@ if (!env[workerFlag]) {
     basePrices: { ...authored.basePrices, THIRD: 3500 } };
   const stoppedScan = [...observed.slice(0, -1), 'email', 'challenge', 'token', 'redeem', 'price-target'];
 
-  test('published price scans continue only for local price findings and retain completed observations', { skip: nestedSkip }, async context => {
+  test('published price scans continue only for local price findings and retain completed observations', { skip: nestedSkip, concurrency: 3 }, async context => {
     const configurationId = 'coffee';
     const flags = ['--configuration', configurationId];
     const declaration = threeSkuDeclaration;
-    const initial = invoke({ args: flags, configurationId, declaration });
+    const initial = await invokeAsync({ args: flags, configurationId, declaration });
     complete(initial);
     const { state } = initial;
     const options = { configurationId, declaration, state };
     const release = Object.values(state.publications).find(publication => publication.head.revision === 1)!;
-    const copied = invoke({ ...options, args: [...flags, '--copy'] });
+    const copied = await invokeAsync({ ...options, args: [...flags, '--copy'] });
     assert.equal(copied.status, 0, JSON.stringify(copied.report.findings));
     const scan = [...observed, 'price-preview:THIRD'];
     const cases: [code: string | undefined, continues: boolean, remedy: RegExp][] = [
@@ -957,55 +994,57 @@ if (!env[workerFlag]) {
       ['starter_unrecognized_fixture_refusal', false, /Review the reported refusal before restarting/u],
       [undefined, false, /Check the running demo/u],
     ];
-    for (const mode of [undefined, '--copy', '--reprice']) {
+    await Promise.all([undefined, '--copy', '--reprice'].flatMap(mode => {
       const label = mode ?? 'default';
       const args = mode ? [...flags, mode] : flags;
       const trace = mode === '--copy' ? copied.trace : scan;
       const stop = trace.indexOf('price-preview:SECOND') + 1;
-      for (const [code, continues, remedy] of cases) await context.test(label + ' ' + (code ?? 'transport error'), () => {
-        const result = invoke({ ...options, args, failAt: stop, ...(code && { refusal: { code } }) });
-        const row = finding(result, code ?? 'OPENLUP_E_CATALOGUE_APPLY_UNAVAILABLE', remedy);
-        assert.equal(row.subject, 'SECOND');
-        assert.deepEqual(result.trace, trace.slice(0, stop + Number(continues)), code);
-        assert.deepEqual(result.report.receipts.map(receipt => receipt.stage), [
-          'release.publish', 'activation.publish', 'price.apply', ...(continues ? ['price.apply'] : []),
-        ]);
-        assert.deepEqual(result.report.receipts.flatMap(receipt => receipt.prices), (continues ? [0, 2] : [0]).map(index => {
-          const entry = price(state, index);
-          return { ...entry, skuId: state.drafts[1]!.payload.skus[index]!.id, currency, policyRevisionId: policy.revisionId,
-            subscriptionUnitPriceMinor: deriveSubscriptionUnitPrice(entry.unitPriceMinor, policy) };
-        }));
-        if (['operator_required', 'operator_mismatch', 'catalog_draft_command_actor_mismatch'].includes(code ?? ''))
+      return [
+        ...cases.map(([code, continues, remedy]) => context.test(label + ' ' + (code ?? 'transport error'), async () => {
+          const result = await invokeAsync({ ...options, args, failAt: stop, ...(code && { refusal: { code } }) });
+          const row = finding(result, code ?? 'OPENLUP_E_CATALOGUE_APPLY_UNAVAILABLE', remedy);
+          assert.equal(row.subject, 'SECOND');
+          assert.deepEqual(result.trace, trace.slice(0, stop + Number(continues)), code);
+          assert.deepEqual(result.report.receipts.map(receipt => receipt.stage), [
+            'release.publish', 'activation.publish', 'price.apply', ...(continues ? ['price.apply'] : []),
+          ]);
+          assert.deepEqual(result.report.receipts.flatMap(receipt => receipt.prices), (continues ? [0, 2] : [0]).map(index => {
+            const entry = price(state, index);
+            return { ...entry, skuId: state.drafts[1]!.payload.skus[index]!.id, currency, policyRevisionId: policy.revisionId,
+              subscriptionUnitPriceMinor: deriveSubscriptionUnitPrice(entry.unitPriceMinor, policy) };
+          }));
+          if (['operator_required', 'operator_mismatch', 'catalog_draft_command_actor_mismatch'].includes(code ?? ''))
+            assert.ok(row.fix.includes('npm run catalogue:apply -- --json ' + args.join(' ')), row.fix);
+          noWrites(result, state);
+        })),
+        ...['lookup:2', 'exact:2'].map(step => context.test(label + ' Activation ' + step, async () => {
+          const failAt = trace.indexOf(step) + 1;
+          const code = step === 'lookup:2' ? 'publisher_not_authorized' : 'operator_required';
+          const stopped = await invokeAsync({ ...options, args, failAt, refusal: { code } });
+          const row = finding(stopped, code, /^Restart .* with the same flags under an active administrator/u);
           assert.ok(row.fix.includes('npm run catalogue:apply -- --json ' + args.join(' ')), row.fix);
-        noWrites(result, state);
-      });
-      for (const step of ['lookup:2', 'exact:2']) await context.test(label + ' Activation ' + step, () => {
-        const failAt = trace.indexOf(step) + 1;
-        const code = step === 'lookup:2' ? 'publisher_not_authorized' : 'operator_required';
-        const stopped = invoke({ ...options, args, failAt, refusal: { code } });
-        const row = finding(stopped, code, /^Restart .* with the same flags under an active administrator/u);
-        assert.ok(row.fix.includes('npm run catalogue:apply -- --json ' + args.join(' ')), row.fix);
-        assert.doesNotMatch(row.observed, /belongs to|bound to/u);
-        if (code === 'publisher_not_authorized') assert.match(row.fix, /If replaying a receipt known to belong/u);
-        assert.deepEqual(stopped.trace, trace.slice(0, failAt));
-        assert.deepEqual(stopped.report.receipts, [{
-          stage: 'release.publish', outcome: 'observed', productId: state.drafts[1]!.productId, draftId: declaration.draftId,
-          draftRevision: 1, currency, head: release.head, prices: [],
-        }]);
-        noWrites(stopped, state);
-      });
-    }
+          assert.doesNotMatch(row.observed, /belongs to|bound to/u);
+          if (code === 'publisher_not_authorized') assert.match(row.fix, /If replaying a receipt known to belong/u);
+          assert.deepEqual(stopped.trace, trace.slice(0, failAt));
+          assert.deepEqual(stopped.report.receipts, [{
+            stage: 'release.publish', outcome: 'observed', productId: state.drafts[1]!.productId, draftId: declaration.draftId,
+            draftRevision: 1, currency, head: release.head, prices: [],
+          }]);
+          noWrites(stopped, state);
+        })),
+      ];
+    }));
   });
 
-  test('reprice preserves actor guidance and batch recovery after dispatch', { skip: nestedSkip }, () => {
-    const initial = invoke({ declaration: threeSkuDeclaration });
+  test('reprice preserves actor guidance and batch recovery after dispatch', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync({ declaration: threeSkuDeclaration });
     complete(initial);
     const declaration = { ...threeSkuDeclaration, basePrices: { ...threeSkuDeclaration.basePrices, SECOND: 3200, THIRD: 3600 } };
     const review = [...observed, 'price-preview:SECOND:amount', 'price-preview:THIRD', 'price-preview:THIRD:amount', 'approval'];
     const trace = [...review, 'price-apply:SECOND', 'price-preview:SECOND'];
     for (const step of ['price-apply:SECOND', 'price-preview:SECOND']) {
       const failAt = trace.lastIndexOf(step) + 1;
-      const result = invoke({ args: repriceArgs, declaration, state: initial.state, failAt, refusal: { code: 'operator_mismatch' } });
+      const result = await invokeAsync({ args: repriceArgs, declaration, state: initial.state, failAt, refusal: { code: 'operator_mismatch' } });
       const readback = step.startsWith('price-preview');
       const row = finding(result, readback ? 'starter_catalogue_reprice_readback_unverified' : 'operator_mismatch', recovery);
       assert.match(row.fix, /original issuing administrator/u);
@@ -1022,21 +1061,21 @@ if (!env[workerFlag]) {
     }
   });
 
-  test('default scan aborts on a failed identity refresh and retains earlier observations', { skip: nestedSkip }, async testContext => {
+  test('default scan aborts on a failed identity refresh and retains earlier observations', { skip: nestedSkip, concurrency: 3 }, async testContext => {
     const args = ['--configuration', 'coffee'];
     const configurationId = 'coffee';
     const declaration = threeSkuDeclaration;
-    const initial = invoke({ args, configurationId, declaration });
+    const initial = await invokeAsync({ args, configurationId, declaration });
     complete(initial);
     const options = { configurationId, declaration, state: initial.state, actor: alternate, expireAfterPreview: 'FIRST' };
     const npmApply = ['run', '--silent', 'catalogue:apply', '--', '--json', ...args];
-    for (const [label, code, fault] of [
+    await Promise.all(([
       ['host refusal', 'operator_required', { refresh: 'same', failAt: stoppedScan.length, refusal: { code: 'operator_required' } }],
       ['transport error', 'OPENLUP_E_CATALOGUE_APPLY_UNAVAILABLE', { refresh: 'same', failAt: stoppedScan.length }],
       ['actor changed', 'operator_required', { refresh: 'actor' }],
       ['price code from target', 'base_price_ambiguous', { refresh: 'same', failAt: stoppedScan.length, refusal: { code: 'base_price_ambiguous' } }],
-    ] as const) await testContext.test(label, () => {
-      const result = invoke({ ...options, ...fault }, npmApply);
+    ] as const).map(([label, code, fault]) => testContext.test(label, async () => {
+      const result = await invokeAsync({ ...options, ...fault }, npmApply);
       assert.deepEqual(result.trace, stoppedScan);
       assert.deepEqual(result.report.receipts.flatMap(row => row.prices).map(({ entryId }) => entryId),
         [price(initial.state).entryId]);
@@ -1046,14 +1085,14 @@ if (!env[workerFlag]) {
         : code === 'base_price_ambiguous' ? /Route the duplicate/u : /Check the running demo/u);
       if (code === 'operator_required') assert.match(row.fix, /npm run --silent catalogue:apply -- --json --configuration coffee/u);
       assert.doesNotMatch(JSON.stringify(row), /original issuing administrator|only the issuing administrator/iu);
-    });
+    })));
   });
 
-  test('published price scans preserve earlier discrepancies when identity verification stops them', { skip: nestedSkip }, () => {
-    const initial = invoke({ declaration: threeSkuDeclaration });
+  test('published price scans preserve earlier discrepancies when identity verification stops them', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync({ declaration: threeSkuDeclaration });
     complete(initial);
     const declaration = { ...threeSkuDeclaration, basePrices: { ...threeSkuDeclaration.basePrices, FIRST: 2200 } };
-    const copy = invoke({ declaration: threeSkuDeclaration, state: initial.state, args: ['--copy'] });
+    const copy = await invokeAsync({ declaration: threeSkuDeclaration, state: initial.state, args: ['--copy'] });
     assert.equal(copy.status, 0, JSON.stringify(copy.report.findings));
     const copyScan = copy.trace.slice(0, copy.trace.indexOf('price-preview:SECOND') + 1);
     const repriceScan = [...observed.slice(0, -1), 'price-preview:FIRST:amount', 'price-preview:SECOND'];
@@ -1063,7 +1102,7 @@ if (!env[workerFlag]) {
       [{ refresh: 'actor', expireAfterPreview: 'FIRST' }, stoppedScan, 'operator_required'],
       stoppedByHost(observed), stoppedByHost(copyScan, ['--copy']), stoppedByHost(repriceScan, repriceArgs),
     ] as const) {
-      const result = invoke({ declaration, state: initial.state, ...fault });
+      const result = await invokeAsync({ declaration, state: initial.state, ...fault });
       assert.equal(result.status, 2);
       assert.deepEqual(result.trace, trace);
       noWrites(result, initial.state);
@@ -1074,12 +1113,12 @@ if (!env[workerFlag]) {
     }
   });
 
-  test('terminal refusals identify each SKU using the JSON subjects', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('terminal refusals identify each SKU using the JSON subjects', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     const options = { state: initial.state, pending: ['FIRST'], ambiguous: ['SECOND'] };
-    const jsonResult = invoke(options);
-    const terminal = invoke({ ...options, textOutput: true });
+    const jsonResult = await invokeAsync(options);
+    const terminal = await invokeAsync({ ...options, textOutput: true });
     assert.equal(terminal.status, 2);
     assert.deepEqual(terminal.report.receipts, jsonResult.report.receipts);
     const printed = [...terminal.stderr.matchAll(/^(starter_catalogue_price_scheduled|base_price_ambiguous)\nSubject: (\S+)$/gmu)];
@@ -1087,35 +1126,35 @@ if (!env[workerFlag]) {
       jsonResult.report.findings.map(({ code, subject }) => [code, subject]));
   });
 
-  test('reprice recovery preserves silent npm output and the original catalogue flags', { skip: nestedSkip }, () => {
+  test('reprice recovery preserves silent npm output and the original catalogue flags', { skip: nestedSkip }, async () => {
     const args = ['--configuration', 'coffee'];
     const configurationId = 'coffee';
-    const initial = invoke({ args, configurationId });
+    const initial = await invokeAsync({ args, configurationId });
     complete(initial);
     const options = { configurationId, state: initial.state, declaration: replacement, loseRepriceReply: true };
-    const ordinary = invoke({ ...options, args: [...args, '--reprice'] });
+    const ordinary = await invokeAsync({ ...options, args: [...args, '--reprice'] });
     const ordinaryRow = finding(ordinary, 'OPENLUP_E_CATALOGUE_APPLY_UNAVAILABLE', /verify committed prices read-only/u);
     assert.match(ordinaryRow.fix, /npm run catalogue:apply -- --json --configuration coffee to verify/u);
     assert.match(ordinaryRow.fix, /npm run catalogue:apply -- --json --configuration coffee --reprice to review/u);
     const npmReprice = ['run', '--silent', 'catalogue:apply', '--', '--json', ...args, '--reprice'];
-    const result = invoke(options, npmReprice);
+    const result = await invokeAsync(options, npmReprice);
     const row = finding(result, 'OPENLUP_E_CATALOGUE_APPLY_UNAVAILABLE', /verify committed prices read-only/u);
     const [verify, review] = [...row.fix.matchAll(/npm (run --silent catalogue:apply -- --json --configuration coffee(?: --reprice)?)/gu)]
       .map(([, command]) => command);
     assert.equal(verify, npmReprice.slice(0, -1).join(' '));
     assert.equal(review, npmReprice.join(' '));
-    const verified = invoke({ configurationId, state: result.state, declaration: replacement }, verify!.split(' '));
+    const verified = await invokeAsync({ configurationId, state: result.state, declaration: replacement }, verify!.split(' '));
     complete(verified);
     noWrites(verified, result.state);
   });
 
-  test('native price evidence refusals retain the owner code and use the batch recovery', { skip: nestedSkip }, () => {
-    const initial = invoke();
+  test('native price evidence refusals retain the owner code and use the batch recovery', { skip: nestedSkip }, async () => {
+    const initial = await invokeAsync();
     complete(initial);
     const options = { args: repriceArgs, state: initial.state, declaration: replacement };
     const failAt = observed.length + 3;
     for (const code of CATALOG_PRICE_SETUP_HARD_REFUSALS) {
-      const result = invoke({ ...options, failAt, refusal: { code } });
+      const result = await invokeAsync({ ...options, failAt, refusal: { code } });
       const row = finding(result, code, recovery);
       assert.equal(row.reason, code);
       assert.equal(row.subject, 'FIRST');
@@ -1133,7 +1172,7 @@ if (!env[workerFlag]) {
     assert.ok(snippet);
     const source = stripTypeScriptTypes(snippet.replace('"@openlup/platform/catalog"', JSON.stringify(import.meta.resolve('@openlup/platform/catalog'))));
     const { demoCatalogueProduct } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
-    const result = invoke({ declaration: demoCatalogueProduct(version) });
+    const result = await invokeAsync({ declaration: demoCatalogueProduct(version) });
     complete(result);
     assert.equal(result.state.drafts[1]!.payload.product.type.version, version);
     assert.deepEqual(Object.values(result.state.prices).map(row => row.current.unitPriceMinor), [1900]);
@@ -1143,13 +1182,14 @@ if (!env[workerFlag]) {
     const declaration = demoCatalogueProduct(version);
     const code = Object.keys(declaration.basePrices)[0]!;
     declaration.basePrices[code] = 2200;
-    const changed = invoke({ args: [command], state: result.state, declaration });
+    const changed = await invokeAsync({ args: [command], state: result.state, declaration });
     complete(changed);
     assert.equal(price(changed.state).unitPriceMinor, 2200);
     assert.equal(committed(changed)[0]!.prices[0]!.subscriptionUnitPriceMinor, 2090);
-    const verified = invoke({ state: changed.state, declaration });
+    const verified = await invokeAsync({ state: changed.state, declaration });
     complete(verified);
     noWrites(verified, changed.state);
     assert.equal(verified.report.receipts[2]!.prices[0]!.policyRevisionId, policy.revisionId);
+  });
   });
 }
