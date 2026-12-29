@@ -1258,5 +1258,28 @@ describe("exact-tree merge_group reuse", () => {
       return response;
     };
     expect(await resolveReuseLanes(failingLater.input)).toEqual(NO_REUSE_LANES);
+
+    // Moved base + in_progress PR run: completed disjoint lanes reuse while still-running optional lanes do not.
+    const oldMain = "9".repeat(40);
+    const oldTestedTree = "8".repeat(40);
+    const movedInProgress = makeInProgress({ managedStatus: "in_progress", managedConclusion: "", blobConclusion: "skipped" });
+    movedInProgress.state.prTreePayload.pr_base_sha = oldMain;
+    movedInProgress.state.prTreePayload.parent1_sha = oldMain;
+    movedInProgress.state.prTreePayload.tested_tree_sha = oldTestedTree;
+    const origMovedGit = movedInProgress.input.runGit;
+    movedInProgress.input.runGit = (args: string[]) => {
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") return "";
+      if (args[0] === "merge-tree" && args[1] === "--write-tree") return `${oldTestedTree}\n`;
+      if (args[0] === "diff" && args.includes("--name-status")) return "M\0docs/platform/README.md\0";
+      return origMovedGit(args);
+    };
+    expect(await completedPullRequestLanesForMergeGroup(movedInProgress.input)).toEqual({
+      reuse: false,
+      reuse_install_proof: true,
+      reuse_install_browser: true,
+      reuse_managed_services: false,
+      reuse_pgtap: true,
+      reuse_blob_s3: true,
+    });
   });
 });

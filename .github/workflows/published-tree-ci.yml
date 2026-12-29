@@ -2,9 +2,11 @@
 #
 # Main pushes reuse expensive checks only after exact-commit merge-group proof;
 # merge groups reuse all expensive checks on exact-tree pull-request proof with
-# unchanged base parent, or reuse only disjoint heavy lanes (install-proof,
-# managed-services, pgtap, blob-s3) when main advanced cleanly without touching
-# CI/reuse files or that lane's inputs. Unavailable evidence runs ordinary commands.
+# unchanged base parent (including in_progress PR runs once PR checks, managed-services
+# and blob-s3 completed on attempt 1), or reuse only disjoint heavy lanes (install-proof,
+# install-browser, managed-services, pgtap, blob-s3) when main advanced cleanly
+# without touching CI/reuse files or that lane's inputs (or while managed-services/blob-s3
+# is still running). Unavailable evidence runs ordinary commands.
 # Six required mechanical checks preserve the protected-main contract. Root test shards
 # feed the required test aggregate; pgTAP creates a disposable local CLI stack
 # as a raw diagnostic. The optional native context runs after the fast mechanical
@@ -686,21 +688,17 @@ jobs:
           RUN_PACKAGE_GATES: ${{ needs.install-pack.outputs.run_package_gates }}
           RUN_BROWSER: ${{ needs.install-pack.outputs.run_browser }}
         run: |
-          if test "$REUSE_RESULT" = "success" && (test "$REUSE" = "true" || test "$REUSE_INSTALL_PROOF" = "true") &&
+          if test "$REUSE_RESULT" = "success" && [[ "$REUSE" = "true" || "$REUSE_INSTALL_PROOF" = "true" ]] &&
             test "$PACK_RESULT" = "skipped" && test "$PACKAGE_RESULT" = "skipped" &&
             test "$STARTER_RESULT" = "skipped" && test "$FRESH_STORE_RESULT" = "skipped" &&
             test "$BROWSER_RESULT" = "skipped" && test "$FIXTURE_RESULT" = "skipped"; then
             exit 0
           fi
-          browser_reused="false"
-          if test "$REUSE_RESULT" = "success" && test "$REUSE_INSTALL_BROWSER" = "true"; then
-            browser_reused="true"
-          fi
           test "$PACK_RESULT" = "success" && test "$PACKAGE_RESULT" = "success" &&
             [[ "$STARTER_RESULT" = "success" || ( "$RUN_PACKAGE_GATES" = "false" && "$STARTER_RESULT" = "skipped" ) ]] &&
             [[ "$FRESH_STORE_RESULT" = "success" || ( "$RUN_PACKAGE_GATES" = "false" && "$FRESH_STORE_RESULT" = "skipped" ) ]] &&
-            [[ "$BROWSER_RESULT" = "success" || ( ( "$RUN_BROWSER" = "false" || "$browser_reused" = "true" ) && "$BROWSER_RESULT" = "skipped" ) ]] &&
-            [[ "$FIXTURE_RESULT" = "success" || ( ( "$RUN_BROWSER" = "false" || "$browser_reused" = "true" ) && "$FIXTURE_RESULT" = "skipped" ) ]]
+            [[ "$BROWSER_RESULT" = "success" || ( ( "$RUN_BROWSER" = "false" || ( "$REUSE_RESULT" = "success" && "$REUSE_INSTALL_BROWSER" = "true" ) ) && "$BROWSER_RESULT" = "skipped" ) ]] &&
+            [[ "$FIXTURE_RESULT" = "success" || ( ( "$RUN_BROWSER" = "false" || ( "$REUSE_RESULT" = "success" && "$REUSE_INSTALL_BROWSER" = "true" ) ) && "$FIXTURE_RESULT" = "skipped" ) ]]
 
   test-prep:
     name: test-prep

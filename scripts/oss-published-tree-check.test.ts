@@ -2,7 +2,7 @@
 // and withholding live in the private split harness; importing either here would make the public
 // checker depend on the control plane it is meant to prove absent.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
@@ -98,20 +98,35 @@ const sourcePreviewWorkflow = readFileSync(join(ROOT, ".github/workflows/publish
 const workflowJob = (name: string, source = workflow) => source.split(`\n  ${name}:\n`)[1]?.split(/^ {2}[a-z][a-z0-9-]*:\n/mu)[0] ?? "";
 const workflowCommands = (job: string) => [...job.matchAll(/^ {6}(?:- | {2})run: (?!\|)(.+)$/gmu)].map((match) => match[1]);
 type WorkflowCase = { env: Record<string, string>; pass: boolean };
-function expectWorkflowCases(command: string, cases: WorkflowCase[]) {
+async function expectWorkflowCases(command: string, cases: WorkflowCase[]): Promise<void> {
+  if (cases.length === 0) return;
   const variables = Object.keys(cases[0]!.env).join(" ");
-  const input = cases.map(({ env }) => Object.values(env).join("/") + "\n").join("");
-  // Run each row in an errexit subshell so an explicit exit ends only that case.
-  const result = spawnSync("bash", ["-c", `while IFS=/ read -r ${variables}; do
-    (set -e
-     export ${variables}
-${command}
-    )
-    printf '%s\\n' "$?"
-  done`], { env: {}, input, encoding: "utf8" });
-  expect(result.error).toBeUndefined();
-  expect(result.status, result.stderr).toBe(0);
-  const statuses = result.stdout.trimEnd().split("\n");
+  const script = `set -a\nwhile IFS=/ read -r ${variables}; do\n  (set -e\n${command}\n  )\n  printf '%s\\n' "$?"\ndone`;
+  const workerCount = Math.min(4, Math.max(1, Math.ceil(cases.length / 2000)));
+  const chunkSize = Math.ceil(cases.length / workerCount);
+  const chunks = Array.from({ length: workerCount }, (_, index) =>
+    cases.slice(index * chunkSize, (index + 1) * chunkSize)).filter((chunk) => chunk.length > 0);
+  // Run each row in an errexit subshell so an explicit exit ends only that case, chunked across workers.
+  const statuses = (await Promise.all(chunks.map((chunk) => new Promise<string[]>((resolveChunk, rejectChunk) => {
+    const input = chunk.map(({ env }) => Object.values(env).join("/") + "\n").join("");
+    const child = spawn("bash", ["-c", script], { env: {} });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (data: string) => { stdout += data; });
+    child.stderr.on("data", (data: string) => { stderr += data; });
+    child.on("error", rejectChunk);
+    child.on("close", (status) => {
+      try {
+        expect(status, stderr).toBe(0);
+        resolveChunk(stdout.trimEnd().split("\n"));
+      } catch (error) {
+        rejectChunk(error);
+      }
+    });
+    child.stdin.end(input);
+  })))).flat();
   expect(statuses).toHaveLength(cases.length);
   cases.forEach(({ env, pass }, index) => expect(statuses[index], JSON.stringify(env)).toBe(pass ? "0" : "1"));
 }
@@ -696,7 +711,7 @@ describe("complete public CI", () => {
     expect(workflowJob("install-fresh-store")).not.toContain("fetch-depth: 0");
     expect(workflowJob("install-fresh-store")).not.toMatch(/postgres|npm run build/u);
   });
-  it("partitions complete root discovery across exactly ten independent runners and fails closed", () => {
+  it("partitions complete root discovery across exactly ten independent runners and fails closed", async () => {
     const prep = workflowJob("test-prep");
     const shard = workflowJob("test-full-shard");
     expect(shard).toContain("name: test-full-shard (${{ matrix.shard }}/10)");
@@ -765,9 +780,9 @@ describe("complete public CI", () => {
         }
       }
     }
-    expectWorkflowCases(commands[0]!, cases);
+    await expectWorkflowCases(commands[0]!, cases);
   });
-  it("requires package, starter, fixture and browser proof with explicit reuse and scope skips", () => {
+  it("requires package, starter, fixture and browser proof with explicit reuse and scope skips", async () => {
     const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), starter = workflowJob("install-starter"), browser = workflowJob("install-browser"), aggregate = workflowJob("install-proof");
     const fixture = workflowJob("install-fixture");
     const eventFence = workflowJob("dco").split("\n").find(line => line.startsWith("    if:"))!;
@@ -857,22 +872,42 @@ describe("complete public CI", () => {
           }
         }
       }
-      for (const brw of ["success", "failure", "cancelled", "skipped", ""]) {
-        for (const fixtureResult of ["success", "failure", "cancelled", "skipped", ""]) {
-          for (const runBrowser of ["true", "false", ""]) {
-            const env = { REUSE_RESULT: reuseResult, REUSE: "false", REUSE_INSTALL_PROOF: "false", REUSE_INSTALL_BROWSER: "true",
-              PACK_RESULT: "success", PACKAGE_RESULT: "success",
-              STARTER_RESULT: "success", BROWSER_RESULT: brw, FIXTURE_RESULT: fixtureResult, FRESH_STORE_RESULT: "success",
-              RUN_PACKAGE_GATES: "true", RUN_BROWSER: runBrowser };
-            const browserReused = reuseResult === "success";
-            const proved = (status: string) => status === "success" || ((runBrowser === "false" || browserReused) && status === "skipped");
-            cases.push({ env, pass: proved(brw) && proved(fixtureResult) });
+    }
+    await expectWorkflowCases(command!, cases);
+  }, 45_000);
+  it("permits skipping install-browser and install-fixture when reuse_install_browser is true", async () => {
+    const command = workflowJob("install-proof").split("        run: |\n")[1]?.trim();
+    expect(command).toBeTruthy();
+    const cases: WorkflowCase[] = [];
+    for (const reuseResult of ["success", "skipped", "failure"]) {
+      for (const reuseInstallBrowser of ["true", "false", ""]) {
+        for (const brw of ["success", "failure", "cancelled", "skipped", ""]) {
+          for (const fixtureResult of ["success", "failure", "cancelled", "skipped", ""]) {
+            for (const runBrowser of ["true", "false", ""]) {
+              const env = {
+                REUSE_RESULT: reuseResult,
+                REUSE: "false",
+                REUSE_INSTALL_PROOF: "false",
+                REUSE_INSTALL_BROWSER: reuseInstallBrowser,
+                PACK_RESULT: "success",
+                PACKAGE_RESULT: "success",
+                STARTER_RESULT: "success",
+                BROWSER_RESULT: brw,
+                FIXTURE_RESULT: fixtureResult,
+                FRESH_STORE_RESULT: "success",
+                RUN_PACKAGE_GATES: "true",
+                RUN_BROWSER: runBrowser,
+              };
+              const browserReused = reuseResult === "success" && reuseInstallBrowser === "true";
+              const proved = (status: string) => status === "success" || ((runBrowser === "false" || browserReused) && status === "skipped");
+              cases.push({ env, pass: proved(brw) && proved(fixtureResult) });
+            }
           }
         }
       }
     }
-    expectWorkflowCases(command!, cases);
-  }, 45_000);
+    await expectWorkflowCases(command!, cases);
+  }, 15_000);
   it("transfers only public verified packs with pinned official artifact actions", () => {
     const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), starter = workflowJob("install-starter"), browser = workflowJob("install-browser"), matrix = workflowJob("lookup-matrix");
     const fixture = workflowJob("install-fixture"), freshStore = workflowJob("install-fresh-store");
