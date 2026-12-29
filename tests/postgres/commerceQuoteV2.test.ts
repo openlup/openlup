@@ -304,6 +304,8 @@ const readMoney = async (calculationId: string) => (await store.runtime.query(
   "SELECT public.tax_calculation_read_adapter_money_v1($1) AS result", [calculationId])).rows[0].result;
 const readPosting = async (calculationId: string, digest: string) => (await store.runtime.query(
   "SELECT public.tax_calculation_read_posting_v1($1,$2) AS result", [calculationId, digest])).rows[0].result;
+const readProbe = async (calculationId: string | null, digest: string | null) => (await store.runtime.query(
+  "SELECT public.tax_calculation_read_probe_v1($1,$2) AS result", [calculationId, digest])).rows[0].result;
 const moneyHold = (calculationId: string) => ({ calculationId, status: "hold", adapterMoneyText: null, sealDigest: null });
 function originalMoney(f: Installed) {
   const reply = f.taxReplies.at(-1);
@@ -370,6 +372,36 @@ it.each(["final", "estimate"] as const)("executes the installed single-rate one-
   expect(JSON.parse((await row(f, newKey.key)).outcome_text)[1].evidence.policyRevision).not.toBe(frame.evidence.policyRevision);
 });
 
+it("recovers only the address-free pair after expiry and refuses it after erasure", async () => {
+  const f = await installed({ basis: "exclusive", adapterLifetime: 2200 });
+  const q = quote(await f.bind().createQuote(f.owner, f.request));
+  const result = f.taxReplies[0];
+  if (result?.kind !== "final") throw new Error("Missing adapter result");
+  const { calculationId } = q.taxEvidence, { evidenceDigest } = result;
+  const issued = f.taxInputs[0]!;
+  const { address, ...destination } = issued.input.destination;
+  await store.owner.query("SELECT pg_sleep_until($1::timestamptz)", [result.evidence.expiresAt]);
+  expect((await store.owner.query("SELECT clock_timestamp() >= $1::timestamptz AS expired",
+    [result.evidence.expiresAt])).rows[0].expired).toBe(true);
+  const pair = await readProbe(calculationId, evidenceDigest);
+  expect(pair).toStrictEqual({ request: { ...issued, input: { ...issued.input, destination } }, result });
+  const restore = (current: typeof address) => ({ ...pair.request, input: { ...pair.request.input,
+    destination: { ...pair.request.input.destination, address: current } } });
+  expect(verifyTaxQuoteResult(restore(address), pair.result)).toBeUndefined();
+  expect(verifyTaxQuoteResult(restore({ ...address, line1: "Different street" }), pair.result)).toMatchObject({ kind: "refused" });
+  for (const digest of [null, "", "0".repeat(64), q.quoteDigest]) expect(await readProbe(calculationId, digest)).toBeNull();
+  for (const id of [null, randomUUID()]) expect(await readProbe(id, evidenceDigest)).toBeNull();
+
+  const actor = { principalId: randomUUID() };
+  await store.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)",
+    [actor.principalId, actor.principalId + "@example.invalid"]);
+  await store.owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+    VALUES($1,'admin','active','legacy',clock_timestamp())`, [actor.principalId]);
+  expect(await f.privacy(true).operations.erase(actor, { subject: { kind: "contact", contactId: f.ctx.clientId },
+    idempotencyKey: randomUUID() })).toMatchObject({ outcome: "ERASED" });
+  expect(await readProbe(calculationId, evidenceDigest)).toBeNull();
+});
+
 it("recovers posting references for a sealed free shipping quote without repeating the calculation", async () => {
   const f = await installed({ basis: "exclusive", shipping: 0, units: [7800] });
   const first = quote(await f.bind().createQuote(f.owner, f.request));
@@ -385,10 +417,12 @@ it("recovers posting references for a sealed free shipping quote without repeati
   expect(await readPosting(calculationId, first.quoteDigest)).toStrictEqual({
     scope, calculationRef, taxDate, calculatedAt, expiresAt, providerLines: [], reportable: true, evidenceDigest: applied.evidenceDigest,
   });
+  expect(await readProbe(calculationId, applied.evidenceDigest)).toMatchObject({ result: applied });
   expect(await readPosting(calculationId, "0".repeat(64))).toBeNull();
   expect(await readPosting(randomUUID(), first.quoteDigest)).toBeNull();
   await editOwner("tax_calculations", "adapter_result_digest=repeat('0',64) WHERE calculation_id=$1", [calculationId]);
   expect(await readPosting(calculationId, first.quoteDigest)).toBeNull();
+  expect(await readProbe(calculationId, applied.evidenceDigest)).toBeNull();
 });
 
 it.each([[1660, 60, 0], [1720, 120, 0], [1745, 120, 25]] as const)(
@@ -423,6 +457,8 @@ it.each([[1660, 60, 0], [1720, 120, 0], [1745, 120, 25]] as const)(
     expect(evaluationDigest("evaluation-request", reconstructed)).toBe(stored.pin.requestDigest);
     expect({ kind: terminal.outcome.kind, money: JSON.parse(stored.adapter_money_text),
       evidence: terminal.evidence.adapterEvidence, evidenceDigest: terminal.evidence.adapterDigest }).toEqual(f.taxReplies[0]);
+    expect(await readProbe(stored.calculation_id, terminal.evidence.adapterDigest)).toStrictEqual(q.status === "final"
+      ? { request: retained, result: f.taxReplies[0] } : null);
     expect(await readMoney(stored.calculation_id)).toStrictEqual(q.status === "final"
       ? { calculationId: stored.calculation_id, status: "final", ...money } : moneyHold(stored.calculation_id));
     expect(await f.bind().createQuote(f.owner, f.request)).toStrictEqual({ kind: "quoted", quote: q, freshness: "current" });

@@ -805,7 +805,8 @@
     ],
     "tests/postgres/neutralStoreOwnedCardGroups.test.ts": [
       "@starter",
-      "tests/helpers/neutralStoreOwnedAdaptersHarness.ts"
+      "tests/helpers/neutralStoreOwnedAdaptersHarness.ts",
+      "tests/postgres/postgresLockWitness.ts"
     ],
     "tests/postgres/neutralStoreOwnedTaxIndependence.test.ts": [
       "@starter",

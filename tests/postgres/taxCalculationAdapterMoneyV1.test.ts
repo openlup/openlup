@@ -211,6 +211,14 @@ it("upgrades the populated installed predecessor in ledger order and preserves s
       expect(await complete(full)).toStrictEqual(expected);
       expect(await read(source.owner, base.calculationId)).toStrictEqual(stored);
     }
+    // Both upgraded seals carry valid money. Only the composed request has a closed domain.
+    for (const { base } of pending) {
+      const pair = (await source.runtime.query(`SELECT public.tax_calculation_read_adapter_money_v1($1)->>'status' AS status,
+        public.tax_calculation_read_probe_v1($1,$2) AS probe`, [base.calculationId, base.seal.evidence.adapterDigest])).rows[0];
+      expect(pair.status).toBe("final");
+      if (base === pending[0]!.base) expect(pair.probe).toBeNull();
+      else expect(pair.probe).toMatchObject({ result: { kind: "final", evidenceDigest: base.seal.evidence.adapterDigest } });
+    }
     for (const { base, full, expected } of historical) {
       const stored = await read(source.owner, base.calculationId);
       expect(stored).toMatchObject({ money: null, digest: null });

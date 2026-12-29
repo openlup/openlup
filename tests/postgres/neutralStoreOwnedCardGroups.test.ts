@@ -5,7 +5,8 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
+import { postgresBackendPid, waitForPostgresBlocker } from './postgresLockWitness.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type * as Migrations from '@openlup/platform/migrations';
 import type { TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
@@ -39,7 +40,6 @@ let app = '';
 let runtimeUrl = '';
 let baseURL = '';
 const { runCommand, readAdapterLog, callAction, installCatalogue, startOwnedApp } = fixture;
-const setPrice = (sku: string, price: number) => setSkuOneTimePrice(installer!, sku, price);
 
 beforeAll(async () => {
   ({
@@ -64,17 +64,46 @@ describe.sequential('binds a mixed test card capture to its original card and re
     for (const file of ['host/provider-response.ts', 'host/provider-transport.ts']) {
       cpSync(join('examples/neutral-store', file), join(app, file));
     }
+    await installLimits(installer!);
+  });
+
+  async function installLimits(owner: Pool) {
     const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
     const { referenceCardProvider } = await installed('host/us-exclusive-tax.ts');
     const require = createRequire(join(app, 'package.json'));
     const { installCommerceMoneyLimitsV2 } = require('@openlup/platform/commerce/server') as typeof import('@openlup/platform/commerce/server');
     const cfg = buildUsConfiguration().purchase.taxExclusive!;
-    expect(await installCommerceMoneyLimitsV2(installer!, { expectedRevision: null, value: {
+    expect(await installCommerceMoneyLimitsV2(owner, { expectedRevision: null, value: {
       schemaVersion: 2, active: true, profileRef: 'standard', minMinor: 50, maxMinor: 99_999_999,
       installationRef: cfg.installationRef, channelKey: referenceCardProvider, providerKey: referenceCardProvider, accountRef: ownAccountRef,
       methodKey: 'card', mode: 'test', currency: 'USD',
     } })).toHaveProperty('kind', 'installed');
-  });
+  }
+
+  // This case leaves a prepared attempt for readback. Keep that real work
+  // out of the other schedulers, using the existing pristine restore template.
+  it('fences concurrent renewal sale retries on an enrolled US order', async ({ onTestFailed }) => {
+    onTestFailed(async () => {
+      // Only lock metadata, never SQL text, arguments or customer data.
+      const waits = await bootstrap!.query(`SELECT pid,state,wait_event,pg_blocking_pids(pid) blockers,
+        backend_type FROM pg_stat_activity
+        WHERE state IS NOT NULL AND state <> 'idle' AND pid<>pg_backend_pid()`);
+      console.warn('Renewal race sessions', waits.rows);
+    });
+    await bootstrap!.query('CREATE DATABASE retry TEMPLATE recovery OWNER starter_install');
+    const store = connectCopy(runtimeUrl, 'retry');
+    try {
+      const seed = await import(/* @vite-ignore */ pathToFileURL(join(app, 'installation/install.ts')).href);
+      const config = buildUsConfiguration();
+      config.subscriptionOffers.classic.checkoutDays = config.subscriptionOffers.classic.days;
+      await store.owner.query("COMMENT ON DATABASE retry IS 'openlup-neutral-store-demo-v1'");
+      await seed.applyDemoSeed(config, { connection: store.owner, installRole: 'starter_install', runtimeRole: 'starter_runtime' });
+      await store.owner.query('INSERT INTO public.payment_capture_time_test_qualification VALUES (true, now(), $1, $2, $3)',
+        [providerKind, 'signed_webhook', ownAccountRef]);
+      await installLimits(store.owner);
+      await exerciseCard('retry', undefined, undefined, { ...store, installer: store.owner });
+    } finally { await Promise.all([store.owner.end(), store.runtime.end()]); }
+  }, 120_000);
 
   for (const reversal of ['refund', 'dispute', 'partial-dispute'] as const) {
     it.each(['read', 'event'] as const)('renews then checks ' + reversal + ' when %s arrives before the other capture evidence',
@@ -89,8 +118,24 @@ describe.sequential('binds a mixed test card capture to its original card and re
   it('renews choice boxes alone and in groups', () => exerciseCard('boxes'), 120_000);
 });
 
-async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', first?: 'read' | 'event',
-  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict') {
+function connectCopy(source: string, name: string) {
+  const url = new URL(source);
+  url.password = 'synthetic-conformance';
+  url.search = '';
+  url.pathname = '/' + name;
+  const runtime = new Pool({ connectionString: url.href });
+  const runtimeUrl = url.href;
+  url.username = 'starter_install';
+  const require = createRequire(join(app, 'package.json'));
+  const owner = new Pool({ connectionString: url.href,
+    options: (require('@openlup/platform/migrations') as typeof Migrations).qualifiedPostgresStartupOptions(selection) });
+  return { owner, runtime, runtimeUrl };
+}
+
+async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 'retry', first?: 'read' | 'event',
+  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict', store = { installer, runtime, runtimeUrl }) {
+  const { installer, runtime, runtimeUrl } = store;
+  const setPrice = (sku: string, price: number) => setSkuOneTimePrice(installer!, sku, price);
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
   const { composeNativeBindings } = await installed('host/native-composition.ts');
   const { dispatchAction } = await installed('host/bindings.ts');
@@ -111,7 +156,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
   connection.searchParams.set('options', '-c lock_timeout=500ms');
   const sku = config.offer.products[0]!.sku;
   // The mixed case links its guest to a principal. Keep the next guest's payment identity distinct.
-  let cardBuyer = first ? first + '_' + reversal : (scenario === 'boxes' ? 'boxes' : 'mixed');
+  let cardBuyer = first ? first + '_' + reversal : (scenario === 'boxes' || scenario === 'retry' ? scenario : 'mixed');
   const input = {
     configuration: config.id, locale: 'en', acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
     country: 'US', subdivisionCode: 'CA', email: `card-${cardBuyer}@example.test`, phone: '4155550123',
@@ -135,7 +180,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
       card: {
         async customer() { return { id: 'cus_test_' + cardBuyer }; },
         async create(request: Intent, options: { idempotencyKey: string }) {
-          const id = 'pi_' + randomUUID();
+          const id = 'pi_' + (scenario === 'retry' ? randomUUID().replaceAll('-', '') : randomUUID());
           attempts.push({ ...request, id, key: options.idempotencyKey });
           if (beforeLostReply) {
             const overlap = beforeLostReply;
@@ -157,7 +202,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
           const request = attempts.find(row => row.id === id)!;
           return { id, status: request.off_session && !request.declined ? 'processing' : 'requires_payment_method', amount: request.amount,
             currency: request.currency, client_secret: request.off_session ? null : 'synthetic_handoff', metadata: request.metadata,
-            ...(checkoutDeclined || request.declined ? { amount_received: 0, latest_charge: { id: 'ch_test' }, last_payment_error: cardFailure } : {}) };
+            ...(checkoutDeclined || request.declined ? { amount_received: 0, latest_charge: { id: 'ch_test' }, last_payment_error: scenario === 'retry' ? { ...cardFailure, type: 'card_error' } : cardFailure } : {}) };
         },
         async intents({ customer }: { customer: string }) {
           return { data: attempts.filter(row => row.customer === customer).map(({ id, metadata }) => ({ id, metadata })), has_more: false };
@@ -671,6 +716,484 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
     await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=now()-interval '29 days' WHERE subscription_id=$1", [sub]);
     const makeDue = (minutes: number) => installer!.query(
       "UPDATE public.subscriptions SET next_cycle_at=now()-$2::int*interval '1 minute' WHERE id=$1", [sub, minutes]);
+    if (scenario === 'retry') {
+      // The service binds eligibility before the first payment. Install a test-only hook
+      // at this boundary to exercise the database without enabling a worker.
+      await makeDue(3);
+      const policy = { digest: 'c'.repeat(64), captureMs: 2000, postingMs: 4000, maxAgeHours: 48, leaseSeconds: 120, probeLimit: 3 };
+      await installer!.query(`CREATE FUNCTION public.fixture_enroll() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+        DECLARE b jsonb; BEGIN
+          IF NOT EXISTS (SELECT FROM public.payment_provider_states
+            WHERE id=NEW.settlement_intent_id AND subscription_id='${sub}'::uuid) THEN RETURN NEW; END IF;
+          b:=public.renewal_sale_binding(NEW.settlement_intent_id,true);
+          IF b IS NULL THEN RAISE EXCEPTION 'missing fixture binding'; END IF;
+          IF public.renewal_sale_retry(NEW.settlement_intent_id,'enroll',jsonb_build_object(
+            'paymentScope',b->'scope','taxScope',b->'taxScope','policy','${JSON.stringify(policy)}'::jsonb)) IS NULL THEN
+            RAISE EXCEPTION 'fixture admission blocked';
+          END IF;
+          RETURN NEW;
+        END; $$;
+        CREATE TRIGGER fixture_enroll BEFORE INSERT ON public.payment_provider_attempts
+          FOR EACH ROW EXECUTE FUNCTION public.fixture_enroll();`);
+      decline = true;
+      try {
+        expect((await run(Date.now())).renewals).toContainEqual(expect.objectContaining({ subscriptionId: sub, status: 'refused' }));
+      } finally {
+        await installer!.query('DROP TRIGGER fixture_enroll ON public.payment_provider_attempts; DROP FUNCTION public.fixture_enroll()');
+      }
+      const manualReview = await verifyManualReview(sub);
+      const row = manualReview[0];
+      const intent = row.settlement_intent_id;
+      const saleAction = async (action: string, input: object = {}) => (await runtime!.query(
+        'SELECT public.renewal_sale_retry($1,$2,$3) AS data', [intent, action, { digest: policy.digest, ...input }])).rows[0].data;
+      expect(await saleAction('read')).toMatchObject({ policy, versions: [] });
+      // The normal settlement pass asks again before the 24-hour retry.
+      // Its corroborating answer must not replace the original refusal.
+      decline = false;
+      await run(Date.now() + 2 * 3600_000);
+      const followup = await installer!.query(`SELECT provider_status,payload FROM public.payment_provider_reconciliation_runs
+        WHERE payment_intent_id=$1 AND payload->>'source'='renewal_payment_settle'`, [intent]);
+      expect(followup.rows).toEqual([{ provider_status: 'refused', payload: { source: 'renewal_payment_settle',
+        complete: true, payments: [{ reference: attempts[1]!.id, state: 'refused', failureClass: 'soft_retryable' }] } }]);
+      expect(attempts).toHaveLength(2);
+      expect(await saleAction('claim')).toBeNull();
+      // A late success is a different payment when this attempt already
+      // has a canonical provider reference, not just a declined reply.
+      await installer!.query(`UPDATE public.payment_provider_attempts SET provider_attempt_id=response_payload->>'providerAttemptId'
+        WHERE settlement_intent_id=$1 AND provider_attempt_id IS NULL`, [intent]);
+      // Advance the clock of the synthetic receipt and timer together. A future caller
+      // timestamp alone could not move either of them in verifyManualReview above.
+      await installer!.query(`WITH due AS (UPDATE public.subscription_retry_obligations SET next_retry_at=clock_timestamp()-interval '1 second'
+        WHERE id=$1 RETURNING id,next_retry_at)
+        UPDATE public.subscription_retry_receipts r SET result=jsonb_set(result,'{next_retry_at}',to_jsonb(due.next_retry_at))
+        FROM due WHERE r.obligation_id=due.id AND r.kind='failure'`,[row.id]);
+      expect(await saleAction('claim',{ digest:'f'.repeat(64) })).toBeNull();
+      const check = await runtime!.connect();
+      try {
+        await check.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const read = await check.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data',[row.id]);
+        expect(read.rows[0].data.route).toBe('manual');
+        expect(read.rows[0].data).not.toHaveProperty('saleRetry');
+      } finally { await check.query('ROLLBACK'); check.release(); }
+      const schedule = await installer!.connect();
+      try {
+        await schedule.query('BEGIN');
+        await schedule.query("UPDATE public.subscriptions SET next_cycle_at=next_cycle_at+interval '1 day' WHERE id=$1", [sub]);
+        const deferred = await schedule.query("SELECT public.renewal_sale_retry($1,'claim',$2) data",[intent, {digest:policy.digest}]);
+        expect(deferred.rows[0].data).toBeNull();
+      } finally { await schedule.query('ROLLBACK'); schedule.release(); }
+      const alignment = async () => (await installer!.query(`SELECT
+        (SELECT jsonb_agg(r ORDER BY r.id) FROM public.subscription_delivery_alignment_admission_receipts r WHERE r.subscription_id=$1) receipts,
+        (SELECT jsonb_agg(c ORDER BY c.id) FROM public.subscription_delivery_alignment_cases c WHERE c.subscription_id=$1) cases`,[sub])).rows;
+      const beforeRetry = await alignment();
+      // An accelerated retry still needs a later whole fiscal second.
+      await new Promise(resolve => setTimeout(resolve, 1010 - Date.now() % 1000));
+      const answer = { reference: attempts[1]!.id, state: 'refused', failureClass: 'soft_retryable' };
+      const observer = await installer!.connect();
+      try {
+        await observer.query('BEGIN');
+        // The operator can observe an unfinished payment before the
+        // definitive refusal. The provider label alone still says failed.
+        const pending = { source: 'operator_renewal_payment', operator: 'test', reason: 'check',
+          renewalOperationId: row.renewal_operation_id, providerPaymentRef: answer.reference,
+          result: 'failed', stored: 'pending', providerOccurredAt: null,
+          observedMoney: { amountMinor: Number(row.amount), currency: 'USD' } };
+        const reports = [[], [answer, answer], [{ ...answer, reference: 'pi_unknown' }],
+          [{ ...answer, state: 'unfinished' }], [answer, { ...answer, state: 'unnamed' }], null];
+        for (const payload of [pending, {}, { normalizedStatus: 'failed', stored: 'pending' },
+          { source: 'renewal_payment_settle', payments: [answer] },
+          { source: 'renewal_payment_settle', complete: false, payments: [answer] },
+          ...['hard_do_not_retry', 'soft_retry_delayed', 'indeterminate'].map(failureClass =>
+            ({ source: 'renewal_payment_settle', complete: true, payments: [{ ...answer, failureClass }] })),
+          ...reports.map(payments => ({ source: 'renewal_payment_settle', complete: true, payments }))]) {
+          await observer.query('SAVEPOINT observation');
+          const scheduled = 'payments' in payload;
+          await observer.query(`SELECT public.commerce_payment_control_record_reconciliation(
+            $2,provider,$3,$1,id,$4,$5,'observed',clock_timestamp()-interval '3 hours',$6::jsonb)
+            FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`,
+          [intent, randomUUID(), scheduled ? null : answer.reference, scheduled ? 'failed' : 'processing',
+            scheduled ? 'refused' : 'failed', payload]);
+          const blocked = await observer.query("SELECT public.renewal_sale_retry($1,'claim',$2) data", [intent, { digest: policy.digest }]);
+          const decision = await observer.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data',[row.id]);
+          expect(decision.rows[0].data).toEqual({ route: 'reconcile', reconcileReason: 'payment_outcome_unconfirmed' });
+          expect(blocked.rows[0].data).toBeNull();
+          await observer.query('ROLLBACK TO observation');
+        }
+      } finally { await observer.query('ROLLBACK'); observer.release(); }
+      // A reference without both local links is ambiguous. A legacy failed
+      // read also lost the distinction between unfinished and final.
+      const linked = await installer!.connect();
+      try {
+        await linked.query('BEGIN');
+        for (const shape of ['attempt', 'remote', 'event', 'legacy', 'unfinished', 'final']) {
+          await linked.query('SAVEPOINT fact');
+          if (shape === 'event') {
+            await linked.query(`INSERT INTO public.payment_provider_attempt_evidence
+              (provider,provider_event_id,event_type,provider_payment_id,signature_verified)
+              SELECT provider,$2,'payment.requires_action',$3,true FROM public.payment_provider_attempts
+              WHERE settlement_intent_id=$1`, [intent, randomUUID(), answer.reference]);
+          } else {
+            await linked.query(`SELECT public.commerce_payment_control_record_reconciliation(
+              'provider-read:'||a.id||':'||$2,a.provider,$3,
+              CASE WHEN $4 IN ('attempt','remote') THEN NULL ELSE a.settlement_intent_id END,
+              CASE WHEN $4='remote' THEN NULL ELSE a.id END,'processing',
+              CASE WHEN $4 IN ('attempt','remote','unfinished') THEN 'pending' ELSE 'failed' END,'observed',clock_timestamp(),
+              jsonb_build_object('observedMoney',jsonb_build_object('amountMinor',a.amount_minor,'currency',a.currency),
+                'providerOccurredAt',NULL,'refusal',jsonb_build_object('code',r.input->>'failureClass','hints','["transient"]'::jsonb))
+              || CASE WHEN $4='legacy' THEN '{}'::jsonb ELSE jsonb_build_object('final',$4='final') END)
+              FROM public.payment_provider_attempts a JOIN public.subscription_retry_receipts r
+                ON r.kind='failure' AND r.input->>'paymentAttemptId'=a.id::text
+              WHERE a.settlement_intent_id=$1`, [intent, 'b'.repeat(64), answer.reference, shape]);
+          }
+          if (shape === 'final') break;
+          const decision = await linked.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data',[row.id]);
+          expect(decision.rows[0].data, shape).toEqual({ route: 'reconcile', reconcileReason: 'payment_outcome_unconfirmed' });
+          const blocked = await linked.query("SELECT public.renewal_sale_retry($1,'claim',$2) data", [intent, { digest: policy.digest }]);
+          expect(blocked.rows[0].data, shape).toBeNull();
+          await linked.query('ROLLBACK TO fact');
+        }
+        await linked.query('COMMIT');
+      } finally { linked.release(true); }
+      const claims = await Promise.all([saleAction('claim'),saleAction('claim')]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      const firstClaim = claims.find(Boolean);
+      expect(firstClaim?.claim?.generation).toBeTruthy();
+      const expireLease = () => installer!.query(`UPDATE public.tax_transactions
+        SET renewal_retry=jsonb_set(renewal_retry,'{claim,leaseUntil}',to_jsonb(now()-interval '1 second')) WHERE order_id=$1`, [row.order_id]);
+      await expireLease();
+      const { claim } = await saleAction('claim');
+      expect(claim.taxDate).toBe(firstClaim.claim.taxDate);
+      expect(claim.generation).not.toBe(firstClaim.claim.generation);
+      expect(await saleAction('check', {generation:firstClaim.claim.generation})).toBeNull();
+      const budget = await installer!.connect();
+      try {
+        await budget.query('BEGIN');
+        const takeover = async () => {
+          await budget.query(`UPDATE public.tax_transactions
+            SET renewal_retry=jsonb_set(renewal_retry,'{claim,leaseUntil}',to_jsonb(now()-interval '1 second')) WHERE order_id=$1`, [row.order_id]);
+          return (await budget.query("SELECT public.renewal_sale_retry($1,'claim',$2) data", [intent, { digest: policy.digest }])).rows[0].data;
+        };
+        expect((await takeover()).claim).toMatchObject({ taxDate: claim.taxDate, tries: policy.probeLimit });
+        expect(await takeover()).toBeNull();
+        const stopped = await budget.query('SELECT renewal_retry FROM public.tax_transactions WHERE order_id=$1', [row.order_id]);
+        expect(stopped.rows[0].renewal_retry).toMatchObject({ held: true, claim: { taxDate: claim.taxDate }, versions: [] });
+      } finally { await budget.query('ROLLBACK'); budget.release(); }
+      const { generation, predecessor, taxDate } = claim;
+      expect(await saleAction('claim')).toBeNull();
+      expect(await saleAction('check', {generation: randomUUID()})).toBeNull();
+      expect((await saleAction('check', {generation})).claim).toEqual(claim);
+      // Preserve the caller's planner policy, including for the next statement
+      // on the same connection. No timing threshold depends on runner speed.
+      const probe = await installer!.connect();
+      try {
+        await probe.query('BEGIN');
+        for (const jit of ['on', 'off']) {
+          await probe.query("SELECT set_config('jit',$1,true)", [jit]);
+          const result = await probe.query(`SELECT public.tax_calculation_read_probe_v1(t.tax_calculation_id,$2)->'result'->>'kind' kind
+            FROM public.tax_transactions t WHERE t.order_id=$1`, [row.order_id, predecessor]);
+          expect(result.rows).toEqual([{ kind: 'final' }]);
+          expect((await probe.query('SHOW jit')).rows).toEqual([{ jit }]);
+        }
+      } finally { await probe.query('ROLLBACK'); probe.release(); }
+      const source = (await installer!.query(`SELECT public.tax_calculation_read_probe_v1(t.tax_calculation_id,$2) x,
+        o.operation_fingerprint as fingerprint, a.request_payload payload, a.provider
+        FROM public.tax_transactions t JOIN public.subscription_retry_obligations o ON o.order_id=t.order_id
+        JOIN public.payment_provider_attempts a ON a.settlement_intent_id=o.settlement_intent_id WHERE t.order_id=$1`,
+      [row.order_id, predecessor])).rows[0];
+      const { result } = source.x;
+      const postBefore = new Date(Date.now()+3600000).toISOString();
+      // The adapter and the trusted server own verification. Simulate their attested
+      // output here so these calls test only the locked state transitions.
+      const proof = { generation, predecessor, closeDigest: 'd'.repeat(64), proofDigest: 'e'.repeat(64),
+        captureBefore: new Date(Date.now()+300000).toISOString(), postBefore,
+        result: { ...result, evidenceDigest:'b'.repeat(64), evidence: { ...result.evidence,
+          calculationRef: 'taxcalc_fresh', inputDigest: 'a'.repeat(64), taxDate, calculatedAt: taxDate, expiresAt: postBefore } } };
+      expect(await saleAction('bind', { generation: randomUUID(), proof })).toBeNull();
+      expect(await saleAction('bind', { generation, proof:{...proof,predecessor:'0'.repeat(64)} })).toBeNull();
+      for (const change of [{ inputDigest: result.evidence.inputDigest }, { requestKey: 'replacement' },
+        { address: 'should-not-be-saved' }, { calculationRef: result.evidence.calculationRef }]) {
+        const conflict = { ...proof, result: { ...proof.result, evidence: { ...proof.result.evidence, ...change } } };
+        expect(await saleAction('bind', { generation, proof: conflict })).toBeNull();
+      }
+      const lateProof = {...proof, captureBefore: new Date().toISOString()};
+      await expect(saleAction('bind', { generation, proof:lateProof })).rejects.toThrow('renewal_sale_retry_window_closed');
+      expect((await saleAction('read')).versions).toEqual([]);
+      const bind = () => saleAction('bind', { generation, proof });
+      const winners = await Promise.all([bind(), bind()]);
+      expect(winners[0]?.versions).toHaveLength(1);
+      expect(winners[0]).toEqual(winners[1]);
+      expect(await saleAction('bind', { generation, proof:{...proof,closeDigest:'0'.repeat(64)} })).toBeNull();
+      const list = async (population: string) => (await runtime!.query("SELECT id FROM public.subscription_retry_job_candidates(clock_timestamp(),20,$1) WHERE id=$2", [population,row.id])).rowCount;
+      expect(await list('native')).toBe(0);
+      expect(await list('sale-retry:'+policy.digest)).toBe(1);
+      const key = 'sale-retry:' + generation;
+      const prepareInput = { idempotencyKey: key, providerIdempotencyKey: key,
+        providerRequestFingerprint: source.fingerprint, paymentIntentId: intent, orderRef: row.order_id,
+        amountMinor: Number(row.amount), currency: row.currency, paymentMethodRef: row.method };
+      const prepare = async (attemptKey = key) => (await runtime!.query(
+        'SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp()) data',
+        [row.renewal_operation_id, attemptKey, { ...prepareInput, idempotencyKey: attemptKey, providerIdempotencyKey: attemptKey }])).rows[0].data;
+      await expect(runtime!.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
+        [row.renewal_operation_id,randomUUID(),prepareInput])).rejects.toThrow('subscription_retry_recovery_not_authorized');
+      // Exercise the installed operator recorder. Roll back each observation
+      // so a definitive replay and the winner below start from the same sale.
+      const { composePortablePaymentRail } = await installed('host/portable-rail-composition.ts');
+      const compose = (tx: PoolClient, adapter = paymentAdapter) => composePortablePaymentRail({
+        enabled: true, adapter, mode: 'test', now: () => new Date().toISOString(),
+        // The rail normally commits its review independently of the generic
+        // ingestion, which refuses a different payment on the same intent.
+        executor: { async query(sql: string, values?: unknown[]) {
+          await tx.query('SAVEPOINT statement');
+          try { return await tx.query(sql, values); }
+          catch (error) { await tx.query('ROLLBACK TO statement'); throw error; }
+          finally { await tx.query('RELEASE statement'); }
+        } },
+        withTransaction: (work: (db: PoolClient) => Promise<unknown>) => work(tx),
+        failureTemplate: 'dunning', recoveredTemplate: 'recovered', recoveryPath: '/recover', retry: {} });
+      const extraId = 'pi_' + randomUUID().replaceAll('-', '');
+      const secondPayment = async (tx: PoolClient) => {
+        const extra = { ...attempts[1]!, id: extraId };
+        const received = await paymentEvent(extra, false, { account: ownAccountRef })({ ...bindings, paymentWebhook: compose(tx).paymentRail.ingress });
+        const reviews = await tx.query(`SELECT payload FROM public.subscription_events
+          WHERE subscription_id=$1 AND event_type='subscription.renewal_payment_review'`, [sub]);
+        expect(received.status).toBe(503);
+        expect(reviews.rows).toMatchObject([{ payload: { renewalOperationId: row.renewal_operation_id, providerPaymentRef: extra.id } }]);
+      };
+      const uncertainty = await installer!.connect();
+      try {
+        await uncertainty.query('BEGIN');
+        const args = { digest: policy.digest, generation, unconfirmed: true };
+        for (const act of ['hold', 'disable']) {
+          await uncertainty.query('SELECT public.renewal_sale_retry($1,$2,$3)', [intent, act, args]);
+          expect((await uncertainty.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data', [row.id])).rows[0].data)
+            .toEqual({ route: 'reconcile', reconcileReason: 'payment_outcome_unconfirmed' });
+        }
+      } finally { await uncertainty.query('ROLLBACK'); uncertainty.release(); }
+      const afterTaxChange = async (check: (client: PoolClient) => Promise<void>) => {
+        const changed = await installer!.connect();
+        try {
+          await changed.query('BEGIN');
+          await changed.query('SAVEPOINT state_change');
+          await changed.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
+            SELECT subscription_id,'subscription.destination_subdivision_updated',$2,
+              jsonb_build_object('futureDestinationId',cycle_snapshot#>>'{orderSnapshot,shippingAddressRef}','subdivisionCode','NY'),
+              clock_timestamp() FROM public.subscription_retry_obligations WHERE id=$1`, [row.id, randomUUID()]);
+          await check(changed);
+          await changed.query('ROLLBACK TO state_change');
+          await changed.query(`SELECT public.tax_coverage_append_v1(jsonb_build_object(
+            'installationRef',installation_ref,'accountRef',account_ref,'expectedRevision', revision,'actorRef','test',
+            'coverage',jsonb_set(coverage,'{revision}',to_jsonb('changed'::text))))
+            FROM public.tax_coverage_read_v1($1,$2)`, [cfg.installationRef, ownAccountRef]);
+          await check(changed);
+        } finally { await changed.query('ROLLBACK'); changed.release(); }
+      };
+      await afterTaxChange(async client => {
+        await expect(client.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
+          [row.renewal_operation_id, key, prepareInput])).rejects.toThrow('subscription_retry_recovery_not_authorized');
+      });
+      const journal = await installer!.connect();
+      try {
+        await journal.query('BEGIN');
+        await secondPayment(journal);
+        for (const reference of ['pi_unrelated', extraId]) {
+          await journal.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
+            VALUES($1,'subscription.renewal_payment_returned',$2,$3,clock_timestamp())`,
+          [sub, 'renewal-payment-returned:' + row.renewal_operation_id + ':' + reference,
+            { renewalOperationId: row.renewal_operation_id, provider: source.provider, providerPaymentRef: reference,
+              amountMinor: Number(row.amount), currency: 'USD' }]);
+          const decision = (await journal.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data',[row.id])).rows[0].data;
+          if (reference === extraId) expect(decision.saleRetry?.step).toBe('bound');
+          else {
+            expect(decision).toEqual({ route: 'reconcile', reconcileReason: 'payment_outcome_unconfirmed' });
+            await journal.query('SAVEPOINT blocked');
+            await expect(journal.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
+              [row.renewal_operation_id, key, prepareInput])).rejects.toThrow('subscription_retry_recovery_not_authorized');
+            await journal.query('ROLLBACK TO blocked');
+          }
+        }
+      } finally { await journal.query('ROLLBACK'); journal.release(); }
+      for (const kind of ['pending', 'hard', 'soft', 'stale', 'alias']) {
+        const tx = await installer!.connect();
+        try {
+          await tx.query('BEGIN');
+          if (kind === 'alias') await tx.query("UPDATE public.payment_provider_attempts SET provider_session_id='pi_session' WHERE settlement_intent_id=$1", [intent]);
+          const adapter = { ...paymentAdapter, readbackPort: { ...paymentAdapter.readbackPort,
+            async readPayment(request: { identity: object; expectedMoney: object; purpose: string }) {
+              if (kind === 'stale') await tx.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
+                [row.renewal_operation_id, key, prepareInput]);
+              return { ...request, kind: kind === 'pending' || kind === 'alias' ? 'pending' : 'failed', providerOccurredAt: null, intentRef: kind === 'alias' ? undefined : intent,
+                observedMoney: { amountMinor: Number(row.amount), currency: 'USD' },
+                refusal: kind === 'hard' ? { code: 'hard_do_not_retry', hints: [] } : { code: 'soft_retryable', hints: ['transient'] } };
+            } } };
+          const operator = compose(tx, adapter);
+          const outcome = await operator.recordProviderPayment({ operationId: row.renewal_operation_id,
+            providerPaymentRef: kind === 'alias' ? 'pi_session' : answer.reference, operator: 'test', reason: 'verify observation' });
+          const audits = await tx.query(`SELECT r.provider_status FROM public.payment_provider_reconciliation_runs r
+            JOIN public.payment_provider_attempts a ON a.id=r.payment_attempt_id AND a.settlement_intent_id=r.payment_intent_id
+            WHERE r.payment_intent_id=$1 AND r.payload->>'source'='operator_renewal_payment'`, [intent]);
+          if (kind === 'soft') {
+            expect(outcome).toMatchObject({ kind: 'recorded', replayed: true, result: 'failed' });
+            expect(audits.rows).toEqual([]);
+          } else {
+            expect(outcome).toMatchObject({ kind: 'refused', reason: kind === 'stale' ? 'renewal_changed'
+              : kind === 'alias' ? 'payment_ambiguous' : kind === 'hard' ? 'provider_result_unknown' : 'provider_payment_unfinished' });
+            expect(audits.rows).toEqual([{ provider_status: 'unclear' }]);
+            const queued = await tx.query('SELECT state FROM public.subscription_retry_job_candidates(clock_timestamp(),20,$1) WHERE id=$2',
+              ['sale-retry:' + policy.digest, row.id]);
+            // Prepared attempts stay visible for readback, even while held.
+            expect(queued.rows, kind).toEqual(kind === 'stale' ? [{ state: 'prepared' }] : []);
+            if (kind === 'stale') {
+              await expect(tx.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+                [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload]))
+                .rejects.toThrow('subscription_retry_recovery_not_authorized');
+            } else {
+              await expect(tx.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
+                [row.renewal_operation_id, key, prepareInput])).rejects.toThrow('subscription_retry_recovery_not_authorized');
+            }
+          }
+          expect(attempts).toHaveLength(2);
+        } finally { await tx.query('ROLLBACK'); tx.release(); }
+      }
+      const control = await installer!.query('SELECT mode FROM public.subscription_delivery_alignment_control');
+      await installer!.query("UPDATE public.subscription_delivery_alignment_control SET mode='protect'");
+      try {
+        // A second worker may present a lost generation with its own keys.
+        // Only the binding winner may execute, even when both arrive together.
+        const [first, second] = await Promise.all([
+          prepare(), prepare(),
+          expect(prepare('sale-retry:' + firstClaim.claim.generation)).rejects
+            .toThrow(/subscription_retry_(?:recovery_not_authorized|not_due_or_ambiguous)/u),
+        ]);
+        const prepares = [first, second];
+        expect(prepares.filter(p => p.execute)).toHaveLength(1);
+        expect(prepares.filter(p => p.replayed)).toHaveLength(1);
+        const marker = async () => (await runtime!.query(`SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7) data`,
+          [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload])).rows[0].data;
+        for (const [flow, payload] of [
+          ['setup_reusable_method', source.payload],
+          [source.payload.providerFlow, { ...source.payload, providerAccount:{mode:'test',accountRef:'acct_other'} }],
+        ]) {
+          await expect(runtime!.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+            [key, intent, source.provider, source.fingerprint, flow, row.method, payload])).rejects.toThrow('payment_provider_scope_mismatch');
+        }
+        // A late signal on the refused payment can invalidate even a
+        // prepared retry. Roll back each signal to keep the positive control.
+        for (const signal of ['review', 'hard', 'attempt', 'processing', 'payment.requires_action', 'payment.succeeded']) {
+          const late = await installer!.connect();
+          try {
+            await late.query('BEGIN');
+            if (signal === 'review') await secondPayment(late);
+            else if (signal === 'hard') {
+              await late.query(`SELECT public.commerce_payment_control_record_reconciliation(
+                $2,provider,NULL,$1,id,'failed','refused','observed',clock_timestamp(),$3)
+                FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`,
+              [intent, randomUUID(), { source: 'renewal_payment_settle', complete: true,
+                payments: [{ ...answer, failureClass: 'hard_do_not_retry' }] }]);
+            } else if (signal === 'attempt') {
+              await late.query(`SELECT public.commerce_payment_control_record_reconciliation(
+                $2,provider,$3,NULL,id,'processing','pending','observed',clock_timestamp(),'{}')
+                FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`, [intent, randomUUID(), answer.reference]);
+            } else if (signal === 'processing') {
+              await late.query(`SELECT public.commerce_payment_control_record_reconciliation(
+                $2,provider,NULL,$1,id,'failed','processing','observed',clock_timestamp(),
+                jsonb_build_object('source','renewal_payment_settle','payments',jsonb_build_array(
+                  jsonb_build_object('reference',coalesce(provider_attempt_id,response_payload->>'providerAttemptId'),'state','processing'))))
+                FROM public.payment_provider_attempts WHERE settlement_intent_id=$1`, [intent, randomUUID()]);
+            } else {
+              await late.query(`INSERT INTO public.payment_provider_attempt_evidence
+                (provider,provider_event_id,event_type,settlement_intent_id,payment_attempt_id,signature_verified)
+                SELECT provider,$2,$3,$1,id,true FROM public.payment_provider_attempts
+                WHERE settlement_intent_id=$1`, [intent, randomUUID(), signal]);
+            }
+            await expect(late.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+              [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload]))
+              .rejects.toThrow('subscription_retry_recovery_not_authorized');
+          } finally { await late.query('ROLLBACK'); late.release(); }
+        }
+        const hold = await runtime!.connect();
+        try {
+          await hold.query('BEGIN');
+          await hold.query("SELECT public.renewal_sale_retry($1,'disable',$2)",[intent, {digest: policy.digest}]);
+          await expect(hold.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+            [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload]))
+            .rejects.toThrow('subscription_retry_recovery_not_authorized');
+        } finally { await hold.query('ROLLBACK'); hold.release(); }
+        // A readback worker can escalate without updating the locked obligation.
+        // Wait for the real lock conflict, then let its escalation commit first.
+        const holder = await installer!.connect(), sender = await runtime!.connect();
+        try {
+          const blocker = await postgresBackendPid(holder), waiter = await postgresBackendPid(sender);
+          await holder.query('BEGIN');
+          const escalation = await holder.query(
+            "SELECT public.subscription_retry_job_escalate_prepared($1,$2,clock_timestamp(),'provider_attempt_missing') at_time",
+            [row.id, prepares[0].attemptSequence]);
+          expect(escalation.rows[0].at_time).not.toBeNull();
+          const attempt = sender.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+            [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload])
+            .then(() => 'sent', (error: Error) => error.message);
+          await waitForPostgresBlocker(holder, waiter, blocker);
+          await holder.query('COMMIT');
+          expect(await attempt).toContain('subscription_retry_recovery_not_authorized');
+          expect((await holder.query('SELECT id FROM public.payment_provider_attempts WHERE settlement_intent_id=$1', [intent])).rows).toHaveLength(1);
+          // Restore this fixture to the prepared boundary for the uncontested send.
+          await holder.query('DELETE FROM public.subscription_retry_prepared_escalations WHERE obligation_id=$1', [row.id]);
+          await holder.query('DELETE FROM public.subscription_retry_readback_leases WHERE obligation_id=$1', [row.id]);
+        } finally {
+          await holder.query('ROLLBACK');
+          holder.release();
+          sender.release();
+        }
+        // Observe an actual wait on either side of the marker. Expiry must
+        // abort the transaction even if all earlier checks passed.
+        for (const lock of ['LOCK TABLE public.identity_privacy_erasures IN SHARE ROW EXCLUSIVE MODE',
+          'LOCK TABLE public.payment_provider_transitions IN SHARE MODE']) {
+          for (const expires of [true, false]) {
+            const owner = await installer!.connect(), writer = await runtime!.connect();
+            try {
+              const ownerId = await postgresBackendPid(owner), writerId = await postgresBackendPid(writer);
+              await writer.query('BEGIN');
+              await writer.query("SET LOCAL lock_timeout='10s'");
+              await owner.query(`UPDATE public.payment_method_refs SET expires_at=clock_timestamp()+$2::interval
+                WHERE id=public.subscription_active_method_id($1)`, [sub, expires ? '2 seconds' : '1 day']);
+              await owner.query('BEGIN');
+              await owner.query(lock);
+              const send = writer.query('SELECT public.payment_provider_attempt_prepare($1,$2,$3,$1,$4,$5,$6,$7)',
+                [key, intent, source.provider, source.fingerprint, source.payload.providerFlow, row.method, source.payload])
+                .then(() => 'sent', (error: Error) => error.message);
+              await waitForPostgresBlocker(owner, writerId, ownerId);
+              const chargeable = async () => (await owner.query(
+                'SELECT public.subscription_method_chargeable_unattended($1,clock_timestamp()) ok', [sub])).rows[0].ok;
+              expect(await chargeable()).toBe(true);
+              if (expires) await expect.poll(chargeable, { timeout: 5000 }).toBe(false);
+              await owner.query('COMMIT');
+              expect(await send).toBe(expires ? 'subscription_retry_recovery_not_authorized' : 'sent');
+              // Roll back successful controls to keep the same prepared boundary.
+              if (expires) {
+                expect((await owner.query('SELECT status FROM public.payment_provider_attempts WHERE settlement_intent_id=$1',
+                  [intent])).rows).toEqual([{ status: 'failed' }]);
+                expect((await owner.query('SELECT FROM public.payment_provider_receipts WHERE idempotency_key=$1', [key])).rowCount).toBe(0);
+              }
+            } finally {
+              await owner.query('ROLLBACK');
+              await writer.query('ROLLBACK');
+              owner.release();
+              writer.release();
+            }
+          }
+        }
+        const markers = await Promise.all([marker(), marker()]);
+        expect(markers.map(p => p.paymentAttempt.replayed).sort()).toEqual([false, true]);
+        expect(markers[0].paymentAttempt.id).toBe(markers[1].paymentAttempt.id);
+        expect((await saleAction('disable')).withdrawn).toBe(true);
+        expect((await saleAction('read')).versions).toEqual([proof]);
+        expect(await saleAction('enroll',{policy,paymentScope:scope,taxScope:result.evidence.scope})).toBeNull();
+        expect((await marker()).paymentAttempt.replayed).toBe(true);
+        expect(await alignment()).toEqual(beforeRetry);
+      } finally {
+        await installer!.query('UPDATE public.subscription_delivery_alignment_control SET mode=$1',[control.rows[0].mode]);
+      }
+      return;
+    }
     const wrong = adapter('acct_other');
     await makeDue(3);
     expect((await run(Date.now(), wrong)).renewals).toContainEqual(
@@ -1003,13 +1526,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes', f
         const hosts: (typeof bindings)[] = [];
         type Conflict = 'fenced' | 'disputed' | 'refunded';
         const connect = (name: 'recovery' | Conflict) => {
-          const url = new URL(connection.href);
-          url.search = ''; url.pathname = '/' + name;
-          const runtime = new Pool({ connectionString: url.href });
-          const runtimeUrl = url.href;
-          url.username = 'starter_install';
-          const owner = new Pool({ connectionString: url.href,
-            options: (require('@openlup/platform/migrations') as typeof Migrations).qualifiedPostgresStartupOptions(selection) });
+          const { runtime, owner, runtimeUrl } = connectCopy(connection.href, name);
           pools.push(runtime, owner);
           return { owner, runtime, runtimeUrl };
         };

@@ -12786,6 +12786,61 @@
             "sha256": "c8bd4a6e91504bdc11a34fa016671a2fb7fbca0abfa01cfd0ff40cb267ec8ae7"
           }
         ]
+      },
+      {
+        "row": "tax-calculation-probe",
+        "path": "db/platform/migrations/20261227140014_tax_calculation_probe.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.tax_calculation_read_probe_v1(uuid,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
+        "row": "renewal-sale-retry",
+        "path": "db/platform/migrations/20261227140015_renewal_sale_retry.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+            "beforeSha256": "167c4dc7ecbac9c55594dccb41f36ddf5d291ead7f0899efa7aff231f3bf8c5d",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
+            "beforeSha256": "e6bf25f12fd9912b02b2ee177fbb38cf18d85a3041f1f45d0331caee6e00bf23",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.subscription_retry_prepare(uuid,text,jsonb,timestamptz)",
+            "beforeSha256": "04069b69e3dac262bd24cdac787f8ca4b62e26622c66b2de22660cd95a1b3d15",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+            "beforeSha256": "2f60b6a0146f2b316d70b6fac76f2393f4e462329d2c26cf20b532ae32cf981c",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.renewal_sale_binding(uuid,boolean)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.renewal_sale_retry_state(uuid,boolean,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.renewal_sale_retry(uuid,text,jsonb)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19802,6 +19857,58 @@
           "signature": "public.support_document_uncertain()",
           "beforeSha256": null,
           "afterSha256": "dac92f26f292a995d3621d0ca57c8cfa5f5f5c135b29093d98a6e9442b9fb7a1"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140014_tax_calculation_probe.sql",
+      "sha256": "99c72a30153b755c286648407f0c943c1f5303dfaf94b6eb43dfa6893c4f11d5",
+      "functions": [
+        {
+          "signature": "public.tax_calculation_read_probe_v1(uuid,text)",
+          "beforeSha256": null,
+          "afterSha256": "e7e241be007df3e582ee31a01ae0c0b952e05f16beb7900a468a0112a4357014"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140015_renewal_sale_retry.sql",
+      "sha256": "f90ebc1da3541178e424712f1c175933eb2299a56ae36b45053cb42c7f6e8068",
+      "functions": [
+        {
+          "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
+          "beforeSha256": "167c4dc7ecbac9c55594dccb41f36ddf5d291ead7f0899efa7aff231f3bf8c5d",
+          "afterSha256": "427a4d2946998884a97de2c6ec5b027ebe834dd3fc8a8cd47d7d056ff3d3a440"
+        },
+        {
+          "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
+          "beforeSha256": "e6bf25f12fd9912b02b2ee177fbb38cf18d85a3041f1f45d0331caee6e00bf23",
+          "afterSha256": "ba78015a12a5767665d06e9d97eeacfd757c2235b0128f3f7ec0401482249cb4"
+        },
+        {
+          "signature": "public.subscription_retry_prepare(uuid,text,jsonb,timestamptz)",
+          "beforeSha256": "04069b69e3dac262bd24cdac787f8ca4b62e26622c66b2de22660cd95a1b3d15",
+          "afterSha256": "0672672488612ffa68ff32568fd3985a2e0e5705bd9e4470dd39a21121542c83"
+        },
+        {
+          "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+          "beforeSha256": "2f60b6a0146f2b316d70b6fac76f2393f4e462329d2c26cf20b532ae32cf981c",
+          "afterSha256": "e7756feed466b798dc9312f64c3f633c5dd1053a408ac0555bec161ad7298381"
+        },
+        {
+          "signature": "public.renewal_sale_binding(uuid,boolean)",
+          "beforeSha256": null,
+          "afterSha256": "43375471ec0ebb1829fec63eb7cbcb1afcc6eaab9b5eced17886e296ab495ad7"
+        },
+        {
+          "signature": "public.renewal_sale_retry_state(uuid,boolean,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "abf7ae9d22008359d4b39cfcd390a9f41ce56c2a9859e41d453fd1d6f5f09ae4"
+        },
+        {
+          "signature": "public.renewal_sale_retry(uuid,text,jsonb)",
+          "beforeSha256": null,
+          "afterSha256": "88702ca96c9a98f6e8511eb7e37c8d4a5bd8b07f1116da0025ffb82f8e18275b"
         }
       ]
     }
