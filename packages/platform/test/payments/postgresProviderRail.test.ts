@@ -263,6 +263,46 @@ describe("createPostgresProviderPaymentRail persistence fallback", () => {
     expect((await result).attempt.providerAttemptId).toBe("remote-77");
   });
 
+  it("preserves ordinary adapter values and persistence bytes for inherited fields", async () => {
+    const { executor, calls } = createRecordingExecutor();
+    const base = buildCustomAdapter({ kind: "client-confirmed", payload: TRANSIENT_HANDOFF });
+    const money = new class { get amountMinor() { return 1000; } get currency() { return "EUR"; } }();
+    const methodSelection = new class { get family() { return "card" as const; } }();
+    const storedMethod = new class {
+      get reference() { return "stored"; }
+      get mandate() { return new class { get recurringModel() { return "O"; } }(); }
+    }();
+    const payer = new class { get email() { return "buyer@example.test"; } }();
+    const seen: string[] = [];
+    const rail = createPostgresProviderPaymentRail({ executor, mode: "test",
+      adapter: { ...base, attemptPort: {
+        validateInput(input) {
+          seen.push("validate");
+          expect([input.money.amountMinor, input.money.currency]).toEqual([1000, "EUR"]);
+          input.methodSelection = methodSelection;
+          input.storedMethod = storedMethod;
+        },
+        execute(input) {
+          seen.push("execute");
+          expect([input.money.amountMinor, input.money.currency, input.payer?.email, input.methodSelection?.family,
+            input.storedMethod?.reference, input.storedMethod?.mandate.recurringModel])
+            .toEqual([1000, "EUR", "buyer@example.test", "card", "stored", "O"]);
+          return base.attemptPort.execute(input);
+        },
+      } },
+      truth: { contractVersion: "payment.truth.v1", provider: "custom_psp", providerReference: "test-ref", environment: "test" },
+      resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null });
+    await rail.execute({ attemptRef: "ordinary", intentRef: INTENT_ID, fingerprint: "order",
+      providerIdempotencyKey: "ordinary", money, payer, mode: "test", purpose: "initial" });
+    expect(seen).toEqual(["validate", "execute"]);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.values[6]).toBe("stored");
+    const payload = JSON.stringify({ orderRef: INTENT_ID, clientId: null, customerRef: null, saveForFutureUse: false,
+      purpose: "initial", mode: "test", amountMinor: 1000, currency: "EUR", orderMode: "one_time", methodSelection, storedMethod });
+    expect(calls[0]!.values[7]).toBe(payload);
+    expect(calls[1]!.values[9]).toBe(payload);
+  });
+
   it("saves the adapter's account and mode with the attempt, and nothing for an adapter without a scope", async () => {
     for (const accountScope of [{ mode: "test" as const, accountRef: "merchant" }, undefined]) {
       const { executor, calls } = createRecordingExecutor();

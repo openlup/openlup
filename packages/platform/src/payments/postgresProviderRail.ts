@@ -119,7 +119,12 @@ export function createPostgresProviderPaymentRail(input: {
         owner.check();
         owner.validate(structuredClone(candidate));
       } else input.adapter.attemptPort.validateInput(suppliedSale ? structuredClone(candidate) : candidate);
-      const request = suppliedSale ? candidate : structuredClone(candidate);
+      // Snapshot the routing fields and amount before the first await. Ordinary
+      // adapters can supply method and payer objects with inherited accessors.
+      const request = suppliedSale ? candidate : {
+        ...candidate,
+        money: { ...candidate.money, amountMinor: candidate.money.amountMinor, currency: candidate.money.currency },
+      };
       if (request.mode !== input.mode) throw new Error("payment_provider_mode_mismatch");
       const selected = request.paymentScope;
       const scope = selected && {
