@@ -959,6 +959,38 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         expect(received.status).toBe(503);
         expect(reviews.rows).toMatchObject([{ payload: { renewalOperationId: row.renewal_operation_id, providerPaymentRef: extra.id } }]);
       };
+      const uncertainty = await installer!.connect();
+      try {
+        await uncertainty.query('BEGIN');
+        const args = { digest: policy.digest, generation, unconfirmed: true };
+        for (const act of ['hold', 'disable']) {
+          await uncertainty.query('SELECT public.renewal_sale_retry($1,$2,$3)', [intent, act, args]);
+          expect((await uncertainty.query('SELECT public.subscription_retry_decision($1,clock_timestamp()) data', [row.id])).rows[0].data)
+            .toEqual({ route: 'reconcile', reconcileReason: 'payment_outcome_unconfirmed' });
+        }
+      } finally { await uncertainty.query('ROLLBACK'); uncertainty.release(); }
+      const afterTaxChange = async (check: (client: PoolClient) => Promise<void>) => {
+        const changed = await installer!.connect();
+        try {
+          await changed.query('BEGIN');
+          await changed.query('SAVEPOINT state_change');
+          await changed.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
+            SELECT subscription_id,'subscription.destination_subdivision_updated',$2,
+              jsonb_build_object('futureDestinationId',cycle_snapshot#>>'{orderSnapshot,shippingAddressRef}','subdivisionCode','NY'),
+              clock_timestamp() FROM public.subscription_retry_obligations WHERE id=$1`, [row.id, randomUUID()]);
+          await check(changed);
+          await changed.query('ROLLBACK TO state_change');
+          await changed.query(`SELECT public.tax_coverage_append_v1(jsonb_build_object(
+            'installationRef',installation_ref,'accountRef',account_ref,'expectedRevision', revision,'actorRef','test',
+            'coverage',jsonb_set(coverage,'{revision}',to_jsonb('changed'::text))))
+            FROM public.tax_coverage_read_v1($1,$2)`, [cfg.installationRef, ownAccountRef]);
+          await check(changed);
+        } finally { await changed.query('ROLLBACK'); changed.release(); }
+      };
+      await afterTaxChange(async client => {
+        await expect(client.query('SELECT public.subscription_retry_prepare($1,$2,$3,clock_timestamp())',
+          [row.renewal_operation_id, key, prepareInput])).rejects.toThrow('subscription_retry_recovery_not_authorized');
+      });
       const journal = await installer!.connect();
       try {
         await journal.query('BEGIN');

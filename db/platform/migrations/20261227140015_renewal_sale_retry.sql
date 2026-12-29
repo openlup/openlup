@@ -72,7 +72,22 @@ BEGIN
     AND terms.unattended_charge_authorized_at<=clock_timestamp()
     AND public.subscription_method_chargeable_unattended(sale.subscription_id,clock_timestamp())) IS NOT TRUE THEN RETURN NULL; END IF;
 
-  IF (tax#>'{result,evidence,scope}'=pricing#>'{taxPostingSnapshot,scope}'
+  -- Use the coverage owner's lock so a newly published revision cannot
+  -- race the last check. Never create a destination during a retry.
+  IF p_lock THEN
+    IF NOT pg_try_advisory_xact_lock_shared(hashtextextended(jsonb_build_array(
+      'openlup:tax-coverage:v1',scope->>'installationRef',tax#>>'{result,evidence,scope,accountRef}')::text,0))
+      THEN RETURN NULL; END IF;
+    PERFORM 1 FROM public.subscriptions WHERE id=sale.subscription_id AND shipping_saved_address_id IS NULL FOR UPDATE NOWAIT;
+    IF NOT FOUND THEN RETURN NULL; END IF;
+    PERFORM 1 FROM public.commerce_destination_bindings WHERE subscription_id=sale.subscription_id FOR SHARE NOWAIT;
+    IF (public.commerce_read_destination('subscription',sale.subscription_id)->>'destinationId'
+      =snap#>>'{orderSnapshot,shippingAddressRef}') IS NOT TRUE THEN RETURN NULL; END IF;
+  END IF;
+  IF ((SELECT revision FROM public.tax_coverage_read_v1(scope->>'installationRef',tax#>>'{result,evidence,scope,accountRef}')
+         ORDER BY sequence_no DESC LIMIT 1)
+      =tax#>>'{request,input,coverage,revision}'
+    AND tax#>'{result,evidence,scope}'=pricing#>'{taxPostingSnapshot,scope}'
     AND tax#>>'{result,evidence,calculationRef}'=pricing->>'taxCalculationRef'
     AND tax#>'{result,money,payableMinor}'=pricing->'totalAmountMinor'
     AND tax#>'{result,money,taxTotal}'=pricing->'taxAmountMinor'
@@ -84,7 +99,11 @@ BEGIN
     'original',pricing->'taxEvidenceDigest','revision',encode(sha256(convert_to(jsonb_build_array(
       snap,m.provider_method_ref,m.provider_customer_ref,m.provider_mandate_ref,m.consent_snapshot,
       extract(epoch FROM m.updated_at),extract(epoch FROM m.last_event_at),extract(epoch FROM m.activated_event_at),
-      extract(epoch FROM terms.unattended_charge_authorized_at),sale.operation_fingerprint)::text,'UTF8')),'hex'));
+      extract(epoch FROM terms.unattended_charge_authorized_at),sale.operation_fingerprint,
+      (SELECT e.id FROM public.subscription_events e WHERE e.subscription_id=sale.subscription_id
+        AND e.event_type='subscription.destination_subdivision_updated'
+        AND e.payload->>'futureDestinationId'=snap#>>'{orderSnapshot,shippingAddressRef}'
+        ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1))::text,'UTF8')),'hex'));
 END;
 $$;
 REVOKE ALL ON FUNCTION public.renewal_sale_binding(uuid,boolean) FROM PUBLIC;
@@ -115,6 +134,9 @@ BEGIN
       AND op.scheduled_at=o.scheduled_at AND op.identity_key=o.identity_key AND o.retry_attempt=stage+1 AND stage BETWEEN 0 AND 2
       AND o.case_id IS NULL AND o.state IN ('waiting','prepared') AND o.method_recovery_authority_id IS NULL
       AND NOT EXISTS (SELECT FROM public.subscription_retry_recovery_authorizations a WHERE a.obligation_id=o.id);
+  IF rec ? 'paymentUnconfirmed' THEN
+    RETURN '{"route":"reconcile","reconcileReason":"payment_outcome_unconfirmed"}'::jsonb;
+  END IF;
   IF rec IS NULL OR rec ? 'withdrawn' OR rec ? 'held' THEN RETURN NULL; END IF;
   IF rec->'binding' IS DISTINCT FROM public.renewal_sale_binding(o.settlement_intent_id,p_lock)
     OR rec#>>'{binding,cycle}' IS DISTINCT FROM o.cycle_id::text
@@ -310,6 +332,14 @@ BEGIN
     END IF;
     RETURN '{"route":"reconcile","reconcileReason":"prepared"}'::jsonb;
   END IF;
+  -- Do not spend the promised rung while a different session can collect.
+  IF EXISTS (
+    SELECT FROM public.payment_provider_states s JOIN public.payment_provider_attempts a ON a.settlement_intent_id=s.id
+    WHERE s.subscription_cycle_id=o.cycle_id
+      AND a.status NOT IN ('blocked_preflight','failed','cancelled','expired')
+  ) THEN
+    RETURN '{"route":"reconcile","reconcileReason":"payment_outcome_unconfirmed"}'::jsonb;
+  END IF;
   last_failure:=o.attempt_sequence-CASE WHEN o.state='prepared' THEN 1 ELSE 0 END;
   -- Replay immutable failures in sequence, including the original. Only the
   -- last attempt must still be active. A later soft failure cannot erase a stop.
@@ -344,6 +374,18 @@ BEGIN
       WHERE s.id=o.settlement_intent_id AND a.id::text=failure->>'paymentAttemptId'
         AND s.id::text=failure->>'paymentIntentId' AND a.provider=failure->>'provider'
         AND a.status='failed' AND s.status='failed'
+        -- A stopped worker may have no prepared provider row. Only the
+        -- renewal attachment path can reconstruct that missing attempt.
+        AND (a.request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge')
+          OR (NOT (a.request_payload ? 'providerFlow') AND a.request_payload->>'purpose'='renewal-unattended'
+            AND a.response_payload @> '{"providerCall":false,"savedLate":true}'::jsonb
+            AND a.request_payload->>'orderRef'=o.order_id::text
+            AND NOT EXISTS (SELECT FROM public.payment_provider_transitions t
+              WHERE t.payment_attempt_id=a.id AND t.reason IN
+                ('provider_attempt_prepared','provider_attempt_recorded','provider_preflight_blocked'))))
+        AND NOT EXISTS (SELECT FROM public.payment_provider_transitions t
+          WHERE t.settlement_intent_id=s.id AND t.payment_attempt_id=a.id AND t.reason='provider_attempt_prepared'
+            AND (t.payload->>'providerFlow' IN ('off_session_payment','recurring_charge')) IS NOT TRUE)
         AND (rung.attempt_sequence<>last_failure OR a.id=s.active_attempt_id)
         AND (rung.attempt_sequence=0 OR (a.idempotency_key=rung.preparation->>'idempotencyKey'
           AND a.request_payload->>'paymentMethodRef'=rung.preparation->>'paymentMethodRef'));
@@ -970,6 +1012,19 @@ BEGIN
    RETURN jsonb_build_object('contractVersion','commerce.v0','paymentAttemptAdmission',jsonb_build_object(
     'status','skipped_not_chargeable','reason','payment_control_subscription_not_chargeable','paymentIntentId',v_intent.id));
   END IF;
+  -- Both lanes hold the subscription lock. Exact receipts and verified
+  -- success have already replayed. A matching active attempt replays below.
+  IF v_intent.target_kind='subscription_cycle' AND EXISTS (
+    SELECT FROM public.payment_provider_states s JOIN public.payment_provider_attempts a ON a.settlement_intent_id=s.id
+    WHERE s.subscription_cycle_id=v_intent.subscription_cycle_id
+      AND a.status NOT IN ('blocked_preflight','failed','cancelled','expired')
+      AND (a.id IS DISTINCT FROM v_intent.active_attempt_id
+        OR (p_provider_flow IN ('off_session_payment','recurring_charge')
+          AND (a.request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge')) IS NOT TRUE))
+  ) THEN
+    RAISE EXCEPTION 'payment_control_renewal_attempt_unresolved' USING ERRCODE='55000';
+  END IF;
+
   IF v_intent.active_attempt_id IS NOT NULL THEN
    SELECT * INTO v_active_attempt FROM public.payment_provider_attempts WHERE id=v_intent.active_attempt_id FOR UPDATE;
    IF FOUND AND v_active_attempt.status NOT IN ('blocked_preflight','failed','cancelled','expired') THEN
@@ -983,6 +1038,10 @@ BEGIN
     v_intent.status='failed' OR v_intent.settlement_status='failed'
     OR EXISTS (SELECT FROM public.subscription_retry_obligations WHERE settlement_intent_id=v_intent.id)
   ) THEN
+    -- A payer-present request cannot consume the automatic prepare receipt.
+    IF p_provider_flow NOT IN ('off_session_payment','recurring_charge') THEN
+      RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+    END IF;
     -- Method rotation can commit independently of the aggregate. Lock the
     -- addressed credential without waiting behind a concurrent lifecycle event.
     IF public.subscription_method_has_recorded_ref(v_intent.subscription_id) THEN
@@ -1202,6 +1261,9 @@ BEGIN
     rec:=rec||'{"withdrawn":true}'::jsonb;
   ELSIF p_action='hold' AND p_input->>'generation'=rec#>>'{claim,generation}' THEN
     rec:=rec||'{"held":true}'::jsonb;
+    IF p_input->'unconfirmed'='true'::jsonb THEN
+      rec:=rec||'{"paymentUnconfirmed":true}'::jsonb;
+    END IF;
   ELSE
     claim:=rec->'claim';
     prior:=rec->'versions'->-1;

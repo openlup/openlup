@@ -12806,7 +12806,7 @@
         "replacedFunctions": [
           {
             "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
-            "beforeSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e",
+            "beforeSha256": "167c4dc7ecbac9c55594dccb41f36ddf5d291ead7f0899efa7aff231f3bf8c5d",
             "searchPath": "pg_catalog, pg_temp"
           },
           {
@@ -12821,7 +12821,7 @@
           },
           {
             "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
-            "beforeSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e",
+            "beforeSha256": "2f60b6a0146f2b316d70b6fac76f2393f4e462329d2c26cf20b532ae32cf981c",
             "searchPath": "pg_catalog, pg_temp"
           }
         ],
@@ -19873,12 +19873,12 @@
     },
     {
       "path": "db/platform/migrations/20261227140015_renewal_sale_retry.sql",
-      "sha256": "072179cbc9530cff36f09810c414a3f2d5f9531a0f0dc0ecc88d7aab1383f2cf",
+      "sha256": "f90ebc1da3541178e424712f1c175933eb2299a56ae36b45053cb42c7f6e8068",
       "functions": [
         {
           "signature": "public.subscription_retry_decision(uuid,timestamptz,text)",
-          "beforeSha256": "8702680b00bc8efbeffed1deef7d232fba61ccc73011799300f4f1bbfe09b57e",
-          "afterSha256": "e2e38d2845d9dbb0108589568b46548d5cc13b61dc174a0cb400474808cb4890"
+          "beforeSha256": "167c4dc7ecbac9c55594dccb41f36ddf5d291ead7f0899efa7aff231f3bf8c5d",
+          "afterSha256": "427a4d2946998884a97de2c6ec5b027ebe834dd3fc8a8cd47d7d056ff3d3a440"
         },
         {
           "signature": "public.subscription_retry_job_candidates(timestamptz,integer,text)",
@@ -19892,23 +19892,23 @@
         },
         {
           "signature": "public.payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
-          "beforeSha256": "f96e59bee2a7b011a1606c382ebfb26838e280563a88527e1c949e22dfe9714e",
-          "afterSha256": "ec2323ef1b44b0f7f025acc3786f6c7af3eb5495d06a65ee564058632d05c8d8"
+          "beforeSha256": "2f60b6a0146f2b316d70b6fac76f2393f4e462329d2c26cf20b532ae32cf981c",
+          "afterSha256": "e7756feed466b798dc9312f64c3f633c5dd1053a408ac0555bec161ad7298381"
         },
         {
           "signature": "public.renewal_sale_binding(uuid,boolean)",
           "beforeSha256": null,
-          "afterSha256": "c379d80f0f2d11c841c1dfc8dbee6a64371310edbc77b80b540bbbd33c8b43d8"
+          "afterSha256": "43375471ec0ebb1829fec63eb7cbcb1afcc6eaab9b5eced17886e296ab495ad7"
         },
         {
           "signature": "public.renewal_sale_retry_state(uuid,boolean,uuid)",
           "beforeSha256": null,
-          "afterSha256": "5a13f85ab6197fad1e30594aa50e3f98a63af194483328b433eb2dd29621c457"
+          "afterSha256": "abf7ae9d22008359d4b39cfcd390a9f41ce56c2a9859e41d453fd1d6f5f09ae4"
         },
         {
           "signature": "public.renewal_sale_retry(uuid,text,jsonb)",
           "beforeSha256": null,
-          "afterSha256": "1fe8186537f702cb0233b6917c83bf9187127608eb9e650577e480c29c06827b"
+          "afterSha256": "88702ca96c9a98f6e8511eb7e37c8d4a5bd8b07f1116da0025ffb82f8e18275b"
         }
       ]
     }

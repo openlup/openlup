@@ -353,11 +353,16 @@ applies. The SQL alone runs no worker and sends no payment.
 - Only a trusted worker that verified the original inputs, current coverage,
   matching money, source evidence and fiscal interval may call `bind`.
   It supplies the address-free result, proof and closure digests, deadlines
-  and generation. SQL enforces the locked transition and timing. It cannot
+  and generation. SQL checks the current coverage revision and the frozen
+  destination under lock. A new coverage revision, destination or subdivision
+  requires manual review. An open payer session blocks unattended retry.
+  SQL enforces the locked transition and timing. It cannot
   authenticate an adapter response. Retain the original calculation and
   reconstruct each successor request by changing only its tax instant and
   input digest. The final entry in `versions` owns subsequent posting.
 - Treat a null result as a stop. Use `hold` for inconclusive evidence.
+  When the previous payment outcome is unknown, pass `unconfirmed: true`
+  to `hold`. Reconciliation remains necessary even after `disable`.
   `read` keeps the history available for settlement and reconciliation.
   Disable admissions before rollback and drain marked work with compatible
   workers. Never send again from a prepared receipt or downgrade through
