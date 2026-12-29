@@ -65,3 +65,47 @@ it('coerces self-asserted verification in upsertBillingProfile',async()=>{
     companyIdentityEvidenceHash:null,
   });
 });
+
+it('uses configured tax validation codes without forwarding exception text',()=>{
+  for(const policy of [
+    {...tax,normalizeTaxId:()=>{throw new Error('private');}},
+    {...tax,normalizeTaxId:()=>'a'.repeat(65)},
+    {...tax,isValidTaxId:()=>false},
+    {...tax,isValidTaxId:()=>{throw new Error('private');}},
+  ]){
+    for(const code of [undefined,'invoice.tax.invalid']){
+      const schema=createCustomerBillingProfileSchemas({...policy,errorCodes:{invalidTaxId:code}}).input;
+      const parsed=schema.safeParse({...input,taxId:'123'});
+      expect(parsed.success).toBe(false);
+      if(!parsed.success) expect(parsed.error.flatten().fieldErrors.taxId).toEqual([code ?? 'billing_tax_identifier_invalid']);
+    }
+  }
+});
+
+it('rejects every client verification field by presence before self-service writes when configured',async()=>{
+  const strict={...tax,rejectClientVerification:true,errorCodes:{clientVerification:'invoice.verification.read_only'}};
+  const port:CustomerBillingProfilePort={listBillingProfiles:vi.fn(),upsertBillingProfile:vi.fn(),deleteBillingProfile:vi.fn()};
+  const handler=createCustomerBillingProfilesHandler({port,tax:strict,authenticate:async()=>({ok:true as const,userId:'session'}),
+    messages:{authentication:'Denied',invalid:'Invalid',unlinked:'Unlinked',failed:'Unavailable',invalidResponse:'Invalid response'}},bffResponder);
+  for(const field of ['companyVerificationLevel','companyIdentitySource','companyIdentityEvidenceHash']){
+    for(const value of [undefined,null,field==='companyVerificationLevel'?'manual_unverified':'client']){
+      const res=response();
+      await handler({method:'PATCH',body:{...input,[field]:value}},res as never);
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json.mock.calls[0][0].error.details.fieldErrors[field]).toEqual(['invoice.verification.read_only']);
+    }
+  }
+  expect(port.upsertBillingProfile).not.toHaveBeenCalled();
+  expect(createCustomerBillingProfileSchemas(strict).input.parse(input)).toEqual(createCustomerBillingProfileSchemas(tax).input.parse(input));
+});
+
+it('refuses client verification in the direct port before even reading or clearing defaults',async()=>{
+  const principalId='e5000000-0000-4000-8000-000000000001',clientId='e5000000-0000-4000-8000-000000000002';
+  const query=vi.fn();
+  const port=createPostgresCustomerBillingProfilePort({query},{principalId,clientId},{
+    tax:{...tax,rejectClientVerification:true},now:()=>new Date(0).toISOString(),
+  });
+  await expect(port.upsertBillingProfile(principalId,{...input,isDefault:true,companyVerificationLevel:'registry_verified'}))
+    .rejects.toThrow('billing_verification_fields_forbidden');
+  expect(query).not.toHaveBeenCalled();
+});

@@ -1891,6 +1891,13 @@ import type { CustomerAccountMutationHandlerRequest, CustomerAccountMutationHand
 export interface BillingProfileTaxPolicy {
     normalizeTaxId(value: string): string | null;
     isValidTaxId(value: string): boolean;
+    /** Reject the presence of client verification fields on writes, including explicit nulls. */
+    rejectClientVerification?: boolean;
+    /** Static messages for custom validation issues, suitable for translation keys. */
+    errorCodes?: Readonly<{
+        invalidTaxId?: string;
+        clientVerification?: string;
+    }>;
 }
 export declare function createCustomerBillingProfileSchemas(policy: BillingProfileTaxPolicy): {
     input: z.ZodObject<{
