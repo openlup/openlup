@@ -510,8 +510,8 @@ describe("native-review aggregation", () => {
     expect(graph.get("install-proof")).toEqual(["reuse-gate", "install-pack", "install-packages", "install-starter", "install-browser", "install-fixture", "install-fresh-store"]);
     expect(graph.get("install-packages")).toEqual(["install-pack"]);
     expect(graph.get("install-starter")).toEqual(["install-pack"]);
-    expect(graph.get("install-browser")).toEqual(["install-pack"]);
-    expect(graph.get("install-fixture")).toEqual(["install-pack"]);
+    expect(graph.get("install-browser")).toEqual(["reuse-gate", "install-pack"]);
+    expect(graph.get("install-fixture")).toEqual(["reuse-gate", "install-pack"]);
     expect(graph.get("install-fresh-store")).toEqual(["install-pack"]);
     expect(graph.get("dco")).toEqual([]);
     expect(jobNeeds(readFileSync(join(ROOT, ".github/workflows/native-review-receipt-rerun.yml"), "utf8"))).toEqual(new Map([["rerun", []]]));
