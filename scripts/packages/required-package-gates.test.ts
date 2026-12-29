@@ -360,6 +360,60 @@ syncBuiltinESMExports();
     expect(phases).toContain("required:beta");
   }, 60_000);
 
+  it("overlaps @openlup/platform test:coverage and test:consumer concurrently while remaining fail-closed", () => {
+    const input = fixture({ names: ["alpha", "platform"] });
+    const platformManifestPath = join(input.root, "packages/platform/package.json");
+    const platformManifest = JSON.parse(readFileSync(platformManifestPath, "utf8")) as { scripts: Record<string, string> };
+    platformManifest.scripts["test:coverage"] = "node ../../tools/barrier.mjs coverage pass";
+    platformManifest.scripts["test:consumer"] = "node ../../tools/barrier.mjs consumer pass";
+    platformManifest.scripts["ci:required"] = "npm run test:coverage && npm run test:consumer";
+    writeFileSync(platformManifestPath, JSON.stringify(platformManifest));
+    writeFileSync(join(input.root, "tools/barrier.mjs"), `
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const [phase, outcome] = process.argv.slice(2);
+const root = resolve("../..");
+const barrier = join(root, "scratch/platform-overlap");
+mkdirSync(barrier, { recursive: true });
+writeFileSync(join(barrier, phase), "started");
+const peer = phase === "coverage" ? "consumer" : "coverage";
+const deadline = Date.now() + 5000;
+while (!await import("node:fs").then(fs => fs.existsSync(join(barrier, peer)))) {
+  if (Date.now() > deadline) throw new Error("platform coverage and consumer did not overlap concurrently");
+  await new Promise(r => setTimeout(r, 20));
+}
+appendFileSync(join(root, "trace.jsonl"), JSON.stringify({ phase, name: "platform" }) + "\\n");
+if (outcome === "fail") {
+  console.error("synthetic-platform-" + phase + "-failure");
+  process.exit(1);
+}
+`);
+    git(input.root, "add", "-A");
+    git(input.root, "commit", "-qm", "Add overlapping platform barrier proof");
+    const passCommit = git(input.root, "rev-parse", "HEAD").trim();
+
+    const ok = invoke(input, passCommit);
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    const phases = observations(input.root).map(({ phase, name }) => `${phase}:${name}`);
+    expect(phases).toContain("coverage:platform");
+    expect(phases).toContain("consumer:platform");
+    expect(phases).toContain("required:alpha");
+    expect(phases).toContain("consumer:alpha");
+
+    rmSync(input.output, { recursive: true, force: true });
+    rmSync(join(input.root, "scratch/platform-overlap"), { recursive: true, force: true });
+    platformManifest.scripts["test:consumer"] = "node ../../tools/barrier.mjs consumer fail";
+    writeFileSync(platformManifestPath, JSON.stringify(platformManifest));
+    git(input.root, "add", "-A");
+    git(input.root, "commit", "-qm", "Break overlapping platform consumer");
+    const failCommit = git(input.root, "rev-parse", "HEAD").trim();
+
+    const failed = invoke(input, failCommit);
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr).toContain("synthetic-platform-consumer-failure");
+    expect(failed.stderr).toContain("Package proof @openlup/platform FAILED");
+  }, 60_000);
+
   it("resolves package gate Vitest workers from explicit overrides, percentages, or host parallelism", () => {
     const previous = processEnvironment.VITEST_MAX_WORKERS;
     delete processEnvironment.VITEST_MAX_WORKERS;
