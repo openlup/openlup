@@ -22,6 +22,12 @@ It creates a working store with shop, guest checkout, subscriptions, customer pa
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/packages/platform/AGENTS.md)
 
+## What's new in 1.24.0
+
+Validate your store brief with `openlup brief check brief.json`. Check the commercial profile and requested providers, then use readiness to see which bindings and proofs are missing. Apply the ordered migrations for your PostgreSQL profile before upgrading workers. Keep experimental US test renewal recovery manual.
+
+Read [Upgrading to 1.24.0](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/packages/core/docs/guide/upgrade/v1-24-0.md) before you upgrade.
+
 ## What's new in 1.23.0
 
 - **Portable payment-method lifecycle ordering & tombstones:** Orders `payment_method_ref_upsert` updates by provider event timestamp, records detach tombstones on out-of-order revocations, enforces CAS anti-revival guards, emits and scans immediate `subscription.payment_method.revoked` at-risk notices outside the day window while deduplicating across scans, and exposes `"add_payment_method"` CTA on missing subscription payment methods (`AccountActionRequired["cta"]`), backed by native migration `db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql`.

@@ -21,6 +21,12 @@ It creates a working store with shop, guest checkout, subscriptions, customer pa
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/packages/core/AGENTS.md)
 
+## What's new in 1.24.0
+
+Readiness observations can include provider bindings, stock and proof metadata. Existing hosts can omit the new fields. When upgrading a starter from 1.23.0, keep your store-owned files and review the projection steps before using new brief fields.
+
+Read [Upgrading to 1.24.0](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/packages/core/docs/guide/upgrade/v1-24-0.md) before you upgrade.
+
 ## What's new in 1.23.0
 
 - Updates the bundled reader guide ([Upgrading to 1.23.0](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/packages/core/docs/guide/upgrade/v1-23-0.md)), published-package presentation verification guide, and release index while keeping `@openlup/core` runtime contracts and exports compatible with `1.22.0`.
