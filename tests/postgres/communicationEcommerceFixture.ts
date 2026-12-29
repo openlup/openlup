@@ -4,28 +4,40 @@ import {fileURLToPath} from 'node:url';
 const root=new URL('../../',import.meta.url);
 const read=(path:string)=>readFileSync(fileURLToPath(new URL(path,root)),'utf8');
 import {Pool, type PoolClient} from 'pg';
-import {closePostgres,runPostgresContainer,waitForPostgresTcpReady} from '../helpers/postgresContainer.js';
+import {tryLeaseTemplateDatabase, type PgTemplateLease} from '../helpers/pgTemplateBroker.js';
+import {closePostgres,runPostgresContainer,waitForPostgresTcpReady,type PostgresContainer} from '../helpers/postgresContainer.js';
 export const ecommerceForward='db/platform/migrations/20261111120000_communication_ecommerce_sources.sql';
 export const ecommerceAt='2026-11-11T12:00:00.000Z';
 export async function ecommerceInstallation() {
- const container=await runPostgresContainer({name:`ecommerce-facts-${process.pid}-${randomUUID().slice(0,6)}`,password:'synthetic-conformance'});
+ let lease:PgTemplateLease|null=null;
+ let container:PostgresContainer|undefined;
  let db:Pool|undefined;
  try {
-  if(!await waitForPostgresTcpReady(container.connectionString)) throw new Error('ecommerce_pg_unavailable');
-  db=new Pool({connectionString:container.connectionString});
-  const manifest=JSON.parse(read('config/platform-migration-manifest.json'));
-  const targetIndex=manifest.forward.findIndex((row:{file:string})=>row.file===ecommerceForward);
-  for(const entry of [manifest.baseline,...manifest.forward.slice(0,targetIndex)]) await db.query(read(entry.file));
-  await db.query(read(ecommerceForward));
-  for(const entry of manifest.forward.slice(targetIndex+1)) await db.query(read(entry.file));
+  lease=await tryLeaseTemplateDatabase('legacy','ecommerce');
+  if(lease){
+   db=new Pool({connectionString:lease.ownerUrl});
+  }else{
+   container=await runPostgresContainer({name:`ecommerce-facts-${process.pid}-${randomUUID().slice(0,6)}`,password:'synthetic-conformance'});
+   if(!await waitForPostgresTcpReady(container.connectionString)) throw new Error('ecommerce_pg_unavailable');
+   db=new Pool({connectionString:container.connectionString});
+   const manifest=JSON.parse(read('config/platform-migration-manifest.json'));
+   const targetIndex=manifest.forward.findIndex((row:{file:string})=>row.file===ecommerceForward);
+   for(const entry of [manifest.baseline,...manifest.forward.slice(0,targetIndex)]) await db.query(read(entry.file));
+   await db.query(read(ecommerceForward));
+   for(const entry of manifest.forward.slice(targetIndex+1)) await db.query(read(entry.file));
+  }
   const pool=db;
   const withTransaction=async<T>(work:(db:PoolClient)=>Promise<T>)=>{
    const connection=await pool.connect();
    try{await connection.query('BEGIN');const result=await work(connection);await connection.query('COMMIT');return result;}
    catch(error){await connection.query('ROLLBACK');throw error;}finally{connection.release();}
   };
-  return {db,withTransaction,close:()=>closePostgres(container,pool)};
- }catch(error){await closePostgres(container,db);throw error;}
+  return {db,withTransaction,close:async()=>{if(lease){try{await pool.end();}finally{await lease.release();}}else{await closePostgres(container,pool);}}};
+ }catch(error){
+  if(lease){try{await db?.end();}finally{await lease.release();}}
+  else{await closePostgres(container,db);}
+  throw error;
+ }
 }
 /** Synthetic native owner write and the real settlement producer; no fabricated outbox. */
 export async function ecommercePaid(db:Pool|PoolClient,options:{complete?:boolean;initial?:boolean;discount?:boolean;deferSettlement?:boolean;at?:string}={}) {

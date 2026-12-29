@@ -144,8 +144,7 @@ beforeAll(async () => {
     }
     await commandAsync('npm', ['install', '--prefer-offline', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--fund=false']);
     await settleAll([
-      // About 200 s alone on a hosted runner, but more than 300 s beside the other files of its shard. The setup has 600 s.
-      commandAsync('npm', ['test'], app, 480_000),
+      // The full starter `npm test` suite is already proved on packed tarballs by `install-starter`; keep typecheck and build here.
       commandAsync('npm', ['run', 'typecheck']),
       commandAsync('npm', ['run', 'build']),
     ]);
