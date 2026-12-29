@@ -127,6 +127,68 @@ describe("createPostgresProviderPaymentRail persistence fallback", () => {
         .toEqual(["ready", "expired", "delayed", "mutated", "uncertain"].includes(state) ? [[INTENT_ID, ATTEMPT_ID, saleGeneration, digest, deadline]] : []);
     });
 
+  it.each(["lease", "adapter", "port", "account", "executor", "sent", "signed"])(
+    "keeps the original sale owner across %s changes", async stage => {
+      const account = { mode: "test" as const, accountRef: "merchant" };
+      const sent: string[] = [];
+      const base = buildCustomAdapter({ kind: "client-confirmed", payload: TRANSIENT_HANDOFF });
+      const other: PaymentAdapter = { ...base, accountScope: { ...account, accountRef: "other" },
+        attemptPort: { ...base.attemptPort, execute(input) {
+          sent.push("other");
+          return base.attemptPort.execute(input);
+        } } };
+      const replacement = createRecordingExecutor(true);
+      const { calls, executor } = createRecordingExecutor(true, false, () => {
+        if (stage === "adapter") options.adapter = other;
+        if (stage === "port") options.adapter.attemptPort = other.attemptPort;
+        if (stage === "account") account.accountRef = "other";
+        if (stage === "executor") options.executor = replacement.executor;
+      });
+      const options: Parameters<typeof createPostgresProviderPaymentRail>[0] = {
+        mode: "test", executor: { async query(text, values) {
+          if (stage === "signed" && text.includes("payment_provider_attempt_finalize")) throw new Error("already settled");
+          if (text.includes("payment_provider_attempt_read")) {
+            calls.push({ text, values: values ?? [] });
+            return { rows: [{ response: { paymentAttempt: { id: ATTEMPT_ID, status: "succeeded", replayed: true,
+              providerAttemptId: "remote-77", providerSessionId: null, nextActionKind: null } } }] };
+          }
+          return executor.query(text, values);
+        } },
+        adapter: { ...base, accountScope: account, attemptPort: { ...base.attemptPort, execute(input) {
+          sent.push("original");
+          if (stage === "sent" || stage === "signed") {
+            account.accountRef = "changed";
+            options.adapter = other;
+            options.executor = replacement.executor;
+          }
+          return base.attemptPort.execute(input);
+        } } },
+        async saleRetryLease() {
+          if (stage === "lease") options.adapter = other;
+          return { digest: "d".repeat(64), deadline: "2040-03-01T10:00:00Z" };
+        },
+        truth: { contractVersion: "payment.truth.v1", provider: "custom_psp", providerReference: "test-ref", environment: "test" },
+        resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null,
+      };
+      const key = "sale-retry:b5554ad9-7674-492c-a097-d01663bf541d";
+      const result = createPostgresProviderPaymentRail(options).execute({ attemptRef: key, intentRef: INTENT_ID, fingerprint: "order",
+        providerIdempotencyKey: key, money: { amountMinor: 6436, currency: "USD" }, mode: "test",
+        purpose: "renewal-unattended", methodSelection: { family: "card" },
+        paymentScope: { installationRef: "shop", channelKey: "custom_psp", providerKey: "custom_psp",
+          mode: "test", methodKey: "card", currency: "USD", accountRef: "merchant" } });
+      if (stage === "sent" || stage === "signed") {
+        expect((await result).attempt.providerAttemptId).toBe("remote-77");
+        expect(sent).toEqual(["original"]);
+        if (stage === "signed") expect(calls.at(-1)?.text).toContain("payment_provider_attempt_read");
+        else expect(JSON.parse(String(calls.at(-1)?.values[9])).providerAccount).toEqual({ mode: "test", accountRef: "merchant" });
+      } else {
+        await expect(result).rejects.toThrow("subscription_retry_recovery_not_authorized");
+        expect(sent).toEqual([]);
+      }
+      expect(replacement.calls).toEqual([]);
+      expect(calls.filter(call => call.text.includes("renewal_sale_dispatch"))).toHaveLength(stage === "lease" ? 0 : 1);
+    });
+
   it("dispatches the scoped money that was prepared even when the caller reuses its request", async () => {
     const { executor } = createRecordingExecutor();
     const base = buildCustomAdapter({ kind: "client-confirmed", payload: TRANSIENT_HANDOFF });
