@@ -133,7 +133,7 @@ describe("payment-provider-reconciliation cron", () => {
     });
   });
 
-  it("imports Stripe payout evidence through the existing accounting RPC in the same leased job", async () => {
+  function settlementJob() {
     const { client, calls } = fakeClient((name) => {
       if (name === "platform_claim_job_run") return { data: [{ acquired: true, run_id: "run_1" }], error: null };
       if (name === "commerce_payment_reconciliation_claim_prepared_attempts") return { data: [], error: null };
@@ -154,6 +154,31 @@ describe("payment-provider-reconciliation cron", () => {
       }]),
     };
 
+    return { factory, reader, calls };
+  }
+
+  it.each(["success", "collapsed", "uncertain"])("uses only the bound item receiver for %s writes", async mode => {
+    const { factory, reader, calls } = settlementJob();
+    const [row] = await reader.listRecentSettledPayoutItems();
+    reader.listRecentSettledPayoutItems.mockResolvedValue([row, { ...row, balanceTransactionId: "txn_2" }]);
+    const record = vi.fn(async ({ itemRef }: { itemRef: string }) => {
+      if (mode === "uncertain" && itemRef === "txn_2") throw new Error("private provider details");
+      return { kind: "recorded" as const, itemRef, settlementItemRef: mode === "collapsed" ? "same" : itemRef, replayed: false };
+    });
+    const result = await runPaymentProviderReconciliationCron(
+      authedReq(), FULL_ENV, factory as never, () => ({}), () => reader, undefined, { record, resolve: vi.fn() },
+    );
+    const expected = mode === "success" ? { checked: 2, recorded: 2, replayed: 0 }
+      : { failed: true, reason: "payout_items_require_reconciliation" };
+    expect(result.status).toBe(200);
+    expect(result.body.stripeSettlement).toEqual(expected);
+    expect(record).toHaveBeenCalledTimes(2);
+    expect(calls.map(call => call.name)).not.toContain("accounting_record_payment_settlement");
+    expect(calls.at(-1)?.args).toMatchObject({ p_status: "success", p_metadata: { stripeSettlement: expected } });
+  });
+
+  it("imports Stripe payout evidence through the existing accounting RPC in the same leased job", async () => {
+    const { factory, reader, calls } = settlementJob();
     const result = await runPaymentProviderReconciliationCron(
       authedReq(), FULL_ENV, factory as never, vi.fn(() => ({})), () => reader,
     );
