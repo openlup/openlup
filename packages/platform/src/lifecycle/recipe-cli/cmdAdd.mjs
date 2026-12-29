@@ -25,7 +25,7 @@ import {
   resolveCatalogSource,
 } from "./registry.mjs";
 import { renderAddText } from "./render.mjs";
-import { resolveWorkspaceContext } from "./semverCompat.mjs";
+import { evaluatePlatformCompatibility, resolveWorkspaceContext } from "./semverCompat.mjs";
 import { readStoreSeams, resolveSeamSupport } from "./starterSeams.mjs";
 import { verifyRecipeAtPath } from "./verify.mjs";
 import { VITEST_MISSING_FIX, VITEST_MISSING_MESSAGE } from "./vitestRunner.mjs";
@@ -210,16 +210,6 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, fetch
     return;
   }
 
-  if (values.verify === true) {
-    // Verification resolves Vitest from the destination, which can belong to another application.
-    let existing = destAbs;
-    while (!(await statOrNull(existing))) existing = dirname(existing);
-    if (!(await resolveWorkspaceContext(existing, cwd)).vitestEntry) {
-      refuse(74, "OPENLUP_E_RECIPE_VITEST_MISSING", VITEST_MISSING_MESSAGE, VITEST_MISSING_FIX);
-      return;
-    }
-  }
-
   const recipeIdSuffix = `${sep}${recipeId.split("/").join(sep)}`;
   const usesCanonicalContainerLayout = destAbs.endsWith(recipeIdSuffix);
   const containerRoot = usesCanonicalContainerLayout ? resolve(destAbs, "../..") : null;
@@ -380,6 +370,50 @@ export async function runAddSubcommand({ values, positionals, isJson, cwd, fetch
   const manifestErrors = validateManifestShape(manifest);
   if (manifestErrors.length > 0) {
     refuse(74, "OPENLUP_E_RECIPE_MANIFEST_INVALID", manifestErrors.join(" "), "Repair the source recipe manifest.");
+    return;
+  }
+
+  // Enforce openlupPlatformRange strictly before reading remaining files or mutating the store.
+  let destExisting = destAbs;
+  while (!(await statOrNull(destExisting))) destExisting = dirname(destExisting);
+  const destWorkspace = await resolveWorkspaceContext(destExisting, cwd);
+  const platformCompatibility = evaluatePlatformCompatibility(destWorkspace, manifest);
+  if (!platformCompatibility.compatible) {
+    const finding = makeFinding(
+      "OPENLUP_E_RECIPE_PLATFORM_RANGE",
+      platformCompatibility.note,
+      "The host workspace's installed @openlup/platform version is outside this recipe's declared openlupPlatformRange.",
+      `Upgrade or align @openlup/platform to satisfy ${manifest.openlupPlatformRange}, or select a compatible recipe version.`,
+      shellCommand([
+        "recipe",
+        "add",
+        recipeId,
+        ...(values.dest ? ["--dest", values.dest] : []),
+        ...formatSourceFlags(values),
+        ...(values.verify ? ["--verify"] : []),
+        ...(isJson ? ["--json"] : []),
+      ]),
+      { checked: "@openlup/platform SemVer compatibility" },
+    );
+    emit(
+      {
+        command: "recipe add",
+        state: "refused",
+        exitCode: 1,
+        recipeId,
+        dest: displayPath(cwd, destAbs),
+        installedPlatformVersion: platformCompatibility.installedVersion,
+        requiredPlatformRange: platformCompatibility.requiredRange,
+        findings: [finding],
+      },
+      renderFinding(finding),
+    );
+    return;
+  }
+
+  if (values.verify === true && !destWorkspace.vitestEntry) {
+    // Verification resolves Vitest from the destination, which can belong to another application.
+    refuse(74, "OPENLUP_E_RECIPE_VITEST_MISSING", VITEST_MISSING_MESSAGE, VITEST_MISSING_FIX);
     return;
   }
 

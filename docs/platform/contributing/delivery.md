@@ -656,13 +656,16 @@ Queue Handoff serializes its admission jobs from the occupancy check through
 exact-head readback. GitHub's UI and CLI retain their existing entry behavior.
 
 The queue builds and tests the integration tree. When `main` has not moved since
-the PR's latest green `pull_request` run and the PR touches no CI or reuse control
+the PR's latest `pull_request` proof and the PR touches no CI or reuse control
 files, `reuse-gate` verifies exact-tree and base-parent equality via the attempt-1
-`pr-tested-tree` artifact and skips duplicate heavy checks while still running
-`dco`, `self-check`, `gitleaks` and `native-review`. When `main` moved, `reuse-gate`
+`pr-tested-tree` artifact and skips duplicate heavy checks once all required PR checks
+and optional `managed-services`/`blob-s3` lanes succeeded on attempt 1 (an `in_progress`
+PR run with all required checks green but optional lanes still running reuses only the
+completed lanes) while still running `dco`, `self-check`, `gitleaks` and `native-review`.
+When `main` moved, `reuse-gate`
 still runs `typecheck`, `self-check`, `dco`, `gitleaks`, `native-review` and the
 sharded unit/integration suite on the new merged tree, and reuses only unaffected
-heavy lanes (`install-proof`, `managed-services`, `pgtap`, `blob-s3`) when the
+heavy lanes (`install-proof`, `install-browser`, `managed-services`, `pgtap`, `blob-s3`) when the
 merged-tree and base-move diffs stay outside their scope inputs and attempt-1
 evidence is intact; whenever evidence is absent or any control path changes, the
 queue runs the full suite.

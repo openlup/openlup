@@ -19,18 +19,20 @@ Configure an OpenLup store through its structured inputs before editing storefro
 
 ## 2. Configure before editing UI code
 
-1. **Store brief first:** For brand, copy, colors, hero, products, prices, market, delivery rates, and provider choices, author or update `brief.json` and apply it with:
+1. **Store brief first:** For brand, copy, colors, hero, products, prices, market, delivery rates, and provider choices, inspect the schema, validate `brief.json`, and apply it with:
    ```sh
-   ./lifecycle up --brief brief.json
+   npx --no -- openlup brief schema
+   npx --no -- openlup brief check brief.json --json
+   ./lifecycle up --brief brief.json --operator <email>
    ```
-   Read `node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md` when composing or repairing a brief. Ask the owner for missing commercial facts; do not edit generated `owned/brief.ts` directly.
-2. **Settings discovery for policy gaps:** For any business policy not covered by `brief.json`, query settings by goal before changing code:
+   (Omit `--operator <email>` if the operator is already created.) Read `node_modules/@openlup/core/docs/guide/start/store-from-a-brief.md` when composing or repairing a brief. Ask the owner for missing commercial facts; do not edit generated `owned/brief.ts` directly.
+2. **Settings discovery for policy gaps:** For any business policy not covered by `brief.json`, query settings by goal via `./lifecycle settings` (or `npm --silent run settings --`) before changing code:
    ```sh
-   npm --silent run settings -- list --goal "<goal>"
-   npm --silent run settings -- show <key> --json
-   npm --silent run settings -- check --configuration <id>
+   ./lifecycle settings list --goal "<goal>"
+   ./lifecycle settings show <key> --json
+   ./lifecycle settings check --configuration <id>
    ```
-   (Or use the `openlup-settings` MCP server.)
+   (Equivalent `npm --silent run settings -- list|show|explain|check|diff|preview` and the `openlup-settings` MCP server remain available.)
 3. **Provider recipes:** Before implementing a provider integration by hand, inspect available recipes:
    ```sh
    npx --no -- openlup recipe list --include-platform --json
@@ -45,6 +47,8 @@ Run checks from the application root:
 ```sh
 npm run typecheck
 ./lifecycle up
+./lifecycle readiness --json
+./lifecycle proof --json
 ./lifecycle verify --json
 npx --no -- openlup doctor --json
 ```

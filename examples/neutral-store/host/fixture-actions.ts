@@ -1,5 +1,6 @@
 import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { env } from 'node:process';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
 import { COMMERCE_CONTRACT_VERSION } from '@openlup/platform/commerce';
 import {
@@ -32,8 +33,31 @@ const selectionKey = (cart: Cart) => JSON.stringify({
   ...cart, lines: [...cart.lines].sort((a, b) => a.sku.localeCompare(b.sku)),
 });
 
-export function fixtureActions(script: Script, sessionId: string, config: StoreConfig, clock: number, resumesHandoff: boolean,
+/** Applies validated live stock quantities in fixture preview mode without mutating owned configuration files. */
+export function applyFixtureLiveStock(config: StoreConfig, raw = env.OPENLUP_STOREFRONT_LIVE_STOCK): StoreConfig {
+  if (!raw) return config;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return config; }
+  if (!isRecord(parsed)) return config;
+  const entries = Object.entries(parsed);
+  if (!entries.length || entries.some(([, qty]) => typeof qty !== 'number' || !Number.isInteger(qty) || qty < 0 || qty > 2_147_483_647)) {
+    return config;
+  }
+  const base = config.purchase.stock.quantities;
+  const next = { ...base };
+  let changed = false;
+  for (const [sku, qty] of entries) {
+    if (Object.hasOwn(base, sku) && base[sku] !== qty) {
+      next[sku] = qty as number;
+      changed = true;
+    }
+  }
+  return changed ? { ...config, purchase: { ...config.purchase, stock: { ...config.purchase.stock, quantities: next } } } : config;
+}
+
+export function fixtureActions(script: Script, sessionId: string, rawConfig: StoreConfig, clock: number, resumesHandoff: boolean,
   elementSelection?: string, timeline?: string, options?: { includeCheckoutScope?: boolean; isolateOrders?: boolean }) {
+  const config = applyFixtureLiveStock(rawConfig);
   const interactive = !elementSelection?.startsWith('scenario:');
   const cardRetry = elementSelection === 'state:checkout.declined_retry_same_attempt';
   const commands = new Map<string, { subject: string; selection?: string }>();

@@ -555,7 +555,7 @@ const declarations = [
   ['research.submit', checked('public', { input: researchSubmitInput, result: z.never() })],
   ['partners.submit', checkedAtBinding('public', { input: intakeSchemas.partnerInput, result: intakeSchemas.partnerReceipt })],
   ['ingest.submit', checked('operator', { input: ingestSubmitInput, result: z.never() })],
-  ['application.status', checked('public', { input: emptyInput, result: statusWire })],
+  ['application.status', checked('public', { input: emptyInput, result: statusWire.extend({ configuration: id.optional() }) })],
   ['offer.validate', checked('public', { input: offerInput, request: offerRequest, result: offerQuote, wire: offerWire })],
   ['storefront.catalogue', checkedAtBinding('public', { input: accountSchemas.storefrontCatalogueInput, result: accountSchemas.storefrontCatalogueResult })],
   ['catalogue.demoTarget', checkedAtBinding('public', { input: accountSchemas.demoTargetInput, result: accountSchemas.demoTargetResult })],

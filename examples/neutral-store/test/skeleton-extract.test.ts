@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { planAppUpgrade, applyAppUpgrade } from '@openlup/platform/lifecycle';
+import { referenceCardProvider } from '../host/us-exclusive-tax.ts';
 
 const skeletonModule = await import(new URL('../skeleton-extract.mjs', import.meta.url).href) as {
   skeletonOwnedFiles: readonly string[];
@@ -764,6 +765,67 @@ test('a skeleton takes a store brief and reads it from its own file', async t =>
   node("const { prepareBrief } = await import('./_managed/installation/brief.ts'); await (await prepareBrief('.', 'brief.json')).apply();");
   assert.deepEqual(JSON.parse(node("const { configurations } = await import('./owned/store.config.ts'); process.stdout.write(JSON.stringify(Object.values(configurations).map(({ id, mode, offer }) => [id, mode, offer.products.map(item => item.sku)])));")),
     [['northleaf', 'test_store', ['SHAKER-1']]]);
+});
+
+test('an upgraded 1.23.0 thin-skeleton brief store resolves root owned/brief.ts providers and refuses unbound external payments zero-I/O', async t => {
+  await mkdir(join(starterRoot, '.context'), { recursive: true });
+  const scratch = await mkdtemp(join(starterRoot, '.context/skeleton-brief-123-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const target = join(scratch, 'store');
+  execFileSync(process.execPath, [resolve(starterRoot, 'extract.mjs'), target, '--skeleton'], { stdio: 'pipe' });
+  assert.equal(existsSync(join(target, '_managed/owned/brief.ts')), false);
+  assert.equal(existsSync(join(target, 'owned/brief.ts')), true);
+
+  const briefIdentity = '0000000000000001';
+  const legacyBrief = {
+    format: 'openlup.brief/v1',
+    store: { id: 'northleaf', mode: 'test_store' },
+    brand: {
+      name: 'Northleaf', strapline: 'Daily goods', description: 'A small team.', supportEmail: 'help@northleaf.example',
+      colors: { ink: '#14231b', paper: '#fbfaf6', accent: '#1f6b45', accentInk: '#ffffff', border: '#d9ddd3' },
+      hero: { alt: 'Bottles', title: 'Feel steady', body: 'Pick a routine.' },
+    },
+    market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
+    products: [{
+      slug: 'shaker', sku: 'SHAKER-1', name: 'Shaker', description: 'Text', details: 'Text',
+      contents: '1 bottle', priceMinor: 1200, subscribable: false, stock: 4, netWeightG: 180, gtin: '0000000000017',
+    }],
+    shipping: { flatMinor: 500 },
+    tax: { mode: 'not_calculated_test_only' },
+    providers: { payments: referenceCardProvider, email: 'capture', tax: 'none', shipping: 'manual' },
+    target: { kind: 'local' },
+  };
+  await writeFile(join(target, 'owned/brief.ts'), `import type { StoreBrief } from '@openlup/platform/lifecycle';\n\n`
+    + `export const hasBrief: boolean = true;\n`
+    + `export const brief: StoreBrief | null = ${JSON.stringify(legacyBrief, null, 2)};\n`
+    + `export const briefKey: string = '${briefIdentity}';\n`);
+
+  // Strip briefProviders from skeleton owned/store.config.ts to simulate an untouched 1.23.0 skeleton store.
+  const skelConfigPath = join(target, 'owned/store.config.ts');
+  const skelConfigSource = await readFile(skelConfigPath, 'utf8');
+  assert.ok(skelConfigSource.includes('briefProviders:'), 'skeleton store.config.ts contains briefProviders projection');
+  await writeFile(skelConfigPath, skelConfigSource.replace(/^\s*briefProviders:\s*\{[^}]*\},\n/mu, ''));
+
+  const stdout = execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    const { selectConfiguration } = await import('./owned/store.config.ts');
+    const { resolveEffectiveBriefProviders } = await import('./_managed/host/native-composition.ts');
+    const { runScheduledRenewal } = await import('./_managed/host/scheduled-renewal.ts');
+    const cfg = selectConfiguration();
+    const providers = await resolveEffectiveBriefProviders(cfg);
+    const renewal = await runScheduledRenewal('postgresql://unreachable.invalid:1/none', cfg);
+    process.stdout.write(JSON.stringify({ soleStore: cfg.soleStore, briefProviders: cfg.briefProviders ?? null, providers, renewal }));
+  `], { cwd: target, encoding: 'utf8' });
+  const outcome = JSON.parse(stdout) as {
+    soleStore: string;
+    briefProviders: unknown;
+    providers: { payments: string; email: string; tax: string; shipping: string } | null;
+    renewal: { kind?: string; code?: string };
+  };
+  assert.equal(outcome.soleStore, briefIdentity);
+  assert.equal(outcome.briefProviders, null);
+  assert.deepEqual(outcome.providers, { payments: referenceCardProvider, email: 'capture', tax: 'none', shipping: 'manual' });
+  assert.equal(outcome.renewal.kind, 'refused');
+  assert.equal(outcome.renewal.code, 'starter_payment_provider_unbound');
 });
 
 // Per setting, an edit that a merchant makes at the place the settings commands name: text in that section, or a field of the brief.

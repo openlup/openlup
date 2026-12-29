@@ -152,7 +152,7 @@ function errorShape(error: unknown) {
 }
 const rejected = (message = refusal, code = "22023") => ({ code, message, column: undefined, field: undefined, hint: undefined });
 
-async function isolatedProbe(store: AccountMutationsStore, f: Target, input: ProviderPaymentAttemptInput, providerStatus?: string) {
+async function isolatedProbe(store: AccountMutationsStore, f: Target, input: ProviderPaymentAttemptInput, providerStatus?: string, keepState = false) {
   const db = await store.owner.connect();
   try {
     await db.query("BEGIN");
@@ -172,7 +172,8 @@ async function isolatedProbe(store: AccountMutationsStore, f: Target, input: Pro
     const after = await census(db, f, input.idempotencyKey);
     const ids: Normalization = new Map([[result.decoded.id, "<attempt id>"]]);
     for (const label of ["attempts", "receipts", "transitions", "outbox"] as const) expect(after[label].count).toBe(before[label].count + 1);
-    expect(after.states.rows).toEqual(expect.arrayContaining([expect.objectContaining({
+    if (keepState) expect(after.states).toEqual(before.states);
+    else expect(after.states.rows).toEqual(expect.arrayContaining([expect.objectContaining({
       row: expect.objectContaining({ id: f.intent, active_attempt_id: result.decoded.id }),
     })]));
     registerGeneratedRows(before, after, ids);
@@ -311,6 +312,23 @@ const guard = `  IF EXISTS (
   END IF;
 
 `;
+const payerGuard = `  -- Protect the automatic predecessor even if an old no-call import
+  -- displaced the active pointer. Replay has already returned above.
+  IF v_intent.target_kind='subscription_cycle' AND (
+    EXISTS (SELECT FROM public.subscription_retry_obligations WHERE settlement_intent_id=v_intent.id)
+    OR EXISTS (SELECT FROM public.payment_provider_attempts a WHERE a.settlement_intent_id=v_intent.id
+      AND a.request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge'))
+    OR EXISTS (SELECT FROM public.payment_provider_transitions t WHERE t.settlement_intent_id=v_intent.id
+      AND t.reason='provider_attempt_prepared' AND t.payload->>'providerFlow' IN ('off_session_payment','recurring_charge'))
+  ) THEN
+    IF p_attempt_status='blocked_preflight' THEN
+      v_keep_state := true;
+    ELSIF (p_request_payload->>'providerFlow' IN ('off_session_payment','recurring_charge')) IS NOT TRUE THEN
+      RAISE EXCEPTION 'subscription_retry_recovery_not_authorized' USING ERRCODE='22023';
+    END IF;
+  END IF;
+
+`;
 const seam = "  END IF;\n\n  INSERT INTO public.payment_provider_receipts (";
 const inserted = seam.replace("  INSERT", guard + "  INSERT");
 const digest = (source: string) => createHash("sha256").update(source).digest("hex");
@@ -345,10 +363,14 @@ async function upgrade(store: AccountMutationsStore) {
   expect((await store.runner.apply()).applied[0]).toBe(forward);
   const { body: after, ...installed } = await routine(store.owner);
   expect(installed).toEqual(attributes);
-  expect(after).toBe(before.replace(seam, inserted));
-  expect(source.normalized).toContain(`$$${after}$$;`);
+  const closed = before.replace(seam, inserted);
+  expect(source.normalized).toContain(`$$${closed}$$;`);
+  expect(after).toBe(closed.replace(guard, guard + payerGuard)
+    .replace("  v_provider_call boolean;", "  v_provider_call boolean;\n  v_keep_state boolean := false;")
+    .replace("WHERE id = v_intent.id;", "WHERE id = v_intent.id AND NOT v_keep_state;")
+    .replace("WHERE payment_id = v_intent.payment_id;", "WHERE payment_id = v_intent.payment_id AND NOT v_keep_state;"));
   expect((await store.runner.apply()).applied).toEqual([]);
-  console.info(`Recorder statement ${digest(source.before)} -> ${digest(source.normalized)}. Installed body ${digest(before)} -> ${digest(after)}. Added ${guard.trimEnd().split("\n").length} lines at the first-write seam.`);
+  console.info(`Recorder statement ${digest(source.before)} -> ${digest(source.normalized)}. Installed body ${digest(before)} -> ${digest(after)}. Added ${(guard + payerGuard).trimEnd().split("\n").length} lines at the first-write seam.`);
 }
 
 it.each(["legacy", "admin-managed"] as const)("upgrades the installed recorder and retains grants on %s", async profile => {
@@ -367,7 +389,8 @@ it("compares the isolated refusal and parity matrix and replays committed histor
     const pausedOpen = await target(store, true);
     await direct(store.runtime, pausedOpen, "pause");
     expect(await status(store.owner, pausedOpen)).toMatchObject({ intent: "created", subscription: "paused", provider: "created" });
-    const open = [await target(store), await target(store, true), pausedOpen, await sameAttemptExpiry(store), await declined(store)];
+    const protectedRenewals = [await sameAttemptExpiry(store), await declined(store)];
+    const open = [await target(store), await target(store, true), pausedOpen, ...protectedRenewals];
     const { paused, subjects: closed } = await cancellationMatrix(store);
     const history = await historicalReplays(store);
     const unavailable = await target(store, false, false);
@@ -379,8 +402,23 @@ it("compares the isolated refusal and parity matrix and replays committed histor
           const before = await isolatedProbe(store, f, input, state);
           if (state) expect(before).toEqual(rejected());
           else expect(before).toMatchObject({ decoded: { status: variant, replayed: false } });
+          const protectedImport = !state && protectedRenewals.some(item => item.intent === f.intent);
+          const blocked = protectedImport && variant === "blocked_preflight";
+          const automatic = { ...input, requestPayload: { providerFlow: "off_session_payment" } };
+          const admitted = protectedImport && !blocked ? await isolatedProbe(store, f, automatic) : null;
           matched.push(async () => {
-            const after = await isolatedProbe(store, f, input, state);
+            const after = await isolatedProbe(store, f, input, state, blocked);
+            if (blocked) {
+              // The state rows were checked byte-for-byte against their preimage above.
+              if (!("snapshot" in before && "snapshot" in after)) throw new Error("Missing blocked receipt");
+              expect(after).toEqual({ ...before, snapshot: { ...before.snapshot, states: after.snapshot.states } });
+              return;
+            }
+            if (protectedImport) {
+              expect(after).toEqual(rejected("subscription_retry_recovery_not_authorized"));
+              expect(await isolatedProbe(store, f, automatic)).toEqual(admitted);
+              return;
+            }
             expect(after, `${variant} / ${state ?? "admissible"} / ${f.order}`).toEqual(closed.includes(f) ? rejected() : before);
           });
         }
@@ -944,6 +982,25 @@ async function portableRenewalOrRetry(store: AccountMutationsStore, f: Declined,
 }
 
 const authority = "db/platform/migrations/20261219231833_retry_authority.sql";
+
+it("keeps the existing retry promise and active subscription across attempt isolation", async () => {
+  const isolation = manifest.forward.find(unit => unit.file.endsWith("_renewal_attempt_isolation.sql"))!.file;
+  const seed = await installAccountMutationsBeforeForward(manifest, isolation, "bootstrap", "attempt-isolation");
+  try {
+    const at = (await seed.owner.query("SELECT now()-interval '1 hour' AS at")).rows[0].at.toISOString();
+    const f = await portableRetrySubject(seed, "soft_retryable", { at, hours: 168 });
+    const store = createPostgresRetryStore(seed.runtime);
+    const before = (await store.read(f.operation))!;
+    const due = new Date(Date.parse(at) + 168 * 3600000).toISOString();
+    expect(new Date(before.nextRetryAt!).toISOString()).toBe(due);
+    expect((await seed.runner.apply()).applied[0]).toBe(isolation);
+    expect(await store.read(f.operation)).toEqual(before);
+    expect((await seed.owner.query("SELECT status FROM public.subscriptions WHERE id=$1", [f.subscription])).rows)
+      .toEqual([{ status: "active" }]);
+    expect(await store.candidates(1, new Date(Date.parse(due) - 1).toISOString())).toEqual([]);
+    expect(await store.candidates(1, due)).toMatchObject([{ operationId: f.operation }]);
+  } finally { await seed.close(); }
+}, timeout);
 
 it("restores waiting promises shortened by a predecessor method callback before reserving stock", async () => {
   const seed = await installAccountMutationsBeforeForward(manifest, authority, "bootstrap", "waiting-retry");

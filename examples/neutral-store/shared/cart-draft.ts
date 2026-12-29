@@ -277,18 +277,30 @@ export function selectionLineLabel(products: readonly StarterCatalogueItem[], li
   return [line.bundle.code, ...(names ?? [])].join(' · ');
 }
 
-export function addProduct(config: StoreConfig, cart: CheckoutSelection, product: StarterCatalogueItem, quantity: number) {
+export function addProduct(config: StoreConfig, cart: CheckoutSelection, product: StarterCatalogueItem, quantity: number,
+  explicitMode?: PurchaseMode) {
   const { sku, permittedPurchaseModes } = product;
+  if (explicitMode !== undefined) {
+    if (!permittedPurchaseModes.includes(explicitMode)) return cart;
+    if (cart.schemaVersion === 1 && cart.lines.length > 0 && cart.mode !== explicitMode) return cart;
+  }
   if (cart.schemaVersion === 2) {
-    const mode = permittedPurchaseModes.includes('one_time') ? 'one_time' : 'subscription';
+    const mode: PurchaseMode = explicitMode ?? (config.offer.leadingMode === 'subscription'
+      ? (permittedPurchaseModes.includes('subscription') ? 'subscription' : 'one_time')
+      : (permittedPurchaseModes.includes('one_time') ? 'one_time' : 'subscription'));
     const line = cart.lines.find(item => item.sku === sku && item.mode === mode);
     if (line) line.quantity += quantity;
     else cart.lines.push({ sku, quantity, mode, lineKey: newLineKey() });
     return withPlan(config, cart.lines, cart.subscription);
   }
-  if (!cart.lines.length && !permittedPurchaseModes.includes(cart.mode)) {
-    cart.mode = permittedPurchaseModes[0]!;
-    cart.cadenceDays = cart.mode === 'subscription' ? config.offer.defaultCadenceDays : null;
+  if (!cart.lines.length) {
+    if (explicitMode !== undefined) {
+      cart.mode = explicitMode;
+      cart.cadenceDays = cart.mode === 'subscription' ? config.offer.defaultCadenceDays : null;
+    } else if (!permittedPurchaseModes.includes(cart.mode)) {
+      cart.mode = permittedPurchaseModes[0]!;
+      cart.cadenceDays = cart.mode === 'subscription' ? config.offer.defaultCadenceDays : null;
+    }
   }
   const previous = cart.lines.find(item => item.sku === sku);
   if (previous) previous.quantity += quantity;
@@ -310,7 +322,10 @@ export function lineProductLabel(products: readonly StarterCatalogueItem[], sku:
 
 /** Opens the cart with the smallest purchase of a product that the store sells, or the plain cart when there is none. */
 export function purchaseHref(config: StoreConfig, product: StarterCatalogueItem, locale: Locale): string {
-  const offer = product.permittedPurchaseModes.map(mode => smallestCart(config, product, mode)).find(result => result.ok);
+  const modes = config.offer.leadingMode === 'subscription' && product.permittedPurchaseModes.includes('subscription')
+    ? (['subscription', ...product.permittedPurchaseModes.filter(mode => mode !== 'subscription')] as const)
+    : product.permittedPurchaseModes;
+  const offer = modes.map(mode => smallestCart(config, product, mode)).find(result => result.ok);
   if (!offer) return routes.cart[locale];
   const { mode, cadenceDays, lines: [line] } = offer.cart, href = buildSelectionEntryPath(locale, mode, line!.sku, line!.quantity);
   return cadenceDays === null ? href : `${href}&cadence=${cadenceDays}`;

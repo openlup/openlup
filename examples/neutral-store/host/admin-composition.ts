@@ -1,7 +1,7 @@
 import { enqueueReturnReceipt } from './post-purchase-mail.ts';
 import { inspectDispatch } from './dispatch-review.ts';
 import { inspectReceipt, inspectReturn } from './return-inspection.ts';
-import { decideStock, type ReturnStockBinding } from './return-stock.ts';
+import { decideStock, returnStockOwnerRefusal, type ReturnStockBinding, type StockCountAuthority } from './return-stock.ts';
 import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
 import { readExceptions } from './support-exceptions.ts';
@@ -18,11 +18,13 @@ import {
   OMS_CSV_EXPORT_MAX_ROWS,
   formatOmsOrdersCsv,
   OmsExportRowLimitExceededError,
+  readCommerceReturnReasonsPolicy,
 } from '@openlup/platform/commerce/server';
 import {
   createPostgresCommerceOmsControlPlane,
   createPostgresCommerceOmsPort,
 } from '@openlup/platform/commerce/server/postgres';
+import { resolvePolicyAuthority } from '../shared/config.ts';
 import type { OperationValue } from '../shared/api.ts';
 import { admitCareCommand, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { careTransaction } from './account-renewal.ts';
@@ -54,11 +56,7 @@ const subscriptionInputs = {
 
 export type StoreAdminActionDescriptor = Readonly<OperationValue<'operator.workspaceMetadata'>['storeAdminActions'][number]>;
 
-export type StockCountAuthority =
-  | { readonly kind: 'manual' }
-  | { readonly kind: 'unavailable' }
-  | { readonly kind: 'unmarked' }
-  | { readonly kind: 'provider_owned' };
+export type { StockCountAuthority };
 
 function stockCountAuthorityRefusal(authority: StockCountAuthority) {
   if (authority.kind === 'manual') return undefined;
@@ -681,7 +679,7 @@ export function composeAdminPortalActions(input: {
         operator: { principalId: actorId, email: principal.email, role: principal.role },
         capabilities: {
           dunningRetry: Boolean(input.retryDunning),
-          returnDecideStock: Boolean(input.decideReturnStock),
+          returnDecideStock: Boolean(input.decideReturnStock && (!input.decideReturnStock.manualOnly || stockCountAuthority.kind === 'manual')),
           returnIssueRefund: Boolean(input.issueReturnRefund),
           privacyApproveExport: Boolean(input.approvePrivacyExport),
           privacyExecuteErasure: Boolean(input.executePrivacyErasure),
@@ -803,6 +801,10 @@ export function composeAdminPortalActions(input: {
       const parsed = operatorSchemas.returnDecideStockInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
       if (!input.decideReturnStock) return refused('return_stock_owner_required');
+      if (input.decideReturnStock.manualOnly) {
+        const authorityRefusal = returnStockOwnerRefusal(stockCountAuthority);
+        if (authorityRefusal) return authorityRefusal;
+      }
       return decideStock(pool, input.decideReturnStock, actor, parsed.data);
     },
 
@@ -989,13 +991,24 @@ export function composeAdminPortalActions(input: {
     'operator.settingsRead': async (payload, context) => {
       if (!(await requireOp(context))) return refused('operator_required');
       if (!operatorSchemas.settingsReadInput.safeParse(payload).success) return refused('starter_input_invalid');
+      let returnReasonCodes: readonly string[];
+      if (resolvePolicyAuthority(context.config) === 'database') {
+        try {
+          returnReasonCodes = (await readCommerceReturnReasonsPolicy(pool)).reasons;
+        } catch {
+          return refused('starter_return_unavailable');
+        }
+        if (!returnReasonCodes.length) return refused('starter_return_unavailable');
+      } else {
+        returnReasonCodes = context.config.returns.reasons.map(r => r.code);
+      }
       return success({
         configurationId: context.config.id,
         marketCountry: context.config.market.country,
         currency: context.config.market.currency,
         locales: [...context.config.market.locales],
         holdReasons: context.config.orderControls.holdReasons.map(r => ({ code: r.code })),
-        returnReasons: context.config.returns.reasons.map(r => ({ code: r.code })),
+        returnReasons: returnReasonCodes.map(code => ({ code })),
         defaultCadenceDays: context.config.offer.defaultCadenceDays,
       });
     },

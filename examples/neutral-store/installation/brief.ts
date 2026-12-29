@@ -80,7 +80,43 @@ export async function prepareBrief(root: string, briefPath: string) {
   const key = createHash('sha256').update(JSON.stringify(kept(brief))).digest('hex').slice(0, 16);
   const config = configurationFromBrief(brief, key);
   assertConfig(config);
+  const unprojected = unprojectedBriefFields(brief, config);
+  if (unprojected.length) {
+    throw refused('starter_brief_projection_outdated', 'owned/brief-store.ts',
+      `owned/brief-store.ts did not project ${unprojected.join(', ')} from the brief onto StoreConfig.`);
+  }
   return { config, unconnected: unconnected(brief), apply: (volume?: string) => applyBrief(root, brief, key, current, images, volume) };
+}
+
+/** Detects newer brief fields that an older `owned/brief-store.ts` silently dropped when projecting `StoreConfig`. */
+function unprojectedBriefFields(brief: StoreBrief, config: StoreConfig): string[] {
+  const missing: string[] = [];
+  if (brief.offer?.leadingMode === 'subscription' && config.offer.leadingMode !== 'subscription') {
+    missing.push('offer.leadingMode');
+  }
+  const bySku = new Map(config.offer.products.map(product => [product.sku, product]));
+  for (const product of brief.products) {
+    if (product.oneTime === false && bySku.get(product.sku)?.permittedPurchaseModes.includes('one_time') !== false) {
+      missing.push(`products.${product.sku}.oneTime`);
+    }
+  }
+  if (brief.tax.mode === 'us_exclusive_test_table' && config.purchase.taxBasis !== 'tax_exclusive') {
+    missing.push('tax.mode');
+  }
+  if (brief.returns?.days !== undefined && config.legal?.returnsDays !== brief.returns.days) {
+    missing.push('returns.days');
+  }
+  if (brief.returns?.reasons?.length) {
+    const projected = config.returns?.reasons ?? [];
+    const matches = projected.length === brief.returns.reasons.length
+      && brief.returns.reasons.every((reason, index) =>
+        projected[index]?.code === reason.code && projected[index]?.label.en === reason.label);
+    if (!matches) missing.push('returns.reasons');
+  }
+  if (brief.operator?.email && config.intendedOperatorEmail !== brief.operator.email) {
+    missing.push('operator.email');
+  }
+  return missing;
 }
 
 /** The part that the installed database keeps. Everything else may change with the next `up`. */
@@ -90,11 +126,13 @@ function kept({ store, market, plans, products, tax }: StoreBrief): Record<strin
     'store.mode': store.mode,
     market,
     plans: plans ?? null,
-    'tax.mode': tax.mode,
+    ...(tax.mode !== 'not_calculated_test_only' ? { 'tax.mode': tax.mode } : {}),
     'products (order or number)': products.map(({ sku }) => sku),
   };
   for (const { sku, slug, priceMinor, subscribable, oneTime, stock, netWeightG, gtin } of products) {
-    for (const [name, value] of Object.entries({ slug, price: priceMinor, subscribable, oneTime: oneTime ?? true, stock, netWeightG, gtin })) {
+    for (const [name, value] of Object.entries({
+      slug, price: priceMinor, subscribable, ...(oneTime === false ? { oneTime: false } : {}), stock, netWeightG, gtin,
+    })) {
       facts[`products.${sku}.${name}`] = value;
     }
   }

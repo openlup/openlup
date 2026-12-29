@@ -307,6 +307,7 @@ export async function completedMergeGroup({
 export const NO_REUSE_LANES = Object.freeze({
   reuse: false,
   reuse_install_proof: false,
+  reuse_install_browser: false,
   reuse_managed_services: false,
   reuse_pgtap: false,
   reuse_blob_s3: false,
@@ -314,6 +315,7 @@ export const NO_REUSE_LANES = Object.freeze({
 export const ALL_REUSE_LANES = Object.freeze({
   reuse: true,
   reuse_install_proof: true,
+  reuse_install_browser: true,
   reuse_managed_services: true,
   reuse_pgtap: true,
   reuse_blob_s3: true,
@@ -484,16 +486,21 @@ export async function completedPullRequestLanesForMergeGroup({
       if (matching.length === 0) throw new ReuseEvidenceError('no matching pull_request workflow run found', false);
       return matching.reduce((a, b) => a.id > b.id ? a : b);
     };
-    const sameSuccess = (expected, observed) => identity(observed)
+    const sameIdentity = (expected, observed) => identity(observed)
       && observed.id === expected.id && observed.workflow_id === expected.workflow_id
-      && observed.run_attempt === expected.run_attempt && observed.head_branch === expected.head_branch
-      && observed.status === 'completed' && observed.conclusion === 'success';
+      && observed.run_attempt === expected.run_attempt && observed.head_branch === expected.head_branch;
+    const sameReusableRun = (expected, observed) => sameIdentity(expected, observed)
+      && (observed.status === 'completed'
+        ? observed.conclusion === 'success'
+        : expected.status === 'in_progress' && observed.status === 'in_progress');
 
     const latest = await latestRun();
-    if (latest.status !== 'completed') throw new ReuseEvidenceError(`pull_request run status is ${shortStatus(latest.status)}`, false);
-    if (!sameSuccess(latest, latest)) throw new ReuseEvidenceError(`pull_request run conclusion is ${shortStatus(latest.conclusion)}`, false);
+    if (latest.status !== 'completed' && latest.status !== 'in_progress') {
+      throw new ReuseEvidenceError(`pull_request run status is ${shortStatus(latest.status)}`, false);
+    }
+    if (!sameReusableRun(latest, latest)) throw new ReuseEvidenceError(`pull_request run conclusion is ${shortStatus(latest.conclusion)}`, false);
     const run = await get(`/actions/runs/${latest.id}`);
-    if (!sameSuccess(latest, run)) throw new ReuseEvidenceError('pull_request run identity or conclusion changed', false);
+    if (!sameReusableRun(latest, run)) throw new ReuseEvidenceError('pull_request run identity or conclusion changed', false);
 
     // Partial reruns (e.g. native-review-receipt-rerun) add jobs under a higher run_attempt.
     // Read every attempt and require each required check's latest attempt to succeed.
@@ -583,7 +590,25 @@ export async function completedPullRequestLanesForMergeGroup({
       if (payload.tested_tree_sha !== checkoutTree) {
         throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
       }
-      decision = { ...ALL_REUSE_LANES };
+      if (run.status === 'completed') {
+        decision = { ...ALL_REUSE_LANES };
+      } else {
+        const managedDone = laneCompletedInPr(jobs, 'managed-services', scopeAttempt);
+        const blobDone = laneCompletedInPr(jobs, 'blob-s3', scopeAttempt);
+        if (managedDone && blobDone) {
+          decision = { ...ALL_REUSE_LANES };
+        } else {
+          decision = {
+            reuse: false,
+            reuse_install_proof: true,
+            reuse_install_browser: true,
+            reuse_managed_services: managedDone,
+            reuse_pgtap: true,
+            reuse_blob_s3: blobDone,
+          };
+          movedReason = 'pull_request run still in progress; reusing only completed lanes';
+        }
+      }
     } else {
       // Base moved on main since the PR's green run. Reconstruct the exact PR tested tree via
       // git merge-tree --write-tree, verify it equals payload.tested_tree_sha, and evaluate
@@ -621,11 +646,13 @@ export async function completedPullRequestLanesForMergeGroup({
           && !combinedScope.run_package_gates
           && !combinedScope.run_reference_build
           && !combinedScope.run_install_browser,
+        reuse_install_browser: !combinedScope.run_install_browser,
         reuse_managed_services: !combinedScope.run_managed_services && laneCompletedInPr(jobs, 'managed-services', scopeAttempt),
         reuse_pgtap: !combinedScope.run_pgtap,
         reuse_blob_s3: !combinedScope.run_blob_s3 && laneCompletedInPr(jobs, 'blob-s3', scopeAttempt),
       };
       const anyReused = decision.reuse_install_proof
+        || decision.reuse_install_browser
         || decision.reuse_managed_services
         || decision.reuse_pgtap
         || decision.reuse_blob_s3;
@@ -665,11 +692,11 @@ export async function completedPullRequestLanesForMergeGroup({
 
     // Revalidate latest-run selection and attempt after collecting proof (TOCTOU guard).
     const revalidatedLatest = await latestRun();
-    if (!sameSuccess(run, revalidatedLatest)) {
+    if (!sameReusableRun(run, revalidatedLatest)) {
       throw new ReuseEvidenceError('pull_request run superseded during verification', false);
     }
     const revalidatedRun = await get(`/actions/runs/${run.id}`);
-    if (!sameSuccess(run, revalidatedRun)) {
+    if (!sameReusableRun(run, revalidatedRun)) {
       throw new ReuseEvidenceError('pull_request run superseded during verification', false);
     }
     if (squash) await verifySource();
@@ -703,10 +730,13 @@ export async function resolveReuseDecision(options) {
 export function reuseDecisionLog(reuse, eventName, reason, lanes = undefined) {
   if (reuse) return `Reusing verified checks for this exact ${eventName} candidate.`;
   const reusedLanes = lanes
-    ? ['install-proof', 'managed-services', 'pgtap', 'blob-s3'].filter((lane, index) => {
-      const keys = ['reuse_install_proof', 'reuse_managed_services', 'reuse_pgtap', 'reuse_blob_s3'];
-      return lanes[keys[index]] === true;
-    })
+    ? [
+      ['install-proof', lanes.reuse_install_proof === true],
+      ['install-browser', lanes.reuse_install_proof !== true && lanes.reuse_install_browser === true],
+      ['managed-services', lanes.reuse_managed_services === true],
+      ['pgtap', lanes.reuse_pgtap === true],
+      ['blob-s3', lanes.reuse_blob_s3 === true],
+    ].filter(([, enabled]) => enabled).map(([lane]) => lane)
     : [];
   const escaped = JSON.stringify(reason).replace(/[\u2028\u2029]/gu, character => character === '\u2028' ? '\\u2028' : '\\u2029');
   if (reusedLanes.length > 0) {
@@ -750,6 +780,7 @@ async function main() {
     [
       `reuse=${lanes.reuse}`,
       `reuse_install_proof=${lanes.reuse_install_proof}`,
+      `reuse_install_browser=${lanes.reuse_install_browser}`,
       `reuse_managed_services=${lanes.reuse_managed_services}`,
       `reuse_pgtap=${lanes.reuse_pgtap}`,
       `reuse_blob_s3=${lanes.reuse_blob_s3}`,

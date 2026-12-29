@@ -370,7 +370,7 @@ export async function defaultPreflight(
       parallel: true,
       checks: [
         ["ast-grep", () => withStaticStageCache("ast-grep", () => astGrep())],
-        ["ast-grep hygiene", () => withStaticStageCache("ast-grep hygiene", () => astGrepHygiene())],
+        ["ast-grep hygiene", () => astGrepHygiene({ cache: true })],
         ["neutrality", () => withStaticStageCache("neutrality", () => neutrality(base), { baseSha: base })],
         ...(affected ? [["publication policy", () => withStaticStageCache("publication policy", () => command("publication policy", "npm", [
           "run", "oss:published-tree", "--", "--policy", ...publicationBaseArgs(() => base),
@@ -382,7 +382,7 @@ export async function defaultPreflight(
           return [...testLineChecks(added, now), testChangeCheck(removedTestLines(base, changes, new Set(untrackedPaths)), added)];
         }],
         ["gitleaks", () => gitleaks(base, untrackedPaths)],
-        ["test discovery", () => { selection = discoverTests(changes, affected, fullAffected); return testDiscoveryVerdict(selection); }],
+        ["test discovery", async () => { selection = await discoverTests(changes, affected, fullAffected); return testDiscoveryVerdict(selection); }],
         ["eslint changed", () => eslintChanged(changes)],
         ["client-secret-boundary", () => runTriggeredGuard(
           "client-secret-boundary", changes, CLIENT_SECRET_BOUNDARY_TRIGGER,

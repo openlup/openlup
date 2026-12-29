@@ -22,6 +22,11 @@ export {
   APP_VERIFICATION_BOUNDARY,
   type AppVerificationFinding,
   type AppVerificationReport,
+  type ReadinessChecklistItem,
+  type ReadinessChecklistKind,
+  type ReadinessNextAction,
+  type ReadinessProfileExclusion,
+  type ReadinessProofSummary,
 } from "./appVerification.js";
 /** Validate opt-in observations on a retained checkout proof. @experimental */
 export { hasStorefrontPurchaseEvidence } from "./storefrontVerdictSchema.js";

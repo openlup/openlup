@@ -434,6 +434,72 @@ describe("openlup recipe CLI (Agent-DX list|show|add|verify)", () => {
     );
     await fs.writeFile(manifestPath, originalManifestRaw, "utf8");
 
+    // 4d. Older installed @openlup/platform refuses plan, add (including --verify/--force/--allow-unverified), and verify before mutating the store
+    const olderStore = await makeTempDir("openlup-recipe-older-store-");
+    const olderPlatformPkgDir = join(olderStore, "node_modules/@openlup/platform");
+    await fs.mkdir(olderPlatformPkgDir, { recursive: true });
+    await fs.writeFile(join(olderPlatformPkgDir, "package.json"), JSON.stringify({ name: "@openlup/platform", version: "1.16.0" }));
+    const floorCatalog = await makeTempDir("openlup-recipe-floor-catalog-");
+    const floorRecipeDir = join(floorCatalog, "shipping/fixture-ship");
+    await fs.cp(join(CATALOG_DIR, "shipping/fixture-ship"), floorRecipeDir, { recursive: true });
+    const floorManifestRaw = await fs.readFile(join(floorRecipeDir, "recipe.json"), "utf8");
+    const floorManifest = JSON.parse(floorManifestRaw) as Record<string, unknown>;
+    await fs.writeFile(
+      join(floorRecipeDir, "recipe.json"),
+      `${JSON.stringify({ ...floorManifest, openlupPlatformRange: "^1.17.0", testedAgainstPlatformVersion: "1.17.0" }, null, 2)}\n`,
+      "utf8",
+    );
+    const baseIndex = JSON.parse(await fs.readFile(join(CATALOG_DIR, "index.json"), "utf8")) as {
+      schemaVersion: number;
+      recipes: { id: string; openlupPlatformRange: string; testedAgainstPlatformVersion: string }[];
+    };
+    const shipIndexEntry = baseIndex.recipes.find((r) => r.id === "shipping/fixture-ship")!;
+    await fs.writeFile(
+      join(floorCatalog, "index.json"),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        recipes: [{ ...shipIndexEntry, openlupPlatformRange: "^1.17.0", testedAgainstPlatformVersion: "1.17.0" }],
+      }, null, 2)}\n`,
+      "utf8",
+    );
+    const olderPlan = await runCli(["recipe", "plan", "shipping/fixture-ship", "--catalog", floorCatalog, "--json"], { cwd: olderStore });
+    expect(olderPlan.exitCode).toBe(1);
+    expect((JSON.parse(olderPlan.stdout) as { conflicts: readonly { code: string }[] }).conflicts.map((c) => c.code)).toContain(
+      "OPENLUP_E_RECIPE_PLAN_PLATFORM_CONFLICT",
+    );
+    for (const extra of [[], ["--verify"], ["--force"], ["--allow-unverified"]] as const) {
+      const targetDest = join(olderStore, "owned/adapters/shipping/fixture-ship");
+      const olderAdd = await runCli(
+        ["recipe", "add", "shipping/fixture-ship", "--dest", targetDest, "--catalog", floorCatalog, ...extra, "--json"],
+        { cwd: olderStore },
+      );
+      expect(olderAdd.exitCode).toBe(1);
+      const body = JSON.parse(olderAdd.stdout) as {
+        state: string;
+        installedPlatformVersion: string;
+        requiredPlatformRange: string;
+        findings: readonly { code: string }[];
+      };
+      expect(body.state).toBe("refused");
+      expect(body.installedPlatformVersion).toBe("1.16.0");
+      expect(body.requiredPlatformRange).toBe("^1.17.0");
+      expect(body.findings[0]?.code).toBe("OPENLUP_E_RECIPE_PLATFORM_RANGE");
+      await expect(fs.access(join(olderStore, "owned"))).rejects.toThrow();
+    }
+    const olderVerify = await runCli(["recipe", "verify", floorRecipeDir, "--skip-tests", "--skip-typecheck", "--json"], { cwd: olderStore });
+    expect(olderVerify.exitCode).toBe(1);
+    expect((JSON.parse(olderVerify.stdout) as { findings: readonly { code: string }[] }).findings[0]?.code).toBe(
+      "OPENLUP_E_RECIPE_PLATFORM_RANGE",
+    );
+    // Compatible store version (1.17.0) passes plan and add without refusal
+    await fs.writeFile(join(olderPlatformPkgDir, "package.json"), JSON.stringify({ name: "@openlup/platform", version: "1.17.0" }));
+    const compatPlan = await runCli(["recipe", "plan", "shipping/fixture-ship", "--catalog", floorCatalog, "--json"], { cwd: olderStore });
+    expect(compatPlan.exitCode).toBe(0);
+    expect((JSON.parse(compatPlan.stdout) as { state: string }).state).toBe("complete");
+    const compatAdd = await runCli(["recipe", "add", "shipping/fixture-ship", "--catalog", floorCatalog, "--json"], { cwd: olderStore });
+    expect(compatAdd.exitCode).toBe(0);
+    expect((JSON.parse(compatAdd.stdout) as { state: string }).state).toBe("installed");
+
     const extraFile = join(shipDest, "server/undeclared.ts");
     await fs.writeFile(extraFile, "export const extra = 1;\n", "utf8");
     const driftVerify = await runCli(["recipe", "verify", shipDest, "--skip-tests", "--json"]);

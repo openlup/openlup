@@ -77,6 +77,16 @@ export const briefGuidance = {
     cause: 'The brief needs the owned files of a starter that supports it. An upgrade keeps your own files, so it does not add this support.',
     fix: 'Use a new extraction of the starter for a store from a brief.', recheck: briefUp,
   },
+  starter_brief_projection_outdated: {
+    cause: 'An upgrade preserves owned/brief-store.ts unchanged, so an older storeFromBrief() does not project newer brief fields onto StoreConfig.',
+    fix: 'Update storeFromBrief() in owned/brief-store.ts to project the named brief fields (compare against a fresh extraction of the current starter while preserving your edits), or remove those newer fields from the brief.',
+    recheck: briefUp,
+  },
+  starter_brief_providers_unreadable: {
+    cause: 'An upgraded brief store whose owned/brief-store.ts omits config.briefProviders must read providers from owned/brief.ts; falling back to local defaults is refused.',
+    fix: 'Repair syntax or export errors in owned/brief.ts, or update owned/brief-store.ts to attach briefProviders onto StoreConfig.',
+    recheck: up,
+  },
   starter_brief_dependencies_missing: {
     cause: 'The check of the brief is part of the installed @openlup packages.', fix: 'Run `npm ci` in the starter directory.', recheck: briefUp,
   },

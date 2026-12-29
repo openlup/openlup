@@ -13,7 +13,8 @@ import { createCommerceReturnsSchemas, CommerceOmsConflictError } from '@openlup
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
 import { createNativeQuoteService, isInclusiveQuoteSnapshot } from './quote-composition.ts';
 import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts';
-import { quotesMatchForRecovery } from '@openlup/platform/commerce/server';
+import { quotesMatchForRecovery, readCommerceReturnReasonsPolicy } from '@openlup/platform/commerce/server';
+import { resolvePolicyAuthority } from '../shared/config.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createCustomerAccountMutationSchemas, createPostgresCustomerAccountMutationPort, createPostgresCustomerBillingProfilePort, createCustomerBillingProfilesHandler } from '@openlup/platform/account-support';
@@ -451,7 +452,16 @@ export function composeReturnCapabilities(pool: Pool, authorize: (context: Actio
     if (!context.actor.principalRef || !context.actor.customerRef) return refused('customer_session_required');
     const envelope = accountSchemas.returnEnvelope.safeParse(payload);
     if (!envelope.success) return refused('starter_input_invalid');
-    const reasons = context.config.returns.reasons.map(choice => choice.code);
+    let reasons: readonly string[];
+    if (resolvePolicyAuthority(context.config) === 'database') {
+      try {
+        reasons = (await readCommerceReturnReasonsPolicy(pool)).reasons;
+      } catch {
+        return refused('starter_return_unavailable');
+      }
+    } else {
+      reasons = context.config.returns.reasons.map(choice => choice.code);
+    }
     if (!reasons.length) return refused('starter_return_unavailable');
     const schema = createCommerceReturnsSchemas(reasons as [string, ...string[]]).returnRequestCreateSchema;
     const parsed = schema.safeParse({ ...envelope.data, orderId: envelope.data.orderRef, idempotencyKey: context.commandKey });

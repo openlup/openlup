@@ -15,7 +15,8 @@ import * as intakeSchemas from '../shared/intake-operation-schemas.ts';
 import * as catalogueSchemas from '../shared/operator-catalogue-operation-schemas.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { checkedRequesterKey, dispatchAction, customerOperations, pendingBindings, prepareActionSuccess, prepareWireRefusal, requesterKeyFor, type ActionContext } from '../host/bindings.ts';
-import { fixtureActions } from '../host/fixture-actions.ts';
+import { env } from 'node:process';
+import { applyFixtureLiveStock, fixtureActions } from '../host/fixture-actions.ts';
 import { createApplication } from '../host/server.ts';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
@@ -24,6 +25,7 @@ import { composeNativeBindings, resolveOwnedPaymentComposition, resolveOwnedStoc
 import { buildProduct, productDraftSummary, readProductForm } from '../host/catalogue-form.ts';
 import { starterCatalogue } from '../host/editor-catalogue.ts';
 import { composeCatalogueStorefront } from '../host/catalogue-storefront.ts';
+import { createManualReturnStockBinding } from '../host/return-stock.ts';
 import { composeAdminPortalActions } from '../host/admin-composition.ts';
 import { createSessions } from '../host/sessions.ts';
 import { composeOperatorCapabilities } from '../host/operator-composition.ts';
@@ -1060,7 +1062,9 @@ test('HTTP status and early acceptance use the same success path and preserve re
   const port = (server.address() as { port: number }).port;
   const status = await actionOn(port, 'application.status', {});
   assert.equal(status.status, 200);
-  assert.deepEqual(JSON.parse(status.bytes).value.bindings.slice(0, operations.length).map((binding: { operation: string }) => binding.operation), operations);
+  const statusBody = JSON.parse(status.bytes).value;
+  assert.equal(statusBody.configuration, config.id);
+  assert.deepEqual(statusBody.bindings.slice(0, operations.length).map((binding: { operation: string }) => binding.operation), operations);
   assert.equal(authenticated, 0);
   assert.equal((await actionOn(port, '__proto__', null)).status, 404);
   assert.equal(JSON.parse((await actionOn(port, 'checkout.recoveryStart', { orderRef: false })).bytes).code, 'customer_session_required');
@@ -1606,6 +1610,30 @@ test('scripted operator previews label simulated access and never invent missing
   assert.ok(diagnostics.ok);
   assert.deepEqual(operatorSchemas.systemDiagnosticsResult.parse(diagnostics.value).access,
     { mode: 'fixture', omsAddNote: true, customerCorrectEmail: true, notificationOperator: false });
+
+  // Verified live stock override applies strictly to known SKUs in fixture mode and ignores invalid payloads.
+  const emptyOwned = structuredClone(config);
+  const firstSku = emptyOwned.offer.products[0]!.sku;
+  emptyOwned.purchase.stock.quantities[firstSku] = 0;
+  const overridden = applyFixtureLiveStock(emptyOwned, JSON.stringify({ [firstSku]: 25, UNKNOWN_SKU: 99 }));
+  assert.equal(overridden.purchase.stock.quantities[firstSku], 25);
+  assert.equal(Object.hasOwn(overridden.purchase.stock.quantities, 'UNKNOWN_SKU'), false);
+  assert.equal(emptyOwned.purchase.stock.quantities[firstSku], 0);
+  for (const invalid of ['', 'not-json', '[]', '{}', JSON.stringify({ [firstSku]: -1 }), JSON.stringify({ [firstSku]: 1.5 })]) {
+    assert.equal(applyFixtureLiveStock(emptyOwned, invalid), emptyOwned);
+  }
+  const previousLive = env.OPENLUP_STOREFRONT_LIVE_STOCK;
+  env.OPENLUP_STOREFRONT_LIVE_STOCK = JSON.stringify({ [firstSku]: 25 });
+  try {
+    const liveFixture = fixtureActions(script, reference, emptyOwned, clock, false);
+    const liveStockReply = await dispatchAction(liveFixture.bindings, 'operator.catalogStockList', {}, operator);
+    assert.ok(liveStockReply.ok);
+    const liveRow = operatorSchemas.catalogStockListResult.parse(liveStockReply.value).items.find(item => item.sku === firstSku);
+    assert.equal(liveRow?.availableQuantity, 25);
+  } finally {
+    if (previousLive === undefined) delete env.OPENLUP_STOREFRONT_LIVE_STOCK;
+    else env.OPENLUP_STOREFRONT_LIVE_STOCK = previousLive;
+  }
 });
 
 test('admin metadata and dunning read failures cannot stand in for an active admin or an empty queue', async t => {
@@ -2421,6 +2449,61 @@ test('operator.stockCount requires explicitly declared manual stock ownership be
     assert.ok(result.fix && result.fix.length > 0);
     assert.match(result.message ?? '', /Observed:[\s\S]*Cause:[\s\S]*Fix:[\s\S]*Recheck:/u);
     assert.equal(prepareWireRefusal('operator.stockCount', result).ok, true);
+  }
+  assert.equal(query.mock.callCount(), 0);
+  assert.equal(connect.mock.callCount(), 0);
+});
+
+test('manual-only decideReturnStock requires explicitly declared manual stock ownership before touching PostgreSQL', async t => {
+  const pool = new pg.Pool();
+  const query = t.mock.method(pool, 'query', async () => { throw new Error('unexpected query'); });
+  const connect = t.mock.method(pool, 'connect', async () => { throw new Error('unexpected connect'); });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const input = { returnRef: reference, orderItemId: reference, disposition: 'restock' as const };
+
+  for (const [authority, expectedReason] of [
+    [undefined, 'stock_owner_unmarked'],
+    [{ kind: 'unavailable' as const }, 'fulfillment_adapter_unavailable'],
+    [{ kind: 'unmarked' as const }, 'stock_owner_unmarked'],
+    [{ kind: 'provider_owned' as const }, 'provider_owned_stock'],
+  ] as const) {
+    const manualBinding = createManualReturnStockBinding({
+      pool,
+      sourceKey: `starter-demo:${config.id}`,
+      providerRef: config.purchase.stock.providerRef,
+      staleAfter: config.purchase.stock.staleAfter,
+      ...(authority ? { stockCountAuthority: authority } : {}),
+      readCondition: async () => 'intact',
+    });
+    const actions = composeAdminPortalActions({
+      pool,
+      sessions: createSessions(false),
+      authorizeOperator: async () => true,
+      ...(authority ? { stockCountAuthority: authority } : {}),
+      decideReturnStock: manualBinding,
+    });
+    const result = await actions['operator.returnDecideStock']!(input, operator);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'return_stock_owner_required');
+    assert.equal(result.reason, expectedReason);
+    assert.equal(result.path, 'owned/fulfillment-adapter.ts');
+    assert.ok(result.fix && result.fix.length > 0);
+    assert.match(result.message ?? '', /Observed:[\s\S]*Cause:[\s\S]*Fix:[\s\S]*Recheck:/u);
+    assert.equal(prepareWireRefusal('operator.returnDecideStock', result).ok, true);
+
+    // Direct call to the manual binding enforces the same authority boundary.
+    const direct = await manualBinding.decide({
+      returnRequestId: reference,
+      orderId: reference,
+      orderItemId: reference,
+      quantity: 1,
+      disposition: 'restock',
+      receivedCondition: 'intact',
+      actorUserId: reference,
+      idempotencyKey: `return-stock:${reference}:${reference}`,
+    });
+    assert.equal(direct.ok, false);
+    assert.equal(direct.code, 'return_stock_owner_required');
   }
   assert.equal(query.mock.callCount(), 0);
   assert.equal(connect.mock.callCount(), 0);

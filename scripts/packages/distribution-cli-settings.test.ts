@@ -219,6 +219,9 @@ it("preserves and reconciles an existing value-only host after a manifest refusa
     return updated && row.change ? { ...row, change: { ...row.change, reference: updated.after } } : row;
   };
   const warning = `Settings app: value reported without a descriptor for ${starterKeys.toSorted().map(key => JSON.stringify(key)).join(", ")}. Add a descriptor to each named file.entries entry. See node_modules/@openlup/core/docs/guide/how-to/operate/configure-settings.md#declare-a-setting-of-your-own.\n`;
+  const rewriteStarterPolicyRevisions = (stdout: string) => stdout
+    .replace('{"revision":"starter-1","abandonedCart":', '{"revision":"starter-78cc7285","abandonedCart":')
+    .replace('{"revision":"starter-1","renewalProtectionDays":14}', '{"revision":"starter-577154e6","renewalProtectionDays":14}');
   const verifyLegacy = () => {
     expect(readFileSync(hostFile, "utf8")).toBe(legacy);
     expect(runStarterSettings(app, search.args)).toEqual({
@@ -226,7 +229,7 @@ it("preserves and reconciles an existing value-only host after a manifest refusa
     });
     const actualCheck = runStarterSettings(app, defaultCheck.args);
     expect({ ...actualCheck, stdout: stripAddedInstalledRows(actualCheck.stdout, new Set(rows.filter(remaining).map(row => row.key))) }).toEqual({
-      exit: defaultCheck.exit, stdout: JSON.stringify({ ...checkDocument, rows: rows.filter(remaining) }) + "\n", stderr: warning,
+      exit: defaultCheck.exit, stdout: rewriteStarterPolicyRevisions(JSON.stringify({ ...checkDocument, rows: rows.filter(remaining) }) + "\n"), stderr: warning,
     });
   };
   verifyLegacy();
@@ -251,8 +254,8 @@ it("preserves and reconciles an existing value-only host after a manifest refusa
   const reconciledCheck = runStarterSettings(app, defaultCheck.args);
   expect({ ...reconciledCheck, stdout: stripAddedInstalledRows(reconciledCheck.stdout, new Set(rows.map(row => row.key))) }).toEqual({
     exit: defaultCheck.exit,
-    stdout: defaultCheck.stdout.replace(subscriptionOffersBeforeEffect, subscriptionOffersEffect)
-      .replace(noticeBudgetBeforeEffect, noticeBudgetEffect),
+    stdout: rewriteStarterPolicyRevisions(defaultCheck.stdout.replace(subscriptionOffersBeforeEffect, subscriptionOffersEffect)
+      .replace(noticeBudgetBeforeEffect, noticeBudgetEffect)),
     stderr: "",
   });
 });
@@ -920,7 +923,9 @@ it.each(baseline.checks)("reports exactly the baseline and new starter check row
     }).join("");
   }
   const expectedStdout = captured.stdout.replace(subscriptionOffersBeforeEffect, subscriptionOffersEffect)
-    .replace(noticeBudgetBeforeEffect, noticeBudgetEffect);
+    .replace(noticeBudgetBeforeEffect, noticeBudgetEffect)
+    .replace('{"revision":"starter-1","abandonedCart":', '{"revision":"starter-78cc7285","abandonedCart":')
+    .replace('{"revision":"starter-1","renewalProtectionDays":14}', '{"revision":"starter-577154e6","renewalProtectionDays":14}');
   expect({ ...actual, stdout: existing }).toEqual({ exit: captured.exit, stdout: expectedStdout, stderr: "" });
 });
 

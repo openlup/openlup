@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { readCheckoutRecoveryReminderObservation } from '@openlup/platform/commerce/server';
 import { bindInstalledSettings, type SettingsAppBindings, type SettingsFileEntry } from '@openlup/platform/operations/server';
 import { checkoutLinkPolicy, checkoutRecoverySchedule, checkoutWavePolicy, sandboxRecoveryPolicy } from './acquisition-policy.ts';
-import { assertConfig, isValidMarketTimeZone } from '../shared/config.ts';
+import { assertConfig, isValidMarketTimeZone, resolvePolicyAuthority, starterPolicyRevision } from '../shared/config.ts';
 import { retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { configurations, selectConfiguration } from './store.config.ts';
 
@@ -805,16 +805,23 @@ export function createSettingsBindings({ db, configuration }: {
       symbol: 'subscriptionEditing',
     },
     'subscriptions.rescheduleTimeZone': {
-      value: config.market?.timezone ? { revision: 'starter-1', timeZone: config.market.timezone } : undefined,
+      value: config.market?.timezone
+        ? { revision: starterPolicyRevision({ timeZone: config.market.timezone }), timeZone: config.market.timezone }
+        : undefined,
       symbol: 'market.timezone',
     },
     'subscriptions.retrySchedule': {
-      value: config.renewal?.retryBackoffHours ? { revision: 'starter-1', backoffHours: config.renewal.retryBackoffHours } : undefined,
+      value: config.renewal?.retryBackoffHours
+        ? { revision: starterPolicyRevision({ backoffHours: config.renewal.retryBackoffHours }), backoffHours: config.renewal.retryBackoffHours }
+        : undefined,
       file: 'owned/renewal.config.ts',
       symbol: 'retryBackoffHours',
     },
     'commerce.returnReasons': {
-      value: config.returns?.reasons ? { revision: 'starter-1', reasons: config.returns.reasons.map(reason => reason.code) } : undefined,
+      value: config.returns?.reasons ? (() => {
+        const reasons = config.returns.reasons.map(reason => reason.code);
+        return { revision: starterPolicyRevision({ reasons }), reasons };
+      })() : undefined,
       symbol: 'returns.reasons',
     },
   }, { file });
@@ -857,6 +864,7 @@ export function createSettingsBindings({ db, configuration }: {
   }
   return {
     stockSourceKey: `starter-demo:${config.id}`,
+    policyAuthority: resolvePolicyAuthority(config),
     file: {
       configuration: config.id,
       validate() {

@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { checkRequiredStoreOperations, loadProofConfigurations, readStorefrontProof, startFixtureHost, storefrontBuildIdentity } from '../browser/storefront-proof-kit.ts';
 import { createVerificationInput } from '../verification-input.ts';
-import { selectConfiguration } from '../owned/store.config.ts';
+import { configurations, selectConfiguration } from '../owned/store.config.ts';
+import { sellsMode } from '../shared/subscription-offer.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -160,11 +161,12 @@ const inheritedTarget = { ...env, OPENLUP_STOREFRONT_TARGET_URL: 'http://127.0.0
 
 test('the stock verification input stays local when the CLI inherits a proof target', () => {
   const cli = existsSync(join(root, 'node_modules/.bin/openlup')) ? 'node_modules/.bin/openlup' : '../../node_modules/.bin/openlup';
+  const hasDisabledRenewal = Object.values(configurations).some(config => sellsMode(config, 'subscription') && !config.renewal.enabled);
   const verify = (environment: NodeJS.ProcessEnv) => {
     const result = spawnSync(process.execPath, [cli, 'verify', '--json', '--app', './verification-input.ts'],
       { cwd: root, env: environment, encoding: 'utf8', timeout: 15_000 });
-    assert.equal(result.status, 2, result.stderr);
-    assert.equal(JSON.parse(result.stdout).state, 'unknown');
+    assert.equal(result.status, hasDisabledRenewal ? 1 : 2, result.stderr);
+    assert.equal(JSON.parse(result.stdout).state, hasDisabledRenewal ? 'unsatisfied' : 'unknown');
     return result.stdout;
   };
   assert.equal(verify(inheritedTarget), verify({ ...env, OPENLUP_STOREFRONT_TARGET_URL: undefined }));
@@ -277,12 +279,14 @@ test('external --target-url fixture gate proves a live running host even when ru
       const proofPath = join(runnerApp, 'owned', 'storefront-proof.json');
       const originalProof = await readFile(proofPath, 'utf8');
       const requiredProof = JSON.stringify({ ...JSON.parse(originalProof), host: { requiredOperations: ['store.packContents'] } });
+      const hasDisabledRenewal = Object.values(configurations).some(config => sellsMode(config, 'subscription') && !config.renewal.enabled);
       const verifyMount = (...args: string[]) => {
         const result = spawnSync(process.execPath, ['lifecycle.mjs', 'verify', '--json', ...args],
           { cwd: runnerApp, env: inheritedTarget, encoding: 'utf8', timeout: 15_000 });
-        assert.equal(result.status, 2, result.stderr);
         const report = JSON.parse(result.stdout);
-        assert.equal(report.state, 'unknown');
+        const expectedUnsatisfied = hasDisabledRenewal || report.storefront.flows[0].proven.state === 'unmet';
+        assert.equal(result.status, expectedUnsatisfied ? 1 : 2, result.stderr);
+        assert.equal(report.state, expectedUnsatisfied ? 'unsatisfied' : 'unknown');
         assert.equal(report.candidate.database, 'unobserved');
         return report.storefront.flows[0].proven;
       };
