@@ -190,82 +190,6 @@ test('the stock verification input stays local when the CLI inherits a proof tar
   assert.equal(withTarget, withoutTarget);
 });
 
-test('registration checks distinguish missing actions from an invalid declaration or inconclusive status', async t => {
-  const operation = 'store.packContents';
-  const required = [operation];
-  const clients = [{ name: 'managed', digest: 'current' }, { name: 'owned', digest: 'another' }];
-  const target = { targetUrl: 'http://127.0.0.1:4321', tier: 'fixture_preview' as const, clients };
-  const binding = { operation, declared: true, bound: true, checked: false, path: 'owned/host-mount.ts' };
-  const self = { ...binding, operation: 'application.status' };
-  const status = { artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: 'fixture',
-    clients, bindings: [self, binding] };
-  let reply = () => Response.json({ ok: true, value: status });
-  const fetchStatus = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    assert.equal(url, target.targetUrl + '/api/actions/application.status');
-    assert.equal(init.redirect, 'error');
-    assert.ok(init.signal);
-    return reply();
-  });
-  const previous = env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET;
-  t.after(() => {
-    if (previous === undefined) delete env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET;
-    else env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = previous;
-  });
-  env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = '1';
-  const local = t.mock.fn(async () => [operation]);
-  for (const source of [local, target]) {
-    for (const empty of [undefined, []]) assert.equal(await checkRequiredStoreOperations(empty, source), undefined);
-    for (const invalid of [null, operation, [null], [operation, operation], ['checkout.create'], ['store.']]) {
-      assert.match((await checkRequiredStoreOperations(invalid, source))!.file, /host\.requiredOperations/u);
-    }
-  }
-  assert.equal(fetchStatus.mock.callCount(), 0);
-  assert.equal(local.mock.callCount(), 0);
-  assert.equal(await checkRequiredStoreOperations(required, target), undefined);
-  const two = await checkRequiredStoreOperations([operation, 'store.second'], target);
-  assert.match(two!.observed, /Missing registration for store\.second/u);
-  assert.doesNotMatch(two!.observed, /packContents/u);
-  reply = () => Response.json({ ok: true, value: { ...status, bindings: [self, { ...binding, bound: false }] } });
-  assert.match((await checkRequiredStoreOperations(required, target))!.observed, /Missing registration/u);
-  for (const value of [null, { ...status, dataMode: 'preview' }, { ...status, clients: clients.toReversed() },
-    { ...status, clients: [clients[0], { name: 'owned', digest: 'stale' }] }, { ...status, bindings: [binding] },
-    { ...status, bindings: [self, binding, binding] }, { ...status, bindings: [self, { ...binding, checked: true }] }]) {
-    reply = () => Response.json({ ok: true, value });
-    assert.match((await checkRequiredStoreOperations(required, target))!.observed, /Could not confirm/u);
-  }
-  for (reply of [() => Response.json({ ok: true, value: status }, { status: 503 }),
-    () => Response.json({ ok: true, value: status, padding: 'x'.repeat(1_100_000) }),
-    () => new Response('bad status payload'), () => { throw new Error('private timeout details'); }]) {
-    const finding = await checkRequiredStoreOperations(required, target);
-    assert.match(finding!.observed, /Could not confirm/u);
-    assert.doesNotMatch(JSON.stringify(finding), /private timeout|bad status payload/u);
-  }
-  for (const [tier, dataMode] of [['fixture_preview', 'fixture'], ['postgres_sandbox', 'database']] as const) {
-    const value = { ...status, dataMode };
-    const success = { ok: true, value };
-    for (const [label, envelope, fresh] of [
-      ['no replay flag', success, true],
-      ['explicitly fresh', { ...success, replayed: false }, true],
-      ['replayed', { ...success, replayed: true }, false],
-      ['null flag', { ...success, replayed: null }, false],
-      ['string flag', { ...success, replayed: 'invalid' }, false],
-      ['numeric flag', { ...success, replayed: 0 }, false],
-      ['missing ok', { value }, false],
-      ['nonboolean ok', { ok: 1, value }, false],
-      ['missing value', { ok: true }, false],
-      ['invalid status', { ok: true, value: { ...value, risk: 'on' } }, false],
-      ['wrong tier', { ok: true, value: { ...value, dataMode: dataMode === 'fixture' ? 'database' : 'fixture' } }, false],
-    ] as const) {
-      await t.test(`${tier} application.status, ${label}`, async () => {
-        reply = () => Response.json(envelope);
-        const finding = await checkRequiredStoreOperations(required, { ...target, tier });
-        if (fresh) assert.equal(finding, undefined);
-        else assert.match(finding?.observed ?? '', /Could not confirm/u);
-      });
-    }
-  }
-});
-
 test('external --target-url fixture gate proves a live running host even when runner owned modules are poisoned', async () => {
   const temp = await mkdtemp(join(tmpdir(), 'openlup-external-gate-'));
   const runnerApp = join(temp, 'runner-store');
@@ -480,6 +404,82 @@ test('external --target-url fixture gate proves a live running host even when ru
     await rm(temp, { recursive: true, force: true });
   }
 });
+});
+
+test('registration checks distinguish missing actions from an invalid declaration or inconclusive status', async t => {
+  const operation = 'store.packContents';
+  const required = [operation];
+  const clients = [{ name: 'managed', digest: 'current' }, { name: 'owned', digest: 'another' }];
+  const target = { targetUrl: 'http://127.0.0.1:4321', tier: 'fixture_preview' as const, clients };
+  const binding = { operation, declared: true, bound: true, checked: false, path: 'owned/host-mount.ts' };
+  const self = { ...binding, operation: 'application.status' };
+  const status = { artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: 'fixture',
+    clients, bindings: [self, binding] };
+  let reply = () => Response.json({ ok: true, value: status });
+  const fetchStatus = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, target.targetUrl + '/api/actions/application.status');
+    assert.equal(init.redirect, 'error');
+    assert.ok(init.signal);
+    return reply();
+  });
+  const previous = env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET;
+  t.after(() => {
+    if (previous === undefined) delete env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET;
+    else env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = previous;
+  });
+  env.OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET = '1';
+  const local = t.mock.fn(async () => [operation]);
+  for (const source of [local, target]) {
+    for (const empty of [undefined, []]) assert.equal(await checkRequiredStoreOperations(empty, source), undefined);
+    for (const invalid of [null, operation, [null], [operation, operation], ['checkout.create'], ['store.']]) {
+      assert.match((await checkRequiredStoreOperations(invalid, source))!.file, /host\.requiredOperations/u);
+    }
+  }
+  assert.equal(fetchStatus.mock.callCount(), 0);
+  assert.equal(local.mock.callCount(), 0);
+  assert.equal(await checkRequiredStoreOperations(required, target), undefined);
+  const two = await checkRequiredStoreOperations([operation, 'store.second'], target);
+  assert.match(two!.observed, /Missing registration for store\.second/u);
+  assert.doesNotMatch(two!.observed, /packContents/u);
+  reply = () => Response.json({ ok: true, value: { ...status, bindings: [self, { ...binding, bound: false }] } });
+  assert.match((await checkRequiredStoreOperations(required, target))!.observed, /Missing registration/u);
+  for (const value of [null, { ...status, dataMode: 'preview' }, { ...status, clients: clients.toReversed() },
+    { ...status, clients: [clients[0], { name: 'owned', digest: 'stale' }] }, { ...status, bindings: [binding] },
+    { ...status, bindings: [self, binding, binding] }, { ...status, bindings: [self, { ...binding, checked: true }] }]) {
+    reply = () => Response.json({ ok: true, value });
+    assert.match((await checkRequiredStoreOperations(required, target))!.observed, /Could not confirm/u);
+  }
+  for (reply of [() => Response.json({ ok: true, value: status }, { status: 503 }),
+    () => Response.json({ ok: true, value: status, padding: 'x'.repeat(1_100_000) }),
+    () => new Response('bad status payload'), () => { throw new Error('private timeout details'); }]) {
+    const finding = await checkRequiredStoreOperations(required, target);
+    assert.match(finding!.observed, /Could not confirm/u);
+    assert.doesNotMatch(JSON.stringify(finding), /private timeout|bad status payload/u);
+  }
+  for (const [tier, dataMode] of [['fixture_preview', 'fixture'], ['postgres_sandbox', 'database']] as const) {
+    const value = { ...status, dataMode };
+    const success = { ok: true, value };
+    for (const [label, envelope, fresh] of [
+      ['no replay flag', success, true],
+      ['explicitly fresh', { ...success, replayed: false }, true],
+      ['replayed', { ...success, replayed: true }, false],
+      ['null flag', { ...success, replayed: null }, false],
+      ['string flag', { ...success, replayed: 'invalid' }, false],
+      ['numeric flag', { ...success, replayed: 0 }, false],
+      ['missing ok', { value }, false],
+      ['nonboolean ok', { ok: 1, value }, false],
+      ['missing value', { ok: true }, false],
+      ['invalid status', { ok: true, value: { ...value, risk: 'on' } }, false],
+      ['wrong tier', { ok: true, value: { ...value, dataMode: dataMode === 'fixture' ? 'database' : 'fixture' } }, false],
+    ] as const) {
+      await t.test(`${tier} application.status, ${label}`, async () => {
+        reply = () => Response.json(envelope);
+        const finding = await checkRequiredStoreOperations(required, { ...target, tier });
+        if (fresh) assert.equal(finding, undefined);
+        else assert.match(finding?.observed ?? '', /Could not confirm/u);
+      });
+    }
+  }
 });
 
 test('external proof postgres creates .context when absent and ships full routes without storefront-proof.json', async () => {

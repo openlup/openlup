@@ -166,6 +166,34 @@ function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   return { cart: parsed.candidate, email: subject, termsAccepted: true, termsRevision: config.legal.revision };
 }
 
+test('demo journey: HTTP admission refusals explain the remedy before action dispatch', async t => {
+  const host = await defaultFixtureHost();
+  const path = '/api/actions/account.read';
+  const headers = { origin: host.origin, 'content-type': 'application/json' };
+  const marker = { ...headers, 'x-starter-request': '1' };
+  const withKey = { ...marker, 'idempotency-key': randomUUID() };
+  let sameOriginRefusal: unknown;
+  for (const { requestHeaders, body, status, code, repair } of [
+    { requestHeaders: { ...withKey, host: 'unconfigured.example.test' }, body: '{}', status: 403,
+      code: 'starter_local_host_required', repair: /configured store URL/u },
+    { requestHeaders: { ...headers, 'idempotency-key': randomUUID() }, body: '{}', status: 403,
+      code: 'starter_same_origin_required', repair: /shared\/transport\.ts/u },
+    { requestHeaders: marker, body: '{}', status: 400, code: 'starter_command_identity_required', repair: /Idempotency-Key/u },
+    { requestHeaders: withKey, body: '[]', status: 400, code: 'starter_input_invalid', repair: /JSON object/u },
+  ]) {
+    const response = await host.request(path, requestHeaders as Record<string, string>, body);
+    assert.equal(response.status, status);
+    const answer = await response.json();
+    assert.equal(answer.code, code);
+    assert.match(answer.fix, repair);
+    assert.match(answer.docs, /\/own-the-client\.md$/u);
+    if (code === 'starter_same_origin_required') sameOriginRefusal = answer;
+  }
+  assert.ok(sameOriginRefusal);
+  t.mock.method(globalThis, 'fetch', async () => Response.json(sameOriginRefusal, { status: 403 }));
+  assert.deepEqual(await act('account.read', {}, randomUUID()), sameOriginRefusal);
+});
+
 describe('fixture host proofs', { concurrency: 4 }, () => {
 test('demo journey: default fixture journeys share one listener and open isolated sessions', async () => {
   const first = await defaultFixtureHost();
@@ -232,34 +260,6 @@ test('the signed-in fixture account names the missing subscription product', asy
     actor: { customerRef: 'fixture-customer', operatorRef: null } });
   assert.deepEqual(result, { ok: false, code: 'starter_fixture_subscription_product_required',
     fix: 'Use a store configuration with a product that permits subscription purchases.', docs: actionAdmissionDocs });
-});
-
-test('demo journey: HTTP admission refusals explain the remedy before action dispatch', async t => {
-  const host = await defaultFixtureHost();
-  const path = '/api/actions/account.read';
-  const headers = { origin: host.origin, 'content-type': 'application/json' };
-  const marker = { ...headers, 'x-starter-request': '1' };
-  const withKey = { ...marker, 'idempotency-key': randomUUID() };
-  let sameOriginRefusal: unknown;
-  for (const { requestHeaders, body, status, code, repair } of [
-    { requestHeaders: { ...withKey, host: 'unconfigured.example.test' }, body: '{}', status: 403,
-      code: 'starter_local_host_required', repair: /configured store URL/u },
-    { requestHeaders: { ...headers, 'idempotency-key': randomUUID() }, body: '{}', status: 403,
-      code: 'starter_same_origin_required', repair: /shared\/transport\.ts/u },
-    { requestHeaders: marker, body: '{}', status: 400, code: 'starter_command_identity_required', repair: /Idempotency-Key/u },
-    { requestHeaders: withKey, body: '[]', status: 400, code: 'starter_input_invalid', repair: /JSON object/u },
-  ]) {
-    const response = await host.request(path, requestHeaders as Record<string, string>, body);
-    assert.equal(response.status, status);
-    const answer = await response.json();
-    assert.equal(answer.code, code);
-    assert.match(answer.fix, repair);
-    assert.match(answer.docs, /\/own-the-client\.md$/u);
-    if (code === 'starter_same_origin_required') sameOriginRefusal = answer;
-  }
-  assert.ok(sameOriginRefusal);
-  t.mock.method(globalThis, 'fetch', async () => Response.json(sameOriginRefusal, { status: 403 }));
-  assert.deepEqual(await act('account.read', {}, randomUUID()), sameOriginRefusal);
 });
 
 test('demo journey: the offline state list matches the catalogue and its addresses resolve', async () => {
