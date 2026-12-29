@@ -234,7 +234,7 @@ it.each(["1.24.0", "1.24.0-candidate.012345abcdef"])("reconciles brief defaults 
   const upgrade = captureBriefUpgrade(app.directory, "1.23.0", version)!;
   app.write("owned/store.config.ts", "local\nkeep\ntheme\n");
   const before = read();
-  expect(() => upgrade.reconcile(app.directory, target.directory)).toThrow(/manual_reconciliation_required/);
+  expect(() => upgrade.reconcile(app.directory, target.directory)).toThrow("starter_brief_upgrade_manual_reconciliation_required: owned/store.config.ts");
   expect(read()).toEqual(before);
   const theme = version === "1.24.0" ? "theme" : "custom";
   app.write("owned/store.config.ts", `old\nkeep\n${theme}\n`);
