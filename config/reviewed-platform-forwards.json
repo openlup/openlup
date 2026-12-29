@@ -20128,8 +20128,8 @@
       "prefixSha256": "20e7692fd78ee824189532d5677b19b4f74ee94b2a0401fb455d63c8cc4194df"
     },
     {
-      "path": "supabase/migrations/20261227140017_managed_full_correction.sql",
-      "sha256": "96b722f7a045810660f1643f750461db8366c9f14496b162157c3e99684a2fb3",
+      "path": "supabase/migrations/20261227140019_managed_full_correction.sql",
+      "sha256": "f927ad68d5cae178c1701e088dd162aed49b874dc77fab07656f2afec9e7b45b",
       "prefixSha256": "fefe19564bdd6cd2bb78fb08cfae834ce838337f6d227de968a1bee284aba7a0"
     }
   ]
