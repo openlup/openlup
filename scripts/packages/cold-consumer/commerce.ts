@@ -184,7 +184,7 @@ assert.deepEqual(calls, [
 `);
 }
 
-export function proveNativeDestinationConsumer(consumer: string, compiler: string): void {
+export function writeNativeDestinationConsumerSources(consumer: string): string[] {
   const guide = readFileSync(join(consumer, "node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md"), "utf8");
   const recipe = /### Read a retained order destination\n[^#]*?```ts\n([\s\S]*?)\n```/u.exec(guide)?.[1];
   assert(recipe, "The packed starter guide must contain the native destination recipe");
@@ -214,11 +214,10 @@ const check = { kind: selection.kind, scopeRef: selection.scopeRef, expectedSele
 export const rechecked = await port.recheck(context, check);
 export const registered = await port.registerOrder(context, orderId, check);
 `);
-  for (const [module, resolution] of [["NodeNext", "NodeNext"], ["ESNext", "Bundler"]]) {
-    command(process.execPath, [compiler, "--noEmit", "--strict", "--target", "ES2022", "--module", module,
-      "--moduleResolution", resolution, recipeFile, taskFile], consumer);
-  }
-  console.log(consumerNode(consumer, `
+  return [join(consumer, recipeFile), join(consumer, taskFile)];
+}
+
+export const NATIVE_DESTINATION_RUNTIME_SOURCE = `
 import assert from "node:assert/strict";
 import { readRetainedDestination } from "./native-destination-recipe.ts";
 
@@ -252,7 +251,15 @@ assert.deepEqual(await readRetainedDestination(db, context, orderId, binding), {
 const statement = "SELECT public.commerce_read_destination_v2($1::jsonb, $2::text, $3::uuid, $4::jsonb) AS result";
 assert.deepEqual(calls, [different, binding].map(tuple => [statement, [JSON.stringify(context), "order", orderId, JSON.stringify(tuple)]]));
 console.log("Platform installed native destination recipe PASS");
-`).trim());
+`;
+
+export function proveNativeDestinationConsumer(consumer: string, compiler: string): void {
+  const [recipeFile, taskFile] = writeNativeDestinationConsumerSources(consumer);
+  for (const [module, resolution] of [["NodeNext", "NodeNext"], ["ESNext", "Bundler"]]) {
+    command(process.execPath, [compiler, "--noEmit", "--strict", "--target", "ES2022", "--module", module,
+      "--moduleResolution", resolution, recipeFile, taskFile], consumer);
+  }
+  console.log(consumerNode(consumer, NATIVE_DESTINATION_RUNTIME_SOURCE).trim());
 }
 
 /** Inline neutral tax localRateTable proof. */

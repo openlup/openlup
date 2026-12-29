@@ -3,165 +3,27 @@
  * Real: both commands, Docker Compose, PostgreSQL, its login rules and its volumes.
  * Replaced: the application image and the store configuration, so that the test needs no package installation.
  */
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { env as processEnv } from "node:process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import {
+  createStarterBackupContext,
+  realMarker,
+  setupStarterBackupBaseImage,
+  teardownStarterBackupBaseImage,
+} from "./starterBackupFixture.js";
 
-const starter = resolve("examples/neutral-store");
-const compose = readFileSync(join(starter, "compose.yaml"), "utf8");
-const databaseImage = /image: (postgres:\S+)/u.exec(compose)![1]!;
-const marker = "openlup-neutral-store-demo-v1", realMarker = "openlup-store-v1:test_store:northleaf:0123456789abcdef";
-const managed = ["compose.yaml", "lifecycle", "lifecycle.mjs", "lifecycle-backup.mjs", "lifecycle-refusals.mjs", "browser-groups.mjs", "host/healthcheck.ts",
-  "host/runtime-database.ts", "host/demonstration-marker.ts", "installation/refusals.ts", "shared/refusals.ts", "shared/route-table.ts", "shared/store-mode.ts", "shared/seed-physical.ts", "shared/action-path.ts"];
-const baseImage = `openlup-starter-backup-base-${process.pid}-${randomUUID().slice(0, 8)}`;
-const report = (configuration: string) => JSON.stringify({ formatVersion: 1, state: "satisfied", exitCode: 0, configuration, packs: [], findings: [] });
-const fakeNodeScript = `#!/bin/sh
-set -e
-install_store() {
-  sql() { psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres -c "$1"; }
-  if [ "$(sql "SELECT count(*) FROM pg_database WHERE datname = 'neutral_store'")" = 0 ]; then
-    sql 'CREATE ROLE starter_install LOGIN SUPERUSER'
-    sql 'CREATE ROLE starter_runtime LOGIN'
-    sql 'CREATE DATABASE neutral_store OWNER starter_install'
-    case "$1" in *northleaf*) marker='${realMarker}' ;; *) marker='${marker}' ;; esac
-    sql "COMMENT ON DATABASE neutral_store IS '$marker'"
-  fi
-}
-on() { psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -U starter_install -d "$1" -c "$2"; }
-hold() { on "$1" "CREATE TABLE IF NOT EXISTS commerce_settings (key text PRIMARY KEY, value_text text); INSERT INTO commerce_settings VALUES ('starter_jobs_hold', '$2') ON CONFLICT (key) DO UPDATE SET value_text = excluded.value_text"; }
-case "$*" in
-  *'lifecycle.mjs install'*)
-    install_store "$*"
-    builds=/application/.context/catalogue-builds
-    [ -e $builds/.publication-password ] || echo secret > $builds/.publication-password
-    case "$*" in *coffee*) printf '%s%s\\n' openlup-install-report: '${report("coffee")}' ;; *northleaf*) printf '%s%s\\n' openlup-install-report: '${report("northleaf")}' ;; *) printf '%s%s\\n' openlup-install-report: '${report("supplements")}' ;; esac ;;
-  *'lifecycle.mjs restore-prepare'*) install_store "$*" ;;
-  *'lifecycle.mjs restore-check'*)
-    [ "$(on neutral_store_incoming "SELECT count(*) FROM pg_class WHERE relname = 'broken'")" = 0 ]
-    hold neutral_store_incoming "restored $3" ;;
-  *'lifecycle.mjs restore-hold'*)
-    [ "$(on neutral_store "SELECT count(*) FROM pg_class WHERE relname = 'damaged'")" = 0 ]
-    hold neutral_store "replaced $3"
-    echo '{"record":null}' ;;
-  *'lifecycle.mjs restore-put-back'*) [ "$(cat)" = '{"record":null}' ] && on neutral_store 'DELETE FROM commerce_settings' ;;
-  *'lifecycle.mjs serve-demo'*) exec sleep 600 ;;
-esac
-`;
+let baseImage: string;
+let b: ReturnType<typeof createStarterBackupContext>;
 
-beforeAll(() => {
-  const buildDir = mkdtempSync(join(realpathSync(tmpdir()), "starter-backup-base-"));
-  try {
-    writeFileSync(join(buildDir, "node"), fakeNodeScript);
-    chmodSync(join(buildDir, "node"), 0o755);
-    writeFileSync(join(buildDir, ".dockerignore"), "*\n!node\n");
-    writeFileSync(join(buildDir, "Dockerfile"), `FROM ${databaseImage} AS source\nCOPY node /usr/local/bin/node\nRUN mkdir -p /application/.context/catalogue-builds /application/node_modules/@openlup/platform\n# The real image declares no volume of its own.\nFROM scratch\nCOPY --from=source / /\n`);
-    execFileSync("docker", ["build", "-q", "-t", baseImage, buildDir], { stdio: "pipe" });
-  } finally {
-    rmSync(buildDir, { recursive: true, force: true });
-  }
-}, 120_000);
-
-afterAll(() => {
-  try { execFileSync("docker", ["image", "rm", "-f", baseImage], { stdio: "pipe" }); } catch { /* ignore if absent */ }
-}, 60_000);
-
-let scratch: string, home: string, projects: string[];
-interface Store { directory: string; project: string; port: string }
-
-beforeEach(() => {
-  mkdirSync(join(starter, ".context"), { recursive: true });
-  // The starter modules resolve their packages from the repository.
-  scratch = mkdtempSync(join(starter, ".context/starter-backup-"));
-  home = mkdtempSync(join(realpathSync(tmpdir()), "starter-backup-home-"));
-  projects = [];
-});
-
-afterEach(() => {
-  const list = (args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).split("\n").filter(Boolean);
-  for (const project of projects) {
-    const labelled = ["-q", "--filter", `label=com.docker.compose.project=${project}`];
-    for (const [found, remove] of [[["ps", "-a"], ["rm", "-f"]], [["volume", "ls"], ["volume", "rm"]], [["network", "ls"], ["network", "rm"]],
-      [["image", "ls"], ["image", "rm", "-f"]]] as const) {
-      const ids = new Set(list([...found, ...labelled]));
-      if (ids.size) execFileSync("docker", [...remove, ...ids], { stdio: "pipe" });
-    }
-  }
-  rmSync(scratch, { recursive: true, force: true });
-  rmSync(home, { recursive: true, force: true });
-}, 60_000);
-
-/** The image answers for the installer, the application and its probes. The database work is real. */
-function createStore(name: string): Store {
-  const directory = join(scratch, name), project = `backup-${name}-${randomUUID().slice(0, 8)}`;
-  const store = { directory, project, port: String(20_000 + Math.floor(Math.random() * 20_000)) };
-  projects.push(project);
-  const files = {
-    ...Object.fromEntries(managed.map(path => [path, readFileSync(join(starter, path), "utf8")])),
-    "package.json": '{"type":"module"}',
-    "package-lock.json": '{"packages":{"node_modules/@openlup/platform":{"version":"1.2.3"}}}',
-    "owned/store.config.ts": 'export const configurations = { supplements: 1, coffee: 1, northleaf: 1 };\nexport const selectConfiguration = (id = "supplements") => ({ id, mode: id === "northleaf" ? "test_store" : "demo", legal: {}, renewal: { enabled: false }, ...(id === "northleaf" ? { soleStore: "0123456789abcdef" } : {}) });',
-    "shared/config.ts": `import { env } from "node:process";
-export const assertConfig = () => {}, assertConfigurationId = () => {}, isConfigurationId = () => true, parseStarterPort = (value = env.OPENLUP_STARTER_PORT || 4319) => Number(value);`,
-    "Dockerfile": `FROM ${baseImage}\nRUN echo '{"version":"1.2.3"}' > /application/node_modules/@openlup/platform/package.json\n`,
-    ".dockerignore": "*\n!node\n",
-    "node": fakeNodeScript,
-  };
-  for (const [path, contents] of Object.entries(files)) {
-    mkdirSync(dirname(join(directory, path)), { recursive: true });
-    writeFileSync(join(directory, path), contents);
-  }
-  for (const path of ["node", "lifecycle"]) chmodSync(join(directory, path), 0o755);
-  return store;
-}
-const environment = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ PATH: processEnv.PATH, DOCKER_HOST: processEnv.DOCKER_HOST, HOME: home,
-  DOCKER_CONFIG: processEnv.DOCKER_CONFIG ?? join(homedir(), ".docker"), ...extra });
-const lifecycle = (store: Store, args: string[], extra?: NodeJS.ProcessEnv) => spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "lifecycle.mjs", ...args],
-  { cwd: store.directory, env: environment({ PWD: store.directory, ...extra }), encoding: "utf8" });
-function succeed(store: Store, args: string[], extra?: NodeJS.ProcessEnv) {
-  const run = lifecycle(store, args, extra);
-  expect(run.status, run.stdout + run.stderr).toBe(0);
-  return run;
-}
-function refuse(store: Store, args: string[], code: string, extra?: NodeJS.ProcessEnv) {
-  const run = lifecycle(store, args, extra);
-  expect(run.status, run.stdout + run.stderr).toBe(2);
-  expect(run.stderr).toContain(code + "\n");
-  return run;
-}
-const backup = (store: Store, ...args: string[]) => succeed(store, ["backup", ...args]).stdout.trim();
-const psql = (store: Store, login: string, database: string, sql: string) => execFileSync("docker", ["exec", `${store.project}-database-1`,
-  "psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-U", login, "-d", database, "-c", sql], { encoding: "utf8" }).trim();
-const shop = (store: Store, sql: string) => psql(store, "starter_install", "neutral_store", sql);
-const orders = (store: Store, database = "neutral_store") => psql(store, "starter_install", database, "SELECT string_agg(id, ',' ORDER BY id) FROM paid_order");
-const databases = (store: Store) => psql(store, "postgres", "postgres", "SELECT datname FROM pg_database WHERE datname LIKE 'neutral%' ORDER BY 1").split("\n");
-/** The stand-in image writes down which hold it was asked for. The hold itself has its own test. */
-const held = (store: Store, database = "neutral_store") => psql(store, "starter_install", database, "SELECT value_text FROM commerce_settings WHERE key = 'starter_jobs_hold'");
-const createdAt = (file: string) => JSON.parse(execFileSync("tar", ["-xOf", file, "manifest.json"], { encoding: "utf8" })).createdAt as string;
-/** A Docker command that first follows `script`. There, "$real" is the true Docker. */
-function dockerThat(script: string, name = "docker"): NodeJS.ProcessEnv {
-  const directory = mkdtempSync(join(scratch, "bin-")), real = execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
-  writeFileSync(join(directory, name), `#!/bin/sh\nreal='${real}'\n${script}\nexec "$real" "$@"\n`, { mode: 0o755 });
-  return { PATH: `${directory}:${processEnv.PATH}` };
-}
-const application = (store: Store) => JSON.parse(execFileSync("docker", ["inspect", `${store.project}-application-1`], { encoding: "utf8" }))[0];
-const builds = (store: Store, script: string) => execFileSync("docker", ["run", "--rm", "--volumes-from", `${store.project}-installation-files`, databaseImage, "sh", "-ec", script], { encoding: "utf8" });
-function start(name: string, configuration: string) {
-  const store = createStore(name);
-  succeed(store, ["up", "--configuration", configuration], { COMPOSE_PROJECT_NAME: store.project, OPENLUP_STARTER_PORT: store.port });
-  shop(store, `CREATE TABLE paid_order (id text); INSERT INTO paid_order VALUES ('${name}-1'); CREATE TABLE commerce_settings (key text PRIMARY KEY, value_text text)`);
-  // A writable view of the build volume, like the installer has.
-  execFileSync("docker", ["create", "--name", `${store.project}-installation-files`, "--label", `com.docker.compose.project=${store.project}`,
-    "--volume", `${store.project}_catalogue-builds:/builds`, databaseImage, "true"], { stdio: "pipe" });
-  builds(store, "mkdir -p /builds/packs; echo first > /builds/packs/one.json");
-  return store;
-}
+beforeAll(() => { baseImage = setupStarterBackupBaseImage(); }, 120_000);
+afterAll(() => { teardownStarterBackupBaseImage(baseImage); }, 60_000);
+beforeEach(() => { b = createStarterBackupContext(baseImage); });
+afterEach(() => { b.cleanup(); }, 60_000);
 
 it("backs up and restores the store of the directory, and leaves the other store alone", () => {
+  const { scratch, environment, succeed, refuse, backup, psql, shop, orders, databases, held, createdAt, application, builds, start } = b;
   const coffee = start("coffee", "coffee"), other = start("other", "northleaf");
   // No project name, port or configuration in the shell: the directory decides.
   const run = succeed(coffee, ["backup"]), first = run.stdout.trim();
@@ -230,6 +92,7 @@ it("backs up and restores the store of the directory, and leaves the other store
 }, 500_000);
 
 it("keeps the running database and the last good file when a step fails", () => {
+  const { scratch, start, succeed, refuse, backup, psql, shop, orders, databases, held, createdAt, dockerThat, application, builds } = b;
   const store = start("fails", "coffee"), good = backup(store), files = () => readdirSync(dirname(good));
   const unchanged = () => {
     expect(orders(store)).toBe("fails-1");
@@ -326,89 +189,3 @@ it("keeps the running database and the last good file when a step fails", () => 
     [`.before-${first}/packs:`, "new.json", "one.json", "two.json", `.before-${second}/packs:`, "one.json", "second.json", "packs:", "one.json"]);
   expect(application(store).State.Running).toBe(true);
 }, 600_000);
-
-it("finishes a restore after the connection is lost, and uses the port that was asked for", async () => {
-  const store = start("connection", "coffee"), file = backup(store);
-  const server = createServer().listen(0, "127.0.0.1");
-  await new Promise(done => server.once("listening", done));
-  try {
-    const taken = String((server.address() as AddressInfo).port);
-    expect(refuse(store, ["restore", file], "starter_restore_failed", { OPENLUP_STARTER_PORT: taken }).stderr).toContain(`Another program uses port ${taken}.`);
-    expect(orders(store)).toBe("connection-1");
-  } finally { await new Promise(done => server.close(done)); }
-
-  // The terminal goes away right after the shop has stopped: a signal for the whole session, and nobody who reads the output.
-  shop(store, "INSERT INTO paid_order VALUES ('connection-2'); CREATE TABLE damaged ()");
-  const port = String(Number(store.port) + 1);
-  const run = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", "lifecycle.mjs", "restore", file], { cwd: store.directory, detached: true,
-    env: environment({ PWD: store.directory, OPENLUP_STARTER_PORT: port, ...dockerThat(`case "$*" in *' stop application') "$real" "$@"; kill -s HUP -- "-$PPID"; sleep 1; exit 0 ;; esac`) }) });
-  let output = "";
-  run.stderr.on("data", (bytes: Buffer) => {
-    output += bytes.toString();
-    if (output.includes("Interrupted.")) { run.stdout.destroy(); run.stderr.destroy(); }
-  });
-  const [status, signal] = await new Promise<[number | null, string | null]>(done => run.once("exit", (code, name) => done([code, name])));
-  expect([status, signal], output).toEqual([0, null]);
-  expect(output).toContain(`Port: ${port}\n`);
-  expect(output).toContain("Interrupted. The change has begun, so the command finishes it.");
-  expect(orders(store)).toBe("connection-1");
-  expect(held(store)).toBe(`restored ${createdAt(file)}`);
-  expect(application(store).State.Running).toBe(true);
-  const command: string[] = application(store).Config.Cmd;
-  expect(command[command.indexOf("--port") + 1]).toBe(port);
-
-}, 500_000);
-
-it("gives an existing store the commands after its usual start", () => {
-  const released = JSON.parse(readFileSync(join(starter, "release-inputs/openlup-core-v1.17.1/snapshot.json"), "utf8")).files["compose.yaml"] as string;
-  const store = createStore("existing"), path = join(store.directory, "compose.yaml");
-  writeFileSync(path, released);
-  succeed(store, ["up", "--configuration", "coffee"], { COMPOSE_PROJECT_NAME: store.project, OPENLUP_STARTER_PORT: store.port });
-  shop(store, "CREATE TABLE paid_order (id text); INSERT INTO paid_order VALUES ('existing-1')");
-  writeFileSync(path, compose);
-  const file = backup(store), refused = refuse(store, ["restore", file], "starter_restore_update_required");
-  // The printed command works as it is, in a shell that knows nothing about the store.
-  const [, project, port, args] = /`COMPOSE_PROJECT_NAME=(\S+) OPENLUP_STARTER_PORT=(\d+) \.\/lifecycle (up --configuration \S+)`/u.exec(refused.stderr)!;
-  expect([project, port]).toEqual([store.project, store.port]);
-  succeed(store, args!.split(" "), { COMPOSE_PROJECT_NAME: project, OPENLUP_STARTER_PORT: port });
-  shop(store, "CREATE TABLE commerce_settings (key text PRIMARY KEY, value_text text); CREATE TABLE damaged ()");
-  expect(succeed(store, ["restore", file]).stderr).toContain("Its recurring jobs are not held. Do not start a store with it.");
-  expect(orders(store)).toBe("existing-1");
-
-  writeFileSync(join(store.directory, "package-lock.json"), '{"packages":{"node_modules/@openlup/platform":{"version":"1.2.2"}}}');
-  refuse(store, ["restore", file], "starter_restore_version_newer");
-  expect(refuse(store, ["backup"], "starter_runtime_project_mismatch", { COMPOSE_PROJECT_NAME: "another" }).stderr).toContain("Unset COMPOSE_PROJECT_NAME");
-}, 400_000);
-
-it("moves a store to a new server with the file and the store directory", () => {
-  const old = start("old", "coffee"), file = backup(old, "--stop");
-  expect(application(old).State.Running).toBe(false);
-  const moved = createStore("moved"), copy = join(scratch, "store-backup.tar"), shell = { COMPOSE_PROJECT_NAME: moved.project, OPENLUP_STARTER_PORT: moved.port };
-  cpSync(file, copy);
-  // Inside the store directory, the image build would copy the customer data.
-  const inside = join(moved.directory, "store-backup.tar");
-  cpSync(file, inside);
-  refuse(moved, ["restore", "store-backup.tar", "--from", old.project], "starter_restore_file_invalid", shell);
-  rmSync(inside);
-  refuse(moved, ["restore", "../store-backup.tar"], "starter_restore_other_store", shell);
-  // The empty database that made the logins cannot be removed. The restored store starts all the same.
-  const unremoved = succeed(moved, ["restore", copy, "--from", old.project], { ...shell, ...dockerThat(`case "$*" in *' psql '*) cat > "$0.in"
-    if grep -q '^DROP DATABASE neutral_store_before_' "$0.in"; then exit 1; fi; exec "$real" "$@" < "$0.in" ;; esac`) });
-  const [, empty] = databases(moved);
-  expect(unremoved.stderr).toContain(`The empty database ${empty} could not be removed.`);
-  psql(moved, "postgres", "postgres", `DROP DATABASE ${empty}`);
-  succeed(moved, ["down"]);
-  execFileSync("docker", ["volume", "rm", `${moved.project}_database`, `${moved.project}_catalogue-builds`], { stdio: "pipe" });
-  succeed(moved, ["restore", copy, "--from", old.project], shell);
-  expect(orders(moved)).toBe("old-1");
-  expect(databases(moved)).toEqual(["neutral_store"]);
-  expect(application(moved).Config.Cmd).toContain("coffee");
-
-  // A copied directory still names the old project. It must not reach the store there.
-  const copied = { ...old, directory: join(scratch, "copied") };
-  cpSync(old.directory, copied.directory, { recursive: true });
-  refuse(copied, ["backup"], "starter_runtime_project_other_store");
-  refuse(copied, ["restore", file], "starter_runtime_project_other_store");
-  refuse(old, ["backup", "--database-url", "postgresql://db.example.test/store"], "starter_backup_external_database");
-  expect(existsSync(join(copied.directory, ".context/compose-project"))).toBe(true);
-}, 400_000);

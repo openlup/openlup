@@ -327,6 +327,17 @@ await assert.rejects(import("pg"),error=>error.code==="ERR_MODULE_NOT_FOUND");
 `);
     return;
   }
+  const file = writeRiskWorkflowConsumerSource(consumer);
+  const configuration = join(consumer, "risk-workflow-tsconfig.json");
+  writeFileSync(configuration, JSON.stringify({ compilerOptions: {
+    target: "ES2022", module: proof === "NodeNext" ? "NodeNext" : "ESNext", moduleResolution: proof,
+    strict: true, skipLibCheck: true, noEmit: true, types: ["node"], typeRoots: [join(consumer, "node_modules/@types")],
+    incremental: true, tsBuildInfoFile: consumerTsBuildInfo(consumer, `risk-workflow-${proof}`),
+  }, files: [file] }));
+  process.stdout.write(command(process.execPath, [compiler, "-p", configuration], consumer));
+}
+
+export function writeRiskWorkflowConsumerSource(consumer: string): string {
   const file = join(consumer, "risk-workflow-consumer.ts");
   writeFileSync(file, `
 import { createRiskBindings, type RiskAdminAuthorization } from "@openlup/platform/risk/server";
@@ -349,11 +360,5 @@ createRiskBindings({ authorizeAdmin: deps.authorizeAdmin, adminPort: deps.adminP
 const contribution = createRiskContribution({ version: "0.0.0", requiredSchema: { version: "synthetic", migration: "synthetic", objects: [] }, assessPaidOrder: bound.outboxRisk.riskPort.assessPaidOrder, routes: [{ id: "synthetic-route", handle: bound.list }] });
 void [handled, slot, trusted, untrusted, missingActor, contribution];
 `);
-  const configuration = join(consumer, "risk-workflow-tsconfig.json");
-  writeFileSync(configuration, JSON.stringify({ compilerOptions: {
-    target: "ES2022", module: proof === "NodeNext" ? "NodeNext" : "ESNext", moduleResolution: proof,
-    strict: true, skipLibCheck: true, noEmit: true, types: ["node"], typeRoots: [join(consumer, "node_modules/@types")],
-    incremental: true, tsBuildInfoFile: consumerTsBuildInfo(consumer, `risk-workflow-${proof}`),
-  }, files: [file] }));
-  process.stdout.write(command(process.execPath, [compiler, "-p", configuration], consumer));
+  return file;
 }

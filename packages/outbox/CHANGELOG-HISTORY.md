@@ -4,6 +4,12 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.21.0]
+
+- Publishable on the npm `latest` dist-tag as `1.21.0`, from tag
+  `openlup-outbox-v1.21.0`.
+- Outbox keeps the runtime, exports, and SQL from `1.14.0`, with `@openlup/core` pinned to `1.21.0`.
+
 ## [1.20.0]
 
 - Publishable on the npm `latest` dist-tag as `1.20.0`, from tag

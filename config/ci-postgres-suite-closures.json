@@ -1161,7 +1161,12 @@
       "@src"
     ],
     "tests/postgres/starterBackup.test.ts": [
-      "@starter"
+      "@starter",
+      "tests/postgres/starterBackupFixture.ts"
+    ],
+    "tests/postgres/starterBackupRestore.test.ts": [
+      "@starter",
+      "tests/postgres/starterBackupFixture.ts"
     ],
     "tests/postgres/starterGraduationCadence.test.ts": [
       "@managedCompat"
@@ -1171,7 +1176,13 @@
     ],
     "tests/postgres/starterUpgradeVolumes.test.ts": [
       "@starter",
-      "packages/core/docs/guide/how-to/build/customize-the-starter.md"
+      "packages/core/docs/guide/how-to/build/customize-the-starter.md",
+      "tests/postgres/starterUpgradeVolumesFixture.ts"
+    ],
+    "tests/postgres/starterUpgradeVolumesOverrides.test.ts": [
+      "@starter",
+      "packages/core/docs/guide/how-to/build/customize-the-starter.md",
+      "tests/postgres/starterUpgradeVolumesFixture.ts"
     ],
     "tests/postgres/storeJourneyAcceptance.test.ts": [],
     "tests/postgres/storeJourneyChallengeTransfer.test.ts": [],
@@ -1228,7 +1239,15 @@
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/subscriptionManagedStock.test.ts": [
-      "@managedCompat"
+      "@managedCompat",
+      "src/domains/accounting/accountingConstants.ts",
+      "src/domains/accounting/accountingControlContracts.ts",
+      "src/domains/accounting/invoiceContracts.ts",
+      "src/domains/accounting/invoiceDeliveryPorts.ts",
+      "src/domains/accounting/ports.ts",
+      "src/domains/accounting/providerPorts.ts",
+      "src/lib/schemas/fields/taxId.ts",
+      "src/lib/validation/zod.ts"
     ],
     "tests/postgres/subscriptionMethodHealthCompatibility.test.ts": [],
     "tests/postgres/subscriptionNoticeDelivery.test.ts": [

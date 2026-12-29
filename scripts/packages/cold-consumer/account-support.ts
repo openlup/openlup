@@ -9,11 +9,9 @@ import { consumerTsBuildInfo } from "./compiler.ts";
 import { command, consumerNode } from "./harness.ts";
 
 export const ACCOUNT_SUPPORT_COMPOSITION_PROOFS = ["NodeNext", "Bundler", "disabled", "unknown", "ready", "null-record", "null-member", "owner-unsupported"] as const;
-/** R5a: concrete installed declarations and the same executable refusal transcript. */
-export function proveAccountSupportCompositionConsumer(consumer: string, compiler: string, proof: typeof ACCOUNT_SUPPORT_COMPOSITION_PROOFS[number]): void {
-  if (proof === "NodeNext" || proof === "Bundler") {
-    const file = join(consumer, "account-support-composition.ts");
-    writeFileSync(file, `
+export function writeAccountSupportCompositionSource(consumer: string): string {
+  const file = join(consumer, "account-support-composition.ts");
+  writeFileSync(file, `
 import { createAccountSupportBindings, createAccountSupportServices, type AccountSupportCapabilities, type AccountSupportBindingRefusal } from "@openlup/platform/account-support";
 import { createAccountSupportContribution } from "@openlup/platform/composition";
 declare const capabilities: AccountSupportCapabilities;
@@ -31,6 +29,13 @@ services.operations.apply({ actorId: "actor-a", idempotencyKey: 99 });
 // @ts-expect-error a graph is an explicit two-value selection
 createAccountSupportBindings({ graph: "automatic", capabilities, operations: {} });
 `);
+  return file;
+}
+
+/** R5a: concrete installed declarations and the same executable refusal transcript. */
+export function proveAccountSupportCompositionConsumer(consumer: string, compiler: string, proof: typeof ACCOUNT_SUPPORT_COMPOSITION_PROOFS[number]): void {
+  if (proof === "NodeNext" || proof === "Bundler") {
+    const file = writeAccountSupportCompositionSource(consumer);
     const mode = proof;
     const configuration = join(consumer, "account-support-composition.json");
     writeFileSync(configuration, JSON.stringify({ compilerOptions: { target: "ES2022", module: mode === "NodeNext" ? "NodeNext" : "ESNext",

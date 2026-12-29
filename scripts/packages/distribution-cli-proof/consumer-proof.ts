@@ -58,6 +58,7 @@ import {
 } from "./starter-reconcile.ts";
 import {
   assertStarterCatalogueAdmission,
+  captureBriefUpgrade,
   careAccount,
   careCopy,
   careSettings,
@@ -105,6 +106,11 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     owned[local.path] = local.bytes;
     pair.evidence.customizations![local.path] = hash(local.bytes);
   };
+  const briefUpgrade = captureBriefUpgrade(app, pair.fromVersion, pair.toVersion);
+  for (const { path, previous } of briefUpgrade?.baseline ?? []) {
+    assert(ownership.owned.includes(path) && !Object.hasOwn(from.files, path) && !Object.hasOwn(to.files, path));
+    owned[path] = previous;
+  }
   const retireCatalogue = retiresStarterCatalogue(from.files["package.json"], targetManifest);
   if (retireCatalogue) {
     assert(ownership.owned.includes(retiredCatalogueFile));
@@ -498,6 +504,18 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   if (physicalUpgrade) phase("starter-owned-physical-reconciliation", () => {
     owned[starterStoreConfig] = migrateStarterPhysical(app, pair.to, pair.pristine === true);
     if (!pair.pristine) pair.evidence.customizations![starterStoreConfig] = hash(owned[starterStoreConfig]);
+    assert.deepEqual(run("apply").applied, []);
+    checkUpgradeFiles();
+  });
+  if (briefUpgrade) phase("brief-owned-reconciliation", () => {
+    for (const change of briefUpgrade.reconcile(workspace, pair.to)) {
+      if (pair.pristine) owned[change.path] = change.bytes;
+      else recordCustomization(change);
+    }
+    if (!pair.pristine) {
+      assert(readFileSync(join(app, starterStoreConfig), "utf8").includes("#663d57"));
+      assert(readFileSync(join(app, "owned/fragments.ts"), "utf8").includes("adopter-offer-intro"));
+    }
     assert.deepEqual(run("apply").applied, []);
     checkUpgradeFiles();
   });

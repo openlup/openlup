@@ -64,11 +64,13 @@ export function runRequiredPackageGates(
   if (!Array.isArray(workspaces)) throw new Error("package-gates: actual workspace discovery is missing");
   const packages = catalog.packages.filter(({ publish }) => publish);
   if (!packages.length) throw new Error("package-gates: no publishable packages");
+  const scriptsByDirectory = new Map<string, Record<string, string>>();
   for (const entry of packages) {
     if (!workspaces.includes(entry.directory)) throw new Error(`package-gates: ${entry.directory} is not an actual workspace`);
     const metadata = JSON.parse(readFileSync(join(root, entry.directory, "package.json"), "utf8"));
     if (metadata.name !== entry.name) throw new Error(`package-gates: workspace identity differs for ${entry.name}`);
     for (const script of ["api:check", "ci:required", "test:consumer"]) if (typeof metadata.scripts?.[script] !== "string" || !metadata.scripts[script].trim()) throw new Error(`package-gates: ${entry.name} needs executable ${script}`);
+    scriptsByDirectory.set(entry.directory, metadata.scripts as Record<string, string>);
   }
   const directory = resolve(root, output), started = performance.now();
   const run = (args: string[], env = isolatedConsumerEnv()) => execFileSync(process.execPath, [NPM_CLI, ...args], { cwd: root, env, stdio: "inherit" });
@@ -113,9 +115,35 @@ export function runRequiredPackageGates(
           ...(processEnvironment.OPENLUP_SKIP_STARTER_CONSUMER === "1" ? { OPENLUP_SKIP_STARTER_CONSUMER: "1" } : {}),
         };
         try {
-          const { stdout, stderr } = await runAsync(["--workspace", `./${workspace}`, "run", "ci:required"], root, env);
-          if (stdout) process.stdout.write(stdout);
-          if (stderr) process.stderr.write(stderr);
+          const packageScripts = scriptsByDirectory.get(workspace);
+          const overlapPlatformProofs = name === "@openlup/platform"
+            && packageScripts?.["ci:required"] === "npm run test:coverage && npm run test:consumer";
+          if (overlapPlatformProofs) {
+            const settled = await Promise.allSettled([
+              runAsync(["--workspace", `./${workspace}`, "run", "test:coverage"], root, env),
+              runAsync(["--workspace", `./${workspace}`, "run", "test:consumer"], root, env),
+            ]);
+            const subFailures: unknown[] = [];
+            for (const outcome of settled) {
+              const io = outcome.status === "fulfilled"
+                ? outcome.value
+                : outcome.reason as Error & { stdout?: string; stderr?: string };
+              if (io.stdout) process.stdout.write(io.stdout);
+              if (io.stderr) process.stderr.write(io.stderr);
+              if (outcome.status === "rejected") subFailures.push(outcome.reason);
+            }
+            if (subFailures.length === 1) {
+              const first = subFailures[0];
+              throw first instanceof Error ? new Error(first.message) : first;
+            }
+            if (subFailures.length > 1) {
+              throw new AggregateError(subFailures, `${name} parallel ci:required proofs failed`);
+            }
+          } else {
+            const { stdout, stderr } = await runAsync(["--workspace", `./${workspace}`, "run", "ci:required"], root, env);
+            if (stdout) process.stdout.write(stdout);
+            if (stderr) process.stderr.write(stderr);
+          }
           console.log(`Package proof ${name}: ${Math.round(performance.now() - phase)} ms`);
         } catch (error) {
           const failure = error as Error & { stdout?: string; stderr?: string };

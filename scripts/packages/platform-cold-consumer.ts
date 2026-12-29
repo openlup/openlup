@@ -11,16 +11,16 @@ import { MARKET_DESCRIPTOR_CONSUMER_PROOF } from "./market-descriptor-consumer-p
 import { REFERENCE_DELEGATION_CONSUMER_PROOF } from "./reference-delegation-consumer-proof.ts";
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from "./pack-manifest-input.ts";
 import { proveDistributionCliConsumer } from "./distribution-cli-proof.ts";
-import { OPTIONAL_PEERS, assertConsumerIsolation, assertExportInventoryWithAdapters, command, consumerNode, killProcessGroup, platformConsumerInstallArgs, root, runNeutralStarterColdConsumer, spawnNeutralStarterConsumer } from "./cold-consumer/harness.ts";
-import { compileConsumerWithTax, compileGcsConsumer, compileMarketingAnalyticsConsumer, compileOperationsConsumer, compileReferenceDelegationTypes, compileS3LoaderConsumer } from "./cold-consumer/compiler.ts";
-import { ACCOUNT_SUPPORT_COMPOSITION_PROOFS, ACCOUNT_SUPPORT_READ_SCENARIOS, type AccountSupportReadScenarioResult, proveAccountSupportCompositionConsumer, proveAccountSupportConsumer, proveAccountSupportReadsConsumer, proveSavedAddressFormatsConsumer, proveSelfServiceConsumer } from "./cold-consumer/account-support.ts";
+import { OPTIONAL_PEERS, assertConsumerIsolation, assertExportInventoryWithAdapters, command, consumerNode, consumerNodeAsync, killProcessGroup, platformConsumerInstallArgs, root, runNeutralStarterColdConsumer, spawnNeutralStarterConsumer } from "./cold-consumer/harness.ts";
+import { compileConsumerWithTax, compileGcsConsumerAsync, compileMarketingAnalyticsConsumer, compileOperationsConsumer, compileTypeFilesBatchAsync, writeConsumerSources, writeMarketingAnalyticsConsumerSource, writeOperationsConsumerSource, writeReferenceDelegationTypesSource, writeS3LoaderConsumerSources } from "./cold-consumer/compiler.ts";
+import { ACCOUNT_SUPPORT_COMPOSITION_PROOFS, ACCOUNT_SUPPORT_READ_SCENARIOS, type AccountSupportReadScenarioResult, proveAccountSupportCompositionConsumer, proveAccountSupportConsumer, proveAccountSupportReadsConsumer, proveSavedAddressFormatsConsumer, proveSelfServiceConsumer, writeAccountSupportCompositionSource } from "./cold-consumer/account-support.ts";
 import { catalogMigrationExpectations, proveCatalogCompositionConsumer, proveCatalogConformanceConsumer, proveCatalogPricingPromotionsConsumer } from "./cold-consumer/catalog.ts";
-import { proveCommerceConsumer, proveCommerceServerConsumer, proveInvoicingConsumer, proveNativeDestinationConsumer, proveTaxAdapterConsumer, proveTaxLocalRateTableConsumer } from "./cold-consumer/commerce.ts";
+import { NATIVE_DESTINATION_RUNTIME_SOURCE, proveCommerceConsumer, proveCommerceServerConsumer, proveInvoicingConsumer, proveTaxAdapterConsumer, proveTaxLocalRateTableConsumer, writeNativeDestinationConsumerSources } from "./cold-consumer/commerce.ts";
 import { proveFulfillmentConsumer, proveFulfillmentPostgresWithEntry, proveG10FulfillmentConsumer, proveWarehouseAdapterConsumerWithEntry } from "./cold-consumer/fulfillment.ts";
 import { provePaymentAdapterConsumerWithEntries, provePaymentsConsumer, proveSubscriptionsConsumer } from "./cold-consumer/payments-subscriptions.ts";
 import { installA1HostBinding, installPartnerAcquisitionHostBinding, proveA1ReferenceBindingConsumer, proveMarketingConsumer, proveMarketingServerConsumer, provePartnerAcquisitionBindingConsumer } from "./cold-consumer/marketing-bindings.ts";
 import { proveCommunicationsConsumer, proveCommunicationsPostgres, proveMarketingSyncConsumer, proveNativeCommunicationsOperations, proveResendConsumerWithImport } from "./cold-consumer/communications.ts";
-import { RISK_WORKFLOW_PROOFS, proveLifecycleConsumer, proveOperationsConsumer, proveOperationsPostgres, provePortabilityConsumer, provePortabilityPostgres, proveRiskConsumer, proveRiskWorkflowConsumer } from "./cold-consumer/operations-lifecycle.ts";
+import { RISK_WORKFLOW_PROOFS, proveLifecycleConsumer, proveOperationsConsumer, proveOperationsPostgres, provePortabilityConsumer, provePortabilityPostgres, proveRiskConsumer, proveRiskWorkflowConsumer, writeRiskWorkflowConsumerSource } from "./cold-consumer/operations-lifecycle.ts";
 import { PLATFORM_MIGRATION_CONSUMER_PROOF, proveAdapterRefusalsWithLane, proveDockerPostgres, proveInstalledAdaptersWithLane, proveOidcRefusals, provePackagedPlatformMigrations, provePostgresOperationsWithLane } from "./cold-consumer/adapters-postgres.ts";
 import { proveHeavyManagedConsumer } from "./cold-consumer/heavy-managed.ts";
 
@@ -162,6 +162,28 @@ const adapter = await import("@openlup/platform/communications/resend");
 `);
 }
 
+async function runBounded(tasks: readonly (() => Promise<void>)[], limit: number): Promise<void> {
+  const queue = [...tasks];
+  let firstError: unknown;
+  const workerCount = Math.min(limit, queue.length);
+  await Promise.allSettled(Array.from({ length: workerCount }, async () => {
+    for (let task = queue.shift(); task && firstError === undefined; task = queue.shift()) {
+      try {
+        await task();
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+  }));
+  if (firstError !== undefined) throw firstError;
+}
+
+async function settleAll(promises: readonly Promise<void>[]): Promise<void> {
+  const outcomes = await Promise.allSettled(promises);
+  const rejected = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
+  if (rejected) throw rejected.reason;
+}
+
 export function runPlatformColdConsumer(checkout = root, environment = processEnvironment): Promise<void> {
   const manifest = environment.OPENLUP_PACK_MANIFEST, commit = environment.OPENLUP_PACK_COMMIT;
   if (!manifest || !commit || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Missing or malformed OPENLUP_PACK_MANIFEST / OPENLUP_PACK_COMMIT");
@@ -234,27 +256,46 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
       install([...tarballs, ...["zod", "@types/node", "undici-types"].map(packInstalled)]);
       assertConsumerIsolation(consumer, checkout);
       const entries = assertExportInventory(consumer);
-      consumerNode(consumer, `for (const entry of ${JSON.stringify(entries)}) { await import(\`@openlup/platform/\${entry}\`); }`);
-      proveCatalogPricingPromotionsConsumer(consumer);
       const compiler = join(checkout, "node_modules/typescript/bin/tsc");
-      proveNativeDestinationConsumer(consumer, compiler);
-      compileConsumer(consumer, entries, compiler);
-      compileS3LoaderConsumer(consumer, compiler);
-      compileGcsConsumer(consumer, compiler);
-      consumerNode(consumer, 'await import("./gcs-proof.js");');
-      console.log("GCS cold consumer: signed PUT and stable blob export boundary passed");
-      compileReferenceDelegationTypes(consumer, compiler);
-      for (const proof of RISK_WORKFLOW_PROOFS) proveRiskWorkflowConsumer(consumer, compiler, proof);
-      proveTaxLocalRateTableConsumer(consumer);
-      consumerNode(consumer, MARKET_PACK_CONSUMER_PROOF);
-      consumerNode(consumer, MARKET_DESCRIPTOR_CONSUMER_PROOF);
-      consumerNode(consumer, REFERENCE_DELEGATION_CONSUMER_PROOF);
-      consumerNode(consumer, readFileSync(join(root, "docs/platform/communications-conformance.mjs"), "utf8"));
+      const communicationsEntries = ADAPTER_ENTRIES.filter((entry) => entry.startsWith("communications/"));
+      // Bounded Stage A: pre-peer typecheck batch (NodeNext + Bundler) + GCS tsc & emitted runtime check.
+      await settleAll([
+        compileTypeFilesBatchAsync(consumer, compiler, "pre-peers", [
+          writeConsumerSources(consumer, entries, TAX_ADAPTER_ENTRY),
+          ...writeNativeDestinationConsumerSources(consumer),
+          ...writeS3LoaderConsumerSources(consumer),
+          writeReferenceDelegationTypesSource(consumer),
+          writeMarketingAnalyticsConsumerSource(consumer),
+          writeAccountSupportCompositionSource(consumer),
+          ...communicationsEntries.map((entry, index) => writeConsumerSources(consumer, [entry], TAX_ADAPTER_ENTRY, `consumer-comm-${index}.ts`)),
+        ], { skipLibCheck: false }),
+        compileGcsConsumerAsync(consumer, compiler)
+          .then(() => consumerNodeAsync(consumer, 'await import("./gcs-proof.js");'))
+          .then(() => { console.log("GCS cold consumer: signed PUT and stable blob export boundary passed"); }),
+      ]);
+      // Bounded Stage B: risk-workflow tsc batch + up to 3 concurrent read-only runtime node proofs.
+      await settleAll([
+        compileTypeFilesBatchAsync(consumer, compiler, "risk-workflow", [
+          writeRiskWorkflowConsumerSource(consumer),
+        ], { skipLibCheck: true }),
+        runBounded([
+          () => consumerNodeAsync(consumer, `for (const entry of ${JSON.stringify(entries)}) { await import(\`@openlup/platform/\${entry}\`); }`).then(() => undefined),
+          () => consumerNodeAsync(consumer, NATIVE_DESTINATION_RUNTIME_SOURCE).then((output) => { if (output.trim()) console.log(output.trim()); }),
+          () => consumerNodeAsync(consumer, MARKET_PACK_CONSUMER_PROOF).then(() => undefined),
+          () => consumerNodeAsync(consumer, MARKET_DESCRIPTOR_CONSUMER_PROOF).then(() => undefined),
+          () => consumerNodeAsync(consumer, REFERENCE_DELEGATION_CONSUMER_PROOF).then(() => undefined),
+          () => consumerNodeAsync(consumer, readFileSync(join(root, "docs/platform/communications-conformance.mjs"), "utf8")).then(() => undefined),
+        ], 3),
+      ]);
       assertConsumerIsolation(consumer, checkout); // Compilation must not have supplied a peer.
+      proveCatalogPricingPromotionsConsumer(consumer);
+      for (const proof of RISK_WORKFLOW_PROOFS) {
+        if (proof !== "NodeNext" && proof !== "Bundler") proveRiskWorkflowConsumer(consumer, compiler, proof);
+      }
+      proveTaxLocalRateTableConsumer(consumer);
       proveMarketingConsumer(consumer);
       proveMarketingServerConsumer(consumer);
       proveRiskConsumer(consumer);
-      compileMarketingAnalyticsConsumer(consumer, compiler);
       proveCommerceConsumer(consumer);
       proveCommerceServerConsumer(consumer);
       proveOperationsConsumer(consumer);
@@ -275,7 +316,9 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
       proveSubscriptionsConsumer(consumer);
       proveAccountSupportConsumer(consumer);
       proveAccountSupportReadsConsumer(consumer);
-      for (const proof of ACCOUNT_SUPPORT_COMPOSITION_PROOFS) proveAccountSupportCompositionConsumer(consumer, compiler, proof);
+      for (const proof of ACCOUNT_SUPPORT_COMPOSITION_PROOFS) {
+        if (proof !== "NodeNext" && proof !== "Bundler") proveAccountSupportCompositionConsumer(consumer, compiler, proof);
+      }
       proveSelfServiceConsumer(consumer);
       proveSavedAddressFormatsConsumer(consumer);
       provePaymentsConsumer(consumer);
@@ -286,13 +329,13 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
       installA1HostBinding(consumer, checkout);
       proveA1ReferenceBindingConsumer(consumer, "imports");
       proveA1ReferenceBindingConsumer(consumer, "selection");
-    compileConsumer(consumer, ["communications/resend"], compiler);
-      compileConsumer(consumer, ["communications/klaviyo"], compiler);
       install(OPTIONAL_PEERS.map(locked), true);
       assertInstalledPackages(consumer, OPTIONAL_PEERS);
       assertConsumerIsolation(consumer, checkout, false);
-      compileConsumer(consumer, [...entries, ...ADAPTER_ENTRIES], compiler);
-      compileOperationsConsumer(consumer, compiler);
+      await compileTypeFilesBatchAsync(consumer, compiler, "post-peers", [
+        writeConsumerSources(consumer, [...entries, ...ADAPTER_ENTRIES], TAX_ADAPTER_ENTRY, "consumer-post-peers.ts"),
+        writeOperationsConsumerSource(consumer),
+      ], { skipLibCheck: false, env: isolatedConsumerEnv() });
       proveInstalledAdapters(consumer);
       const outboxPack = packs.get("@openlup/outbox");
       if (!outboxPack) throw new Error("Verified manifest has no @openlup/outbox tarball");

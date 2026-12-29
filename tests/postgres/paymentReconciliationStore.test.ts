@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createOperatorAdminAuth, createPostgresOperatorIdentityStore, createPostgresOperatorOtpStore } from "@openlup/platform/identity";
+import { createPostgresSessionStore } from "../../examples/neutral-store/host/sessions.js";
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createPostgresCaptureReview, createPostgresPaymentProviderReconciliationPort, createPostgresPaymentWebhookControlPort,
@@ -736,6 +738,31 @@ it("rejects invalid admitted table boundaries", async () => {
     .rejects.toBeInstanceOf(Error);
 });
 
+// Use the same signed-in operator across confirmation and demotion. Only the
+// synthetic mailbox is in memory. Credentials never enter assertion output.
+async function signedInOperator(email: string) {
+  const pool = env.runtime;
+  const config = { connectionString: "" }; // Borrow the fixture pool.
+  const otp = createPostgresOperatorOtpStore(config, { pool, otpSecret: randomUUID() });
+  const challenge = await otp.issueCode(email);
+  if (!challenge.deliverable) throw new Error("operator challenge not issued");
+  const identity = await otp.verifyCode({ email, code: challenge.code });
+  if (!identity.ok) throw new Error("operator challenge not verified");
+  const sessions = createPostgresSessionStore(pool, false);
+  const issued = await sessions.issuer("operator").issue({ ...identity, authMethod: "otp_6d" });
+  const auth = createOperatorAdminAuth({
+    authority: createPostgresOperatorIdentityStore(config, { pool }),
+    verifier: {
+      async verifyAccessToken(token) {
+        const found = await sessions.read({ headers: { cookie: sessions.cookie(token) } });
+        return found?.session.kind === "operator"
+          ? { principalId: found.session.principalId, email: null, emailVerified: false } : null;
+      },
+    },
+  });
+  return () => auth.authorize(issued.accessToken, { allowedRoles: ["admin"] });
+}
+
 async function verifyCaptureReview(eventId: string, f: Fixture, carrier: string) {
   const agent = randomUUID(), human = randomUUID(), first = randomUUID(), id = randomUUID();
   await db.query("INSERT INTO public.commerce_operators(id,label,created_at) SELECT unnest($1::uuid[]),'Operator',now()", [[agent,human]]);
@@ -790,11 +817,19 @@ async function verifyCaptureReview(eventId: string, f: Fixture, carrier: string)
   await expect(bind(human, async () => { await basis(null); return receipt; }).confirm(eventId,id))
     .rejects.toThrow("payment_control_result_success_evidence_required");
   await basis("provider_capture_v1");
+  const authorize = await signedInOperator(human + "@example.invalid");
+  let confirmations = 0, lookups = 0;
+  const confirmAsOperator = async () => {
+    const actor = await authorize();
+    if (!actor.ok) throw new Error("operator_" + actor.code);
+    confirmations++;
+    return bind(actor.principalId, async () => { lookups++; return receipt; }).confirm(eventId, id);
+  };
   // Pause one lookup while two matching decisions complete. The delayed
   // conflicting observation must not be reported as a successful replay.
   const results: Awaited<ReturnType<typeof admin.confirm>>[] = [];
   const delayed = bind(human, async () => {
-    results.push(...await Promise.all([admin.confirm(eventId,id), admin.confirm(eventId,id)]));
+    results.push(...await Promise.all([confirmAsOperator(), confirmAsOperator()]));
     return carrier === "webhook" ? { ...receipt, accountRef: "different" } : { ...receipt, refundRef: randomUUID() };
   });
   await expect(delayed.confirm(eventId,id)).rejects.toThrow("capture_review_stale");
@@ -803,6 +838,10 @@ async function verifyCaptureReview(eventId: string, f: Fixture, carrier: string)
   await expect(bind(other).confirm(eventId,id)).rejects.toThrow("capture_review_closed");
   const retained = await offline.confirm(eventId,id);
   expect(retained).toEqual(results.find(x=>x.replayed));
+  const readsBeforeReplay = lookups;
+  expect(readsBeforeReplay).toBeGreaterThan(0);
+  expect(await confirmAsOperator()).toEqual(retained);
+  expect(lookups).toBe(readsBeforeReplay);
   expect(await offline.read(eventId)).toMatchObject({status:"resolved",proposal:{id,confirmedBy:human,proposer:agent,refundRef:receipt.refundRef}});
   await expect(machine.propose(eventId,randomUUID(),id)).rejects.toThrow("capture_review_closed");
   expect((await db.query("SELECT id FROM public.payment_capture_proposals WHERE event_id=$1 AND confirmed_at IS NOT NULL",[eventId])).rows).toEqual([{id}]);
@@ -822,5 +861,8 @@ async function verifyCaptureReview(eventId: string, f: Fixture, carrier: string)
   await expect(bind(human,reused).confirm(next,pending)).rejects.toMatchObject({code:"23505",constraint:"payment_capture_refund"});
   expect(await admin.read(next)).toMatchObject({status:"proposed",proposal:{confirmedAt:null}});
   await db.query("UPDATE public.platform_human_memberships SET role='distributor' WHERE principal_id=$1",[human]);
+  await expect(confirmAsOperator()).rejects.toThrow("operator_FORBIDDEN");
+  expect(confirmations).toBe(3);
+  expect(lookups).toBe(readsBeforeReplay);
   await expect(offline.confirm(eventId,id)).rejects.toThrow("capture_review_forbidden");
 }
