@@ -1,7 +1,51 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.24.0",
+  "currentVersion": "1.25.0",
   "releases": [
+    {
+      "version": "1.25.0",
+      "previousVersion": "1.24.0",
+      "actionRequired": true,
+      "subpathsAdded": [],
+      "symbolsAdded": [],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261227140016_renewal_dispatch_and_capture.sql",
+        "db/platform/migrations/20261227140018_return_contents_received_condition.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0,
+      "changes": [
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Add a one-time dispatch check and a capture evidence reader for explicitly enrolled test renewals. Ordinary renewals keep their existing behavior.",
+          "migration": "Apply the next ordered native migration before mounting a compatible worker. Keep the opt-in off while upgrading. Retain all evidence and reconcile any marked attempts before rollback."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Add an optional US tax-exclusive test renewal check to the starter job. Collection stays manual unless the owner supplies the exact test rail, exclusive collection policy and current fiscal evidence.",
+          "migration": "Apply the sale and dispatch forwards and update the worker, payment ingress and tax processor together before considering opt-in. For pristine starters use the candidate `owned/settings-host.ts` and `owned/renewal.config.ts`. For..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Expose `receivedCondition` in `public.commerce_return_contents(uuid)` so runtime connections can read the recorded receipt condition without direct table `SELECT` access on...",
+          "migration": "Apply the next ordered native migration (`20261227140018_return_contents_received_condition.sql`) to replace `public.commerce_return_contents(uuid)` in place with the additive `receivedCondition` field while preserving its `lines`,..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Report `tax_transaction_capture_review` when a renewal capture needs reconciliation before tax posting or reversal. - Hold an enrolled test renewal if the cancellation response supplies incomplete...",
+          "migration": "Upgrade the starter and payment adapter together before enabling test renewals. Keep the original payment and tax evidence. If you see this reason, verify the captured attempt, installation and tax calculation before resuming tax work...."
+        }
+      ]
+    },
     {
       "version": "1.24.0",
       "previousVersion": "1.23.0",
@@ -40,141 +84,141 @@
       "changes": [
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "A trusted worker can recover the address-free request and final tax evidence for comparison after restart. Run the native migrations before using the optional reader. Existing stores keep manual..."
+          "summary": "A trusted worker can recover the address-free request and final tax evidence for comparison after restart. Run the native migrations before using the optional reader. Existing stores keep manual...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Add opt-in `reconcileTpayMandateDecline` with durable cancellation receipts and a single deadline. A confirmed terminal zero capture carries no automatic retry advice.",
+          "audience": "npm",
           "migration": "The HTTP factory adds optional `cancelTransaction(transactionId, signal?, beforeDispatch?)`. Existing clients and readbacks keep their behavior. A client without cancellation support leaves the attempt open. Use..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Add optional server callbacks for a verified US test sale to the native retry job and payment rail. A prepared retry cannot be sent again through the job.",
+          "audience": "npm",
           "migration": "Leave `saleRetry` and `saleRetryLease` unset for existing installations. The new declaration members are optional. The experimental hooks require matching sale and dispatch migrations, a scoped test card adapter and independent payment..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Configure custom validation messages through `BillingProfileTaxPolicy.errorCodes`. Set `rejectClientVerification` to reject client verification fields before writes. Existing callers retain the..."
+          "summary": "Configure custom validation messages through `BillingProfileTaxPolicy.errorCodes`. Set `rejectClientVerification` to reject client verification fields before writes. Existing callers retain the...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Extend `AppVerificationReport` and `openlup verify --json` with a truthful readiness JSON contract (`formatVersion`, `mode`, `target`, `status`, `notForLive`, `profileExclusions`, `items`,...",
+          "audience": "npm",
           "migration": "all new fields on `AppVerificationReport` and `AppVerificationFinding` are additive. Stores previously reporting `ready` while naming unbound providers, disabled renewals, unanswered workers, or missing/stale/mismatched proof will now..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
           "summary": "Extend `openlup.brief/v1` with commercial profiles (`one_time_only`, `one_time_with_subscriptions`, `subscription_first`), per-SKU `oneTime` eligibility (JSON and CSV `one_time`), optional...",
+          "audience": "npm",
           "migration": "`StoreBrief[\"tax\"][\"mode\"]` now accepts `\"us_exclusive_test_table\"` in addition to `\"not_calculated_test_only\"`, and normalized briefs now include `offer` (`profile`, `leadingMode`, `permittedPurchaseModes`) and per-product `oneTime` /..."
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Opt into `multiParcel` on `runCarrierTrackingSweep` with the complete `trackingNumbers` for one carrier. Map each returned number to a distinct replacement in `replacements`. Include timestamped..."
+          "summary": "Opt into `multiParcel` on `runCarrierTrackingSweep` with the complete `trackingNumbers` for one carrier. Map each returned number to a distinct replacement in `replacements`. Include timestamped...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Pass `allowHistoricalCadence` to `createClassicPackageRepricer` to opt into standalone quotes that retain an above-limit stored cadence on an unchanged nominal plan. The default limit and..."
+          "summary": "Pass `allowHistoricalCadence` to `createClassicPackageRepricer` to opt into standalone quotes that retain an above-limit stored cadence on an unchanged nominal plan. The default limit and...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Pass `requireReadbackId` to `readInvoicePaymentEvidence` to require a payment ID or an explicit provider binding. Use `verifyReference` to compare the expected claim with the returned identifier..."
+          "summary": "Pass `requireReadbackId` to `readInvoicePaymentEvidence` to require a payment ID or an explicit provider binding. Use `verifyReference` to compare the expected claim with the returned identifier...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Reconcile `checkStoreBrief` commercial profile validation so an explicit `offer.leadingMode: \"one_time\"` is refused with `brief_offer_invalid` at `/offer/leadingMode` whenever any product disables..."
+          "summary": "Reconcile `checkStoreBrief` commercial profile validation so an explicit `offer.leadingMode: \"one_time\"` is refused with `brief_offer_invalid` at `/offer/leadingMode` whenever any product disables...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Set `acceptUncollectedInvalidRequest: true` on `createStripePaymentAdapter` or the standalone verifier and reconciliation provider to record a signed `payment_intent.payment_failed` or matching..."
+          "summary": "Set `acceptUncollectedInvalidRequest: true` on `createStripePaymentAdapter` or the standalone verifier and reconciliation provider to record a signed `payment_intent.payment_failed` or matching...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The bank payment adapter rejects repeated transaction and verification fields in form notifications. The normalizer raises a dedicated ambiguity error and the verifier keeps the existing..."
+          "summary": "The bank payment adapter rejects repeated transaction and verification fields in form notifications. The normalizer raises a dedicated ambiguity error and the verifier keeps the existing...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The email adapter accepts custom message headers, including `List-Unsubscribe` and `List-Unsubscribe-Post`. Invalid or reserved headers fail before sending. Set `includeBlockedReason` to expose..."
+          "summary": "The email adapter accepts custom message headers, including `List-Unsubscribe` and `List-Unsubscribe-Post`. Invalid or reserved headers fail before sending. Set `includeBlockedReason` to expose...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "The native migrations can now fence a replacement tax calculation for one enrolled US test renewal. Existing orders stay manual. Upgrade every reader and writer before opting in. The database..."
+          "summary": "The native migrations can now fence a replacement tax calculation for one enrolled US test renewal. Existing orders stay manual. Upgrade every reader and writer before opting in. The database...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
+          "summary": "Extend `StorefrontReadinessObservation` in `@openlup/core/readiness` with optional `providers` and `readinessMeta` fields so hosts can report requested vs effective providers, recurring work,...",
           "audience": "npm",
-          "subpath": "@openlup/core/readiness",
-          "summary": "Extend `StorefrontReadinessObservation` in `@openlup/core/readiness` with optional `providers` and `readinessMeta` fields so hosts can report requested vs effective providers, recurring work,..."
+          "subpath": "@openlup/core/readiness"
         },
         {
           "kind": "feature",
+          "summary": "`@openlup/platform/fulfillment` adds `redactSkuRefs: true` to `runFulfillmentProductSyncWorker`. Enable it before logging push or pull results to set each failure's `skuRef` and `code` to `null`...",
           "audience": "npm",
-          "subpath": "@openlup/platform/fulfillment",
-          "summary": "`@openlup/platform/fulfillment` adds `redactSkuRefs: true` to `runFulfillmentProductSyncWorker`. Enable it before logging push or pull results to set each failure's `skuRef` and `code` to `null`..."
+          "subpath": "@openlup/platform/fulfillment"
         },
         {
           "kind": "feature",
+          "summary": "Add optional `policyAuthority?: \"repo\" | \"database\"` to `SettingsAppBindings` (`@openlup/platform/operations/server`) so `openlup settings apply` refuses live database writes before connecting...",
           "audience": "npm",
-          "subpath": "@openlup/platform/operations/server",
-          "summary": "Add optional `policyAuthority?: \"repo\" | \"database\"` to `SettingsAppBindings` (`@openlup/platform/operations/server`) so `openlup settings apply` refuses live database writes before connecting..."
+          "subpath": "@openlup/platform/operations/server"
         },
         {
           "kind": "feature",
+          "summary": "Add optional `readbackPort.closeDeclinedRenewal` for one failed test card payment in USD. The adapter in `@openlup/platform/payments/stripe` checks the saved method and failed charge before...",
           "audience": "npm",
           "subpath": "@openlup/platform/payments/stripe",
-          "summary": "Add optional `readbackPort.closeDeclinedRenewal` for one failed test card payment in USD. The adapter in `@openlup/platform/payments/stripe` checks the saved method and failed charge before...",
           "migration": "Existing clients need no change. To use the optional operation, supply verified `renewal` facts on the recovery read and recheck permission in `stillAuthorized`. Missing facts leave the payment for reconciliation. This does not enable..."
         },
         {
           "kind": "feature",
+          "summary": "Add experimental `verifyRenewalTaxProbe` to `@openlup/platform/tax/stripe` for checking a US test renewal against an independently attested tax interval. The check cannot schedule or charge a payment.",
           "audience": "npm",
           "subpath": "@openlup/platform/tax/stripe",
-          "summary": "Add experimental `verifyRenewalTaxProbe` to `@openlup/platform/tax/stripe` for checking a US test renewal against an independently attested tax interval. The check cannot schedule or charge a payment.",
           "migration": "Keep existing calls to `compareTaxRecalculationProbe` unchanged. The declaration reports now include the internal comparison result shared by both checks. To check a separately attested renewal window, import `verifyRenewalTaxProbe`..."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Apply managed migration `20261227140012_managed_renewal_predecessor.sql` to keep a competing preflight refusal from closing an automatic renewal charge. Diagnostics recognize..."
+          "summary": "Apply managed migration `20261227140012_managed_renewal_predecessor.sql` to keep a competing preflight refusal from closing an automatic renewal charge. Diagnostics recognize...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Check full and partial return approvals against the same order balance. Apply native `20261227140005_return_approval.sql` or managed `20261227140006_managed_return_approval.sql`. Managed human..."
+          "summary": "Check full and partial return approvals against the same order balance. Apply native `20261227140005_return_approval.sql` or managed `20261227140006_managed_return_approval.sql`. Managed human...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Keep accounting assigned to uncertain document deliveries and active retries until every fault clears. Apply native `20261227140013_support_document_delivery.sql` before updating the starter...."
+          "summary": "Keep accounting assigned to uncertain document deliveries and active retries until every fault clears. Apply native `20261227140013_support_document_delivery.sql` before updating the starter....",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Keep an open payer session from authorizing a second charge on the same renewal cycle. Exclude failed payer sessions from automatic retry decisions. Apply native PostgreSQL migration..."
+          "summary": "Keep an open payer session from authorizing a second charge on the same renewal cycle. Exclude failed payer sessions from automatic retry decisions. Apply native PostgreSQL migration...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
           "summary": "Preserve `1.23.0` brief-store `owned/` files (`owned/brief.ts`, `owned/brief-store.ts`, `owned/store.config.ts`, `owned/settings-host.ts`) across upgrades without overwriting store-owned edits....",
+          "audience": "npm",
           "migration": "optional when staying on existing `1.23.0` brief fields. If you later adopt newer brief fields (`offer.leadingMode: \"subscription\"`, per-product `oneTime: false`, `tax.mode: \"us_exclusive_test_table\"`, custom `returns`, or..."
         },
         {
           "kind": "fix",
+          "summary": "Make `StoreBrief.offer`, `StoreBriefProduct.oneTime`, and `StoreBriefProduct.permittedPurchaseModes` optional in `@openlup/platform/lifecycle` so `owned/brief.ts` files written on `1.23.0`...",
           "audience": "npm",
-          "subpath": "@openlup/platform/lifecycle",
-          "summary": "Make `StoreBrief.offer`, `StoreBriefProduct.oneTime`, and `StoreBriefProduct.permittedPurchaseModes` optional in `@openlup/platform/lifecycle` so `owned/brief.ts` files written on `1.23.0`..."
+          "subpath": "@openlup/platform/lifecycle"
         }
       ]
     },
@@ -1261,190 +1305,6 @@
           "summary": "`openlup recipe plan`, `add` and `doctor` now say whether your store calls the seam that a recipe names. Before, they pointed to seams that the starter refuses or does not have, and reported...",
           "audience": "npm",
           "migration": "The commands read `providerSeams` in the starter's managed `ownership.json`, which the managed upgrade adds. Until then, and in a custom host, they report `OPENLUP_W_RECIPE_SEAM_UNKNOWN` and do not fail. If `doctor` starts to fail in..."
-        }
-      ]
-    },
-    {
-      "version": "1.16.0",
-      "previousVersion": "1.15.0",
-      "actionRequired": true,
-      "subpathsAdded": [],
-      "symbolsAdded": [
-        "CareWritePendingEntry",
-        "CareWriteSubmitResult",
-        "CareWriteTrackerOptions",
-        "CustomerOrderCursorPage",
-        "CustomerOrderCursorPageInput",
-        "CustomerOtpChallengePort",
-        "OAUTH_FLOW_COOKIE_NAME",
-        "OAUTH_FLOW_TTL_SECONDS",
-        "OMS_CSV_EXPORT_MAX_ROWS",
-        "OauthFlowStatePayload",
-        "OmsExportRowLimitExceededError",
-        "OperatorOtpChallengePort",
-        "OtpIssueResult",
-        "OtpRateLimitResult",
-        "OtpRateLimiterOptions",
-        "OtpVerifyResult",
-        "PkcePair",
-        "SNAPSHOT_SQL",
-        "SubscriptionEditBaseline",
-        "SubscriptionEditDiff",
-        "SubscriptionEditLine",
-        "SubscriptionEditSession",
-        "VerifyOauthFlowCookieResult",
-        "assertOauthVerifiedEmail",
-        "bindEditCycle",
-        "clearOauthFlowCookie",
-        "correlation",
-        "createCareWriteTracker",
-        "createOtpRateLimiter",
-        "createPkcePair",
-        "createPostgresCustomerOtpStore",
-        "createPostgresOperatorOtpStore",
-        "createSubscriptionEditSession",
-        "decodeCustomerOrderCursor",
-        "deriveCustomerOrderMoney",
-        "encodeCustomerOrderCursor",
-        "formatOmsOrdersCsv",
-        "generateOtpSalt",
-        "generateSixDigitOtp",
-        "hashOtpCode",
-        "lines",
-        "previewShipping",
-        "readCustomerOrderSummariesPage",
-        "sanitizeOauthNextPath",
-        "serializeOauthFlowCookie",
-        "signOauthFlowCookie",
-        "verifyOauthFlowCookie",
-        "verifyOtpCode"
-      ],
-      "symbolsDeprecated": [],
-      "sqlAdded": [
-        "db/platform/migrations/20261207140023_catalog_price_setup_v1_target_readiness.sql",
-        "db/platform/migrations/20261207140024_platform_sessions_and_otp.sql",
-        "db/platform/migrations/20261207140025_commerce_order_notes.sql",
-        "db/platform/migrations/20261207140026_checkout_us_mixed.sql",
-        "db/platform/migrations/20261207140027_checkout_payment_scope.sql",
-        "db/platform/migrations/20261207140028_checkout_net_box.sql",
-        "db/platform/migrations/20261207140029_checkout_group_obligations.sql",
-        "db/platform/migrations/20261219090001_security_v5_native_remediation.sql",
-        "db/platform/migrations/20261219231500_commerce_return_receipts.sql",
-        "db/platform/migrations/20261219231800_order_refund_balance.sql",
-        "db/platform/migrations/20261219231801_subscription_retry_decision.sql",
-        "db/platform/migrations/20261219231802_recovery_reconciliation_guard.sql",
-        "db/platform/migrations/20261219231803_customer_support_receipts.sql",
-        "db/platform/migrations/20261219231804_retry_reconcile_reason.sql",
-        "db/platform/migrations/20261219231805_canonical_customer_email_parity.sql",
-        "db/platform/migrations/20261219231806_retry_reason_success_first.sql",
-        "db/platform/migrations/20261219231807_order_refund_review_orders.sql"
-      ],
-      "settingsDelta": {
-        "added": [],
-        "removed": [],
-        "changed": []
-      },
-      "starterEntriesCount": 0,
-      "changes": [
-        {
-          "kind": "action_required",
-          "summary": "A custom `generateToken` for `createPostgresCustomerSessionBinding` or `resolveCustomerSessionBinding` must return a base64url token of at least 43 characters (32 bytes); a shorter token makes...",
-          "audience": "npm"
-        },
-        {
-          "kind": "action_required",
-          "summary": "Native installations now canonicalize customer e-mail for promotion limits with the same rule as managed installations. Besides trimming, lowercasing and removing a `+tag`,...",
-          "audience": "npm",
-          "migration": "Native installations apply `20261219231805_canonical_customer_email_parity.sql`; it needs no backfill. Customers who previously redeemed under another Gmail spelling may now reach a per-customer limit sooner. Before a managed..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Add persistent platform sessions, salted HMAC-SHA256 6-digit OTP and OIDC PKCE helpers, customer order history/detail ports, `commerce_order_notes` with DSAR redaction, and PostgreSQL OMS...",
-          "audience": "npm"
-        },
-        {
-          "kind": "feature",
-          "summary": "Checkout observations can retain a validated box and renewal groups. When reading observed lines, check for a bundle before reading its SKU. Existing single-schedule SKU observations require no...",
-          "audience": "npm",
-          "migration": "When inspecting a v2 line, replace unconditional reads of `line.sku` with `line.bundle ? line.bundle.code : line.sku` for display. Keep the full bundle choices when reporting a validated selection. Older SKU-only goals and observations..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Portable search and Customer 360 lookup, search and snapshot now have stable schemas, types and version constants on `./account-support/read-contracts`. Portable summary, detail and the combined...",
-          "audience": "npm",
-          "migration": "Keep existing imports and v2 payloads. The PostgreSQL report now refers to the shared read declarations in the read-contracts report. Compare stock wait evidence at the same observation time without changing alert rules. Use..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Set `reconcileChanges: true` on `createPostgresLifecycleMessages` to include reactivations, checkout bundle edits and stock waits. The worker rechecks current facts, recipients and applicable...",
-          "audience": "npm",
-          "migration": "Existing callers can leave this option unset. Before opting in, bind these notice kinds and stop any other consumer of stock-wait notices."
-        },
-        {
-          "kind": "feature",
-          "summary": "The US test-card checkout can combine a virtual subscription box and a one-time extra on one schedule. The catalogue accepts explicit net targets. Existing callers keep gross pricing. One optional...",
-          "audience": "npm",
-          "migration": "Apply `20261207140028_checkout_net_box.sql` and update the starter host and renewal worker together. Follow the net pricing instructions in the reader guide under “Sell a virtual bundle”. Use the same account and tax configuration for..."
-        },
-        {
-          "kind": "feature",
-          "summary": "The US test-card checkout can sell subscriptions on separate schedules in one order. The first delivery is shared. Each subscription then renews on its own with the original card, its own address...",
-          "audience": "npm",
-          "migration": "Apply `20261207140029_checkout_group_obligations.sql` before updating the starter and renewal worker. Follow “Separate renewal intervals” in the checkout guide. Existing single schedules keep their current method. Set..."
-        },
-        {
-          "kind": "feature",
-          "summary": "The native starter can exercise a mixed USD net-price checkout with one renewal interval on its offline card fixture. Account order details now add destination tax to the agreed net amounts once....",
-          "audience": "npm",
-          "migration": "Apply `20261207140026_checkout_us_mixed.sql` before updating the native checkout host. Previously a tax-exclusive cart used one mode per order. Keep those carts unchanged. For the controlled mixed exercise, pass `lineKey` and `mode`..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Version 2 checkout goals accept a box, renewal groups and an optional expected purchase total. Check for a bundle before reading a line SKU. Inspect the verification findings for missing...",
-          "audience": "npm",
-          "migration": "When inspecting a v2 line, replace unconditional reads of `line.sku` with `line.bundle ? line.bundle.code : line.sku` for display. Keep the full bundle choices when reporting a validated selection. Older SKU-only goals and observations..."
-        },
-        {
-          "kind": "feature",
-          "summary": "`createPostgresLifecycleMessages` can include the next renewal's items, cadence, shipping, discount, tax status and prior paid renewal in `payload.upcomingCharge`. Obsolete or blocked reminders...",
-          "audience": "npm",
-          "migration": "Set `requireUpcomingCharge` to opt in. Existing hosts retain their current payload by default. Hosts with immutable captures can supply `isObsoleteCapture` to classify a proven pre-send mismatch during binding. A proven mismatch..."
-        },
-        {
-          "kind": "feature",
-          "summary": "`public.payment_order_refund_review_orders()` returns the `order_id` of each order whose `payment_order_refund_balance` status is `payment_review`. It computes the balance only for orders with a...",
-          "audience": "npm",
-          "migration": "Native installations apply `20261219231807_order_refund_review_orders.sql`. It only adds the function."
-        },
-        {
-          "kind": "fix",
-          "summary": "A sandbox retry can now bind a method to its current evidence. Return `methodEvidenceRef` from `readFrozenMandate` or include it in a direct `NativeRetryRequest`. The neutral starter supplies it...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "The Auth email hook again sends a customer magic link whose callback carries a `returnTo` path. It checks the callback path and the decoded `returnTo` value separately with the return-path rules....",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "Use `v1,<base64>` for HMAC-SHA256 signatures with `verifyStandardWebhookSignature`. The verifier now ignores unsupported version prefixes. Legacy bare digests and space-separated signatures for...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "When PostgreSQL skips a locked or superseded prepared retry, the native retry driver keeps the original diagnostic and withholds the escalation callback. A still-prepared attempt remains eligible...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "When the previous payment attempt needs reconciliation, a replacement payment method can no longer trigger a new recovery schedule. Both token redemption and a method webhook return...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "`subscription_retry_decision` now returns `reconcileReason` `payment_outcome_unconfirmed` instead of `attempt_history_gap` or `legacy_carrier` when the settlement intent has verified...",
-          "audience": "npm"
         }
       ]
     }
