@@ -34,35 +34,68 @@ export const configured = (id: string) => ({ id, name: "Configured acquisition",
   eligibility: { first_subscription_purchase: true }, stacking_rule: "exclusive", valid_from: "2020-01-01T00:00:00.000Z",
   valid_to: null, region_availability: ["ZZ"], redemption_limit_global: null, redemption_limit_per_customer: 1 } satisfies PromotionRow);
 
+type SharedAcquisitionConsumer = {
+  scratch: string;
+  consumer: string;
+  checkout: typeof import("@openlup/platform/commerce/server/native-checkout");
+  promotions: typeof import("@openlup/platform/promotions");
+  pricing: typeof import("@openlup/platform/pricing");
+  migrations: typeof import("@openlup/platform/migrations");
+};
+
+let sharedConsumerPromise: Promise<SharedAcquisitionConsumer> | undefined;
+let cleanupRegistered = false;
+
+async function getSharedAcquisitionConsumer(): Promise<SharedAcquisitionConsumer> {
+  if (sharedConsumerPromise) return sharedConsumerPromise;
+  sharedConsumerPromise = (async () => {
+    mkdirSync(".context/scratch", { recursive: true });
+    const scratch = mkdtempSync(resolve(".context/scratch/acquisition-packed-"));
+    // The installed-consumer guard requires a disposable directory outside the
+    // checkout; pack preparation stays in this worktree for the worker lifetime.
+    const consumer = mkdtempSync(join(tmpdir(), "acquisition-consumer-"));
+    try {
+      const npm = (args: string[], cwd: string) => execFileSync("npm", args, { cwd, encoding: "utf8", stdio: "pipe", timeout: 120_000 });
+      const peers = ["zod", "pg", "pg-connection-string", "pg-int8", "pg-pool", "pg-protocol", "pg-types", "pgpass",
+        "postgres-array", "postgres-bytea", "postgres-date", "postgres-interval", "split2", "xtend", "@types/pg", "@types/node", "undici-types"];
+      const tarballs = await packWorkspaceTarballs(
+        ["packages/core", "packages/platform", ...peers.map(name => `node_modules/${name}`)],
+        scratch,
+        { offline: true },
+      );
+      writeFileSync(join(consumer, "package.json"), '{"type":"module","private":true}');
+      npm(platformConsumerInstallArgs(tarballs), consumer);
+      assertConsumerIsolation(consumer, process.cwd(), false);
+      const installed = createRequire(join(consumer, "package.json")).resolve;
+      const checkout: typeof import("@openlup/platform/commerce/server/native-checkout") = await import(pathToFileURL(installed("@openlup/platform/commerce/server/native-checkout")).href);
+      const promotions: typeof import("@openlup/platform/promotions") = await import(pathToFileURL(installed("@openlup/platform/promotions")).href);
+      const pricing: typeof import("@openlup/platform/pricing") = await import(pathToFileURL(installed("@openlup/platform/pricing")).href);
+      const migrations: typeof import("@openlup/platform/migrations") = await import(pathToFileURL(installed("@openlup/platform/migrations")).href);
+      if (!cleanupRegistered) {
+        cleanupRegistered = true;
+        process.once("exit", () => {
+          rmSync(consumer, { recursive: true, force: true });
+          rmSync(scratch, { recursive: true, force: true });
+        });
+      }
+      return { scratch, consumer, checkout, promotions, pricing, migrations };
+    } catch (error) {
+      sharedConsumerPromise = undefined;
+      rmSync(consumer, { recursive: true, force: true });
+      rmSync(scratch, { recursive: true, force: true });
+      throw error;
+    }
+  })();
+  return sharedConsumerPromise;
+}
+
 export async function acquisitionFixture(beforeSuffix?: string, runtimeLogin: "acquisition_runtime" | "starter_runtime" = "acquisition_runtime") {
-  mkdirSync(".context/scratch", { recursive: true });
-  const scratch = mkdtempSync(resolve(".context/scratch/acquisition-packed-"));
-  // The installed-consumer guard requires a disposable directory outside the
-  // checkout; pack preparation and durable evidence stay in this worktree.
-  const consumer = mkdtempSync(join(tmpdir(), "acquisition-consumer-"));
   const pools: Pool[] = [];
   let container: PostgresContainer | undefined;
   const pool = (connectionString: string, options?: string) => { const db = new Pool({ connectionString, options }); pools.push(db); return db; };
-  const close = async () => { try { await closePostgres(container, pools); } finally {
-    rmSync(consumer, { recursive: true, force: true }); rmSync(scratch, { recursive: true, force: true });
-  } };
+  const close = async () => { await closePostgres(container, pools); };
   try {
-    const npm = (args: string[], cwd: string) => execFileSync("npm", args, { cwd, encoding: "utf8", stdio: "pipe", timeout: 120_000 });
-    const peers = ["zod", "pg", "pg-connection-string", "pg-int8", "pg-pool", "pg-protocol", "pg-types", "pgpass",
-      "postgres-array", "postgres-bytea", "postgres-date", "postgres-interval", "split2", "xtend", "@types/pg", "@types/node", "undici-types"];
-    const tarballs = await packWorkspaceTarballs(
-      ["packages/core", "packages/platform", ...peers.map(name => `node_modules/${name}`)],
-      scratch,
-      { offline: true },
-    );
-    writeFileSync(join(consumer, "package.json"), '{"type":"module","private":true}');
-    npm(platformConsumerInstallArgs(tarballs), consumer);
-    assertConsumerIsolation(consumer, process.cwd(), false);
-    const installed = createRequire(join(consumer, "package.json")).resolve;
-    const checkout: typeof import("@openlup/platform/commerce/server/native-checkout") = await import(pathToFileURL(installed("@openlup/platform/commerce/server/native-checkout")).href);
-    const promotions: typeof import("@openlup/platform/promotions") = await import(pathToFileURL(installed("@openlup/platform/promotions")).href);
-    const pricing: typeof import("@openlup/platform/pricing") = await import(pathToFileURL(installed("@openlup/platform/pricing")).href);
-    const migrations: typeof import("@openlup/platform/migrations") = await import(pathToFileURL(installed("@openlup/platform/migrations")).href);
+    const { consumer, checkout, promotions, pricing, migrations } = await getSharedAcquisitionConsumer();
     container = await runPostgresContainer({ name: `acquisition-admission-${process.pid}-${randomUUID().slice(0, 8)}`, password: "synthetic-conformance" });
     if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Acquisition proof requires host TCP PostgreSQL");
     const owner = pool(container.connectionString);
