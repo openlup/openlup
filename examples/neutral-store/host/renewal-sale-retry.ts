@@ -51,7 +51,7 @@ export async function createSaleRetry(db: Pool, rail: PostgresProviderPaymentRai
        FROM public.subscription_retry_receipts r JOIN public.subscription_retry_obligations o ON o.id=r.obligation_id
        WHERE o.settlement_intent_id=$1 AND r.kind='failure' ORDER BY r.attempt_sequence`, [row.intent]);
     if (rows.length !== row.attempt + 1 || !await current(row, generation, checking)) return;
-    const payments = [];
+    const payments: (typeof rows[number] & { ref: string })[] = [];
     for (const { id, failure } of rows) {
       const saved = await rail.readAttempt(row.intent, id);
       if (!saved || saved.paymentAttempt.id !== id || saved.paymentAttempt.status !== 'failed'

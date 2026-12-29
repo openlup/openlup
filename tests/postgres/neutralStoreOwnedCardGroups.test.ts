@@ -803,6 +803,8 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       expect((await orderEvidence(runtime, config, orderRef)).saleReviews[0]).toMatchObject({action:'inspect', actor:'operator'});
       config.renewal.usSaleRetry = true;
       expect((await orderEvidence(runtime, config, orderRef)).saleReviews[0]).toMatchObject({action:'verify', actor:'worker'});
+      const { reviewFor, renewalReview }: typeof import('../../examples/neutral-store/host/renewal-review.js') =
+        await installed('host/renewal-review.ts');
       if (interruption === 'uncertain') {
         let reads = 0;
         paymentAdapter.readbackPort.closeDeclinedRenewal = async () => { reads++; return 'unknown'; };
@@ -811,11 +813,10 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         expect(attempts).toHaveLength(2);
         expect(cancelled.size).toBe(0);
         expect(await state()).toMatchObject({held:true, state:'waiting', versions:0});
-        const { reviewFor: project, renewalReview: query } = await installed('host/renewal-review.ts');
         for (const enabled of [true,false]) {
           config.renewal.usSaleRetry = enabled;
           await job();
-          const shared = (await runtime!.query(`${query(false,72,true,enabled)} SELECT * FROM cases WHERE obligation_id=$1`,[row.id])).rows.map(project);
+          const shared = (await runtime!.query(`${renewalReview(false,72,true,enabled)} SELECT * FROM cases WHERE obligation_id=$1`,[row.id])).rows.map(reviewFor);
           expect(shared[0].sale).toMatchObject({ collection:'unconfirmed', reason:'payment_unconfirmed', action:'reconcile' });
           expect((await orderEvidence(runtime, config, orderRef)).saleReviews[0]).toMatchObject({collection:'unconfirmed',action:'reconcile'});
           expect((await runtime!.query("SELECT public.subscription_retry_decision($1,clock_timestamp())->>'route' AS route",[row.id])).rows[0].route).toBe('reconcile');
@@ -889,7 +890,6 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       expect(await state()).toMatchObject({ state: 'recovered', versions: 1, status: 'pending', case_id: null });
       expect((await runtime!.query("SELECT public.renewal_sale_capture($1)->>'kind' AS kind",[row.order_id])).rows)
         .toEqual([{ kind: 'verified' }]);
-      const { reviewFor, renewalReview } = await installed('host/renewal-review.ts');
       const review = async () => (await runtime!.query(`${renewalReview(false, 72, true)}
         SELECT * FROM cases WHERE obligation_id=$1`,[row.id])).rows.map(reviewFor);
       const [received] = await review();
