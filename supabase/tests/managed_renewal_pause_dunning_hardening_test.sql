@@ -1,6 +1,6 @@
 -- pgTAP: managed renewal, pause, and dunning hardening checks.
 BEGIN;
-SELECT plan(39);
+SELECT plan(41);
 UPDATE public.subscription_delivery_alignment_control SET mode = 'off' WHERE singleton;
 
 INSERT INTO public.catalog_products (id, slug, name, status)
@@ -465,6 +465,27 @@ SELECT
   (res #>> '{paymentAttempt,id}')::uuid AS attempt_id,
   (res #>> '{paymentAttempt,paymentIntentId}')::uuid AS intent_id
 FROM _retry_prepared;
+
+-- A competing worker can lose its method before the provider returns.
+SELECT public.commerce_payment_control_record_attempt(
+  'other-worker:record-attempt',(SELECT intent_id FROM _retry_prep2_ids),
+  (SELECT provider FROM _promised),NULL,NULL,'blocked_preflight',NULL,
+  '{"providerFlow":"renewal_preflight"}','{"providerCall":false,"reason":"payment_method_revoked"}');
+SELECT throws_ok($$
+  SELECT public.commerce_payment_control_apply_result(
+    'other-worker:apply-result',(SELECT intent_id FROM _retry_prep2_ids),
+    NULL,'failed',now(),'payment_method_revoked')
+$$,'55000','payment_control_preflight_attempt_changed','a no-call failure cannot settle another worker charge');
+SELECT ok(EXISTS (
+  SELECT FROM _retry_prep2_ids r JOIN public.commerce_payment_intents i ON i.id=r.intent_id
+  JOIN public.commerce_payment_attempts a ON a.id=i.active_attempt_id
+  JOIN public.subscription_cycles c ON c.id=i.subscription_cycle_id
+  JOIN public.subscriptions s ON s.id=c.subscription_id CROSS JOIN _promised p
+  WHERE a.id=r.attempt_id AND a.status='created' AND i.status='processing'
+    AND c.retry_attempt=p.retry_attempt AND c.next_retry_at IS NOT DISTINCT FROM p.next_retry_at
+    AND s.status='active'
+), 'live automatic attempt, rung, promise and subscription survive the competing refusal');
+
 
 UPDATE public.commerce_payment_attempts
    SET created_at = now() - interval '45 minutes', updated_at = now() - interval '45 minutes'

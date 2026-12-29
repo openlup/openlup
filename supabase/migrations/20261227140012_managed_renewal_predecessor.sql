@@ -495,3 +495,81 @@ BEGIN
   RETURN v_response;
 END;
 $$;
+
+CREATE OR REPLACE FUNCTION public.commerce_payment_control_apply_result(p_idempotency_key text, p_payment_intent_id uuid, p_payment_event_id uuid, p_result_status text, p_occurred_at timestamp with time zone, p_failure_reason text, p_failure_class text DEFAULT NULL::text, p_failure_class_decided_by text DEFAULT NULL::text) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_catalog'
+    AS $$
+DECLARE
+  v_hint record;
+  v_hint_found boolean := false;
+  v_locked_intent record;
+BEGIN
+  SELECT payment_intent.subscription_id, payment_intent.order_id
+    INTO v_hint
+    FROM public.commerce_payment_intents payment_intent
+   WHERE payment_intent.id = p_payment_intent_id;
+  v_hint_found := FOUND;
+
+  IF v_hint_found AND v_hint.subscription_id IS NOT NULL THEN
+    PERFORM 1
+      FROM public.subscriptions subscription
+     WHERE subscription.id = v_hint.subscription_id
+     FOR UPDATE;
+  END IF;
+
+  IF v_hint_found AND v_hint.order_id IS NOT NULL THEN
+    PERFORM 1
+      FROM public.commerce_orders checkout_order
+     WHERE checkout_order.id = v_hint.order_id
+     FOR UPDATE;
+  END IF;
+
+  IF v_hint_found THEN
+    SELECT payment_intent.subscription_id, payment_intent.order_id
+      INTO v_locked_intent
+      FROM public.commerce_payment_intents payment_intent
+     WHERE payment_intent.id = p_payment_intent_id
+     FOR UPDATE;
+
+    IF NOT FOUND
+      OR v_locked_intent.subscription_id IS DISTINCT FROM v_hint.subscription_id
+      OR v_locked_intent.order_id IS DISTINCT FROM v_hint.order_id
+    THEN
+      RAISE EXCEPTION 'payment_control_result_aggregate_changed'
+        USING ERRCODE = '55000';
+    END IF;
+  END IF;
+
+  -- The managed worker pairs :record-attempt and :apply-result. Check
+  -- ownership under the same intent lock as application. Completed keys
+  -- still go through the sealed fingerprint and replay checks.
+  IF p_payment_event_id IS NULL AND p_result_status='failed'
+    AND right(p_idempotency_key, length(':apply-result'))=':apply-result'
+    AND EXISTS (
+      SELECT FROM public.commerce_payment_attempts a
+      JOIN public.commerce_payment_intents i ON i.id=a.payment_intent_id
+      WHERE i.id=p_payment_intent_id AND i.target_kind='subscription_cycle'
+        AND a.idempotency_key=left(p_idempotency_key,-length(':apply-result')) || ':record-attempt'
+        AND a.request_payload->>'providerFlow'='renewal_preflight'
+        AND i.active_attempt_id IS DISTINCT FROM a.id
+    ) AND NOT EXISTS (
+      SELECT FROM public.commerce_idempotency_keys
+      WHERE scope='commerce.payment_result.apply' AND idempotency_key=p_idempotency_key
+        AND status='completed' AND response_payload IS NOT NULL
+    ) THEN
+    RAISE EXCEPTION 'payment_control_preflight_attempt_changed' USING ERRCODE='55000';
+  END IF;
+
+  RETURN public.commerce_payment_apply_result_sealed_v1(
+    p_idempotency_key,
+    p_payment_intent_id,
+    p_payment_event_id,
+    p_result_status,
+    p_occurred_at,
+    p_failure_reason,
+    p_failure_class,
+    p_failure_class_decided_by
+  );
+END;
+$$;
