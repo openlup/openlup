@@ -117,11 +117,11 @@ export function createPostgresProviderPaymentRail(input: {
       // retain the prepared row. A restart can only read/reconcile that attempt.
       if (sale) {
         const generation = request.attemptRef.slice("sale-retry:".length);
-        const lease = await leaseFor!(request.intentRef, generation);
-        if (!lease || (await input.executor.query(
+        const { digest, deadline } = await leaseFor!(request.intentRef, generation) ?? {};
+        if (!digest || !deadline || (await input.executor.query(
           "SELECT public.renewal_sale_dispatch($1::uuid,$2::uuid,$3::uuid,$4::text,$5::timestamptz) AS allowed",
-          [request.intentRef, prepared.paymentAttemptId, generation, lease.digest, lease.deadline],
-        )).rows[0]?.allowed !== true || !(Date.now() < Date.parse(lease.deadline))) {
+          [request.intentRef, prepared.paymentAttemptId, generation, digest, deadline],
+        )).rows[0]?.allowed !== true || !(Date.now() < Date.parse(deadline))) {
           // A delayed database reply must not outlive the readback lease.
           // Leave its durable stamp consumed. Only reconciliation may follow.
           throw new Error("subscription_retry_recovery_not_authorized");

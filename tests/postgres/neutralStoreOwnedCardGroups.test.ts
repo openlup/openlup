@@ -1219,6 +1219,29 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
             expect((await stale.query(sendSql, params)).rows[0].ok).toBe(false);
             await stale.query('ROLLBACK TO short_window');
           }
+          // A valid decision now must cover the last possible response too.
+          for (const limit of ['method', 'age']) {
+            await stale.query('SAVEPOINT short_authority');
+            if (limit === 'method') {
+              await stale.query(`UPDATE public.payment_method_refs SET expires_at=$2::timestamptz-interval '1 second'
+                WHERE id=public.subscription_active_method_id($1)`, [sub, lease]);
+            } else {
+              // Age the single synthetic promise and its matching claim together.
+              await stale.query(`UPDATE public.subscription_retry_receipts SET result=jsonb_set(result,'{next_retry_at}',
+                to_jsonb($2::timestamptz-make_interval(hours=>$3)-interval '1 second'))
+                WHERE obligation_id=$1 AND kind='failure'`, [row.id, lease, policy.maxAgeHours]);
+              await stale.query(`UPDATE public.tax_transactions SET renewal_retry=jsonb_set(renewal_retry,'{claim,token,history}',(
+                SELECT to_jsonb(encode(sha256(convert_to(jsonb_build_array(jsonb_build_array(a.id,r.id,a.request_payload,
+                  a.response_payload,a.provider_attempt_id,r.input,r.result->'next_retry_at'))::text,'UTF8')),'hex'))
+                FROM public.subscription_retry_receipts r JOIN public.payment_provider_attempts a
+                  ON a.id::text=r.input->>'paymentAttemptId' WHERE r.obligation_id=$1 AND r.kind='failure'))
+                WHERE order_id=$2`, [row.id, row.order_id]);
+            }
+            expect((await stale.query("SELECT public.renewal_sale_retry_state($1,true,$2)->>'step' step",
+              [row.id, attempt])).rows[0].step).toBe('bound');
+            expect.soft((await stale.query(sendSql, params)).rows[0].ok, limit).toBe(false);
+            await stale.query('ROLLBACK TO short_authority');
+          }
           await stale.query('SAVEPOINT short_stock');
           const stock = await stale.query(`UPDATE public.fulfillment_stock_current SET stale_after=$1::timestamptz - interval '1 second'
             WHERE stale_after>$1::timestamptz AND last_synced_at<clock_timestamp()`, [lease]);

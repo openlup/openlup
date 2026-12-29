@@ -7,12 +7,15 @@ const INTENT_ID = "11111111-1111-4111-8111-111111111111";
 const ATTEMPT_ID = "22222222-2222-4222-8222-222222222222";
 const TRANSIENT_HANDOFF = "fixture-transient-handoff-value" as TransientSecret;
 
-function createRecordingExecutor(allowed?: boolean, replayed = false) {
+function createRecordingExecutor(allowed?: boolean, replayed = false, onDispatch?: () => void) {
   const calls: Array<{ text: string; values: unknown[] }> = [];
   const executor = {
     async query(text: string, values: unknown[] = []) {
       calls.push({ text, values });
-      if (text.includes("renewal_sale_dispatch")) return { rows: [{ allowed }] };
+      if (text.includes("renewal_sale_dispatch")) {
+        onDispatch?.();
+        return { rows: [{ allowed }] };
+      }
       if (text.includes("payment_provider_attempt_prepare")) {
         return {
           rows: [{
@@ -87,10 +90,13 @@ function buildCustomAdapter(handoff: { kind: "redirect"; url: string } | { kind:
 }
 
 describe("createPostgresProviderPaymentRail persistence fallback", () => {
-  it.each(["ready", "missing", "withdrawn", "expired", "delayed", "replay", "uncertain"])(
+  it.each(["ready", "missing", "withdrawn", "expired", "delayed", "mutated", "replay", "uncertain"])(
     "requires a committed dispatch for a scoped test renewal (%s)", async state => {
-      const digest = "d".repeat(64), deadline = state === "delayed" ? new Date(0).toISOString() : "2040-03-01T10:00:00.123456Z", saleGeneration = "b5554ad9-7674-492c-a097-d01663bf541d";
-      const { executor, calls } = createRecordingExecutor(state === "uncertain" ? undefined : state !== "expired", state === "replay");
+      const digest = "d".repeat(64), deadline = state === "delayed" || state === "mutated" ? new Date(0).toISOString() : "2040-03-01T10:00:00.123456Z", saleGeneration = "b5554ad9-7674-492c-a097-d01663bf541d";
+      const lease = { digest, deadline };
+      const { executor, calls } = createRecordingExecutor(state === "uncertain" ? undefined : state !== "expired", state === "replay", () => {
+        if (state === "mutated") lease.deadline = "2040-03-01T10:00:00Z";
+      });
       const base = buildCustomAdapter({ kind: "client-confirmed", payload: TRANSIENT_HANDOFF });
       const order: string[] = [];
       const rail = createPostgresProviderPaymentRail({ executor, mode: "test",
@@ -104,7 +110,7 @@ describe("createPostgresProviderPaymentRail persistence fallback", () => {
           expect(calls.at(-1)?.text).toContain("payment_provider_attempt_prepare");
           expect([intent, generation]).toEqual([INTENT_ID, saleGeneration]);
           order.push("lease");
-          return state === "withdrawn" ? null : { digest, deadline };
+          return state === "withdrawn" ? null : lease;
         } }),
         truth: { contractVersion: "payment.truth.v1", provider: "custom_psp", providerReference: "test-ref", environment: "test" },
         resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null });
@@ -118,7 +124,7 @@ describe("createPostgresProviderPaymentRail persistence fallback", () => {
       else await expect(result).rejects.toThrow(state === "replay" ? "provider_attempt_in_flight" : "subscription_retry_recovery_not_authorized");
       expect(order).toEqual(state === "ready" ? ["lease", "sent"] : ["missing", "replay"].includes(state) ? [] : ["lease"]);
       expect(calls.filter(call => call.text.includes("renewal_sale_dispatch")).map(call => call.values))
-        .toEqual(["ready", "expired", "delayed", "uncertain"].includes(state) ? [[INTENT_ID, ATTEMPT_ID, saleGeneration, digest, deadline]] : []);
+        .toEqual(["ready", "expired", "delayed", "mutated", "uncertain"].includes(state) ? [[INTENT_ID, ATTEMPT_ID, saleGeneration, digest, deadline]] : []);
     });
 
   it("dispatches the scoped money that was prepared even when the caller reuses its request", async () => {

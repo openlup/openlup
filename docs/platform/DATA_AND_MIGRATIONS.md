@@ -371,8 +371,9 @@ applies. The SQL alone runs no worker and sends no payment.
 Only the invocation that won both preparations can send. After the provider
 marker commits, recheck current host policy. Then call
 `public.renewal_sale_dispatch(intent, attempt, generation, digest, deadline)`
-with the exact readback lease returned by preparation. Require fresh stock
-through the lease and enough time for capture and posting even at its end.
+with the exact readback lease returned by preparation. Require fresh stock,
+a valid payment method and an unexpired retry window through the lease.
+Allow enough time for capture and posting even at its end.
 Commit before the provider call. Only a confirmed true result received before
 lease expiry grants one send. If the reply is late or lost, or the worker
 restarts, reconcile the original payment. Never renew a

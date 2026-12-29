@@ -381,6 +381,9 @@ BEGIN
     AND attempt_sequence=o.attempt_sequence AND available_at=p_deadline FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;
   SELECT r.input->>'paymentMethodRef' INTO method FROM public.subscription_retry_receipts r
+    JOIN public.subscription_retry_receipts failure ON failure.obligation_id=o.id
+      AND failure.kind='failure' AND failure.attempt_sequence=o.attempt_sequence-1
+      AND p_deadline<=(failure.result->>'next_retry_at')::timestamptz+make_interval(hours=>(rec#>>'{policy,maxAgeHours}')::integer)
     JOIN public.payment_provider_states s ON s.id=p_intent AND s.status='processing' AND s.payment_status='pending'
     JOIN public.payment_provider_attempts a ON a.id=s.active_attempt_id AND a.payment_id=s.payment_id AND a.settlement_intent_id=s.id
     JOIN public.payment_provider_receipts marker ON marker.scope='commerce.payment_attempt.prepare_provider'
@@ -423,7 +426,9 @@ BEGIN
     WHERE e.settlement_intent_id=p_intent AND e.payment_attempt_id=p_attempt)
     OR EXISTS (SELECT FROM public.payment_provider_reconciliation_runs r WHERE r.payment_intent_id=p_intent
       AND (r.payment_attempt_id=p_attempt OR r.provider_status='succeeded' OR r.payload->>'normalizedStatus'='succeeded'))
-    OR public.subscription_retry_at_marker(o.id,clock_timestamp(),method,p_attempt)->>'reconcileReason'
+    -- The sale checks use the database clock. Check method expiry at
+    -- the last possible response as well as at the current instant.
+    OR public.subscription_retry_at_marker(o.id,p_deadline,method,p_attempt)->>'reconcileReason'
       IS DISTINCT FROM 'prepared' THEN RETURN false; END IF;
   checked_at:=clock_timestamp();
   -- The rail may receive the committed result at any point before the
