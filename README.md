@@ -244,10 +244,15 @@ Install every package you use at the same exact version, and upgrade them togeth
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.23.0
-([upgrade notes](packages/core/docs/guide/upgrade/v1-23-0.md),
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.24.0
+([upgrade notes](packages/core/docs/guide/upgrade/v1-24-0.md),
 [all releases](https://github.com/openlup/openlup/releases)). Earlier notes are in the
 [upgrade index](packages/core/docs/guide/upgrade/README.md).
+
+In 1.24.0, a [store brief](packages/core/docs/guide/start/store-from-a-brief.md)
+can specify one-time sales, a mix of one-time sales and subscriptions, or
+subscriptions first. Readiness checks whether the selected providers are
+connected and the proof matches the active store configuration.
 
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath
