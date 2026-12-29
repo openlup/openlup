@@ -34,7 +34,7 @@ import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createStoreEmailDelivery, testEmailTransport, type StoreEmailOptions } from './email-delivery.ts';
 import { createPaidMailHost } from './paid-mail.ts';
 import {
-  assertNoMountedPayment, createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveOwnedPaymentComposition, resolveProviderBindingStatus,
+  assertNoMountedPayment, createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveEffectiveBriefProviders, resolveOwnedPaymentComposition, resolveProviderBindingStatus,
 } from './native-composition.ts';
 import { assertStoreDatabase } from './demonstration-marker.ts';
 import { storeMailSigns } from '../shared/store-sign.ts';
@@ -159,7 +159,8 @@ async function scheduledProviderRefusal(
   options: Pick<ScheduledRenewalOptions, 'paymentAdapter' | 'stripeRail' | 'composeProviderRail' | 'taxLifecycle' | 'dynamicTax'>,
   scope: 'tax' | 'renewal',
 ) {
-  if (!config.briefProviders) return undefined;
+  const briefProviders = await resolveEffectiveBriefProviders(config);
+  if (!briefProviders) return undefined;
   const slot = await loadSlot();
   const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
     ...(options.paymentAdapter
@@ -169,10 +170,10 @@ async function scheduledProviderRefusal(
   const ownedTax = options.taxLifecycle || options.dynamicTax ? undefined
     : (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>) ?? await loadOwnedTaxQuoteAdapter();
   const paymentKind = configuredPaymentAdapter?.capabilities.providerKind
-    ?? (options.stripeRail || options.composeProviderRail ? config.briefProviders.payments : null);
+    ?? (options.stripeRail || options.composeProviderRail ? briefProviders.payments : null);
   const taxAdapterKind = ownedTax?.capabilities().scope.adapter
-    ?? (options.taxLifecycle || options.dynamicTax ? config.briefProviders.tax : null);
-  const status = resolveProviderBindingStatus(config, { paymentKind, taxAdapterKind });
+    ?? (options.taxLifecycle || options.dynamicTax ? briefProviders.tax : null);
+  const status = resolveProviderBindingStatus({ ...config, briefProviders }, { paymentKind, taxAdapterKind });
   if (!status.tax.bound) {
     const { code, fix } = unboundProviderRefusal('tax', status.tax.requested);
     return { kind: 'refused' as const, code, fix };

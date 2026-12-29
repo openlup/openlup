@@ -1897,8 +1897,9 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
     return { Pool: MockPool, Client: MockClient };
   });
 
-  const invokeCli = async (args: string[], entries = initialEntries, policyAuthority?: unknown) => {
+  const invokeCli = async (args: string[], entries = initialEntries, policyAuthority?: unknown, extraBindings: Record<string, unknown> = {}) => {
     (globalThis as Record<string, unknown>).__testSettingsApp = {
+      ...extraBindings,
       ...(policyAuthority !== undefined ? { policyAuthority } : {}),
       file: { configuration: "sample", validate() {}, entries },
     };
@@ -2143,6 +2144,85 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
     expect(dbAuthorityApplied.exit).toBe(0);
     expect(dbAuthorityApplied.body.results[0]).toMatchObject({ key: "shipping_flat_minor", action: "updated" });
     expect(committedSnapshot.get("shipping_flat_minor")?.value_minor).toBe(710);
+
+    // 13. Upgraded 1.23.0 starter bindings omitting policyAuthority resolve sibling store.config.ts
+    // (defaulting to 'repo' pre-connection), while independent non-starter hosts remain untouched.
+    const extraDirs: string[] = [];
+    const makeStarterDir = (configSource: string) => {
+      const subDir = mkdtempSync(join(tmpdir(), "settings-cli-starter-123-"));
+      extraDirs.push(subDir);
+      const hostPath = join(subDir, "settings-host.mjs");
+      writeFileSync(hostPath, `export async function createSettingsBindings() {
+        return globalThis.__testSettingsApp;
+      }\n`);
+      writeFileSync(join(subDir, "store.config.ts"), configSource);
+      return hostPath;
+    };
+    try {
+      const starterDefaultHost = makeStarterDir(
+        `export function selectConfiguration() { return { id: "northleaf" }; }\n`,
+      );
+      const connectsBeforeStarter = connectCalls;
+      const starterDefaultRefused = await invokeCli(
+        ["apply", "--app", starterDefaultHost, "--database-url", url],
+        { shipping_flat_minor: { value: 999 } },
+        undefined,
+        { stockSourceKey: "starter-demo:northleaf" },
+      );
+      expect(starterDefaultRefused.exit).toBe(1);
+      expect(starterDefaultRefused.body.refusal).toMatchObject({
+        code: "commerce_setting_apply_unsupported",
+        path: ["policyAuthority"],
+        hint: expect.stringContaining("policyAuthority: 'repo'"),
+        remediation: { retry: false },
+      });
+      expect(starterDefaultRefused.body.refusal.hint).toContain("owned/settings-host.ts");
+      expect(starterDefaultRefused.body.refusal.hint).toContain("owned/store.config.ts");
+      expect(connectCalls).toBe(connectsBeforeStarter);
+      expect(committedSnapshot.get("shipping_flat_minor")?.value_minor).toBe(710);
+
+      const starterMalformedHost = makeStarterDir(
+        `export function selectConfiguration() { return { id: "northleaf", policyAuthority: "REPO" }; }\n`,
+      );
+      const starterMalformedRefused = await invokeCli(
+        ["apply", "--app", starterMalformedHost, "--database-url", url],
+        { shipping_flat_minor: { value: 999 } },
+        undefined,
+        { stockSourceKey: "starter-demo:northleaf" },
+      );
+      expect(starterMalformedRefused.exit).toBe(1);
+      expect(starterMalformedRefused.body.refusal).toMatchObject({
+        code: "commerce_setting_apply_unsupported",
+        path: ["policyAuthority"],
+        hint: expect.stringContaining("unsupported policyAuthority"),
+      });
+      expect(connectCalls).toBe(connectsBeforeStarter);
+
+      const starterDbHost = makeStarterDir(
+        `export function selectConfiguration() { return { id: "northleaf", policyAuthority: "database" }; }\n`,
+      );
+      const starterDbApplied = await invokeCli(
+        ["apply", "--app", starterDbHost, "--database-url", url],
+        { shipping_flat_minor: { value: 725 } },
+        undefined,
+        { stockSourceKey: "starter-demo:northleaf" },
+      );
+      expect(starterDbApplied.exit).toBe(0);
+      expect(starterDbApplied.body.results[0]).toMatchObject({ key: "shipping_flat_minor", action: "updated" });
+      expect(committedSnapshot.get("shipping_flat_minor")?.value_minor).toBe(725);
+
+      const independentHostApplied = await invokeCli(
+        ["apply", "--app", starterDefaultHost, "--database-url", url],
+        { shipping_flat_minor: { value: 740 } },
+        undefined,
+        { stockSourceKey: "custom-app:northleaf" },
+      );
+      expect(independentHostApplied.exit).toBe(0);
+      expect(independentHostApplied.body.results[0]).toMatchObject({ key: "shipping_flat_minor", action: "updated" });
+      expect(committedSnapshot.get("shipping_flat_minor")?.value_minor).toBe(740);
+    } finally {
+      for (const extra of extraDirs) rmSync(extra, { recursive: true, force: true });
+    }
   } finally {
     delete (globalThis as Record<string, unknown>).__testSettingsApp;
     vi.doUnmock("pg");

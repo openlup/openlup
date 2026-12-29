@@ -3,7 +3,7 @@ import * as accountSchemas from '../shared/account-operation-schemas.ts';
 import { expiryInstantFromMonthYear } from '@openlup/core/payment';
 import { operationTypes, type OperationValue } from '../shared/operation-types.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { env } from 'node:process';
 import { composeSandboxRecoveryPayments, composeExpiredRecovery } from './checkout-recovery.ts';
 import { createPrivateCapture } from './private-capture.ts';
@@ -319,6 +319,53 @@ const taxAdapterMatches = (requested: string, boundAdapter: string): boolean => 
   const req = normalizeProviderName(requested), bound = normalizeProviderName(boundAdapter);
   return req === bound || (req === referenceCardProvider && bound === `${referenceCardProvider}tax`);
 };
+
+function parseBriefFromSource(source: string): Record<string, unknown> | undefined {
+  const match = /\bexport\s+const\s+brief(?:\s*:[^=]+)?\s*=\s*/u.exec(source);
+  if (!match) return undefined;
+  const start = match.index + match[0].length;
+  if (source[start] !== '{') return undefined;
+  let depth = 0, inString = false, escaped = false;
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) {
+      try {
+        const parsed: unknown = JSON.parse(source.slice(start, i + 1));
+        return isRecord(parsed) ? parsed : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Falls back to `owned/brief.ts` providers when an upgraded brief store's `owned/brief-store.ts` omits `config.briefProviders`. */
+export async function resolveEffectiveBriefProviders(
+  config: StoreConfig,
+  briefFile: URL = new URL('../owned/brief.ts', import.meta.url),
+): Promise<StoreConfig['briefProviders']> {
+  if (config.briefProviders) return config.briefProviders;
+  if (!config.soleStore || !existsSync(briefFile)) return undefined;
+  const parsed = parseBriefFromSource(readFileSync(briefFile, 'utf8'));
+  if (!parsed || !isRecord(parsed.providers)) return undefined;
+  if (isRecord(parsed.store) && typeof parsed.store.id === 'string' && parsed.store.id !== config.id) return undefined;
+  const p = parsed.providers;
+  return {
+    payments: typeof p.payments === 'string' ? p.payments : 'simulator',
+    email: typeof p.email === 'string' ? p.email : 'capture',
+    tax: typeof p.tax === 'string' ? p.tax : 'none',
+    shipping: typeof p.shipping === 'string' ? p.shipping : 'manual',
+  };
+}
 
 /** Compares brief-requested provider names against actual bound adapters; a configured name alone is never a binding. */
 export function resolveProviderBindingStatus(
@@ -846,7 +893,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return cardSetup ? { ...rail, ingress: cardSetup.ingress(db => createRail(db).ingress) } : rail;
       })()
       : undefined);
-  const providerStatus = resolveProviderBindingStatus(config, {
+  const briefProviders = await resolveEffectiveBriefProviders(config);
+  const providerStatus = resolveProviderBindingStatus(briefProviders ? { ...config, briefProviders } : config, {
     paymentKind: activePaymentRail?.provider ?? configuredPaymentAdapter?.capabilities.providerKind ?? null,
     taxAdapterKind: externalTaxKind,
     emailMode: delivery.mode,

@@ -319,8 +319,8 @@ export type StoreBriefProduct = {
     contents: string;
     priceMinor: number;
     subscribable: boolean;
-    oneTime: boolean;
-    permittedPurchaseModes: StoreBriefPurchaseMode[];
+    oneTime?: boolean | undefined;
+    permittedPurchaseModes?: StoreBriefPurchaseMode[] | undefined;
     stock: number;
     netWeightG: number;
     gtin?: string | undefined;
@@ -366,11 +366,11 @@ export type StoreBrief = {
         defaultCadenceDays: number;
         discountBps: number;
     } | undefined;
-    offer: {
+    offer?: {
         profile: StoreBriefCommercialProfile;
         leadingMode: StoreBriefPurchaseMode;
         permittedPurchaseModes: StoreBriefPurchaseMode[];
-    };
+    } | undefined;
     shipping: {
         flatMinor: number;
         freeFromMinor?: number | undefined;
