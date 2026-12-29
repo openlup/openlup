@@ -356,18 +356,18 @@ requires success from each dependency. All `install-starter` parts and `install-
 runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
 reused producer never leaves a consumer without artifacts. On main pushes, expensive steps skip
 only with successful exact-commit merge-group evidence; on merge groups, all heavy jobs skip
-only when the PR's latest `pull_request` run succeeded on the exact same Git tree and
+only when the PR's latest `pull_request` run succeeded on all required PR checks (or is still `in_progress` after all required PR checks plus `managed-services` and `blob-s3` completed on attempt 1; otherwise an `in_progress` PR run downgrades to partial reuse of completed lanes) on the exact same Git tree and
 unchanged `main` base parent (proven via the attempt-1 `pr-tested-tree` artifact where
 `pr_base_sha === parent1_sha`, or `pr_base_sha` is an ancestor of `parent1_sha` whose
 `pr_base_sha..parent1_sha` diff is disjoint from `parent1_sha..tested_tree_sha` and touches no
 sensitive CI or reuse control files, and every tree-bound PR check completed on attempt 1) and
-touched no CI or reuse control files. When `main` advanced cleanly after that green `pull_request`
-run, `reuse-gate` reconstructs the PR tested tree via
+touched no CI or reuse control files. When `main` advanced cleanly after that `pull_request`
+proof, `reuse-gate` reconstructs the PR tested tree via
 `git merge-tree --write-tree --no-messages`, verifies it equals `tested_tree_sha`, and
 evaluates the union of `parent1..base` and `tested_tree_sha..checkoutTree` (treating both `D`
 and `T` as deletions) with the fail-closed workflow scope oracle so independent heavy lanes
 whose inputs did not change and whose PR job completed on attempt 1 (`install-proof`,
-`managed-services`, `pgtap`, `blob-s3`) may be reused while `typecheck`, `self-check`, and all
+`install-browser`, `managed-services`, `pgtap`, `blob-s3`) may be reused while `typecheck`, `self-check`, and all
 root `test-full-shard` runners still execute on the new merged tree. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
 `native-review`) always run, and the six required context names and native-review dependencies stay fixed.
 
