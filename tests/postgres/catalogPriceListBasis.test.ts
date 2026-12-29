@@ -5,6 +5,7 @@ import { createCatalogDraftHandlerV4, canonicalCatalogDraftJson } from "@openlup
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions } from "../../server/adapters/postgres/qualifiedInstall.js";
 import { hash, installPublicationActors, actorId } from "./catalogPublicationFixture.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs,
   postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
 
@@ -27,27 +28,39 @@ const draft = (draftId: string, operation: object = grossOperation, evidence: ob
   },
 });
 
-let container: PostgresContainer, owner: Pool, installer: Pool, runtime: Pool;
+let container: PostgresContainer, lease: PgTemplateLease | null = null, owner: Pool, installer: Pool, runtime: Pool;
 beforeAll(async () => {
-  container = await runPostgresContainer({ name: `catalog-price-basis-${process.pid}`, password: randomUUID() });
-  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Price basis proof needs PostgreSQL");
-  owner = new Pool({ connectionString: container.connectionString });
-  const installation = { generation: "qualified-v2", roleMode: "installer-managed", bootstrapLogin: "postgres",
-    migrationLogin: "postgres", runtimeLogin: "price_runtime", restoreLogin: "price_restore" } as const;
-  const password = randomUUID();
-  for (const login of [installation.runtimeLogin, installation.restoreLogin]) await owner.query(`CREATE ROLE ${login}
-    LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
-  installer = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
-  await createPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => installer }).apply();
-  const url = new URL(container.connectionString);
-  url.username = installation.runtimeLogin;
-  url.password = password;
-  runtime = new Pool({ connectionString: url.toString() });
+  lease = await tryLeaseTemplateDatabase("qualified-v2", "catalog-price-basis");
+  let runtimeLogin = "price_runtime";
+  if (lease) {
+    runtimeLogin = lease.runtimeLogin;
+    owner = new Pool({ connectionString: lease.ownerUrl });
+    installer = new Pool({ connectionString: lease.migrationUrl });
+    runtime = new Pool({ connectionString: lease.runtimeUrl });
+  } else {
+    container = await runPostgresContainer({ name: `catalog-price-basis-${process.pid}`, password: randomUUID() });
+    if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Price basis proof needs PostgreSQL");
+    owner = new Pool({ connectionString: container.connectionString });
+    const installation = { generation: "qualified-v2", roleMode: "installer-managed", bootstrapLogin: "postgres",
+      migrationLogin: "postgres", runtimeLogin: "price_runtime", restoreLogin: "price_restore" } as const;
+    const password = randomUUID();
+    for (const login of [installation.runtimeLogin, installation.restoreLogin]) await owner.query(`CREATE ROLE ${login}
+      LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+    installer = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
+    await createPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => installer }).apply();
+    const url = new URL(container.connectionString);
+    url.username = installation.runtimeLogin;
+    url.password = password;
+    runtime = new Pool({ connectionString: url.toString() });
+  }
   expect((await runtime.query("SELECT current_user, pg_has_role(current_user,'service_role','USAGE') AS inherits")).rows)
-    .toEqual([{ current_user: installation.runtimeLogin, inherits: true }]);
+    .toEqual([{ current_user: runtimeLogin, inherits: true }]);
   await installPublicationActors(owner);
 }, postgresSetupTimeoutMs);
-afterAll(() => closePostgres(container, [runtime, installer, owner].filter(Boolean)), postgresTeardownTimeoutMs);
+afterAll(async () => {
+  try { await closePostgres(container, [runtime, installer, owner].filter(Boolean)); }
+  finally { await lease?.release(); }
+}, postgresTeardownTimeoutMs);
 
 async function save(command: object) {
   const text = canonicalCatalogDraftJson(command);

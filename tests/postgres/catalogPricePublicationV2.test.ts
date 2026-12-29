@@ -8,28 +8,37 @@ import { boundOneTimePurchase } from "./acquisitionAdmissionFixture.js";
 import { actorId, hash, installPublicationActors, json, transaction } from "./catalogPublicationFixture.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs,
   runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 
-let container: PostgresContainer, owner: Pool, installer: Pool, runtime: Pool;
+let container: PostgresContainer | undefined, pgLease: PgTemplateLease | null = null, owner: Pool, installer: Pool | undefined, runtime: Pool;
 const installation = { generation: "qualified-v2", roleMode: "installer-managed", bootstrapLogin: "postgres",
   migrationLogin: "postgres", runtimeLogin: "price_edit_runtime", restoreLogin: "price_edit_restore" } as const;
+let activeRuntimeLogin: string = installation.runtimeLogin;
 const absent = { entryId: null, unitPriceMinor: null, amountKind: null };
 const list = randomUUID();
 const invalid = { outcome: "validation_issue", reason: "command_invalid" };
 
 beforeAll(async () => {
-  const password = randomUUID();
-  container = await runPostgresContainer({ name: `basis-writer-${process.pid}`, password });
-  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Price writer proof needs PostgreSQL");
-  owner = new Pool({ connectionString: container.connectionString });
-  for (const login of [installation.runtimeLogin, installation.restoreLogin]) {
-    await owner.query(`CREATE ROLE ${login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '${password}'`);
+  pgLease = await tryLeaseTemplateDatabase("qualified-v2", "catalog-price-pub-v2");
+  if (pgLease) {
+    owner = new Pool({ connectionString: pgLease.ownerUrl });
+    runtime = new Pool({ connectionString: pgLease.runtimeUrl });
+    activeRuntimeLogin = pgLease.runtimeLogin;
+  } else {
+    const password = randomUUID();
+    container = await runPostgresContainer({ name: `basis-writer-${process.pid}`, password });
+    if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Price writer proof needs PostgreSQL");
+    owner = new Pool({ connectionString: container.connectionString });
+    for (const login of [installation.runtimeLogin, installation.restoreLogin]) {
+      await owner.query(`CREATE ROLE ${login} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD '${password}'`);
+    }
+    installer = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
+    await createPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => installer! }).apply();
+    const url = new URL(container.connectionString);
+    url.username = installation.runtimeLogin;
+    runtime = new Pool({ connectionString: url.toString() });
   }
-  installer = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(installation) });
-  await createPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => installer }).apply();
-  const url = new URL(container.connectionString);
-  url.username = installation.runtimeLogin;
-  runtime = new Pool({ connectionString: url.toString() });
-  expect((await runtime.query("SELECT session_user AS login")).rows).toEqual([{ login: installation.runtimeLogin }]);
+  expect((await runtime.query("SELECT session_user AS login")).rows).toEqual([{ login: activeRuntimeLogin }]);
   await installPublicationActors(owner);
   await owner.query(readFileSync("tests/postgres/fixtures/catalogPricePublicationV2/grants.sql", "utf8"));
   await owner.query(`INSERT INTO public.commerce_settings(key,value_text)
@@ -39,7 +48,10 @@ beforeAll(async () => {
   await owner.query(`INSERT INTO public.price_lists(id,name,region_code,currency,amount_basis,valid_from)
     VALUES($1,'Test list','ZZ','XXX','tax_inclusive',clock_timestamp()-interval '1 hour')`, [list]);
 }, postgresSetupTimeoutMs);
-afterAll(() => closePostgres(container, [runtime, installer, owner].filter(Boolean)), postgresTeardownTimeoutMs);
+afterAll(async () => {
+  await closePostgres(container, [runtime, installer, owner].filter((p): p is Pool => Boolean(p)));
+  await pgLease?.release();
+}, postgresTeardownTimeoutMs);
 
 async function seedSku(base = true) {
   const sku = randomUUID(), entry = randomUUID();

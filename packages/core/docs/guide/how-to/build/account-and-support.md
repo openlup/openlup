@@ -212,7 +212,15 @@ enforced natively). Exact validation belongs to the
 `companyVerificationLevel` (`registry_verified`, `provider_verified`),
 `companyIdentitySource`, and `companyIdentityEvidenceHash` are coerced to
 `manual_unverified` with `null` source and evidence hash on self-service
-write/upsert rather than stored as verified facts from client input.
+write/upsert by default.
+
+Set `BillingProfileTaxPolicy.rejectClientVerification` to `true` on the handler
+and PostgreSQL port to reject any of those three fields on writes, including
+`null` and `manual_unverified`. Omit them from the request. Verified responses
+remain readable. Set `errorCodes.invalidTaxId` and `errorCodes.clientVerification`
+to translation keys for custom tax and verification issues. Their defaults are
+`billing_tax_identifier_invalid` and `billing_verification_fields_forbidden`.
+Built-in schema type and length errors keep their own messages.
 
 Updating a missing or foreign profile refuses with
 `customer_billing_profile_not_found`. Deleting such an ID acknowledges zero

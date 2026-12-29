@@ -502,9 +502,9 @@ export function smallestCart(config: StoreConfig, product: StarterCatalogueItem,
   return fail(product.permittedPurchaseModes.includes(mode) ? 'quantity_invalid' : 'purchase_mode_unavailable');
 }
 
-/** A cart starts with one-time purchases, or with a subscription in a store that sells nothing else. */
+/** A cart starts with subscriptions when the store leads with or sells only subscriptions, else one-time purchases. */
 export function emptyCart(config: StoreConfig): Cart {
-  const recurring = !sellsMode(config, 'one_time') && sellsMode(config, 'subscription');
+  const recurring = sellsMode(config, 'subscription') && (config.offer.leadingMode === 'subscription' || !sellsMode(config, 'one_time'));
   return { schemaVersion: 1, configuration: config.id, mode: recurring ? 'subscription' : 'one_time',
     cadenceDays: recurring ? config.offer.defaultCadenceDays : null, lines: [] };
 }

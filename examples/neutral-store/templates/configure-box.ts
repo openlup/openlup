@@ -16,8 +16,8 @@ export function configureBox(config: StoreConfig, slots: readonly string[], extr
   if (!box) return;
 
   const extra = config.offer.products.find(product => product.sku === extraSku);
-  // addProduct falls back to subscription when one-time purchase is unavailable.
+  // Keep extraSku strictly one-time even when leadingMode is 'subscription'.
   if (extraSku !== undefined && !extra?.permittedPurchaseModes.includes('one_time')) return;
-  const checked = validateCheckoutCart(config, extra ? addProduct(config, box, extra, 1) : box);
+  const checked = validateCheckoutCart(config, extra ? addProduct(config, box, extra, 1, 'one_time') : box);
   return checked.ok ? checked.selection : undefined;
 }

@@ -40,8 +40,8 @@ export type StoreBriefProduct = {
   contents: string;
   priceMinor: number;
   subscribable: boolean;
-  oneTime: boolean;
-  permittedPurchaseModes: StoreBriefPurchaseMode[];
+  oneTime?: boolean | undefined;
+  permittedPurchaseModes?: StoreBriefPurchaseMode[] | undefined;
   stock: number;
   netWeightG: number;
   gtin?: string | undefined;
@@ -65,11 +65,11 @@ export type StoreBrief = {
   market: { country: "US"; currency: "USD"; locale: "en"; timezone: string };
   products: StoreBriefProduct[];
   plans?: { cadencesDays: number[]; defaultCadenceDays: number; discountBps: number } | undefined;
-  offer: {
+  offer?: {
     profile: StoreBriefCommercialProfile;
     leadingMode: StoreBriefPurchaseMode;
     permittedPurchaseModes: StoreBriefPurchaseMode[];
-  };
+  } | undefined;
   shipping: { flatMinor: number; freeFromMinor?: number | undefined };
   returns?: { days?: number | undefined; reasons?: StoreBriefReturnReason[] | undefined } | undefined;
   tax: { mode: "not_calculated_test_only" | "us_exclusive_test_table" };

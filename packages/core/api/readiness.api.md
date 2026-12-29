@@ -219,6 +219,58 @@ export interface StorefrontReadinessObservation {
      * usable quote as `consent_required`. An absent entry keeps the requirements of a store with one-time sales.
      */
     readonly purchaseModes?: Readonly<Record<string, readonly string[]>>;
+    /** Requested vs effective provider and recurring-work observations consumed by `verifyApp` in `@openlup/platform`. */
+    readonly providers?: readonly {
+        readonly kind: string;
+        readonly requested: string;
+        readonly effective: string;
+        readonly file: string;
+        /** True when the row observes recurring work (renewals or worker) rather than a provider adapter. */
+        readonly schedule?: boolean;
+        readonly supported?: boolean;
+        readonly bound?: boolean;
+        readonly passed?: boolean | null;
+        readonly code?: string;
+        readonly observed: string;
+        readonly cause: string;
+        readonly fix: string;
+        readonly recheck: string;
+    }[];
+    /** Target, commercial profile exclusion, proof-binding and inventory observations for truthful readiness reports. */
+    readonly readinessMeta?: {
+        readonly mode?: "local" | "external";
+        readonly target?: string;
+        readonly notForLive?: boolean;
+        readonly profileExclusions?: readonly {
+            readonly id: string;
+            readonly reason: string;
+        }[];
+        readonly proofExpected?: {
+            readonly buildDigest?: string | null;
+            readonly configDigest?: string | null;
+            readonly origin?: string | null;
+            readonly mode?: string | null;
+            readonly version?: string | null;
+            readonly scope?: string | null;
+        };
+        readonly proofObserved?: {
+            readonly buildDigest?: string | null;
+            readonly configDigest?: string | null;
+            readonly origin?: string | null;
+            readonly mode?: string | null;
+            readonly version?: string | null;
+            readonly time?: string | null;
+            readonly scope?: string | null;
+        } | null;
+        readonly inventory?: {
+            readonly sellableCount: number;
+            readonly totalCount: number;
+            readonly emptySkus?: readonly string[];
+            readonly file?: string;
+            readonly field?: string;
+            readonly recheck?: string;
+        };
+    };
     /** Declared host operation names mapped to their composition file pointers. */
     readonly declaredOperations: Readonly<Record<string, string>>;
     readonly boundOperations: readonly string[];

@@ -11,6 +11,7 @@ import { isOperationValue, operationTypes, type OperationInput, type OperationVa
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { starterDiagnostic, starterDiagnosticCode, unusedSeamCodes, unusedSeamGuidance } from '../shared/refusals.ts';
 import { actionAdmission, dispatchAction, hostFailure, inspectActionEnvelope, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import type { StoreReturnStockBinding } from './return-stock.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type Result<T> = (Extract<ActionResult, { ok: true }> & { value: T }) | Extract<ActionResult, { ok: false }>;
@@ -115,6 +116,8 @@ export interface StoreProviderBindings {
   readonly taxAdapter?: unknown;
   readonly emailTransport?: unknown;
   readonly invoiceProvider?: unknown;
+  /** Optional return stock owner binding or `{ mode: 'manual', readCondition }` for manual-only starter restocks. */
+  readonly decideReturnStock?: StoreReturnStockBinding;
   /** Names the requester of a limit: a lowercase 64-hex SHA-256 digest, or undefined. Not together with `--trusted-proxy`. */
   readonly requesterKey?: ApplicationBindings['requesterKey'];
   readonly csp?: PaymentElementCspDirectives;
@@ -189,6 +192,25 @@ function validateProviderBindings(value: unknown): StoreProviderBindings | undef
   if (!isRecord(value) || Array.isArray(value)) {
     throw invalidMount('The providerBindings export must be a plain object when defined.',
       'Export an object (or undefined) as providerBindings from owned/host-mount.ts.', 'providerBindings');
+  }
+  if (value.fulfillmentAdapters !== undefined && !Array.isArray(value.fulfillmentAdapters)) {
+    throw invalidMount('providerBindings.fulfillmentAdapters must be an array when defined.',
+      'Export an array of fulfillment adapters or remove providerBindings.fulfillmentAdapters from owned/host-mount.ts.',
+      'providerBindings.fulfillmentAdapters');
+  }
+  if (value.decideReturnStock !== undefined) {
+    const binding = value.decideReturnStock;
+    const validManual = isRecord(binding) && !Array.isArray(binding) && binding.mode === 'manual'
+      && typeof binding.readCondition === 'function'
+      && (binding.now === undefined || typeof binding.now === 'function');
+    const validOwner = isRecord(binding) && !Array.isArray(binding) && !('mode' in binding)
+      && typeof binding.readCondition === 'function' && typeof binding.decide === 'function'
+      && (binding.readDecision === undefined || typeof binding.readDecision === 'function');
+    if (!validManual && !validOwner) {
+      throw invalidMount('providerBindings.decideReturnStock must provide readCondition and either mode: "manual" or a decide function.',
+        'Provide { mode: "manual", readCondition } or a ReturnStockBinding with readCondition and decide in owned/host-mount.ts.',
+        'providerBindings.decideReturnStock');
+    }
   }
   return value as StoreProviderBindings;
 }
@@ -311,8 +333,9 @@ export function composeStoreOperations(source: unknown, managed: ApplicationBind
 
   let windowEndsAt = 0;
   const counts = new Map<string, number>();
+  const requesterDigest = /^[0-9a-f]{64}$/u;
   function admitPublicQuote(key: string | undefined) {
-    if (!key) return { ok: false, code: 'starter_requester_unavailable' } as const;
+    if (!key || !requesterDigest.test(key)) return { ok: false, code: 'starter_requester_unavailable' } as const;
     const now = performance.now();
     if (now >= windowEndsAt) {
       windowEndsAt = now + quoteWindowMs;

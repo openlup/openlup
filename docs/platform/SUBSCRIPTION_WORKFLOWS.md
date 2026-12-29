@@ -46,6 +46,32 @@ Native retry defaults remain 24, 72 and 168 hours from each failure: three retry
 slots and no next retry after failure four. The array length is the retry budget.
 A timing override cannot change the `hard_do_not_retry` stop.
 
+On the managed rail, `commerce_payment_control_prepare_provider_attempt`
+checks all attempts on the cycle under the subscription lock. An unresolved
+payer session can return `payment_control_renewal_attempt_unresolved`.
+Reconcile the existing attempt before scheduling another charge. Use the
+separate recovery setup handler for a customer changing a payment method.
+Only `off_session_payment` and `recurring_charge` can spend an automatic
+retry authorization. The forward leaves existing retry dates in place.
+
+For a managed renewal with an automatic provider attempt, direct imports
+that contacted the provider must identify the unattended flow. A blocked
+preflight records a replayable receipt without replacing the active attempt.
+The managed worker records `request_payload.providerFlow = 'renewal_preflight'`
+and the no-call reason in `response_payload.reason`. It pairs `:record-attempt` with `:apply-result`. Under the
+intent lock, a fresh eventless failure for a different active attempt raises
+`payment_control_preflight_attempt_changed`. Reconcile the live attempt before
+retrying. Custom workers must preserve those fields and the key pairing.
+When two workers share a generation, the active `:prepare-attempt` and its
+matching `:finalize-attempt` transition can still settle a synchronous refusal
+whose reason differs from the preflight reason. The worker handles both
+`provider_declined` and `blik_recurring_unsupported_bank` before checking
+`processing`, `sent_to_provider` or `requires_action`. Only `requires_action`
+can settle `off_session_sca_required`. A completed result retains its fingerprint and replay rules.
+A prior payer failure cannot grant unattended authority, even after later
+updates to the request. Older rows without a flow still require the existing
+recovery evidence. A preflight-only renewal keeps its original retry schedule.
+
 ## Renew one cycle
 
 The hosted charge and failure files are application policy facades over the

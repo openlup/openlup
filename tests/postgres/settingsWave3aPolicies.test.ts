@@ -20,6 +20,7 @@ import {
 } from "@openlup/platform/subscriptions";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions } from "../../server/adapters/postgres/qualifiedInstall.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import {
   assertNativeStoreForward,
   readReviewedForwardRegistry,
@@ -79,6 +80,8 @@ const installation = {
 } as const;
 
 let container: PostgresContainer | undefined;
+let lease: PgTemplateLease | null = null;
+let runtimeLogin: string = installation.runtimeLogin;
 let owner: Pool;
 let runtime: Pool;
 
@@ -168,6 +171,13 @@ async function runActor<T>(principal: string, work: (db: PoolClient) => Promise<
 }
 
 beforeAll(async () => {
+  lease = await tryLeaseTemplateDatabase("qualified-v2", "settings-wave3a");
+  if (lease) {
+    runtimeLogin = lease.runtimeLogin;
+    owner = new Pool({ connectionString: lease.ownerUrl });
+    runtime = new Pool({ connectionString: lease.runtimeUrl });
+    return;
+  }
   container = await runPostgresContainer({
     name: `settings-wave3a-${process.pid}`,
     password: "synthetic-wave3a-policy",
@@ -200,7 +210,8 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await closePostgres(container, [owner, runtime]);
+  try { await closePostgres(container, [owner, runtime]); }
+  finally { await lease?.release(); }
 }, postgresTeardownTimeoutMs);
 
 it("admits the Wave 3A forward migration against the manifest prefix and locks function ACLs", async () => {
@@ -229,12 +240,12 @@ it("admits the Wave 3A forward migration against the manifest prefix and locks f
       p.proconfig,
       has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_exec,
       has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth_exec,
-      has_function_privilege('starter_runtime', p.oid, 'EXECUTE') AS rt_exec,
+      has_function_privilege($2, p.oid, 'EXECUTE') AS rt_exec,
       has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec
     FROM unnest($1::text[]) WITH ORDINALITY AS t(sig, ord)
     JOIN pg_catalog.pg_proc p ON p.oid = t.sig::regprocedure
     ORDER BY t.ord`,
-    [[...newHelpers, ...replacedFunctions]],
+    [[...newHelpers, ...replacedFunctions], runtimeLogin],
   );
 
   expect(procRows).toEqual([

@@ -569,8 +569,13 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     mark("verbatim_documented_cutover", "verbatim documented cutover from a fresh shell preserves the custom project, coffee configuration and listener port");
     if (site("upgrade_verification_input", "upgrade_verification_input_lookup_failed", () => existsSync(join(to, "verification-input.ts")))) {
       const diagnosis = site("upgrade_storefront_verification", "upgrade_storefront_verification_failed",
-        () => run(to, process.execPath, [starterLifecycle, "verify", "--json"], undefined, env, 2), { exit: true });
+        () => run(to, process.execPath, [starterLifecycle, "verify", "--json"], undefined, env, "not_success"), { exit: true });
       const verification = site("upgrade_sell_status_decode", "upgrade_sell_status_decode_failed", () => JSON.parse(diagnosis.stdout));
+      const expectedExit = Array.isArray(verification.items)
+        && verification.items.some((item: { kind?: string; passed?: unknown }) => item.kind !== "composition" && item.passed === false)
+        ? 1 : 2;
+      site("upgrade_storefront_verification_exit", "upgrade_storefront_verification_exit_unexpected",
+        () => assert.equal(diagnosis.status, expectedExit), { exit: diagnosis.status });
       const summary = verification.storefront?.sellStatus?.summary;
       site("upgrade_sell_status_shape", "upgrade_sell_status_missing", () => assert(typeof summary === "string" && /^Sell status: [^\n]+$/u.test(summary)));
       if (next.files["verification-input.ts"]?.includes("judgedVerdicts")) {

@@ -6,6 +6,7 @@ import { createPostgresDataGateway, type PgGatewayClient } from '@openlup/platfo
 import { createCapturedCustomerChallengeDelivery, createCustomerIdentityVerifier, createPostgresCustomerMePort, resolveCustomerSessionBinding, type CustomerSessionBinding } from '@openlup/platform/identity';
 import { createPostgresCustomerAuthPort } from '../../src/integrations/postgres/customerAuthPort';
 import { getCustomerMe } from '../../src/domains/customers/customerMeClient';
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from '../helpers/pgTemplateBroker.js';
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, dockerAvailable, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -15,6 +16,8 @@ const PB = '44444444-4444-4444-8444-444444444444';
 const SUB = '55555555-5555-4555-8555-555555555555';
 let pool: Pool;
 let container: PostgresContainer | undefined;
+let lease: PgTemplateLease | null = null;
+let databaseUrl = '';
 let binding: CustomerSessionBinding;
 let verifier: ReturnType<typeof createCustomerIdentityVerifier>;
 let gateway: ReturnType<typeof createPostgresDataGateway>;
@@ -28,13 +31,20 @@ let identities: Awaited<ReturnType<typeof identityRows>>;
 beforeAll(async () => {
   // Node supplies WebCrypto; the browser adapter also needs window-owned storage.
   vi.stubGlobal('window', { localStorage, sessionStorage, location: { search: '' } });
-  if (!(await dockerAvailable())) throw new Error('This acceptance proof requires Docker and postgres:16; a skip is not a pass');
-  container = await runPostgresContainer({ name: `browser-identity-${process.pid}`, password: 'synthetic-test-only' });
-  if (!(await waitForPostgresTcpReady(container.connectionString))) throw new Error('Disposable PostgreSQL did not become ready');
   const { Pool: PoolCtor } = await import('pg');
-  pool = new PoolCtor({ connectionString: container.connectionString });
-  const runner = createPostgresMigrationRunner({ connectionString: container.connectionString }, { poolFactory: () => pool });
-  await runner.apply(); // Complete selected catalogue, never the sparse package projections.
+  lease = await tryLeaseTemplateDatabase('legacy', 'browser-identity');
+  if (lease) {
+    databaseUrl = lease.ownerUrl;
+    pool = new PoolCtor({ connectionString: databaseUrl });
+  } else {
+    if (!(await dockerAvailable())) throw new Error('This acceptance proof requires Docker and postgres:16; a skip is not a pass');
+    container = await runPostgresContainer({ name: `browser-identity-${process.pid}`, password: 'synthetic-test-only' });
+    if (!(await waitForPostgresTcpReady(container.connectionString))) throw new Error('Disposable PostgreSQL did not become ready');
+    databaseUrl = container.connectionString;
+    pool = new PoolCtor({ connectionString: databaseUrl });
+    const runner = createPostgresMigrationRunner({ connectionString: databaseUrl }, { poolFactory: () => pool });
+    await runner.apply(); // Complete selected catalogue, never the sparse package projections.
+  }
   ledger = await ledgerRows();
   await pool.query('INSERT INTO public.clients (id, email, principal_id, lifecycle_stage) VALUES ($1,$2,$3,\'customer\'),($4,$5,$6,\'customer\')', [A, 'a@example.com', PA, B, 'b@example.com', PB]);
   await pool.query('INSERT INTO public.subscriptions (id, client_id, cadence_days, status) VALUES ($1,$2,28,\'active\')', [SUB, A]);
@@ -42,14 +52,14 @@ beforeAll(async () => {
   const keys = await generateKeyPair('ES256', { extractable: true });
   const privateJwk = { ...await exportJWK(keys.privateKey), alg: 'ES256', kid: 'browser-proof', use: 'sig' };
   const publicJwk = { ...await exportJWK(keys.publicKey), alg: 'ES256', kid: 'browser-proof', use: 'sig' };
-  const env = { PLATFORM_BUNDLE: 'node-postgres', DATABASE_URL: container.connectionString,
+  const env = { PLATFORM_BUNDLE: 'node-postgres', DATABASE_URL: databaseUrl,
     CUSTOMER_IDENTITY_AUDIENCE: 'browser-reference', CUSTOMER_IDENTITY_ISSUER: 'https://identity.example.invalid', CUSTOMER_IDENTITY_KEY_ID: 'browser-proof', CUSTOMER_IDENTITY_PRIVATE_JWK: JSON.stringify(privateJwk) };
   const selected = resolveCustomerSessionBinding(env, { loadJwt: () => import('jose'), now: () => clock,
     delivery: createCapturedCustomerChallengeDelivery(async (value) => { challenge = value.token; }) });
   if (!selected.binding) throw new Error(selected.error);
   binding = selected.binding;
   verifier = createCustomerIdentityVerifier({ audience: env.CUSTOMER_IDENTITY_AUDIENCE, issuer: env.CUSTOMER_IDENTITY_ISSUER, jwks: JSON.stringify({ keys: [publicJwk] }) }, () => import('jose'));
-  gateway = createPostgresDataGateway({ connectionString: container.connectionString }, { poolFactory: () => pool });
+  gateway = createPostgresDataGateway({ connectionString: databaseUrl }, { poolFactory: () => pool });
   vi.stubGlobal('fetch', vi.fn(async (path: string, input: RequestInit) => {
     const body = input?.body ? JSON.parse(String(input.body)) : null;
     let data: unknown;
@@ -66,7 +76,11 @@ beforeAll(async () => {
     return new Response(JSON.stringify({ ok: true, data }), { headers: { 'content-type': 'application/json' } });
   }));
 }, postgresSetupTimeoutMs);
-afterAll(async () => { vi.unstubAllGlobals(); await closePostgres(container, pool); }, postgresTeardownTimeoutMs);
+afterAll(async () => {
+  vi.unstubAllGlobals();
+  try { await closePostgres(container, pool); }
+  finally { await lease?.release(); }
+}, postgresTeardownTimeoutMs);
 
 describe('direct browser identity on the complete selected PostgreSQL catalogue', () => {
   it('redeemed challenge reads only its linked customer', async () => {
@@ -97,8 +111,8 @@ describe('direct browser identity on the complete selected PostgreSQL catalogue'
   });
   it('isolates claims and roles across commit and rollback on one reused session', async () => {
     const { Pool: PoolCtor } = await import('pg');
-    const single = new PoolCtor({ connectionString: container!.connectionString, max: 1 });
-    const runtime = createPostgresDataGateway({ connectionString: container!.connectionString }, { pool: single });
+    const single = new PoolCtor({ connectionString: databaseUrl, max: 1 });
+    const runtime = createPostgresDataGateway({ connectionString: databaseUrl }, { pool: single });
     const readActor = async (raw: unknown) => (await (raw as PgGatewayClient).query(`
       SELECT pg_backend_pid() AS pid, current_user AS role,
              nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub' AS subject
@@ -124,7 +138,7 @@ describe('direct browser identity on the complete selected PostgreSQL catalogue'
     expect(await identityRows()).toEqual(identities);
   });
   it('browser deployment and runner replay leave the migration ledger unchanged', async () => {
-    await expect(createPostgresMigrationRunner({ connectionString: container!.connectionString }, { poolFactory: () => pool }).apply()).resolves.toEqual({ applied: [] });
+    await expect(createPostgresMigrationRunner({ connectionString: databaseUrl }, { poolFactory: () => pool }).apply()).resolves.toEqual({ applied: [] });
     expect(await ledgerRows()).toEqual(ledger);
     expect(await identityRows()).toEqual(identities);
   });

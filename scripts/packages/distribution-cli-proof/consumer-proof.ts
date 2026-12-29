@@ -542,8 +542,11 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       const result = spawnSync(process.execPath, [starterLifecycle, "verify", "--json"],
         { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
       assert.ifError(result.error);
-      assert.equal(result.status, 2, result.stderr || result.stdout);
       const verification = JSON.parse(result.stdout);
+      const expectedExit = Array.isArray(verification.items)
+        && verification.items.some((item: { kind?: string; passed?: unknown }) => item.kind !== "composition" && item.passed === false)
+        ? 1 : 2;
+      assert.equal(result.status, expectedExit, result.stderr || result.stdout);
       assert.equal(verification.formatVersion, 1);
       assert.equal(verification.storefront.flows[0].id, "purchase_continuation");
       assert.equal(verification.storefront.flows[0].bound.state, "unmet");

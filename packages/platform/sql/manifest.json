@@ -1304,15 +1304,23 @@
         "sha256": "2e10f03bef32597cd7741656b06d08931e874f5cf1d50182d6355e4d009e18a6"
       },
       {
-        "file": "db/platform/migrations/20261227140009_tax_calculation_probe.sql",
+        "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
+        "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
+      },
+      {
+        "file": "db/platform/migrations/20261227140013_support_document_delivery.sql",
+        "sha256": "fe52e8e3d2ea7da3f6074ebbcc70ada476482ec2ae02eecb9169a34b52dab679"
+      },
+      {
+        "file": "db/platform/migrations/20261227140014_tax_calculation_probe.sql",
         "sha256": "99c72a30153b755c286648407f0c943c1f5303dfaf94b6eb43dfa6893c4f11d5"
       },
       {
-        "file": "db/platform/migrations/20261227140010_renewal_sale_retry.sql",
+        "file": "db/platform/migrations/20261227140015_renewal_sale_retry.sql",
         "sha256": "072179cbc9530cff36f09810c414a3f2d5f9531a0f0dc0ecc88d7aab1383f2cf"
       }
     ],
-    "objectInventorySha256": "7b0b96b80df8ceb51b07677f0812da27ae2b37bcd570162b6db6af1f7535536b",
+    "objectInventorySha256": "59dd64baca5925c6291e85b958d6eb69d50b68acb53ac8ad836d3ae9784465d7",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2640,20 +2648,28 @@
           "sha256": "2e10f03bef32597cd7741656b06d08931e874f5cf1d50182d6355e4d009e18a6"
         },
         {
-          "file": "db/platform/migrations/20261227140009_tax_calculation_probe.sql",
+          "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
+          "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
+        },
+        {
+          "file": "db/platform/migrations/20261227140013_support_document_delivery.sql",
+          "sha256": "fe52e8e3d2ea7da3f6074ebbcc70ada476482ec2ae02eecb9169a34b52dab679"
+        },
+        {
+          "file": "db/platform/migrations/20261227140014_tax_calculation_probe.sql",
           "sha256": "99c72a30153b755c286648407f0c943c1f5303dfaf94b6eb43dfa6893c4f11d5"
         },
         {
-          "file": "db/platform/migrations/20261227140010_renewal_sale_retry.sql",
+          "file": "db/platform/migrations/20261227140015_renewal_sale_retry.sql",
           "sha256": "072179cbc9530cff36f09810c414a3f2d5f9531a0f0dc0ecc88d7aab1383f2cf"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "201062157034d9dd3938d63cc205f3a8b61e7db2b2a02a409478c89243208ce8"
+          "withRestore": "f5973a110a2e4b35a6c7e312047b69ca794aa9c8d3cc226920e7b92ce9ed115f"
         },
         "separateMigrator": {
-          "withRestore": "44b26217f118a37e2608a93a1a0756c7db2c9599ed9692be0c652afd51a9c5ac"
+          "withRestore": "702c219d4372173cffd810fab1c7dc3ead00ed50c52233175c07662c6a305093"
         }
       }
     },
@@ -3976,17 +3992,25 @@
           "sha256": "2e10f03bef32597cd7741656b06d08931e874f5cf1d50182d6355e4d009e18a6"
         },
         {
-          "file": "db/platform/migrations/20261227140009_tax_calculation_probe.sql",
+          "file": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
+          "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
+        },
+        {
+          "file": "db/platform/migrations/20261227140013_support_document_delivery.sql",
+          "sha256": "fe52e8e3d2ea7da3f6074ebbcc70ada476482ec2ae02eecb9169a34b52dab679"
+        },
+        {
+          "file": "db/platform/migrations/20261227140014_tax_calculation_probe.sql",
           "sha256": "99c72a30153b755c286648407f0c943c1f5303dfaf94b6eb43dfa6893c4f11d5"
         },
         {
-          "file": "db/platform/migrations/20261227140010_renewal_sale_retry.sql",
+          "file": "db/platform/migrations/20261227140015_renewal_sale_retry.sql",
           "sha256": "072179cbc9530cff36f09810c414a3f2d5f9531a0f0dc0ecc88d7aab1383f2cf"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "4fff01df07adc58203164f03251d7d1660163073e3c9894b7558428786a48814",
-        "operatorProvisioned": "b02ff3c4e0e702a420e4495f078a2a534e15ad6045d1a01f67c7526245614d49"
+        "installerManaged": "6a405ac074fc649ca6750cb671e45669efbe7ddaf0f189510392a345137e27dc",
+        "operatorProvisioned": "0af2d411da6acad941cfdbf709b359ff26f10b99470f5a3410510e49504f5ab6"
       }
     }
   },
@@ -5617,13 +5641,23 @@
       "sha256": "2e10f03bef32597cd7741656b06d08931e874f5cf1d50182d6355e4d009e18a6"
     },
     {
-      "file": "20261227140009_tax_calculation_probe.sql",
-      "source": "db/platform/migrations/20261227140009_tax_calculation_probe.sql",
+      "file": "20261227140011_renewal_attempt_isolation.sql",
+      "source": "db/platform/migrations/20261227140011_renewal_attempt_isolation.sql",
+      "sha256": "6c99a338f26f213524cc9a564abfbf994c5806d889bb0a894e6aa4c6e03d7a39"
+    },
+    {
+      "file": "20261227140013_support_document_delivery.sql",
+      "source": "db/platform/migrations/20261227140013_support_document_delivery.sql",
+      "sha256": "fe52e8e3d2ea7da3f6074ebbcc70ada476482ec2ae02eecb9169a34b52dab679"
+    },
+    {
+      "file": "20261227140014_tax_calculation_probe.sql",
+      "source": "db/platform/migrations/20261227140014_tax_calculation_probe.sql",
       "sha256": "99c72a30153b755c286648407f0c943c1f5303dfaf94b6eb43dfa6893c4f11d5"
     },
     {
-      "file": "20261227140010_renewal_sale_retry.sql",
-      "source": "db/platform/migrations/20261227140010_renewal_sale_retry.sql",
+      "file": "20261227140015_renewal_sale_retry.sql",
+      "source": "db/platform/migrations/20261227140015_renewal_sale_retry.sql",
       "sha256": "072179cbc9530cff36f09810c414a3f2d5f9531a0f0dc0ecc88d7aab1383f2cf"
     },
     {

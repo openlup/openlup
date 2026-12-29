@@ -30,6 +30,7 @@ let templateDb: string;
 let caseIndex = 0;
 
 const chain = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort();
+const isolation = "20261227140008_managed_renewal_attempt_isolation.sql";
 const readText = (path: string) => readFileSync(path, "utf8");
 const adminUrl = (database: string) =>
   container!.connectionStringFor(database).replace("postgres://postgres:", "postgres://supabase_admin:");
@@ -65,7 +66,8 @@ beforeAll(async () => {
       }
     }
     await db.query("SET ROLE postgres");
-    for (const file of chain) {
+    expect(chain).toContain(isolation);
+    for (const file of chain.slice(0, chain.indexOf(isolation))) {
       await db.query(readText(`supabase/migrations/${file}`).replace(/^\\(?:un)?restrict [A-Za-z0-9]+\r?$/gmu, ""));
     }
   } finally {
@@ -207,8 +209,8 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
       const sku1 = "a8300000-0000-4000-8000-000000000001";
       const sku2 = "a8300000-0000-4000-8000-000000000002";
       const subId = "a8400000-0000-4000-8000-000000000001";
-      const scheduledAt = "2029-03-01T00:00:00Z";
-      const asOf = new Date("2029-03-02T10:00:00Z");
+      const scheduledAt = "2024-03-01T00:00:00Z";
+      const asOf = new Date("2024-03-02T10:00:00Z");
       const currency = PLATFORM_DEFAULT_CURRENCY;
 
       await db.query("UPDATE public.subscription_delivery_alignment_control SET mode = 'off' WHERE singleton");
@@ -326,12 +328,48 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
         )`,
         [intentId, paymentProvider],
       );
+      // Exercise the guard with a due, acknowledged failure. A future
+      // promise or missing evidence must already fail the outer authority check.
+      await db.query(`SELECT public.commerce_payment_control_finalize_provider_attempt(
+        'drift-finalize-1', id, active_attempt_id, 'drift:card:1', 'fp:drift:1',
+        'pi_drift_1', NULL, 'processing', NULL, '{}'::jsonb, '{}'::jsonb
+      ) FROM public.commerce_payment_intents WHERE id=$1`, [intentId]);
       await db.query(
         `SELECT public.commerce_payment_control_apply_result(
-          'drift-res-1', $1, NULL, 'failed', '2029-03-01T00:05:00Z'::timestamptz, 'card_declined', 'soft_retryable', 'vitest'
+          'drift-res-1', $1, NULL, 'failed', '2024-03-01T00:05:00Z'::timestamptz, 'card_declined', 'soft_retryable', 'vitest'
         )`,
         [intentId],
       );
+
+      await db.query(`INSERT INTO public.inbound_provider_events (
+        provider,provider_event_id,event_type,processing_status,payload,error,payment_intent_id,
+        payment_attempt_id,provider_payment_id,amount_cents,currency,signature_verified,received_via)
+        SELECT $2,'evt_drift_failed','payment.failed','processed',
+          '{"openlupEvidence":{"outcome":"failed","refusal":{"code":"soft_retryable","adviceCode":"try_again_later","hints":["transient"]}}}',
+          '{}',id,active_attempt_id,'pi_drift_1',amount_cents,currency,true,'vitest'
+        FROM public.commerce_payment_intents WHERE id=$1`, [intentId, paymentProvider]);
+
+      // Adopt the guard with a live retry promise and a retained payer
+      // session that is no longer the current attempt.
+      const promise = async () => (await db.query(`SELECT c.next_retry_at,c.retry_attempt,i.active_attempt_id,s.status
+        FROM public.subscription_cycles c JOIN public.commerce_payment_intents i ON i.subscription_cycle_id=c.id
+        JOIN public.subscriptions s ON s.id=c.subscription_id WHERE i.id=$1`, [intentId])).rows;
+      const before = await promise();
+      expect(before).toMatchObject([{ next_retry_at: new Date("2024-03-02T00:05:00Z"), retry_attempt: 1, status: "active" }]);
+      await db.query(`INSERT INTO public.commerce_payment_attempts
+        (payment_intent_id,payment_id,provider,idempotency_key,provider_session_id,status,amount_cents,currency,request_payload)
+        SELECT id,payment_id,$2,'prior-payer','prior-session','requires_action',amount_cents,currency,'{"providerFlow":"one_time_payment"}'
+        FROM public.commerce_payment_intents WHERE id=$1`, [intentId, paymentProvider]);
+      for (const file of chain.slice(chain.indexOf(isolation))) {
+        await db.query(`SET ROLE postgres; ${readText(`supabase/migrations/${file}`)}; RESET ROLE`);
+      }
+      const prepare = (flow: string) => db.query(`SELECT public.commerce_payment_control_prepare_provider_attempt(
+        'drift-prep-2', $1, $2, 'drift:card:2', 'fp:drift:2', $3, 'pm_drift_1', '{"retryAttempt":1,"providerAttemptSequence":0}')`,
+        [intentId, paymentProvider, flow]);
+      await expect(prepare("off_session_payment")).rejects.toThrow("payment_control_renewal_attempt_unresolved");
+      await db.query("UPDATE public.commerce_payment_attempts SET status='expired' WHERE idempotency_key='prior-payer'");
+      await expect(prepare("one_time_payment")).rejects.toThrow("payment_control_recovery_authority_invalid");
+      expect(await promise()).toEqual(before);
 
       // Simulate live subscription line & cadence drift BEFORE retry executes.
       await db.query("UPDATE public.subscriptions SET cadence_days = 14 WHERE id = $1", [subId]);
@@ -398,6 +436,45 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
         outcome: "skipped",
         reason: "renewal_selection_stale",
       });
+
+      // Restore the offered rung. Two workers can race, but only one may dispatch.
+      await db.query("UPDATE public.subscription_cycles SET retry_attempt = 1 WHERE id = $1", [firstOrder.cycleId]);
+      // Hold the subscription root and prove a distinct competing key waits
+      // before allowing the first worker to commit its new provider attempt.
+      const winner = await db.connect();
+      const contender = await db.connect();
+      const race = async () => {
+        await winner.query("BEGIN");
+        await winner.query("SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE", [subId]);
+        const blocker = (await winner.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+        const waiting = (await contender.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+        const competing = contender.query(`SELECT public.commerce_payment_control_prepare_provider_attempt(
+          'drift-prep-other', $1, $2, 'drift:card:other', 'fp:drift:other', 'off_session_payment', 'pm_drift_1',
+          '{"retryAttempt":1,"providerAttemptSequence":0}')`, [intentId, paymentProvider]);
+        const observed = competing.catch((error: unknown) => error);
+        try {
+          let blocked = false;
+          for (let n = 0; n < 300 && !blocked; n++) {
+            blocked = (await db.query("SELECT $1::int=ANY(pg_blocking_pids($2)) AS blocked", [blocker, waiting])).rows[0].blocked;
+          }
+          expect(blocked).toBe(true);
+          const first = await winner.query(`SELECT public.commerce_payment_control_prepare_provider_attempt(
+            'drift-prep-2', $1, $2, 'drift:card:2', 'fp:drift:2', 'off_session_payment', 'pm_drift_1',
+            '{"retryAttempt":1,"providerAttemptSequence":0}')`, [intentId, paymentProvider]);
+          await winner.query("COMMIT");
+          return [first, await competing];
+        } finally {
+          await winner.query("ROLLBACK");
+          await observed;
+        }
+      };
+      const attempts = await race().finally(() => { contender.release(); winner.release(); });
+      const results = attempts.map(answer => answer.rows[0].commerce_payment_control_prepare_provider_attempt.paymentAttempt);
+      expect(results.map(row => row.replayed).sort()).toEqual([false, true]);
+      expect(results[0].id).toBe(results[1].id);
+      expect((await prepare("off_session_payment")).rows[0].commerce_payment_control_prepare_provider_attempt.paymentAttempt)
+        .toMatchObject({ id: results[0].id, replayed: true });
+      expect(await promise()).toEqual([{ ...before[0], active_attempt_id: results[0].id }]);
     });
   });
 });

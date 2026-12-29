@@ -241,12 +241,21 @@ export function evaluateObservedStorefrontFlow(
     observed: "The host supplied no configuration ids.", cause: "The required proof set needs the host's configuration ids.",
     fix: "Declare the configurations the host serves.", recheck,
   });
+  const subscriptionScenarios = new Set(storefrontRegistry.scenarios.filter(s => s.purchaseMode === "subscription").map(s => s.id));
+  const scenarioExcluded = (scenario: string, profile: string) => {
+    const modes = input.purchaseModes && Object.hasOwn(input.purchaseModes, profile) ? input.purchaseModes[profile] : undefined;
+    return Array.isArray(modes) && modes.length > 0 && !modes.includes("subscription") && subscriptionScenarios.has(scenario);
+  };
   const requiredSlots = new Set<string>();
   const tiers = descriptor.tiers.map(tier => {
     const present = [...evidence.values()].filter(item => item.tier === tier.id);
+    const required: string[] = [];
     let complete = configurations.length > 0;
     for (const { id: scenario } of tier.scenarios) {
+      let needed = false;
       for (const profile of configurations) {
+        if (scenarioExcluded(scenario, profile)) continue;
+        needed = true;
         for (const channel of descriptor.channels) {
           for (const width of tier.widths ?? channel.widths ?? [undefined]) {
             const id = key({ scenario, tier: tier.id, profile, channel: channel.id, ...(width === undefined ? {} : { width }) });
@@ -271,9 +280,10 @@ export function evaluateObservedStorefrontFlow(
           }
         }
       }
+      if (needed) required.push(scenario);
     }
-    const state: Result = !present.length ? "not_run" : complete ? "met" : "unmet";
-    return { id: tier.id, state, required: tier.scenarios.map(scenario => scenario.id), present };
+    const state: Result = !required.length && configurations.length > 0 ? "met" : !present.length ? "not_run" : complete ? "met" : "unmet";
+    return { id: tier.id, state, required, present };
   });
   for (const item of evidence.values()) {
     if (item.refusal) findings.add(item.refusal);
@@ -295,6 +305,7 @@ export function evaluateObservedStorefrontFlow(
     bound: { state: bindingFindings.length ? "unmet" : "met", findings: bindingFindings,
       scope: "Host bindings only. Client bindings are demonstrated through the required proof channel." },
     proven: { state: input.proofFileRefusal ? "unmet"
+      : configurations.length > 0 && !tiers.some(tier => tier.required.length > 0) ? "met"
       : evidence.size === 0 ? "not_run" : tiers.some(tier => tier.required.length && tier.state !== "met") || !configurations.length ? "unmet" : "met",
       tiers, channels: descriptor.channels, configurations, findings: [...findings], ...(descriptor.gaps ? { gaps: descriptor.gaps } : {}) },
     plantedDefects,

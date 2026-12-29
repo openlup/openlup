@@ -476,3 +476,101 @@ test('owned schemas parse input before live effects or fixture reads and check t
   }
   assert.equal(logs.mock.callCount(), 8);
 });
+
+test('local mounted providerBindings.requesterKey propagates digests and fails closed on missing or invalid values', async t => {
+  const quoteOp = {
+    ...proposal,
+    name: 'store.localQuote',
+    quotes: true,
+    handler: async (_input, _actor, context) => context.quote(quoteInput),
+  } satisfies StoreOperation<{ answer: string }>;
+
+  // Non-function requesterKey is rejected immediately at host startup.
+  assert.throws(() => createApplication(
+    pendingBindings(),
+    config,
+    0,
+    { dataMode: 'preview' },
+    { storeOperations: [quoteOp], providerBindings: { requesterKey: 'not-a-function' as never } },
+  ), /OPENLUP_E_STARTER_REQUESTER_KEY_INVALID/u);
+
+  const keyA = 'a'.repeat(64);
+  const keyB = 'b'.repeat(64);
+  const stderrChunks: string[] = [];
+  t.mock.method(process.stderr, 'write', (chunk: string | Uint8Array) => {
+    stderrChunks.push(String(chunk));
+    return true;
+  });
+
+  const { action } = await host(t, {
+    storeOperations: [quoteOp],
+    providerBindings: {
+      requesterKey(request: import('node:http').IncomingMessage) {
+        const cookie = request.headers.cookie;
+        if (cookie === 'client-a') return keyA;
+        if (cookie === 'client-b') return keyB;
+        if (cookie === 'missing') return undefined;
+        if (cookie === 'invalid') return 'NOT-A-VALID-DIGEST';
+        return keyA;
+      },
+    },
+  });
+
+  // Valid digest isolates per-requester public quote quotas.
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await action('store.localQuote', { answer: 'yes' }, { cookie: 'client-a' })).status, 200);
+  }
+  assert.partialDeepStrictEqual(
+    await action('store.localQuote', { answer: 'yes' }, { cookie: 'client-a' }),
+    { status: 429, body: { code: 'starter_store_quote_throttled' } },
+  );
+  assert.equal((await action('store.localQuote', { answer: 'yes' }, { cookie: 'client-b' })).status, 200);
+
+  // Returning undefined fails closed without falling back to socket peer digest.
+  assert.deepEqual(
+    (await action('store.localQuote', { answer: 'yes' }, { cookie: 'missing' })).body,
+    { ok: false, code: 'starter_requester_unavailable' },
+  );
+
+  // Returning a non-digest fails closed with 503 and logs the actionable error code.
+  assert.deepEqual(
+    await action('store.localQuote', { answer: 'yes' }, { cookie: 'invalid' }),
+    { status: 503, body: { ok: false, code: 'starter_dependency_unavailable' } },
+  );
+  assert.ok(stderrChunks.some(line => line.includes('OPENLUP_E_STARTER_REQUESTER_KEY_INVALID')));
+
+  // Defense-in-depth: a malformed actor.requesterKey from a custom authenticator also fails closed.
+  const badAuthBindings = pendingBindings();
+  badAuthBindings.authenticate = async () => ({ customerRef: null, operatorRef: null, requesterKey: 'A'.repeat(64) });
+  const badAuthHost = await host(t, [quoteOp], badAuthBindings);
+  assert.deepEqual(
+    (await badAuthHost.action('store.localQuote', { answer: 'yes' })).body,
+    { ok: false, code: 'starter_requester_unavailable' },
+  );
+});
+
+test('providerBindings.decideReturnStock validates manual and custom owner shapes at mount time', () => {
+  assert.doesNotThrow(() => createApplication(
+    pendingBindings(),
+    config,
+    0,
+    { dataMode: 'preview' },
+    { storeOperations: [], providerBindings: { decideReturnStock: { mode: 'manual', readCondition: async () => 'intact' } } },
+  ));
+  assert.doesNotThrow(() => createApplication(
+    pendingBindings(),
+    config,
+    0,
+    { dataMode: 'preview' },
+    { storeOperations: [], providerBindings: { decideReturnStock: { readCondition: async () => 'intact', decide: async () => ({ ok: true, replayed: false }) } } },
+  ));
+  for (const bad of [{}, { mode: 'manual' }, { mode: 'other', readCondition: async () => null }, { readCondition: async () => null }]) {
+    assert.throws(() => createApplication(
+      pendingBindings(),
+      config,
+      0,
+      { dataMode: 'preview' },
+      { storeOperations: [], providerBindings: { decideReturnStock: bad as never } },
+    ), /starter_store_mount_invalid: .*"providerBindings\.decideReturnStock"/u);
+  }
+});

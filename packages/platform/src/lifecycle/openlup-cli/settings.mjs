@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { Console } from "node:console";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { promises as fs } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 let inventorySettingKey;
@@ -859,6 +859,62 @@ async function applySettings({ database, app, configuration, dryRun, exportSql, 
     }
     const script = `BEGIN;\nSET LOCAL standard_conforming_strings = on;\n${statements.join("\n")}\nCOMMIT;\n`;
     return { schemaVersion: 1, mode: "export-sql", configuration: configuration ?? null, rail: exportSql.rail, dryRun: false, results, sql: script };
+  }
+
+  if (app) {
+    const resolvedApp = resolve(app);
+    const { createSettingsBindings } = await import(pathToFileURL(resolvedApp).href);
+    const preloaded = await createSettingsBindings({ db: undefined, configuration });
+    if (preloaded && !("configurationIds" in preloaded)) {
+      let authority = preloaded.policyAuthority;
+      let starterDefaultFallback = false;
+      if (authority === undefined && typeof preloaded.stockSourceKey === "string" && preloaded.stockSourceKey.startsWith("starter-demo:")) {
+        starterDefaultFallback = true;
+        const siblingConfigPath = resolve(dirname(resolvedApp), "store.config.ts");
+        if (existsSync(siblingConfigPath)) {
+          try {
+            const siblingConfig = await import(pathToFileURL(siblingConfigPath).href);
+            const selected = typeof siblingConfig.selectConfiguration === "function"
+              ? siblingConfig.selectConfiguration(configuration ?? preloaded.file?.configuration)
+              : undefined;
+            authority = selected && Object.hasOwn(selected, "policyAuthority") && selected.policyAuthority !== undefined
+              ? selected.policyAuthority
+              : "repo";
+          } catch {
+            authority = "repo";
+          }
+        } else {
+          authority = "repo";
+        }
+      }
+      if (authority === "repo") {
+        const hint = starterDefaultFallback
+          ? "Observed: starter settings binding omitted policyAuthority and sibling owned/store.config.ts defaults to policyAuthority: 'repo'. Cause: direct database settings apply is refused while repository configuration owns policy (the next ./lifecycle up would overwrite DB writes). Fix: forward policyAuthority: resolvePolicyAuthority(config) from owned/settings-host.ts, or set policyAuthority: 'database' explicitly in owned/store.config.ts if database-managed settings are intended."
+          : "Observed: application uses policyAuthority: 'repo'. Cause: direct database settings apply is refused while repository configuration owns policy. Fix: edit your application configuration (or set policyAuthority: 'database' explicitly if database-managed settings are intended) and re-run installation.";
+        return makeRefusal("commerce_setting_apply_unsupported", {
+          path: ["policyAuthority"],
+          rule: "Direct database settings apply is refused while policyAuthority is 'repo' (repository configuration owns policy).",
+          hint,
+          remediation: {
+            retry: false,
+            action: "Edit your application configuration and re-run installation (or switch policyAuthority to 'database'), then re-run openlup settings diff / apply.",
+            command: "npm --silent run settings -- diff --app <module> --database-url <read-capable-url> --json",
+          },
+        });
+      }
+      if (authority !== undefined && authority !== "database") {
+        return makeRefusal("commerce_setting_apply_unsupported", {
+          path: ["policyAuthority"],
+          rule: "Application settings binding policyAuthority must be 'repo', 'database', or omitted.",
+          hint: `Observed: application binding returned unsupported policyAuthority ${JSON.stringify(authority)}. Cause: live database settings apply refuses unrecognized policyAuthority values fail-closed. Fix: return 'repo', 'database', or omit policyAuthority from createSettingsBindings().`,
+          remediation: {
+            retry: false,
+            action: "Correct policyAuthority in your application settings binding to 'repo' or 'database' (or omit it), then re-run openlup settings apply.",
+            command: "npm --silent run settings -- check --app <module> --json",
+          },
+        });
+      }
+    }
   }
 
   const pool = await createPool(database);

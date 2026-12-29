@@ -1820,6 +1820,7 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
   let denyDeliveryControls = false;
   let lastTransactionAction = "";
   let committedSnapshot = new Map(kvStore);
+  let connectCalls = 0;
   let workingStore = new Map(kvStore);
 
   vi.resetModules();
@@ -1830,6 +1831,7 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
       on() {}
       async end() {}
       async connect() {
+        connectCalls++;
         workingStore = new Map([...committedSnapshot.entries()].map(([k, v]) => [k, { ...v }]));
         return {
           release() {},
@@ -1895,8 +1897,10 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
     return { Pool: MockPool, Client: MockClient };
   });
 
-  const invokeCli = async (args: string[], entries = initialEntries) => {
+  const invokeCli = async (args: string[], entries = initialEntries, policyAuthority?: unknown, extraBindings: Record<string, unknown> = {}) => {
     (globalThis as Record<string, unknown>).__testSettingsApp = {
+      ...extraBindings,
+      ...(policyAuthority !== undefined ? { policyAuthority } : {}),
       file: { configuration: "sample", validate() {}, entries },
     };
     const { runSettingsCli } = await import("../../src/lifecycle/openlup-cli/settings.mjs");
@@ -2069,6 +2073,156 @@ it("proves diff rail probing, savepoint permission isolation, apply CAS/revision
     ]);
     expect(dollarExport.exit).toBe(0);
     expect(dollarExport.body.sql).toContain("DO $openlup_cas$");
+
+    // 12. policyAuthority: 'repo' and malformed values refuse live DB apply (batch, single-key, and --dry-run)
+    // before opening any DB connection, while allowing offline --export-sql and policyAuthority: 'database'.
+    const snapshotBeforeRepoRefusal = new Map(committedSnapshot);
+    const connectsBeforeRefusals = connectCalls;
+    const repoBatchRefused = await invokeCli(["apply", "--app", appPath, "--database-url", url], {
+      shipping_flat_minor: { value: 999 },
+    }, "repo");
+    expect(repoBatchRefused.exit).toBe(1);
+    expect(repoBatchRefused.body.refusal).toMatchObject({
+      code: "commerce_setting_apply_unsupported",
+      path: ["policyAuthority"],
+      hint: expect.stringContaining("policyAuthority: 'repo'"),
+      remediation: { retry: false },
+    });
+    expect(repoBatchRefused.body.refusal.hint).toContain("application configuration");
+
+    const repoSingleRefused = await invokeCli([
+      "apply", "shipping_flat_minor", "--value", "999", "--app", appPath, "--database-url", url,
+    ], { shipping_flat_minor: { value: 999 } }, "repo");
+    expect(repoSingleRefused.exit).toBe(1);
+    expect(repoSingleRefused.body.refusal).toMatchObject({
+      code: "commerce_setting_apply_unsupported",
+      path: ["policyAuthority"],
+      hint: expect.stringContaining("application configuration"),
+    });
+
+    const repoDryRunRefused = await invokeCli([
+      "apply", "shipping_flat_minor", "--value", "999", "--dry-run", "--app", appPath, "--database-url", url,
+    ], { shipping_flat_minor: { value: 999 } }, "repo");
+    expect(repoDryRunRefused.exit).toBe(1);
+    expect(repoDryRunRefused.body.refusal).toMatchObject({
+      code: "commerce_setting_apply_unsupported",
+      path: ["policyAuthority"],
+    });
+
+    for (const badAuthority of ["REPO", "repository", "", null]) {
+      const badBatch = await invokeCli(["apply", "--app", appPath, "--database-url", url], {
+        shipping_flat_minor: { value: 999 },
+      }, badAuthority);
+      expect(badBatch.exit, String(badAuthority)).toBe(1);
+      expect(badBatch.body.refusal).toMatchObject({
+        code: "commerce_setting_apply_unsupported",
+        path: ["policyAuthority"],
+        hint: expect.stringContaining("unsupported policyAuthority"),
+        remediation: { retry: false },
+      });
+      const badSingle = await invokeCli([
+        "apply", "shipping_flat_minor", "--value", "999", "--app", appPath, "--database-url", url,
+      ], { shipping_flat_minor: { value: 999 } }, badAuthority);
+      expect(badSingle.exit, String(badAuthority)).toBe(1);
+      expect(badSingle.body.refusal).toMatchObject({
+        code: "commerce_setting_apply_unsupported",
+        path: ["policyAuthority"],
+      });
+    }
+    expect(connectCalls).toBe(connectsBeforeRefusals);
+    expect(committedSnapshot).toEqual(snapshotBeforeRepoRefusal);
+
+    const repoExportSql = await invokeCli([
+      "apply", "--app", appPath, "--export-sql", "--rail", "native",
+    ], { shipping_flat_minor: { value: 999 } }, "repo");
+    expect(repoExportSql.exit).toBe(0);
+    expect(repoExportSql.body.mode).toBe("export-sql");
+
+    const dbAuthorityApplied = await invokeCli([
+      "apply", "--app", appPath, "--database-url", url,
+    ], { shipping_flat_minor: { value: 710 } }, "database");
+    expect(dbAuthorityApplied.exit).toBe(0);
+    expect(dbAuthorityApplied.body.results[0]).toMatchObject({ key: "shipping_flat_minor", action: "updated" });
+    expect(committedSnapshot.get("shipping_flat_minor")?.value_minor).toBe(710);
+
+    // 13. Upgraded 1.23.0 starter bindings omitting policyAuthority resolve sibling store.config.ts
+    // (defaulting to 'repo' pre-connection), while independent non-starter hosts remain untouched.
+    const extraDirs: string[] = [];
+    const makeStarterDir = (configSource: string) => {
+      const subDir = mkdtempSync(join(tmpdir(), "settings-cli-starter-123-"));
+      extraDirs.push(subDir);
+      const hostPath = join(subDir, "settings-host.mjs");
+      writeFileSync(hostPath, `export async function createSettingsBindings() {
+        return globalThis.__testSettingsApp;
+      }\n`);
+      writeFileSync(join(subDir, "store.config.ts"), configSource);
+      return hostPath;
+    };
+    try {
+      const starterDefaultHost = makeStarterDir(
+        `export function selectConfiguration() { return { id: "northleaf" }; }\n`,
+      );
+      const connectsBeforeStarter = connectCalls;
+      const starterDefaultRefused = await invokeCli(
+        ["apply", "--app", starterDefaultHost, "--database-url", url],
+        { shipping_flat_minor: { value: 999 } },
+        undefined,
+        { stockSourceKey: "starter-demo:northleaf" },
+      );
+      expect(starterDefaultRefused.exit).toBe(1);
+      expect(starterDefaultRefused.body.refusal).toMatchObject({
+        code: "commerce_setting_apply_unsupported",
+        path: ["policyAuthority"],
+        hint: expect.stringContaining("policyAuthority: 'repo'"),
+        remediation: { retry: false },
+      });
+      expect(starterDefaultRefused.body.refusal.hint).toContain("owned/settings-host.ts");
+      expect(starterDefaultRefused.body.refusal.hint).toContain("owned/store.config.ts");
+      expect(connectCalls).toBe(connectsBeforeStarter);
+      expect(committedSnapshot.get("shipping_flat_minor")?.value_minor).toBe(710);
+
+      const starterMalformedHost = makeStarterDir(
+        `export function selectConfiguration() { return { id: "northleaf", policyAuthority: "REPO" }; }\n`,
+      );
+      const starterMalformedRefused = await invokeCli(
+        ["apply", "--app", starterMalformedHost, "--database-url", url],
+        { shipping_flat_minor: { value: 999 } },
+        undefined,
+        { stockSourceKey: "starter-demo:northleaf" },
+      );
+      expect(starterMalformedRefused.exit).toBe(1);
+      expect(starterMalformedRefused.body.refusal).toMatchObject({
+        code: "commerce_setting_apply_unsupported",
+        path: ["policyAuthority"],
+        hint: expect.stringContaining("unsupported policyAuthority"),
+      });
+      expect(connectCalls).toBe(connectsBeforeStarter);
+
+      const starterDbHost = makeStarterDir(
+        `export function selectConfiguration() { return { id: "northleaf", policyAuthority: "database" }; }\n`,
+      );
+      const starterDbApplied = await invokeCli(
+        ["apply", "--app", starterDbHost, "--database-url", url],
+        { shipping_flat_minor: { value: 725 } },
+        undefined,
+        { stockSourceKey: "starter-demo:northleaf" },
+      );
+      expect(starterDbApplied.exit).toBe(0);
+      expect(starterDbApplied.body.results[0]).toMatchObject({ key: "shipping_flat_minor", action: "updated" });
+      expect(committedSnapshot.get("shipping_flat_minor")?.value_minor).toBe(725);
+
+      const independentHostApplied = await invokeCli(
+        ["apply", "--app", starterDefaultHost, "--database-url", url],
+        { shipping_flat_minor: { value: 740 } },
+        undefined,
+        { stockSourceKey: "custom-app:northleaf" },
+      );
+      expect(independentHostApplied.exit).toBe(0);
+      expect(independentHostApplied.body.results[0]).toMatchObject({ key: "shipping_flat_minor", action: "updated" });
+      expect(committedSnapshot.get("shipping_flat_minor")?.value_minor).toBe(740);
+    } finally {
+      for (const extra of extraDirs) rmSync(extra, { recursive: true, force: true });
+    }
   } finally {
     delete (globalThis as Record<string, unknown>).__testSettingsApp;
     vi.doUnmock("pg");

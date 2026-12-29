@@ -253,6 +253,12 @@ export declare function hashPackageEditQuote(quote: Quote): string;
 /** The entire desired set is quoted verbatim. Cadence changes never resize quantities. */
 export declare function createClassicPackageRepricer(deps: PackageEditQuotePorts & {
     readPort: PackageEditReadPort;
+    /** Only the standalone quote may retain an existing above-limit cadence on an unchanged nominal plan. */
+    allowHistoricalCadence?: (terms: {
+        subscriptionId: string;
+        nominalPlanDays: number;
+        cadenceDays: number;
+    }) => boolean;
 }): {
     quote(input: Pick<PackageEditRequest, "subscriptionId" | "planDays" | "base" | "addons">): Promise<PackageEditQuote>;
 };

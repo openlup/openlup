@@ -8,6 +8,7 @@ import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts'
 import { createNativeQuoteService } from './quote-composition.ts';
 import { bundleEditRequest } from '../shared/account-operation-schemas.ts';
 import type { EditorSubscription } from '../shared/subscription-edit.ts';
+import { resolvePolicyAuthority } from '../shared/config.ts';
 import type { PurchaseSelection } from '../shared/offer.ts';
 
 interface Template {
@@ -116,14 +117,14 @@ export async function editBundle(db: SubscriptionQueryExecutor, context: ActionC
   const config = context.config;
   const classic = config.subscriptionOffers.classic;
   const minimum = await createPostgresPackageEditReadPort(db).readMinimumBaseUnits();
-  if (minimum !== classic.minimumBaseUnits) throw new Error('subscription_reprice_terms_not_admitted');
+  if (resolvePolicyAuthority(config) !== 'database' && minimum !== classic.minimumBaseUnits) throw new Error('subscription_reprice_terms_not_admitted');
   // Reuse the quote's per-SKU aggregation with servicing terms. One-time extras
   // and checkout-only cadence and quantity restrictions belong to the initial order.
   const servicing = { ...config,
     offer: { ...config.offer, purchaseSelectionVersion: 2 as const, bundleSales: true, minUnits: minimum },
     quote: { ...config.quote, acquisition: { ...config.quote.acquisition, enabled: false } },
     subscriptionOffers: { ...config.subscriptionOffers,
-      classic: { ...classic, checkoutDays: classic.days, checkoutMinimumBaseUnits: minimum } } };
+      classic: { ...classic, minimumBaseUnits: minimum, checkoutDays: classic.days, checkoutMinimumBaseUnits: minimum } } };
   const service = createNativeQuoteService(db, installedAcquisitionPredecessors(), keyring, exclusiveTax);
   const observed = await service.quote({ cart: pkg.cart, acquisitionCapability: 'subscription-acquisition.v1' },
     { ...context, config: servicing,

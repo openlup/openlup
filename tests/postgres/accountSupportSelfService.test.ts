@@ -6,18 +6,27 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { createNativeSubscriptionDriver, createSelfServiceCommandFacade, type LegacySubscriptionRequest } from "@openlup/platform/account-support";
 import { createPostgresSubscriptionCommandStore, type SubscriptionQueryExecutor } from "@openlup/platform/subscriptions";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { AT, later, renewal } from "./subscriptionNativeFixture.js";
 
-let container: PostgresContainer | undefined, pool: Pool | undefined;
+let container: PostgresContainer | undefined, lease: PgTemplateLease | null = null, pool: Pool | undefined;
 beforeAll(async () => {
+  lease = await tryLeaseTemplateDatabase("legacy", "account-self-service");
+  if (lease) {
+    pool = new Pool({ connectionString: lease.ownerUrl });
+    return;
+  }
   if (!await dockerAvailable()) throw new Error("M12 self-service requires real PostgreSQL");
   container = await runPostgresContainer({ name: `m12-r3-self-service-${process.pid}`, password: "synthetic-conformance" });
   if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("M12 PostgreSQL unavailable");
   pool = new Pool({ connectionString: container.connectionString });
   await createPostgresMigrationRunner({ connectionString: container.connectionString }, { poolFactory: () => pool! }).apply();
 }, postgresSetupTimeoutMs);
-afterAll(async () => { await closePostgres(container, pool); }, postgresTeardownTimeoutMs);
+afterAll(async () => {
+  try { await closePostgres(container, pool); }
+  finally { await lease?.release(); }
+}, postgresTeardownTimeoutMs);
 
 const capabilities: AccountSupportCapabilities = {
   graph: "native", accountRead: { supported: false, refusalCode: "host_binding_required" },

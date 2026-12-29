@@ -54,8 +54,16 @@ it('atomically rolls back failed projection, recovers after reply loss, and keep
 it('protects source DELETE and TRUNCATE before handoff while allowing ordinary compaction metadata',async()=>{
  const p=projection();await p.initialize();const f=await paid();
  await expect(env.db.query(`DELETE FROM public.outbox_events WHERE event_type='commerce.order.paid' AND aggregate_id=$1`,[f.order])).rejects.toThrow('event_source_handoff_required');
- await env.db.query('CREATE ROLE ecommerce_truncate_probe NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOBYPASSRLS');
- await expect(env.withTransaction(async db=>{await db.query('SET LOCAL ROLE ecommerce_truncate_probe');await db.query('TRUNCATE public.outbox_events CASCADE');})).rejects.toMatchObject({code:'42501'});
+ const probeClient=await env.db.connect();
+ try{
+  await probeClient.query('BEGIN');
+  await probeClient.query('CREATE ROLE ecommerce_truncate_probe NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOBYPASSRLS');
+  await probeClient.query('SET LOCAL ROLE ecommerce_truncate_probe');
+  await expect(probeClient.query('TRUNCATE public.outbox_events CASCADE')).rejects.toMatchObject({code:'42501'});
+ }finally{
+  await probeClient.query('ROLLBACK').catch(()=>{});
+  probeClient.release();
+ }
  await env.db.query(`UPDATE public.outbox_events SET status='processed',processed_at='2000-01-01' WHERE event_type='commerce.order.paid' AND aggregate_id=$1`,[f.order]);
  await createPostgresOutboxCompactor(env.db).compact({processedDays:1,discardedDays:1,limit:100});
  expect((await source(f.order)).state).toBe('complete');
@@ -277,7 +285,9 @@ it('records subjectless legacy and guest refusals without stalling a valid fact 
 it('preserves narrow legacy event inserts without reading unrelated source owners',async()=>{
  const f=await paid(),event=randomUUID(),operation=randomUUID(),subscription=randomUUID();
  await env.db.query(`INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at) VALUES($1,$2,28,'2026-12-11')`,[subscription,f.client]);
- await env.withTransaction(async db=>{
+ const db=await env.db.connect();
+ try{
+  await db.query('BEGIN');
   await db.query(`CREATE ROLE ecommerce_legacy_insert NOLOGIN;
    GRANT USAGE ON SCHEMA public TO ecommerce_legacy_insert;
    GRANT SELECT,INSERT ON public.subscription_events,public.commerce_order_operations TO ecommerce_legacy_insert`);
@@ -286,13 +296,15 @@ it('preserves narrow legacy event inserts without reading unrelated source owner
    VALUES($1::uuid,$2::uuid,'dunning_ladder_exhausted',$1::text,'{}')`,[event,subscription]);
   await db.query(`INSERT INTO public.commerce_order_operations(id,order_id,operation_type,idempotency_key)
    VALUES($1::uuid,$2::uuid,'hold_created',$1::text)`,[operation,f.order]);
- });
- expect((await env.db.query('SELECT communication_subject_id FROM public.subscription_events WHERE id=$1',[event])).rows).toEqual([{communication_subject_id:null}]);
- expect((await env.db.query('SELECT communication_subject_id FROM public.commerce_order_operations WHERE id=$1',[operation])).rows).toEqual([{communication_subject_id:null}]);
- expect((await env.db.query('SELECT source_key FROM public.communication_event_sources WHERE source_key=ANY($1::text[])',[[`subscription:${event}`,`refund-status:${f.order}`]])).rows).toEqual([]);
- await expect(env.withTransaction(async db=>{
+  await db.query('RESET ROLE');
+  expect((await db.query('SELECT communication_subject_id FROM public.subscription_events WHERE id=$1',[event])).rows).toEqual([{communication_subject_id:null}]);
+  expect((await db.query('SELECT communication_subject_id FROM public.commerce_order_operations WHERE id=$1',[operation])).rows).toEqual([{communication_subject_id:null}]);
+  expect((await db.query('SELECT source_key FROM public.communication_event_sources WHERE source_key=ANY($1::text[])',[[`subscription:${event}`,`refund-status:${f.order}`]])).rows).toEqual([]);
   await db.query('SET LOCAL ROLE ecommerce_legacy_insert');
-  await db.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
-   VALUES($1,'subscription.activated',$2,'{}')`,[subscription,randomUUID()]);
- })).rejects.toMatchObject({code:'42501'});
+  await expect(db.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)
+   VALUES($1,'subscription.activated',$2,'{}')`,[subscription,randomUUID()])).rejects.toMatchObject({code:'42501'});
+ }finally{
+  await db.query('ROLLBACK').catch(()=>{});
+  db.release();
+ }
 });

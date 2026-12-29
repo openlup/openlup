@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 
+import { SYNTAX_CACHE_LOCATION, TYPE_AWARE_LINT_TARGETS } from "../run-eslint.mjs";
 import { findAffectedTests } from "../affected-tests.mjs";
 import { TOOLING_INPUTS, excludedToolingTests } from "../ci-test-scope.mjs";
 import { runPublicTypecheckProjects } from "../oss-public-typecheck.ts";
 import { SCRIPT, isTestEntry, sqlTreeChanges } from "./diff-checks.ts";
-import { execute, executeAsync, git } from "./exec.ts";
+import { executeAsync, git } from "./exec.ts";
+import { withStaticStageCache } from "./static-cache.ts";
 import { lastLine, tail, type AffectedSelectionMeta, type Change, type CheckResult, type FanOutCulprit, type Outcome, type SeparateTest, type TestSelection } from "./types.ts";
 
 export const CORE_SMOKE_TSCONFIG = "packages/core/tsconfig.smoke.json";
@@ -198,23 +200,51 @@ export async function astGrep(options?: SpawnOptions): Promise<CheckResult> {
     : { check: "ast-grep", status: "FAIL", detail: "structural rule errors", notes: tail(result.output) };
 }
 
-export async function astGrepHygiene(options?: SpawnOptions): Promise<CheckResult> {
-  const filewide = await executeAsync(process.execPath, ["scripts/ast-grep/check-filewide-ignore.mjs"]);
-  if (filewide.code !== 0) {
-    return { check: "ast-grep hygiene", status: "FAIL", detail: `file-wide ast-grep-ignore check failed (${filewide.seconds} s)`, notes: tail(filewide.output) };
+export async function astGrepHygiene(options?: SpawnOptions & { cache?: boolean }): Promise<CheckResult> {
+  const { cache = false, ...spawnOptions } = options ?? {};
+  const runFilewide = async (): Promise<CheckResult> => {
+    const result = await executeAsync(process.execPath, ["scripts/ast-grep/check-filewide-ignore.mjs"]);
+    return result.code === 0
+      ? { check: "ast-grep filewide ignore", status: "PASS", detail: `no file-wide ignores (${result.seconds} s)` }
+      : { check: "ast-grep filewide ignore", status: "FAIL", detail: `file-wide ast-grep-ignore check failed (${result.seconds} s)`, notes: tail(result.output) };
+  };
+  const runRuleTests = async (): Promise<CheckResult> => {
+    const result = await executeAsync("npx", ["--no", "--", "ast-grep", "test", "--skip-snapshot-tests"], options ? spawnOptions : undefined);
+    return result.code === 0
+      ? { check: "ast-grep rule tests", status: "PASS", detail: `rule tests pass (${result.seconds} s)` }
+      : { check: "ast-grep rule tests", status: "FAIL", detail: `ast-grep rule tests failed (${result.seconds} s)`, notes: tail(result.output) };
+  };
+  const cacheOptions = spawnOptions.env ? { env: spawnOptions.env } : undefined;
+  const filewide = cache ? await withStaticStageCache("ast-grep filewide ignore", runFilewide, cacheOptions) : await runFilewide();
+  if (filewide.status === "FAIL") {
+    return { check: "ast-grep hygiene", status: "FAIL", detail: filewide.detail, notes: filewide.notes };
   }
-  const tests = await executeAsync("npx", ["--no", "--", "ast-grep", "test", "--skip-snapshot-tests"], options);
-  const seconds = filewide.seconds + tests.seconds;
-  return tests.code === 0
-    ? { check: "ast-grep hygiene", status: "PASS", detail: `no file-wide ignores and rule tests pass (${seconds} s)` }
-    : { check: "ast-grep hygiene", status: "FAIL", detail: `ast-grep rule tests failed (${seconds} s)`, notes: tail(tests.output) };
+  const tests = cache ? await withStaticStageCache("ast-grep rule tests", runRuleTests, cacheOptions) : await runRuleTests();
+  if (tests.status === "FAIL") {
+    return { check: "ast-grep hygiene", status: "FAIL", detail: tests.detail, notes: tests.notes };
+  }
+  return {
+    check: "ast-grep hygiene",
+    status: "PASS",
+    detail: `${filewide.detail}; ${tests.detail}`,
+  };
 }
 
 export async function eslintChanged(changes: readonly Change[], options?: SpawnOptions): Promise<CheckResult> {
   const files = changes.filter(({ path, deleted }) => !deleted && SCRIPT.test(path)).map(({ path }) => path);
   if (files.length === 0) return { check: "eslint changed", status: "SKIP", detail: "no changed JS/TS files" };
-  const cacheArgs = processEnvironment.CI === "true" ? [] : ["--cache", "--cache-strategy", "content"];
-  const result = await executeAsync("npx", ["--no", "--", "eslint", ...cacheArgs, "--", ...files], options);
+  const needsTypeAware = files.some((file) =>
+    TYPE_AWARE_LINT_TARGETS.some((target) => file === target || file.startsWith(`${target}/`)),
+  );
+  const cacheArgs = processEnvironment.CI === "true"
+    ? []
+    : needsTypeAware
+      ? ["--cache", "--cache-strategy", "content"]
+      : ["--cache", "--cache-strategy", "content", "--cache-location", SYNTAX_CACHE_LOCATION];
+  const spawnOptions: SpawnOptions | undefined = needsTypeAware
+    ? options
+    : { ...options, env: { ...(options?.env ?? processEnvironment), OPENLUP_ESLINT_MODE: "syntax" } };
+  const result = await executeAsync("npx", ["--no", "--", "eslint", ...cacheArgs, "--", ...files], spawnOptions);
   return result.code === 0
     ? { check: "eslint changed", status: "PASS", detail: `${files.length} changed file(s) passed eslint (${result.seconds} s)` }
     : { check: "eslint changed", status: "FAIL", detail: `eslint failed on ${files.length} changed file(s)`, notes: tail(result.output) };
@@ -347,14 +377,14 @@ export async function releaseGatesHeadroom(changes: readonly Change[], typecheck
   return { check: "release-gates headroom", status: "PASS", detail: `packages/platform ${report.entryCount}/${budget.maxFiles} files, ${report.unpackedSize}/${budget.maxUnpackedBytes} unpacked bytes (${result.seconds} s)` };
 }
 
-export function vitestFiles(candidates: readonly string[], config?: string): string[] {
+export async function vitestFiles(candidates: readonly string[], config?: string): Promise<string[]> {
   const directory = mkdtempSync(join(tmpdir(), "openlup-preflight-"));
   try {
     const listing = join(directory, "files.json");
     const env: NodeJS.ProcessEnv = { ...processEnvironment, VITEST_SKIP_INSTALL_CHECKS: "1" };
     delete env.OPENLUP_VITEST_EXCLUDE_FILE;
     // `--json` takes an optional path, so it goes after the files.
-    const result = execute("npx", ["--no", "--", "vitest", "list", ...(config ? ["--config", resolve(config), "--root", dirname(config)] : []), ...candidates.map((path) => config ? relative(dirname(config), path) : path), "--filesOnly", `--json=${listing}`], { env });
+    const result = await executeAsync("npx", ["--no", "--", "vitest", "list", ...(config ? ["--config", resolve(config), "--root", dirname(config)] : []), ...candidates.map((path) => config ? relative(dirname(config), path) : path), "--filesOnly", `--json=${listing}`], { env });
     if (result.code !== 0) throw new Error(`vitest list failed: ${lastLine(result.output)}`);
     const listed = JSON.parse(readFileSync(listing, "utf8")) as Array<{ file: string }>;
     const discovered = new Set(listed.map(({ file }) => relative(process.cwd(), file).split("\\").join("/")));
@@ -365,7 +395,7 @@ export function vitestFiles(candidates: readonly string[], config?: string): str
 }
 
 /** Positive discovery from existing runner configurations; this never executes a test. */
-export function separateTestFiles(candidates: readonly string[]): SeparateTest[] {
+export async function separateTestFiles(candidates: readonly string[]): Promise<SeparateTest[]> {
   const configs = git(["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*vitest.config.*", "*playwright*.config.*"]).split("\0").filter(Boolean);
   const found: SeparateTest[] = [];
   for (const config of configs) {
@@ -375,7 +405,7 @@ export function separateTestFiles(candidates: readonly string[]): SeparateTest[]
     if (files.length === 0 || config === "vitest.config.ts") continue;
     if (/(?:^|\/)vitest\.config\./u.test(config)) {
       try {
-        for (const path of vitestFiles(files, config)) found.push({ path, command: `npx --no -- vitest list --root ${directory} --config ${basename(config)} --filesOnly` });
+        for (const path of await vitestFiles(files, config)) found.push({ path, command: `npx --no -- vitest list --root ${directory} --config ${basename(config)} --filesOnly` });
       } catch { /* An unavailable owning config leaves explicit missing discovery proof. */ }
     } else {
       // Browser suites retain their explicit setup/profile runner. Listing does
@@ -383,7 +413,7 @@ export function separateTestFiles(candidates: readonly string[]): SeparateTest[]
       // may refuse, which leaves discovery unconfirmed and actionable below.
       const browserFiles = files.filter((path) => /\.spec\.[cm]?[jt]sx?$/u.test(path));
       if (browserFiles.length === 0) continue;
-      const listing = execute("npx", ["--no", "--", "playwright", "test", "--config", config, "--list", "--reporter=json", ...browserFiles.map((path) => path.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))]);
+      const listing = await executeAsync("npx", ["--no", "--", "playwright", "test", "--config", config, "--list", "--reporter=json", ...browserFiles.map((path) => path.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))]);
       if (listing.code !== 0) continue;
       let report: { config: { rootDir: string }; suites: Array<{ file: string }> };
       try { report = JSON.parse(listing.output); } catch { continue; }
@@ -601,13 +631,13 @@ export function affectedTestCandidates(changes: readonly Change[], rootDir = pro
   return [...new Set([...direct, ...affectedTests.map(({ path }) => path)])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-export function discoverTests(changes: readonly Change[], affected = false, fullAffected = false): TestSelection {
+export async function discoverTests(changes: readonly Change[], affected = false, fullAffected = false): Promise<TestSelection> {
   if (!affected) {
     const candidates = changes.filter(({ path, deleted }) => !deleted && isTestEntry(path)).map(({ path }) => path);
     if (candidates.length === 0) return { files: [], separate: [], unknown: [] };
-    const files = vitestFiles(candidates);
+    const files = await vitestFiles(candidates);
     const outside = candidates.filter((path) => !files.includes(path));
-    const separate = outside.length > 0 ? separateTestFiles(outside) : [];
+    const separate = outside.length > 0 ? await separateTestFiles(outside) : [];
     return { files, separate, unknown: outside.filter((path) => !separate.some((entry) => entry.path === path)) };
   }
   const allPaths = changes.map(({ path }) => path);
@@ -621,9 +651,9 @@ export function discoverTests(changes: readonly Change[], affected = false, full
     ...REPOSITORY_INVARIANT_TESTS.filter((path) => existsSync(path)),
   ])].sort();
   if (candidates.length === 0) return { files: [], separate: [], unknown: [] };
-  const rootFiles = vitestFiles(candidates);
+  const rootFiles = await vitestFiles(candidates);
   const outside = candidates.filter((path) => !rootFiles.includes(path));
-  const separate = outside.length > 0 ? separateTestFiles(outside) : [];
+  const separate = outside.length > 0 ? await separateTestFiles(outside) : [];
   const unknown = outside.filter((path) => !separate.some((entry) => entry.path === path));
   const fullCost = estimateHostedTestCost(rootFiles);
   const highRiskDurableChange = allPaths.some((path) => HIGH_RISK_DURABLE_TRIGGER.test(path));

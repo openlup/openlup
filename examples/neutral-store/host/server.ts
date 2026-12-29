@@ -25,9 +25,9 @@ import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '
 import type { ActionResult } from '../shared/api.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { readStarterDiagnostic } from '../shared/refusals.ts';
-import { dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
+import { checkedRequesterKey, dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
-import { composeStoreOperations, loadStoreMount, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
+import { composeStoreOperations, loadStoreMount, refuseUnusedProviderSeams, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
 import { normalizeStoreJobsMount, createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
@@ -35,6 +35,7 @@ import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import { handleAuthHttpRequest } from './auth-routes.ts';
 import { hostRequesterKey } from './requester.ts';
 import type { createFixtureHost } from './fixture-mode.ts';
+import { applyFixtureLiveStock } from './fixture-actions.ts';
 import { superviseWorker } from './background-work.ts';
 
 const paymentElementPath = '/api/payment-element.js';
@@ -287,10 +288,23 @@ function unexpectedFailure(url: string | undefined, error: unknown): string {
 
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
   mode: ApplicationMode = { dataMode: 'preview' }, mount: unknown = ownedStoreMount, viteDevSlot?: ViteDevSlot) {
-  const activeConfig = overrideConfig ?? config;
+  const activeConfig = mode.dataMode === 'fixture' ? applyFixtureLiveStock(overrideConfig ?? config) : (overrideConfig ?? config);
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
   const { operations: mountOperations, providerBindings, providerWebhookRoutes, storeJobs } = resolveStoreMountInput(mount);
+  if (mode.dataMode !== 'fixture' && providerBindings) {
+    refuseUnusedProviderSeams({
+      fulfillment: Boolean(providerBindings.fulfillmentAdapters?.length),
+      email: providerBindings.emailTransport !== undefined,
+      invoicing: providerBindings.invoiceProvider !== undefined,
+    });
+  }
+  const configuredRequesterKey = mode.dataMode === 'fixture'
+    ? undefined
+    : activeBindings.requesterKey ?? providerBindings?.requesterKey;
+  const activeRequesterKey = configuredRequesterKey === undefined
+    ? undefined
+    : checkedRequesterKey(configuredRequesterKey);
   if (mode.dataMode !== 'fixture' && mode.cutover !== undefined) checkCutover(mode.cutover, storeJobs);
   const cronRoutes = storeJobs !== undefined && mode.dataMode !== 'fixture' ? createStarterCronRoutes(storeJobs, activeBindings.admitJob) : [];
   if (activeBindings.paymentWebhook && providerWebhookRoutes.some(route => route.path === activeBindings.paymentWebhook!.path)) {
@@ -332,7 +346,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const overridden = overrideConfig || overridePort !== undefined;
   let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort, undefined, undefined, Boolean(allowedFrame)) : originPolicy;
   const server = createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes, activeRequesterKey).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       process.stderr.write(error instanceof Error && error.message.startsWith('OPENLUP_E_') ? `${error.message}\n` : unexpectedFailure(request.url, error));
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -396,6 +410,12 @@ export function buildSsrOffersBySku(activeConfig: StoreConfig, origin: string, p
   return offersBySku;
 }
 
+class PolicyConfigUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super('starter_configuration_unavailable', { cause });
+  }
+}
+
 async function renderOwnedSsrDocument(url: URL, path: string, html: string, origin: string, activeConfig: StoreConfig,
   bindings: ApplicationBindings, viteDev?: ViteDevHandle): Promise<{ status: number; html: string } | undefined> {
   const route = resolveRoute(path, activeConfig.market);
@@ -435,6 +455,13 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   }
   // Restrict the native candidates before the selected card receives its server evidence.
   if (required && bindings.resolveBundleCards) activeConfig = await bindings.resolveBundleCards(activeConfig, catalogueProducts);
+  if (bindings.resolvePolicyConfig) {
+    try {
+      activeConfig = await bindings.resolvePolicyConfig(activeConfig);
+    } catch (error) {
+      throw new PolicyConfigUnavailableError(error);
+    }
+  }
   const offersBySku = route.key === 'home' || route.key === 'catalog' || route.key === 'product' || route.key === 'returns' || route.key === 'terms'
     ? buildSsrOffersBySku(activeConfig, origin, path, catalogueProducts, current) : {};
   const rendered = renderer({ url: `${url.pathname}${url.search}`, origin, config: activeConfig, catalogueProducts, catalogueError, offersBySku });
@@ -479,7 +506,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode,
   storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined, viteDev?: ViteDevHandle,
   providerWebhookRoutes: readonly ProviderWebhookRoute[] = [],
-  cronRoutes: readonly StarterCronRoute[] = []): Promise<void> {
+  cronRoutes: readonly StarterCronRoute[] = [],
+  activeRequesterKey?: ApplicationBindings['requesterKey']): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -548,7 +576,15 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       ? mode.fixture.selection(request, origin).bindings.authHandlers
       : bindings.authHandlers;
     const capabilities = activeAuthHandlers?.capabilities;
-    const config = bindings.resolveBundleCards ? await bindings.resolveBundleCards(activeConfig) : activeConfig;
+    let config = bindings.resolveBundleCards ? await bindings.resolveBundleCards(activeConfig) : activeConfig;
+    if (bindings.resolvePolicyConfig) {
+      try {
+        config = await bindings.resolvePolicyConfig(config);
+      } catch {
+        sendJson(response, 503, { ok: false, code: 'starter_configuration_unavailable' });
+        return;
+      }
+    }
     sendJson(response, 200, { config, artifact: { kind: 'local-candidate', setVersion: null, verified: false },
       ...(unit && unit.paths !== 'all' ? { ownedClientPaths: unit.paths } : {}),
       ...(bindings.actions['account.cart'] ? { accountCart: true } : {}),
@@ -561,7 +597,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       ? mode.fixture.selection(request, origin).bindings.authHandlers
       : bindings.authHandlers;
     if (await handleAuthHttpRequest(request, response, url, activeAuthHandlers,
-      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs, requesterKey: bindings.requesterKey })) return;
+      { padMs: mode.dataMode === 'fixture' ? 0 : activeConfig.purchase.responseFloorMs, requesterKey: activeRequesterKey })) return;
   }
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
@@ -622,6 +658,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       }
       sendActionSuccess({ ok: true, value: {
         artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: mode.dataMode,
+        configuration: activeConfig.id,
         clients: clientBuilds.map(({ name, digest }) => ({ name, digest })),
         bindings: [
           ...operations.map(name => ({ operation: name, declared: true,
@@ -650,8 +687,10 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
           sendJson(response, 200, accepted);
         }
       } };
-    const peer = isStoreOperation(operation) && mode.dataMode !== 'database' && !actor.requesterKey ? requesterKeyFor(request) : undefined;
-    if (peer) context.actor = { ...actor, requesterKey: peer };
+    if (isStoreOperation(operation) && mode.dataMode !== 'database' && !Object.hasOwn(actor, 'requesterKey')) {
+      const peer = (activeRequesterKey ?? requesterKeyFor)(request);
+      if (peer !== undefined) context.actor = { ...actor, requesterKey: peer };
+    }
     const result = isStoreOperation(operation)
       ? await storeOperations.dispatch(operation, input, context, activeBindings, fixture?.state, ownedInput)
       : await dispatchAction(activeBindings, operation, input, context);
@@ -753,7 +792,16 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       return;
     }
     const transformed = await viteDev.transformIndexHtml(`${url.pathname}${url.search}`, rawHtml);
-    const ssr = name === 'owned' ? await renderOwnedSsrDocument(url, path, transformed, hostOrigin, activeConfig, bindings, viteDev) : undefined;
+    let ssr: { status: number; html: string } | undefined;
+    try {
+      ssr = name === 'owned' ? await renderOwnedSsrDocument(url, path, transformed, hostOrigin, activeConfig, bindings, viteDev) : undefined;
+    } catch (error) {
+      if (error instanceof PolicyConfigUnavailableError) {
+        sendJson(response, 503, { ok: false, code: 'starter_configuration_unavailable' });
+        return;
+      }
+      throw error;
+    }
     const htmlSource = ssr?.html ?? transformed;
     const bytes = labelPage(htmlSource, activeConfig, path, name === 'owned', mode.dataMode === 'fixture');
     if (bytes === undefined) {
@@ -811,7 +859,11 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     if (build && !isFixtureAsset) response.setHeader(clientBuildHeader, `${build.name}:${build.digest}`);
     response.statusCode = statusCode;
     response.end(request.method === 'HEAD' ? undefined : bytes);
-  } catch {
+  } catch (error) {
+    if (error instanceof PolicyConfigUnavailableError) {
+      sendJson(response, 503, { ok: false, code: 'starter_configuration_unavailable' });
+      return;
+    }
     sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
   }
 }
@@ -878,7 +930,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
   let worker: ReturnType<typeof superviseWorker> | undefined;
   if (options.dataMode === 'fixture') {
     const { createFixtureHost } = await import('./fixture-mode.ts');
-    mode = { dataMode: 'fixture', fixture: await createFixtureHost(config, options.fixtureDefaultState, undefined,
+    mode = { dataMode: 'fixture', fixture: await createFixtureHost(applyFixtureLiveStock(config), options.fixtureDefaultState, undefined,
       { ...(frameAncestor ? { frameAncestor } : {}), separateOriginCookies: origins.length > 1 || Boolean(options.devOrigin) }) };
   } else {
     const publicationPasswordFile = options.cataloguePublicationPasswordFile;
@@ -921,6 +973,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.fulfillmentAdapters !== undefined) slotOptions.fulfillmentAdapters = slot.fulfillmentAdapters;
       if (slot?.emailTransport !== undefined) slotOptions.emailTransport = slot.emailTransport;
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
+      if (slot?.decideReturnStock !== undefined) slotOptions.decideReturnStock = slot.decideReturnStock;
       bindings = await composeNativeBindings(connectionString, originPolicy, config,
         options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
         publicationPassword, { readinessJobs: true, ...(requesterKey ? { requesterKey } : {}), ...slotOptions, ...resolvedTaxBindingOption });

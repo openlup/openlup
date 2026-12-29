@@ -37,7 +37,7 @@ import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
 import { storeMode, type StoreConfig } from '../shared/config.ts';
-import { storeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
+import { completeRefusal, storeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
 import { storeMailSigns } from '../shared/store-sign.ts';
 import { warnLegacyStore } from './demonstration-marker.ts';
 import type { StoreProviderBindings } from './store-operations.ts';
@@ -48,7 +48,8 @@ import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { createStoreEmailDelivery, testEmailTransport, type OwnedTestEmail, type StoreEmailOptions } from './email-delivery.ts';
 import { createOrderContactPrivacyContributor, identityMail, signedBody } from './order-mail.ts';
-import { resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout } from 'node:timers/promises';
 import { resolveCustomerSessionBinding, createCapturedCustomerChallengeDelivery,
   createOperatorSessionService, createPostgresOperatorIdentityStore,
@@ -85,6 +86,7 @@ import { createCheckoutRecoveryDelivery } from './checkout-recovery.ts';
 import { composePurchaseCapabilities } from './purchase-composition.ts';
 import { staffBindings, type TrustedStaff } from './staff.ts';
 import { composeAdminPortalActions, type StockCountAuthority } from './admin-composition.ts';
+import { createManualReturnStockBinding, type StoreReturnStockBinding } from './return-stock.ts';
 import { accountPolicyForMarket, portalResponder, composePortalCapabilities, composeE4Capabilities } from './e4-composition.ts';
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
@@ -93,6 +95,7 @@ import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts'
 import { createNativeQuoteService, quoteProduct } from './quote-composition.ts';
 import { refuseUnusedProviderSeams } from './store-operations.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
+import { resolveDatabasePolicyConfig } from './editor-ports.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
 import { operatorOrderInput } from '../shared/operator-operation-schemas.ts';
 
@@ -318,6 +321,60 @@ const taxAdapterMatches = (requested: string, boundAdapter: string): boolean => 
   return req === bound || (req === referenceCardProvider && bound === `${referenceCardProvider}tax`);
 };
 
+function defaultOwnedBrief(): URL {
+  const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const appRoot = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;
+  return pathToFileURL(join(appRoot, 'owned', 'brief.ts'));
+}
+
+function unreadableBriefProviders(observed: string): Error {
+  return completeRefusal(
+    'starter_brief_providers_unreadable',
+    'owned/brief.ts',
+    observed,
+    'An upgraded brief store whose owned/brief-store.ts omits config.briefProviders must read providers from owned/brief.ts; falling back to local defaults is refused.',
+    'Repair syntax or export errors in owned/brief.ts, or update owned/brief-store.ts to attach briefProviders onto StoreConfig.',
+  );
+}
+
+/** Falls back to `owned/brief.ts` providers when an upgraded brief store's `owned/brief-store.ts` omits `config.briefProviders`. */
+export async function resolveEffectiveBriefProviders(
+  config: StoreConfig,
+  briefFile?: URL,
+): Promise<StoreConfig['briefProviders']> {
+  if (config.briefProviders) return config.briefProviders;
+  if (!config.soleStore) return undefined;
+  const ownedBrief = briefFile ?? defaultOwnedBrief();
+  if (!existsSync(ownedBrief)) return undefined;
+  let loaded: unknown;
+  try {
+    loaded = await import(ownedBrief.href);
+  } catch {
+    throw unreadableBriefProviders('The store brief module owned/brief.ts could not be loaded.');
+  }
+  if (!isRecord(loaded) || !Object.hasOwn(loaded, 'brief')) {
+    throw unreadableBriefProviders('The store brief module owned/brief.ts does not export `brief`.');
+  }
+  if (loaded.brief === null || loaded.brief === undefined) return undefined;
+  if (!isRecord(loaded.brief) || !isRecord(loaded.brief.providers)) {
+    throw unreadableBriefProviders('The exported `brief` in owned/brief.ts is missing a `providers` object.');
+  }
+  if (isRecord(loaded.brief.store) && typeof loaded.brief.store.id === 'string' && loaded.brief.store.id !== config.id) return undefined;
+  const p = loaded.brief.providers;
+  const defaults = { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' } as const;
+  for (const slot of ['payments', 'email', 'tax', 'shipping'] as const) {
+    if (p[slot] !== undefined && typeof p[slot] !== 'string') {
+      throw unreadableBriefProviders(`The exported \`brief.providers.${slot}\` in owned/brief.ts must be a string.`);
+    }
+  }
+  return {
+    payments: (p.payments as string | undefined) ?? defaults.payments,
+    email: (p.email as string | undefined) ?? defaults.email,
+    tax: (p.tax as string | undefined) ?? defaults.tax,
+    shipping: (p.shipping as string | undefined) ?? defaults.shipping,
+  };
+}
+
 /** Compares brief-requested provider names against actual bound adapters; a configured name alone is never a binding. */
 export function resolveProviderBindingStatus(
   config: StoreConfig,
@@ -452,7 +509,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     savedCartPool?: pg.Pool;
     staff?: TrustedStaff;
     returnRefunds?: import('./renewal-review.ts').RecoveryReporting;
-    decideReturnStock?: import('./return-stock.ts').ReturnStockBinding;
+    decideReturnStock?: StoreReturnStockBinding;
     recoveryReporting?: import('./renewal-review.ts').RecoveryReporting;
     requesterKey?: (request: IncomingMessage) => string | undefined;
     taxAdapter?: TaxCalculationPortV1;
@@ -482,6 +539,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       + 'Fix: Pass the selected StoreConfig as argument three and the optional keyring as argument four.\n'
       + 'Recheck: Rerun the same readiness check or startup after correcting the call.');
   }
+  const briefProviders = await resolveEffectiveBriefProviders(config);
   // Computed specifiers let upgraded stores typecheck without optional owned seam modules.
   const ownedRailModule = await loadOwnedPaymentRailModule();
   const { configuredPaymentAdapter, paymentElement } = resolveOwnedPaymentComposition(ownedRailModule, options);
@@ -510,9 +568,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     : undefined;
   // A mount counts even when the optional owned file that would compose it is absent.
   refuseUnusedProviderSeams({
-    fulfillment: Boolean(options?.fulfillmentAdapters?.length) || ownedFulfillmentComposition?.mode === 'provider',
+    fulfillment: Boolean(options?.fulfillmentAdapters?.length) || ownedFulfillmentComposition?.mode === 'provider' || ownedFulfillmentComposition?.registry != null,
     email: options?.emailTransport !== undefined || ownedEmailComposition?.mode === 'provider',
-    invoicing: options?.invoiceProvider !== undefined || ownedInvoiceComposition?.mode === 'provider',
+    invoicing: options?.invoiceProvider !== undefined || ownedInvoiceComposition?.mode === 'provider' || ownedInvoiceComposition?.provider != null,
   });
   const pool = new pg.Pool({ connectionString, max: 4 });
   const publication = publicationPassword === undefined ? undefined : (() => {
@@ -844,7 +902,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return cardSetup ? { ...rail, ingress: cardSetup.ingress(db => createRail(db).ingress) } : rail;
       })()
       : undefined);
-  const providerStatus = resolveProviderBindingStatus(config, {
+  const providerStatus = resolveProviderBindingStatus(briefProviders ? { ...config, briefProviders } : config, {
     paymentKind: activePaymentRail?.provider ?? configuredPaymentAdapter?.capabilities.providerKind ?? null,
     taxAdapterKind: externalTaxKind,
     emailMode: delivery.mode,
@@ -886,13 +944,26 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring, privateCapture));
+  const decideReturnStock = options?.decideReturnStock
+    ? options.decideReturnStock.mode === 'manual'
+      ? createManualReturnStockBinding({
+        pool,
+        sourceKey: `starter-demo:${config.id}`,
+        providerRef: config.purchase.stock.providerRef,
+        staleAfter: config.purchase.stock.staleAfter,
+        stockCountAuthority,
+        readCondition: options.decideReturnStock.readCondition,
+        ...(options.decideReturnStock.now ? { now: options.decideReturnStock.now } : {}),
+      })
+      : options.decideReturnStock
+    : undefined;
   Object.assign(actions, composeAdminPortalActions({
     mail: { delivery, capture: privateCapture ?? createPrivateCapture() },
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
     ...(options?.staff ? staffBindings(options.staff) : {}),
     ...composeReturnRefunds(pool, activePaymentRail, options?.returnRefunds, taxPosting),
     orderRefunds: composeOrderRefunds(pool, activePaymentRail, taxPosting),
-    ...(options?.decideReturnStock ? { decideReturnStock: options.decideReturnStock } : {}),
+    ...(decideReturnStock ? { decideReturnStock } : {}),
     ...(options?.recoveryReporting ? { recoveryReporting: options.recoveryReporting } : {}),
     pool,
     resolveCatalogue: storefront.resolveCatalogue,
@@ -1421,12 +1492,14 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     resolvePublishedOffers: (config, shown) => storefront.resolvePublishedOffers(config, shown, (db, ...offer) =>
       quoteProduct(createNativeQuoteService(db, installedAcquisitionPredecessors(), quoteAcceptanceKeyring, exclusiveTax), ...offer)),
     resolveBundleCards: (config, products) => resolveBundleCards(pool, config, undefined, undefined, undefined, products),
+    resolvePolicyConfig: config => resolveDatabasePolicyConfig(pool, config),
     async readAvailability(config, sku) {
       const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,
         now: () => new Date().toISOString() }).readInstalled([sku]);
       const row = stock.get(sku);
       return row?.stale ? 0 : row?.availableForNewPurchases ?? null;
     },
+    ...(options?.requesterKey !== undefined ? { requesterKey } : {}),
     actions,
     authenticate,
     async close() { await Promise.resolve(sessions.close()); await Promise.all([closeReadiness && closeReadiness(), capabilities.close(),

@@ -578,7 +578,7 @@ export async function proveScaffoldFixture(app, run) {
       throw new Error('starter_scaffold_anchor_control_verdict');
     if (!/0 passed, 0 safety_only, 0 not_run \(declared\), 1 other/u.test(output))
       throw new Error('starter_scaffold_anchor_control_proof_credit');
-    const verification = JSON.parse(await requireExit('anchor_control_verify', process.execPath, ['lifecycle.mjs', 'verify', '--json'], 2));
+    const verification = JSON.parse(await requireExit('anchor_control_verify', process.execPath, ['lifecycle.mjs', 'verify', '--json'], 1));
     const proven = verification.storefront.flows.find(flow => flow.id === 'purchase_continuation')?.proven;
     const fixture = proven?.tiers.find(tier => tier.id === 'fixture_preview');
     const rejected = fixture?.present.find(row => row.scenario === 'duplicate_submit' && row.width === 320
@@ -738,7 +738,7 @@ const activationGap = 'The starter PostgreSQL driver does not produce activation
 
 async function purchaseReadiness(app, command, env, json = true) {
   const output = await command(process.execPath, ['lifecycle.mjs', 'verify', ...(json ? ['--json'] : [])],
-    app, env, browserCommandTimeoutMs, 2);
+    app, env, browserCommandTimeoutMs, 1);
   if (!json) return output;
   const { flows, sellStatus } = JSON.parse(output).storefront;
   return {
@@ -1264,8 +1264,8 @@ export async function proveOwnedFixtureCheckout(app, run) {
   const rejected = await runBrowser('wrong_build', 1, /clients_mismatch/u);
   assertVerdict(rejected, 'failed', 'clients_mismatch');
   await proveRetainedFixtureHistory(app, rejected, async () =>
-    JSON.parse(await requireExit('verify', process.execPath, ['lifecycle.mjs', 'verify', '--json'], 2)));
-  await requireExit('verify_text', process.execPath, ['lifecycle.mjs', 'verify'], 2, /Observed: failed — .*duplicate_submit.*\nCause: .*clients_mismatch/u);
+    JSON.parse(await requireExit('verify', process.execPath, ['lifecycle.mjs', 'verify', '--json'], 1)));
+  await requireExit('verify_text', process.execPath, ['lifecycle.mjs', 'verify'], 1, /Observed: failed — .*duplicate_submit.*\nCause: .*clients_mismatch/u);
 
   await declare(checkout);
   await requireExit('owned_submit', 'npm', ['run', 'proof:fixture', '--', ...duplicate], 0, /1 safety_only/u);

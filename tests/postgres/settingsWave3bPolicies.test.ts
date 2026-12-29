@@ -22,6 +22,7 @@ import {
 } from "@openlup/platform/shipping";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions } from "../../server/adapters/postgres/qualifiedInstall.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import {
   assertNativeStoreForward,
   readReviewedForwardRegistry,
@@ -84,6 +85,7 @@ const installation = {
 } as const;
 
 let container: PostgresContainer | undefined;
+let lease: PgTemplateLease | null = null;
 let owner: Pool;
 let runtime: Pool;
 
@@ -147,6 +149,12 @@ async function createClientFixture() {
 }
 
 beforeAll(async () => {
+  lease = await tryLeaseTemplateDatabase("qualified-v2", "settings-wave3b");
+  if (lease) {
+    owner = new Pool({ connectionString: lease.ownerUrl, options: "-c timezone=UTC" });
+    runtime = new Pool({ connectionString: lease.runtimeUrl, options: "-c role=service_role -c timezone=UTC" });
+    return;
+  }
   container = await runPostgresContainer({
     name: `settings-wave3b-policies-${process.pid}`,
     password: "synthetic-conformance",
@@ -190,7 +198,10 @@ beforeEach(async () => {
   ]);
 });
 
-afterAll(() => closePostgres(container, [owner, runtime]), postgresTeardownTimeoutMs);
+afterAll(async () => {
+  try { await closePostgres(container, [owner, runtime]); }
+  finally { await lease?.release(); }
+}, postgresTeardownTimeoutMs);
 
 it("matches Wave 3B-1 reviewed native-store forward registry and enforces search_path and grants", async () => {
   const manifest = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")) as {

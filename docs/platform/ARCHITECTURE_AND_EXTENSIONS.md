@@ -2092,6 +2092,14 @@ nominal plan preserves an extended delivery cadence. A retired current line uses
 its frozen renewal amount only for the comparison baseline; retained desired
 lines must still resolve in the subscription-sellable catalogue.
 
+For a standalone quote, `createClassicPackageRepricer` can retain a stored
+cadence above `MAX_CADENCE_DAYS` when the nominal plan is unchanged and
+`allowHistoricalCadence` returns `true`. Only positive safe integers qualify.
+The comparison uses frozen billing amounts. The host quote port must accept
+the retained cadence for the desired lines. Its checks and subscription terms
+admission still apply. This option grants no permission to schedule a new
+interval or apply it through the PostgreSQL editor.
+
 Preview has no command key. It records a content-keyed, one-use quote with a
 15-minute expiry, current/new totals, ordered line evidence, the host's quoted
 composition constraint and template version. Apply persists that accepted

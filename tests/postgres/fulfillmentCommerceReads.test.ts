@@ -9,27 +9,39 @@ import { createPostgresDestinationPort } from '@openlup/platform/commerce/server
 import { evaluateCommerceFulfillmentEligibility } from '@openlup/platform/commerce';
 import { createPostgresMigrationRunner } from '../../server/adapters/postgres/migrationRunner.js';
 import { qualifiedPostgresStartupOptions } from '../../server/adapters/postgres/qualifiedInstall.js';
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from '../helpers/pgTemplateBroker.js';
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from '../helpers/postgresContainer.js';
 describe.each(['default', 'Etc/GMT-9', 'Etc/GMT+5'])('shipment reads in %s', zone => {
 const zoneOptions = zone === 'default' ? '' : ` -c timezone=${zone}`;
-let container: PostgresContainer | undefined, owner: Pool, runtime: Pool;
+let container: PostgresContainer | undefined, lease: PgTemplateLease | null = null, owner: Pool, runtime: Pool;
 const selection = { generation: 'qualified-v2', roleMode: 'installer-managed', bootstrapLogin: 'postgres', migrationLogin: 'postgres', runtimeLogin: 'fulfillment_reads_runtime', restoreLogin: 'fulfillment_reads_restore' } as const;
+let activeRuntimeLogin: string = selection.runtimeLogin;
 beforeAll(async () => {
-  container = await runPostgresContainer({ name: `fulfillment-reads-${process.pid}`, password: 'synthetic-conformance' });
-  expect(await waitForPostgresTcpReady(container.connectionString)).toBe(true);
-  const root = new Pool({ connectionString: container.connectionString });
-  for (const role of [selection.runtimeLogin, selection.restoreLogin]) await root.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
-  await root.end();
-  owner = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(selection) + zoneOptions });
-  await createPostgresMigrationRunner({ connectionString: container.connectionString }, { installation: selection, poolFactory: () => owner }).apply();
-  const url = new URL(container.connectionString); url.username = selection.runtimeLogin;
-  runtime = new Pool({ connectionString: url.toString(), options: '-c role=service_role' + zoneOptions });
+  lease = await tryLeaseTemplateDatabase('qualified-v2', 'fulfillment-reads');
+  if (lease) {
+    owner = new Pool({ connectionString: lease.ownerUrl, options: zoneOptions.trim() || undefined });
+    runtime = new Pool({ connectionString: lease.runtimeUrl, options: '-c role=service_role' + zoneOptions });
+    activeRuntimeLogin = lease.runtimeLogin;
+  } else {
+    container = await runPostgresContainer({ name: `fulfillment-reads-${process.pid}`, password: 'synthetic-conformance' });
+    expect(await waitForPostgresTcpReady(container.connectionString)).toBe(true);
+    const root = new Pool({ connectionString: container.connectionString });
+    for (const role of [selection.runtimeLogin, selection.restoreLogin]) await root.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
+    await root.end();
+    owner = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(selection) + zoneOptions });
+    await createPostgresMigrationRunner({ connectionString: container.connectionString }, { installation: selection, poolFactory: () => owner }).apply();
+    const url = new URL(container.connectionString); url.username = selection.runtimeLogin;
+    runtime = new Pool({ connectionString: url.toString(), options: '-c role=service_role' + zoneOptions });
+  }
   const actual = (await runtime.query('SHOW TimeZone')).rows[0].TimeZone;
   expect(actual).toBe(zone === 'default' ? 'Etc/UTC' : zone);
   expect((await owner.query('SHOW TimeZone')).rows[0].TimeZone).toBe(actual);
   console.info(`Shipment read TimeZone: requested=${zone}; runtime=${actual}; owner=${actual}`);
 }, postgresSetupTimeoutMs);
-afterAll(async () => { await closePostgres(container, [owner, runtime]); }, postgresTeardownTimeoutMs);
+afterAll(async () => {
+  try { await closePostgres(container, [owner, runtime]); }
+  finally { await lease?.release(); }
+}, postgresTeardownTimeoutMs);
 const destinations = () => createPostgresDestinationPort(runtime);
 const port = () => createPostgresFulfillmentCommerceReadPort({ executor: runtime, policy: { evaluateCommerceFulfillmentEligibility }, orderMode: () => 'one_time' });
 async function fixture(status = 'created', client = randomUUID()) {
@@ -57,7 +69,7 @@ async function reserve(f: Awaited<ReturnType<typeof fixture>>) {
   return id;
 }
 it('reads full native facts under the actual restricted login with stable repeat results', async () => {
-  expect((await runtime.query('SELECT current_user,session_user')).rows).toEqual([{ current_user: 'service_role', session_user: selection.runtimeLogin }]);
+  expect((await runtime.query('SELECT current_user,session_user')).rows).toEqual([{ current_user: 'service_role', session_user: activeRuntimeLogin }]);
   const f = await fixture(); await reserve(f);
   const first = await port().getCommerceFulfillmentOrderDetail({ fulfillmentOrderId: f.shipment });
   expect(first).toMatchObject({ order: { id: f.shipment, orderId: f.order, shippingAddress: { addressId: null },

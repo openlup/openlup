@@ -3,29 +3,39 @@ import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { captureCompatiblePostgresRows, restoreCompatiblePostgresRows, type TransferPostgresQuery, type CompatiblePostgresTable } from "@openlup/platform/portability";
 
 let source: Pool, target: Pool;
 const containers: PostgresContainer[] = [];
+const leases: PgTemplateLease[] = [];
 const pools: Pool[] = [];
 beforeAll(async () => {
-  if (!await dockerAvailable()) throw new Error("M14 compatible-row proof requires owned disposable PostgreSQL");
   // Separate owned clusters: the immutable auth forward creates global roles.
-  // A second database in one existing cluster is an explicit install gap.
+  // A second database in one existing cluster uses template cloning via broker.
   for (const label of ["source", "target"]) {
+    const lease = await tryLeaseTemplateDatabase("legacy", `portability-${label}`);
+    if (lease) {
+      leases.push(lease);
+      pools.push(new Pool({ connectionString: lease.ownerUrl }));
+      continue;
+    }
+    if (!await dockerAvailable()) throw new Error("M14 compatible-row proof requires owned disposable PostgreSQL");
     const container = await runPostgresContainer({ name: `m14-compatible-${label}-${process.pid}`, password: "synthetic-transfer" });
     containers.push(container);
     if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("M14 PostgreSQL unavailable");
-    pools.push(new Pool({ connectionString: container.connectionString }));
-  }
-  [source, target] = pools;
-  for (const pool of [source, target]) {
+    const pool = new Pool({ connectionString: container.connectionString });
+    pools.push(pool);
     const runner = createPostgresMigrationRunner({ connectionString: "owned-test-pool" }, { poolFactory: () => pool });
     await runner.apply();
   }
+  [source, target] = pools;
 }, postgresSetupTimeoutMs);
-afterAll(() => closePostgres(containers, pools), postgresTeardownTimeoutMs);
+afterAll(async () => {
+  try { await closePostgres(containers, pools); }
+  finally { await Promise.allSettled(leases.map((lease) => lease.release())); }
+}, postgresTeardownTimeoutMs);
 
 async function transaction<T>(pool: Pool, readOnly: boolean, work: (db: TransferPostgresQuery) => Promise<T>): Promise<T> {
   const client = await pool.connect();

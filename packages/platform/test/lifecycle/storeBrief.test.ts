@@ -10,7 +10,7 @@ import { z } from "zod";
 import { readInput } from "../../src/lifecycle/brief/files.js";
 import { readImageFacts } from "../../src/lifecycle/brief/image.js";
 import { briefSchema, describeField } from "../../src/lifecycle/brief/schema.js";
-import { checkStoreBrief, storeBriefJsonSchema } from "../../src/lifecycle/index.js";
+import { checkStoreBrief, storeBriefJsonSchema, type StoreBrief } from "../../src/lifecycle/index.js";
 import encoded from "./fixtures/brief-images.json" with { type: "json" };
 
 // The real functions, with their calls counted.
@@ -162,7 +162,19 @@ describe("checkStoreBrief accepts", () => {
     expect(subOnlyReport.brief?.offer).toEqual({ profile: "subscription_first", leadingMode: "subscription", permittedPurchaseModes: ["subscription"] });
     expect(subOnlyReport.brief?.products[0]?.permittedPurchaseModes).toEqual(["subscription"]);
 
-    // CSV one_time column produces the exact same normalized form as inline JSON.
+    // Omitting offer.leadingMode with a mix of subscription-only and dual-mode products derives subscription_first cleanly.
+    const mixedOmittedLead = {
+      ...brief(),
+      products: [
+        { ...product(1), subscribable: true, oneTime: false },
+        { ...product(2), subscribable: true, oneTime: true },
+      ],
+    };
+    const mixedOmittedReport = await check(mixedOmittedLead);
+    expect(mixedOmittedReport.findings).toEqual([]);
+    expect(mixedOmittedReport.brief?.offer).toEqual({ profile: "subscription_first", leadingMode: "subscription", permittedPurchaseModes: ["one_time", "subscription"] });
+
+    // CSV one_time column produces the exact same normalized form as inline JSON (including derived subscription_first).
     const csvHeader = `${header},one_time`;
     const csvRows = [
       csvHeader,
@@ -171,6 +183,7 @@ describe("checkStoreBrief accepts", () => {
     ].join("\n");
     const csvReport = await withCsv(csvRows);
     expect(csvReport.findings).toEqual([]);
+    expect(csvReport.brief?.offer).toEqual({ profile: "subscription_first", leadingMode: "subscription", permittedPurchaseModes: ["one_time", "subscription"] });
     expect(csvReport.brief?.products.map(({ sku, oneTime, permittedPurchaseModes }) => ({ sku, oneTime, permittedPurchaseModes }))).toEqual([
       { sku: "P-1", oneTime: false, permittedPurchaseModes: ["subscription"] },
       { sku: "P-2", oneTime: true, permittedPurchaseModes: ["one_time", "subscription"] },
@@ -303,6 +316,7 @@ const inlineCases: Case[] = [
   ["subscription-leading without plans", input => { delete input.plans; input.offer = { leadingMode: "subscription" }; for (const row of input.products) row.subscribable = false; }, ["brief_offer_invalid", "/offer/leadingMode"]],
   ["subscription-leading without subscribable products", input => { input.offer = { leadingMode: "subscription" }; for (const row of input.products) row.subscribable = false; }, ["brief_plan_invalid", "/plans"], ["brief_offer_invalid", "/offer/leadingMode"]],
   ["one-time-leading without one-time products", input => { input.offer = { leadingMode: "one_time" }; for (const row of input.products) row.oneTime = false; }, ["brief_offer_invalid", "/offer/leadingMode"]],
+  ["one-time-leading with a subscription-only product alongside a dual-mode product", input => { input.offer = { leadingMode: "one_time" }; input.products[0].oneTime = false; input.products[1].oneTime = true; }, ["brief_offer_invalid", "/offer/leadingMode"]],
   ["return days above limit", input => { input.returns = { days: 366 }; }, ["brief_returns_invalid", "/returns/days"]],
   ["negative return days", input => { input.returns = { days: -1 }; }, ["brief_returns_invalid", "/returns/days"]],
   ["empty return reasons", input => { input.returns = { reasons: [] }; }, ["brief_returns_invalid", "/returns/reasons"]],
@@ -353,6 +367,20 @@ describe("checkStoreBrief refuses", () => {
   ];
   it.each(csvCases)("CSV: %s", async (_, csv, ...expected) => {
     expect(spots(await withCsv(csv))).toEqual(expected.map(([code, row, column, pointer]) => [code, "products.csv", row, column, pointer]));
+  });
+
+  it("refuses explicit one_time leadingMode with a subscription-only SKU in CSV products", async () => {
+    const csv = [
+      `${header},one_time`,
+      `${line({ slug: "sub-only", sku: "SUB-1", subscribable: "true" })},false`,
+      `${line({ slug: "dual-mode", sku: "DUAL-1", subscribable: "true" })},true`,
+    ].join("\n");
+    const report = await check(
+      { ...brief(), offer: { leadingMode: "one_time" }, products: { file: "products.csv" } },
+      { "products.csv": csv },
+    );
+    expect(report).toMatchObject({ formatVersion: 1, status: "refused", brief: null, omittedFindings: 0 });
+    expect(spots(report)).toEqual([["brief_offer_invalid", "brief.json", null, null, "/offer/leadingMode"]]);
   });
 
   it("explains a wrong cell the way a person can act on", async () => {
@@ -867,7 +895,7 @@ const mistakes = new Map<string, Mistake>([
   ["repeated SKU", mistake(["brief_duplicate /products/1/sku"], ["/products/1/sku", "P-1"])],
   ["repeated GTIN", mistake(["brief_duplicate /products/1/gtin"], ["/products/1/gtin", "4006381333931"])],
   ["internal GTIN", mistake(["brief_gtin_internal /products/1/gtin"], ["/products/1/gtin", "2000000000008"])],
-  ["no purchase mode", mistake(["brief_offer_invalid /products/0/oneTime"], ["/products/0/subscribable", false], ["/products/0/oneTime", false])],
+  ["no purchase mode", mistake(["brief_offer_invalid /products/0/oneTime", "brief_offer_invalid /offer/leadingMode"], ["/products/0/subscribable", false], ["/products/0/oneTime", false])],
   ["subscription first without plans", mistake(["brief_offer_invalid /offer/leadingMode", "brief_plan_invalid /products/0/subscribable", "brief_plan_invalid /products/1/subscribable"], ["/offer/leadingMode", "subscription"], ["/plans", undefined])],
   ["subscription first without subscriptions", mistake(["brief_offer_invalid /offer/leadingMode", "brief_plan_invalid /plans"], ["/offer/leadingMode", "subscription"], ["/products/0/subscribable", false], ["/products/1/subscribable", false])],
   ["one-time leading without one-time products", mistake(["brief_offer_invalid /offer/leadingMode"], ["/offer/leadingMode", "one_time"], ["/products/0/oneTime", false], ["/products/1/oneTime", false])],
@@ -898,7 +926,7 @@ const dependent: [reason: string, one: string, others: string[]][] = [
   ["Nothing repeats a refused value.", "/products/0/gtin wrong", ["repeated GTIN"]],
   ["A value that is not text names no image.", "/products/0/image wrong", ["image without text"]],
   ["It is not known whether this product has subscriptions.", "/products/0/subscribable wrong", ["no plans", "subscription first without plans", "price below a cent"]],
-  ["A non-subscribable product needs neither plans nor a subscription discount.", "no purchase mode", ["no plans", "subscription first without plans", "price below a cent"]],
+  ["A non-subscribable product needs neither plans nor a subscription discount, and a refused offer disables the one-time lead check.", "no purchase mode", ["no plans", "subscription first without plans", "price below a cent", "/offer wrong", "/offer/leadingMode wrong"]],
   ["Without subscriptions, turning off one-time also leaves no purchase mode.", "one-time leading without one-time products", ["no subscriptions"]],
   ["Without plans or subscriptions there is no discount.", "price below a cent", ["no plans", "no subscriptions", "subscription first without plans", "subscription first without subscriptions"]],
   ["A brief without plans and subscriptions is good, or reports missing plans for subscription-first.", "no plans", ["no subscriptions", "subscription first without subscriptions"]],
@@ -970,4 +998,37 @@ describe("one mistake in a brief does not hide another", () => {
     }
     expect(other.sort()).toEqual(dependent.flatMap(([, one, others]) => others.filter(name => apart(mistakes.get(one)!, mistakes.get(name)!)).map(name => [one, name].sort().join(" + "))).sort());
   });
+});
+
+it("accepts 1.23.0 StoreBrief literals without offer, oneTime, or permittedPurchaseModes while checkStoreBrief still emits them", async () => {
+  const legacyBrief: StoreBrief = {
+    format: "openlup.brief/v1",
+    store: { id: "northleaf", mode: "test_store" },
+    brand: {
+      name: "Northleaf", strapline: "Daily goods", description: "Small team.", supportEmail: "help@northleaf.example",
+      colors: { ink: "#14231b", paper: "#fbfaf6", accent: "#1f6b45", accentInk: "#ffffff", border: "#d9ddd3" },
+      hero: { alt: "Bottles", title: "Feel steady", body: "Pick a routine." },
+    },
+    market: { country: "US", currency: "USD", locale: "en", timezone: "America/New_York" },
+    products: [{
+      slug: "magnesium", sku: "MAG-60", name: "Magnesium", description: "Daily capsules.", details: "Details.",
+      contents: "60 capsules", priceMinor: 2900, subscribable: true, stock: 25, netWeightG: 90,
+    }],
+    plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountBps: 1000 },
+    shipping: { flatMinor: 500, freeFromMinor: 5000 },
+    tax: { mode: "not_calculated_test_only" },
+    providers: { payments: "simulator", email: "capture", tax: "none", shipping: "manual" },
+    target: { kind: "local" },
+  };
+  expect(legacyBrief.offer).toBeUndefined();
+  expect(legacyBrief.products[0]?.oneTime).toBeUndefined();
+  expect(legacyBrief.products[0]?.permittedPurchaseModes).toBeUndefined();
+  const checked = await check(brief());
+  expect(checked.status).toBe("valid");
+  expect(checked.brief?.offer).toEqual({
+    profile: "one_time_with_subscriptions",
+    leadingMode: "one_time",
+    permittedPurchaseModes: ["one_time", "subscription"],
+  });
+  expect(checked.brief?.products.every(item => item.oneTime === true && Array.isArray(item.permittedPurchaseModes) && item.permittedPurchaseModes.length > 0)).toBe(true);
 });

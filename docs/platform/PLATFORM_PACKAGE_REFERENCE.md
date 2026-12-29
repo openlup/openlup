@@ -3508,6 +3508,31 @@ with explicit `baseUrl`, `clientId`, `clientSecret`, `fetchImpl` and optional
 (HTTPS directory ending in `/`) and `resolveCertificate`. The resolver owns
 redirect/egress policy. Both certificates must be valid at verification time.
 
+For an unattended renewal only, call `reconcileTpayMandateDecline` separately
+with the stored attempt ID, transaction ID, amount in minor units, currency,
+`budgetMs`, HTTP client and durable `receipts` port. Read dispatch facts from
+the merchant's ledger. Reject any payer interaction or conflicting settlement.
+Atomically grant a single claim per merchant transaction after rechecking the
+binding and renewal authority. Keep it across crashes and lost replies. Record
+confirmation only after the cancel acknowledgement. On a confirmed replay the
+helper reads the transaction again without another POST.
+
+The helper requires explicit zero paid and a recognized refusal on the last
+attempt of a pending transaction. A single attempt may omit the date. Each
+supplied date must identify one valid local minute in the provider's time zone.
+With multiple attempts, each must be dated and the last must be strictly latest.
+Only a terminal unpaid readback with matching
+money and identity returns `failed` with `captureZeroConfirmed`. This grants no
+retry authority. On `review`, keep the attempt open and reconcile manually.
+Normal checkout and readback operations never call this helper.
+The budget bounds the decision and new business effects. An in-flight GET
+can finish under its own HTTP timeout, including token refresh. A late
+response cannot start a claim or turn a review into a failure. Custom clients
+must invoke the supplied `beforeDispatch` guard synchronously after any queue
+wait or authentication, immediately before sending the cancellation. If it
+throws, propagate the exception without sending or retrying. Keep the claim
+for review.
+
 Verify certificate validity and notification freshness using original raw bytes.
 A signed protected-header `iat` supplies UTC-seconds provider time; absent time
 stays null. `maxNotificationAgeSeconds` defaults to seven days, a generous

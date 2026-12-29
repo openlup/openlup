@@ -10,7 +10,7 @@ import type {
 import type { TpayHttpClient } from "./tpayHttpClient.js";
 import { refusalCapture, tpayFailureEvidence } from "./tpayFailureEvidence.js";
 import { failureEvidencePayload } from "./paymentFailureEvidence.js";
-import { parseInstant, wallClockToUtc } from "./wallClockTime.js";
+import { parseInstant, uniqueAttemptInstant, wallClockToUtc } from "./wallClockTime.js";
 import { declineCodeReading, type DeclineCodeReading } from "./declineFailureHints.js";
 import { attemptDeclineObservation, lastRefusalRow } from "./tpayDeclineEvidence.js";
 
@@ -204,6 +204,14 @@ function parseAttemptDate(value: unknown): string | null {
   if (!match) return parseDate(value);
   const [, day, month, year, hour, minute] = match;
   return wallClockToUtc(`${year}-${month}-${day}T${hour}:${minute}:00`, REPORTING_TIME_ZONE);
+}
+
+/** A cancellation needs a single, unambiguous provider minute. */
+export function uniqueAttemptDate(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}:\d{2})$/u.exec(value);
+  if (!match || match[3] === "0000") return null;
+  return uniqueAttemptInstant(`${match[3]}-${match[2]}-${match[1]}T${match[4]}:00`, REPORTING_TIME_ZONE);
 }
 
 function normalizeTpayStatus(status: string): ProviderReconciliationStatus["status"] {

@@ -740,6 +740,10 @@
     "tests/postgres/m19StorePromotionIdentity.test.ts": [
       "@src"
     ],
+    "tests/postgres/managedRenewalSnapshotDriftAndDueRetry.test.ts": [
+      "@managedCompat",
+      "@src"
+    ],
     "tests/postgres/managedSecurityUpgradePreflight.test.ts": [
       "@managedCompat",
       "packages/core/docs/guide/upgrade/",
@@ -822,6 +826,9 @@
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/neutralStorePaymentRecipes.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/neutralStoreProviderRetry.test.ts": [
       "@starter"
     ],
@@ -861,6 +868,10 @@
     ],
     "tests/postgres/neutralStoreRestart.test.ts": [
       "@starter"
+    ],
+    "tests/postgres/neutralStoreSupport.test.ts": [
+      "@starter",
+      "tests/postgres/customerAccountMutations.fixture.ts"
     ],
     "tests/postgres/neutralStoreUuid.test.ts": [
       "@starter"
@@ -919,6 +930,17 @@
     "tests/postgres/orderDraftCreatedV2Claim.test.ts": [
       "tests/postgres/customerAccountMutations.fixture.ts",
       "tests/postgres/orderMoneyV2Storage.fixture.ts"
+    ],
+    "tests/postgres/orderRefundReviewOrders.test.ts": [
+      "@src",
+      "@starter",
+      "tests/postgres/checkoutBundleFixture.ts",
+      "tests/postgres/checkoutOrderRefunds.ts",
+      "tests/postgres/checkoutUsMixedFixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/outboxAggregateClaim.test.ts": [],
     "tests/postgres/paidOrderMoneyV2Read.test.ts": [
@@ -1093,6 +1115,12 @@
       "tests/postgres/renewalOrderDestinationV2.fixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/renewalPaymentSettlesUpgrade.test.ts": [
+      "@starter",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
     "tests/postgres/retainedClientSubscriptionImport.test.ts": [],
     "tests/postgres/returnRequestCommands.test.ts": [
       "tests/postgres/subscriptionNativeFixture.ts"
@@ -1132,11 +1160,18 @@
     "tests/postgres/shippingNative.test.ts": [
       "@src"
     ],
+    "tests/postgres/starterBackup.test.ts": [
+      "@starter"
+    ],
     "tests/postgres/starterGraduationCadence.test.ts": [
       "@managedCompat"
     ],
     "tests/postgres/starterStoreMode.test.ts": [
       "@starter"
+    ],
+    "tests/postgres/starterUpgradeVolumes.test.ts": [
+      "@starter",
+      "packages/core/docs/guide/how-to/build/customize-the-starter.md"
     ],
     "tests/postgres/storeJourneyAcceptance.test.ts": [],
     "tests/postgres/storeJourneyChallengeTransfer.test.ts": [],

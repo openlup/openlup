@@ -10,7 +10,10 @@ import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardow
 const oldPause = readFileSync("db/platform/migrations/20260812100000_customer_subscription_pause_actor.sql", "utf8").match(/CREATE FUNCTION[\s\S]*?\n\$\$;/u)![0].replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION");
 const oldControl = readFileSync("db/platform/migrations/20260813200000_customer_subscription_control.sql", "utf8");
 const oldBundle = ["preview", "apply"].map(action => oldControl.match(new RegExp(`CREATE FUNCTION public.customer_subscription_${action}_bundle_as_actor\\([\\s\\S]*?\\n\\$\\$;`, "u"))![0].replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION")).join("\n");
-const at = "2026-11-06T00:00:00Z", later = "2027-01-01T00:00:00Z";
+const at = "2026-11-06T00:00:00Z";
+// Actor previews use the database clock. Keep this editable cycle well
+// beyond the 72-hour cutoff, independently of the retained history.
+const later = "2099-01-01T00:00:00Z";
 const commandKey = (actor: string, key: string) => `command:${createHash("sha256").update(`${actor}:${key}`).digest("hex")}`;
 
 describe.each(["legacy", "qualified-v2", "qualified-admin"] as const)("customer key isolation on %s", profile => {

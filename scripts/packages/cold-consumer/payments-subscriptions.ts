@@ -122,11 +122,12 @@ assert.equal(calls,1); assert(!JSON.stringify(result.persistence).includes("tran
 const second = await import("@openlup/platform/${secondaryEntry}");
 const secondFactory = "create" + "T" + "payPaymentAdapter";
 const secondCapabilities = "t" + "payPaymentCapabilities";
-assert.deepEqual(Object.keys(second).sort(), [secondFactory, secondCapabilities, "createTpayPaymentExecutionAdapter", "createTpayPaymentReconciliationProvider", "createTpayHttpClient", "createTpayWebhookVerifyPort", "normalizeTpayFailureEvidence", "aliasValue", "ProviderAttemptPreDispatchError"].sort());
+assert.deepEqual(Object.keys(second).sort(), [secondFactory, secondCapabilities, "createTpayPaymentExecutionAdapter", "createTpayPaymentReconciliationProvider", "createTpayHttpClient", "createTpayWebhookVerifyPort", "normalizeTpayFailureEvidence", "reconcileTpayMandateDecline", "aliasValue", "ProviderAttemptPreDispatchError"].sort());
 for (const entry of ["payments", "payments/contracts"]) {
  const neutral = await import("@openlup/platform/" + entry);
  for (const name of [...Object.keys(adapter), ...Object.keys(second)]) assert(!Object.hasOwn(neutral, name), "vendor leaked to neutral entry");
 }
+assert.equal(typeof second.reconcileTpayMandateDecline, "function");
 assert.equal(second[secondCapabilities].exactAbsence,"unsupported");
 assert.equal(second[secondCapabilities].refundCreate,"unsupported");
 assert.equal(second[secondCapabilities].authorizationCaptureSplit,"unsupported");

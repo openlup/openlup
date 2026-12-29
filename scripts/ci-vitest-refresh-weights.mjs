@@ -33,17 +33,37 @@ function readFileTimings(log, files) {
   return timings;
 }
 
+function deduplicateDurationAliases(durations, files) {
+  let removedAliases = 0;
+  for (const file of files) {
+    const digest = digestKeyForPath(file);
+    if (!durations.has(file) || !durations.has(digest)) continue;
+    // Keep the plain key while retaining the higher timeout ceiling until a live measurement updates it.
+    durations.set(file, Math.max(durations.get(file), durations.get(digest)));
+    durations.delete(digest);
+    removedAliases += 1;
+  }
+  return removedAliases;
+}
+
 export function refreshShardWeights(log, manifest, files) {
   const measured = readFileTimings(log, files);
   if (measured.size === 0) throw new Error("No root Vitest file timings found in the input log.");
   const liveKeys = new Set(files);
   for (const file of files) liveKeys.add(digestKeyForPath(file));
   const durations = new Map(Object.entries(manifest.durationsMs).filter(([key]) => liveKeys.has(key)));
+  deduplicateDurationAliases(durations, files);
   for (const [file, duration] of measured) {
     // Preserve existing keys and use the manifest's neutral key form for new ones.
-    durations.set(durations.has(file) ? file : digestKeyForPath(file), duration);
+    const digest = digestKeyForPath(file);
+    if (durations.has(file)) {
+      durations.set(file, duration);
+      durations.delete(digest);
+    } else {
+      durations.set(digest, duration);
+    }
   }
-  const durationsMs = Object.fromEntries([...durations.keys()].sort().map(file => [file, durations.get(file)]));
+  const durationsMs = Object.fromEntries([...durations.keys()].sort(byCodeUnits).map(file => [file, durations.get(file)]));
   return { measured: measured.size, weights: { schemaVersion: 1, defaultDurationMs: manifest.defaultDurationMs, durationsMs } };
 }
 
@@ -99,9 +119,19 @@ export function refreshShardWeightsFromArtifacts(runs, manifest, files, { minRun
   const original = Object.entries(manifest.durationsMs);
   const retained = original.filter(([key]) => liveKeys.has(key));
   const durations = new Map(retained);
-  for (const [file, list] of samples) durations.set(durations.has(file) ? file : digestKeyForPath(file), Math.max(1, Math.round(computeMedian(list))));
+  const removedAliases = deduplicateDurationAliases(durations, files);
+  for (const [file, list] of samples) {
+    const median = Math.max(1, Math.round(computeMedian(list)));
+    const digest = digestKeyForPath(file);
+    if (durations.has(file)) {
+      durations.set(file, median);
+      durations.delete(digest);
+    } else {
+      durations.set(digest, median);
+    }
+  }
   const durationsMs = Object.fromEntries([...durations.keys()].sort(byCodeUnits).map((k) => [k, durations.get(k)]));
-  return { runsUsed: matchingRuns, measured: samples.size, pruned: original.length - retained.length, weights: { schemaVersion: 1, defaultDurationMs: manifest.defaultDurationMs, durationsMs } };
+  return { runsUsed: matchingRuns, measured: samples.size, pruned: original.length - retained.length + removedAliases, weights: { schemaVersion: 1, defaultDurationMs: manifest.defaultDurationMs, durationsMs } };
 }
 
 function readJsonFile(filePath) {

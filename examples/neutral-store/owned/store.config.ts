@@ -2,7 +2,7 @@ import { market } from './market.config.ts';
 import { quoteConfigurations } from './quote.config.ts';
 import { demoRenewalConfig } from './renewal.config.ts';
 import { demoRecoveryConfiguration } from '../shared/recovery-config.ts';
-import type { StoreConfig } from '../shared/config.ts';
+import { starterPolicyRevision, type StoreConfig } from '../shared/config.ts';
 import type { SubscriptionOffers } from '../shared/subscription-offer.ts';
 import { choices, set, range, type Numbers } from '../shared/policy.ts';
 import { subscriptionEditing } from './subscription-editing.ts';
@@ -18,11 +18,16 @@ function offers(days: Numbers, defaultDays: number, skus: readonly string[]): Su
 }
 
 /** Neutral starter policy defaults shared across stores; editing them here updates stores built from a brief too. */
+const defaultRenewalProtectionPayload = { renewalProtectionDays: 14 } as const;
+const defaultCheckoutRecoveryRemindersPayload = {
+  abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
+  checkoutRecovery: [{ stage: 'first', afterHours: 1 }, { stage: 'last', afterHours: 20 }],
+} as const;
 const storeDefaults = {
-  inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
-  checkoutRecoveryReminders: { revision: 'starter-1',
-    abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
-    checkoutRecovery: [{ stage: 'first', afterHours: 1 }, { stage: 'last', afterHours: 20 }] },
+  inventory: { renewalProtection: { revision: starterPolicyRevision(defaultRenewalProtectionPayload), ...defaultRenewalProtectionPayload } },
+  checkoutRecoveryReminders: { revision: starterPolicyRevision(defaultCheckoutRecoveryRemindersPayload),
+    abandonedCart: defaultCheckoutRecoveryRemindersPayload.abandonedCart,
+    checkoutRecovery: defaultCheckoutRecoveryRemindersPayload.checkoutRecovery },
   subscriptionCreation: { editWindowHours: 72 },
   purchase: {
     inputLimits: { text: 200, postalCode: 32, email: 160, name: 64, phone: 32 }, reservationMinutes: 30,
@@ -148,10 +153,8 @@ const inputs = {
   coffee: {
     id: 'coffee',
     mode: 'demo',
-    inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } },
-    checkoutRecoveryReminders: { revision: 'starter-1',
-      abandonedCart: [{ stage: 'first', afterHours: 1 }, { stage: 'gentle', afterHours: 24 }, { stage: 'last', afterHours: 72 }],
-      checkoutRecovery: [{ stage: 'first', afterHours: 1 }, { stage: 'last', afterHours: 20 }] },
+    inventory: structuredClone(storeDefaults.inventory),
+    checkoutRecoveryReminders: structuredClone(storeDefaults.checkoutRecoveryReminders),
     subscriptionCreation: { editWindowHours: 72 },
     subscriptionOffers: offers(set(14, 28, 56), 28, ['PEBBLE-LIGHT-250', 'PEBBLE-LIGHT-250-L', 'PEBBLE-LIGHT-250-EXTRA',
       'PEBBLE-MEDIUM-250', 'PEBBLE-MEDIUM-250-L', 'PEBBLE-DARK-250', 'PEBBLE-DARK-250-L']),

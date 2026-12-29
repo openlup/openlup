@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import type { CustomerBillingProfilePort,CustomerBillingProfileInput,CustomerBillingProfileDelete,CustomerBillingProfilesResponse } from '../contracts/billing.js';
 import type { CustomerAccountMutationHandlerRequest,CustomerAccountMutationHandlerResponder } from './accountMutationHandlers.js';
-export interface BillingProfileTaxPolicy { normalizeTaxId(value: string): string | null; isValidTaxId(value: string): boolean }
+export interface BillingProfileTaxPolicy {
+ normalizeTaxId(value: string): string | null;
+ isValidTaxId(value: string): boolean;
+ /** Reject the presence of client verification fields on writes, including explicit nulls. */
+ rejectClientVerification?: boolean;
+ /** Static messages for custom validation issues, suitable for translation keys. */
+ errorCodes?: Readonly<{ invalidTaxId?: string; clientVerification?: string }>;
+}
 function sanitizeBillingProfileVerification(input: CustomerBillingProfileInput): CustomerBillingProfileInput {
  const hasTrustedAssertion = input.companyVerificationLevel === 'registry_verified'
   || input.companyVerificationLevel === 'provider_verified'
@@ -18,28 +25,35 @@ function sanitizeBillingProfileVerification(input: CustomerBillingProfileInput):
 
 export function createCustomerBillingProfileSchemas(policy: BillingProfileTaxPolicy) {
  if (typeof policy.normalizeTaxId !== 'function' || typeof policy.isValidTaxId !== 'function') throw new Error('billing_tax_policy_invalid');
+ const invalidTaxId = policy.errorCodes?.invalidTaxId ?? 'billing_tax_identifier_invalid';
+ const clientVerification = policy.errorCodes?.clientVerification ?? 'billing_verification_fields_forbidden';
  const key = z.string().trim().min(8).max(180);
  const tax = z.string().trim().max(64).nullable().optional().transform((value,ctx) => {
   if (value === undefined) return undefined;
   if (!value) return null;
   let normalized: string | null;
   try { normalized = policy.normalizeTaxId(value); }
-  catch { ctx.addIssue({ code: 'custom',message: 'billing_tax_identifier_invalid' });return z.NEVER; }
+  catch { ctx.addIssue({ code: 'custom',message: invalidTaxId });return z.NEVER; }
   if (normalized === null || normalized === '') return null;
   if (typeof normalized !== 'string' || normalized.length > 64) {
-   ctx.addIssue({ code: 'custom',message: 'billing_tax_identifier_invalid' });
+   ctx.addIssue({ code: 'custom',message: invalidTaxId });
    return z.NEVER;
   }
   let valid = false;
   try { valid = policy.isValidTaxId(normalized) === true; }
   catch { valid = false; }
   if (!valid) {
-   ctx.addIssue({ code: 'custom',message: 'billing_tax_identifier_invalid' });
+   ctx.addIssue({ code: 'custom',message: invalidTaxId });
    return z.NEVER;
   }
   return normalized;
  });
- const input = z.object({ idempotencyKey: key,profileId: z.guid().optional(),label: z.string().trim().max(120).nullable().optional(),fullName: z.string().trim().min(1).max(200),email: z.string().trim().toLowerCase().email().max(320),phone: z.string().trim().max(64).nullable().optional(),companyName: z.string().trim().max(200).nullable().optional(),taxId: tax,companyVerificationLevel: z.enum(['registry_verified','provider_verified','manual_unverified','invalid']).nullable().optional(),companyIdentitySource: z.string().trim().max(120).nullable().optional(),companyIdentityEvidenceHash: z.string().trim().max(160).nullable().optional(),isDefault: z.boolean().optional() }).strict();
+ const fields = z.object({ idempotencyKey: key,profileId: z.guid().optional(),label: z.string().trim().max(120).nullable().optional(),fullName: z.string().trim().min(1).max(200),email: z.string().trim().toLowerCase().email().max(320),phone: z.string().trim().max(64).nullable().optional(),companyName: z.string().trim().max(200).nullable().optional(),taxId: tax,companyVerificationLevel: z.enum(['registry_verified','provider_verified','manual_unverified','invalid']).nullable().optional(),companyIdentitySource: z.string().trim().max(120).nullable().optional(),companyIdentityEvidenceHash: z.string().trim().max(160).nullable().optional(),isDefault: z.boolean().optional() }).strict();
+ const input = policy.rejectClientVerification === true ? fields.superRefine((data,ctx) => {
+  for (const field of ['companyVerificationLevel','companyIdentitySource','companyIdentityEvidenceHash'] as const) {
+   if (Object.hasOwn(data,field)) ctx.addIssue({ code: 'custom',path: [field],message: clientVerification });
+  }
+ }) : fields;
  const profile = z.object({profileId:z.guid(),label:z.string().nullable(),fullName:z.string(),email:z.string().email(),phone:z.string().nullable(),companyName:z.string().nullable(),taxId:z.string().nullable(),companyVerificationLevel:z.enum(['registry_verified','provider_verified','manual_unverified','invalid']).nullable().optional(),companyIdentitySource:z.string().nullable().optional(),companyIdentityEvidenceHash:z.string().nullable().optional(),isDefault:z.boolean(),createdAt:z.iso.datetime({offset:true}),updatedAt:z.iso.datetime({offset:true})}).strict();
  const response = z.object({contractVersion:z.literal('customer.billing.v1'),ordererProfiles:z.array(profile)}).strict();
  return { input,response,remove: z.object({ idempotencyKey: key,profileId: z.guid() }).strict() };

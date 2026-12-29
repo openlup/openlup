@@ -7,6 +7,7 @@ import {
   closeCustomerDiagnosticRuntimeLanes
 } from "../../server/runtime/observability/customerDiagnosticHistoryBinding.js";
 import type { VercelRequest } from "../../server/_lib/types/vercel.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import {
   closePostgres,
   dockerAvailable,
@@ -21,19 +22,26 @@ const subject = "d2000000-0000-4000-8000-000000000001",
   other = "d2000000-0000-4000-8000-000000000002";
 const operator = "d2000000-0000-4000-8000-000000000003",
   denied = "d2000000-0000-4000-8000-000000000004";
-let pool: Pool | undefined, container: PostgresContainer | undefined;
+let pool: Pool | undefined, container: PostgresContainer | undefined, lease: PgTemplateLease | null = null, databaseUrl: string;
 let binding: ReturnType<typeof createM12SupportReadBinding>;
 const business = async () => (await pool!.query("SELECT id,principal_id,email,lifecycle_stage FROM public.clients ORDER BY id")).rows;
 let before: unknown;
 beforeAll(
   async () => {
-    if (!await dockerAvailable()) throw new Error(
-      "R2 PostgreSQL acceptance proof unavailable: Docker daemon unreachable; this is missing proof, never a skip-pass"
-    );
-    container = await runPostgresContainer({ name: `m12-r2-${process.pid}`, password: "synthetic-read-proof" });
-    if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("R2 PostgreSQL TCP unavailable");
-    pool = new Pool({ connectionString: container.connectionString });
-    await createPostgresMigrationRunner({ connectionString: container.connectionString }, { poolFactory: () => pool! }).apply();
+    lease = await tryLeaseTemplateDatabase("legacy", "account-support-reads");
+    if (lease) {
+      databaseUrl = lease.ownerUrl;
+      pool = new Pool({ connectionString: databaseUrl });
+    } else {
+      if (!await dockerAvailable()) throw new Error(
+        "R2 PostgreSQL acceptance proof unavailable: Docker daemon unreachable; this is missing proof, never a skip-pass"
+      );
+      container = await runPostgresContainer({ name: `m12-r2-${process.pid}`, password: "synthetic-read-proof" });
+      if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("R2 PostgreSQL TCP unavailable");
+      databaseUrl = container.connectionString;
+      pool = new Pool({ connectionString: databaseUrl });
+      await createPostgresMigrationRunner({ connectionString: databaseUrl }, { poolFactory: () => pool! }).apply();
+    }
     await pool.query(
       "INSERT INTO public.clients(id,principal_id,email,lifecycle_stage) VALUES ($1,$1,'read-a@example.invalid','customer'),($2,$2,'read-b@example.invalid','customer')",
       [subject, other]
@@ -44,7 +52,7 @@ beforeAll(
     );
     const env = {
       PLATFORM_BUNDLE: "node-postgres",
-      DATABASE_URL: container.connectionString,
+      DATABASE_URL: databaseUrl,
       COMMERCE_CUSTOMER_DIAGNOSTIC_HISTORY_ENABLED: "true",
       CUSTOMER_DIAGNOSTIC_RETENTION_DAYS: "30"
     };
@@ -53,7 +61,7 @@ beforeAll(
       enabled: true,
       graph: "native",
       authorize: async () => ({ operatorId: operator, isMachineActor: false }),
-      native: { connectionString: container.connectionString },
+      native: { connectionString: databaseUrl },
       diagnostics
     });
     before = await business();
@@ -62,8 +70,12 @@ beforeAll(
 );
 afterAll(
   async () => {
-    await closeCustomerDiagnosticRuntimeLanes();
-    await closePostgres(container, pool);
+    try {
+      await closeCustomerDiagnosticRuntimeLanes();
+      await closePostgres(container, pool);
+    } finally {
+      await lease?.release();
+    }
   },
   postgresTeardownTimeoutMs
 );
@@ -85,7 +97,7 @@ it.each(["search", "summary", "snapshot"] as const)(
 it("refuses an actual inactive native operator without business changes", async () => {
   const inactive = createM12SupportReadBinding({ enabled: true, graph: "native",
     authorize: async () => ({ operatorId: denied, isMachineActor: false }),
-    native: { connectionString: container!.connectionString }
+    native: { connectionString: databaseUrl }
   });
   // The native read adapter translates SQL refusals to this public error.
   await expect(inactive.getCustomerJourney({ subjectId: other, pageSize: 10 })).rejects.toThrow(/^customer_support_read_failed$/);

@@ -645,7 +645,7 @@ describe("area preflight", () => {
 
     const triggered = await runArea({ nameStatus: "A\0db/platform/migrations/20400101000000_example.sql\0M\0src/example.ts\0" });
     expect(triggered.exit).toBe(0);
-    const eslintCachePrefix = processEnvironment.CI === "true" ? "" : "--cache --cache-strategy content ";
+    const eslintCachePrefix = processEnvironment.CI === "true" ? "" : "--cache --cache-strategy content --cache-location .context/scratch/eslint/syntax.cache ";
     expect(triggered.calls).toContain(`npx --no -- eslint ${eslintCachePrefix}-- src/example.ts`);
     expect(triggered.calls).toContain(
       `${process.execPath} scripts/test-hosted.mjs scripts/catalog-document-boundary.test.ts scripts/packages/eslint-import-map.test.ts scripts/qualified-migration-admission.test.ts scripts/reviewed-batch-forward.test.ts scripts/reviewed-native-store-forward.test.ts`,
@@ -699,10 +699,11 @@ describe("preflight report", () => {
 
   it("confirms a real root test while leaving a wrong suffix undiscovered", async () => {
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.mocked(spawn).mockImplementation(actual.spawn);
     vi.mocked(spawnSync).mockImplementation(actual.spawnSync);
-    expect(vitestFiles(["scripts/preflight.test.ts", "scripts/preflight.test.tsx"]))
+    expect(await vitestFiles(["scripts/preflight.test.ts", "scripts/preflight.test.tsx"]))
       .toEqual(["scripts/preflight.test.ts"]);
-    expect(vitestFiles(["packages/core/test/agent-context-cli.test.ts", "packages/core/test/agent-context-cli.test.tsx"], "packages/core/vitest.config.ts"))
+    expect(await vitestFiles(["packages/core/test/agent-context-cli.test.ts", "packages/core/test/agent-context-cli.test.tsx"], "packages/core/vitest.config.ts"))
       .toEqual(["packages/core/test/agent-context-cli.test.ts"]);
   });
   it("reports cheap failures before package builds and still retains the build failure", async () => {
@@ -803,7 +804,7 @@ describe("preflight report", () => {
 
     const pass = await runEslint(0);
     expect(pass.exit).toBe(0);
-    const eslintCachePrefix = processEnvironment.CI === "true" ? "" : "--cache --cache-strategy content ";
+    const eslintCachePrefix = processEnvironment.CI === "true" ? "" : "--cache --cache-strategy content --cache-location .context/scratch/eslint/syntax.cache ";
     const eslintCall = pass.calls.indexOf(`npx --no -- eslint ${eslintCachePrefix}-- scripts/a.ts src/b.tsx scripts/untracked.mjs`);
     expect(eslintCall).toBeGreaterThan(-1);
     expect(eslintCall).toBeLessThan(pass.calls.indexOf("npm run prelint"));
@@ -1080,9 +1081,9 @@ describe("preflight report", () => {
     expect(testDiscoveryVerdict({ files: [], separate: [], unknown: [] })).toMatchObject({ status: "SKIP" });
   });
 
-  it("uses actual discovery results for package and browser ownership without executing their tests", () => {
+  it("uses actual discovery results for package and browser ownership without executing their tests", async () => {
     const commands: string[] = [];
-    vi.mocked(spawnSync).mockImplementation(((command, args) => {
+    mockChildProcesses((command, args) => {
       commands.push(`${command} ${(args ?? []).join(" ")}`);
       if (command === "git") return { status: 0, stdout: "vitest.config.ts\0packages/core/vitest.config.ts\0playwright.checkout.config.ts\0", stderr: "" };
       if (args?.includes("vitest")) {
@@ -1091,18 +1092,18 @@ describe("preflight report", () => {
         return { status: 0, stdout: "", stderr: "" };
       }
       return { status: 0, stdout: JSON.stringify({ config: { rootDir: `${process.cwd()}/tests/preview/checkout` }, suites: [{ file: "journey.spec.ts" }] }), stderr: "" };
-    }) as typeof spawnSync);
+    });
     const candidates = ["packages/core/test/separate.test.ts", "packages/core/test/misnamed.test.tsx", "tests/preview/checkout/journey.spec.ts", "tests/unowned/new.test.ts"];
-    expect(separateTestFiles(candidates).map(({ path }) => path)).toEqual(["packages/core/test/separate.test.ts", "tests/preview/checkout/journey.spec.ts"]);
+    expect((await separateTestFiles(candidates)).map(({ path }) => path)).toEqual(["packages/core/test/separate.test.ts", "tests/preview/checkout/journey.spec.ts"]);
     expect(commands.filter((command) => command.includes("npx")).every((command) => command.includes(" list ") || command.includes(" --list "))).toBe(true);
     expect(commands.join("\n")).not.toContain("npm test");
   });
 
-  it("keeps a separate runner's unavailable setup explicit as unconfirmed discovery", () => {
-    vi.mocked(spawnSync).mockImplementation(((command) => command === "git"
+  it("keeps a separate runner's unavailable setup explicit as unconfirmed discovery", async () => {
+    mockChildProcesses((command) => command === "git"
       ? { status: 0, stdout: "playwright.checkout.config.ts\0", stderr: "" }
-      : { status: 1, stdout: "", stderr: "owned profile setup required" }) as typeof spawnSync);
-    expect(separateTestFiles(["tests/preview/checkout/journey.spec.ts"])).toEqual([]);
+      : { status: 1, stdout: "", stderr: "owned profile setup required" });
+    expect(await separateTestFiles(["tests/preview/checkout/journey.spec.ts"])).toEqual([]);
   });
   it("prints one status line per check", () => {
     expect(formatCheckLine({ check: "typecheck", status: "PASS", detail: "the tree compiles to its signed debt. (27 s)" }))
@@ -1385,6 +1386,43 @@ describe("shift-left preflight guards and --affected discovery", () => {
     expect(fail.lines.some((line) => line.includes("no-unused-vars"))).toBe(true);
     expect(fail.lines.some((line) => line.includes("client secret boundary violation fixture"))).toBe(true);
     expect(fail.lines.some((line) => line.includes("Invalid site lifecycle"))).toBe(true);
+  });
+
+  it("uses syntax-mode eslint cache outside TYPE_AWARE_LINT_TARGETS while keeping full type-aware eslint on protected targets", async () => {
+    const runWithChanges = async (paths: string[]) => {
+      let seenArgs: string[] = [];
+      let seenEnv: NodeJS.ProcessEnv | undefined;
+      mockChildProcesses((command, args, options) => {
+        if (command === "git") {
+          if (args?.includes("--show-toplevel")) return { status: 0, stdout: process.cwd(), stderr: "" };
+          if (args?.includes("merge-base")) return { status: 0, stdout: "a".repeat(40), stderr: "" };
+          if (args?.includes("--name-status")) {
+            return { status: 0, stdout: paths.map((p) => `M\0${p}\0`).join(""), stderr: "" };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        }
+        if (command === "npx" && args?.includes("eslint")) {
+          seenArgs = [...(args ?? [])];
+          seenEnv = options?.env;
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      });
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      expect(await main(now, ["--area"])).toBe(0);
+      return { seenArgs, seenEnv };
+    };
+
+    const syntaxOnly = await runWithChanges(["src/pages/Home.tsx"]);
+    expect(syntaxOnly.seenEnv?.OPENLUP_ESLINT_MODE).toBe("syntax");
+    if (processEnvironment.CI !== "true") {
+      expect(syntaxOnly.seenArgs).toContain("--cache-location");
+      expect(syntaxOnly.seenArgs).toContain(".context/scratch/eslint/syntax.cache");
+    }
+
+    const typeAware = await runWithChanges(["packages/platform/src/orders/index.ts", "src/pages/Home.tsx"]);
+    expect(typeAware.seenEnv?.OPENLUP_ESLINT_MODE).not.toBe("syntax");
+    expect(typeAware.seenArgs).not.toContain(".context/scratch/eslint/syntax.cache");
   });
 
   it("discovers reverse-import affected tests and pins contract tests on deleted migrations via affectedTestCandidates", () => {
@@ -2178,6 +2216,41 @@ describe("shift-left preflight guards and --affected discovery", () => {
           return { check: "ast-grep", status: "PASS", detail: "rebuilt" };
         }, { cwd: primary, env: cleanEnv });
         expect(runs).toBe(7);
+
+        // ast-grep rule tests ignore HEAD^{tree} moves, whereas ast-grep filewide ignore invalidates on tree changes.
+        let ruleTestRuns = 0;
+        let filewideRuns = 0;
+        const ruleHit1 = await withStaticStageCache("ast-grep rule tests", () => {
+          ruleTestRuns += 1;
+          return { check: "ast-grep rule tests", status: "PASS", detail: "rule tests pass (1 s)" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(ruleHit1.status).toBe("PASS");
+        expect(ruleTestRuns).toBe(1);
+        const filewideHit1 = await withStaticStageCache("ast-grep filewide ignore", () => {
+          filewideRuns += 1;
+          return { check: "ast-grep filewide ignore", status: "PASS", detail: "no file-wide ignores (0 s)" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(filewideHit1.status).toBe("PASS");
+        expect(filewideRuns).toBe(1);
+
+        mkdirSync(join(primary, "src"), { recursive: true });
+        writeFileSync(join(primary, "src/feature.ts"), "export const x = 1;\n");
+        gitRun(primary, "add", "src/feature.ts");
+        gitRun(primary, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "Feature edit");
+
+        const ruleHit2 = await withStaticStageCache("ast-grep rule tests", () => {
+          ruleTestRuns += 1;
+          return { check: "ast-grep rule tests", status: "PASS", detail: "should hit cache across code edits" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(ruleHit2.detail).toContain("[cached ");
+        expect(ruleTestRuns).toBe(1);
+
+        const filewideMiss2 = await withStaticStageCache("ast-grep filewide ignore", () => {
+          filewideRuns += 1;
+          return { check: "ast-grep filewide ignore", status: "PASS", detail: "no file-wide ignores (0 s)" };
+        }, { cwd: primary, env: cleanEnv });
+        expect(filewideMiss2.detail).not.toContain("[cached ");
+        expect(filewideRuns).toBe(2);
 
         // Test stages are never cached.
         for (const testStage of ["hosted tests", "related tests", "area guards"]) {

@@ -404,7 +404,8 @@ mkdirSync(target + "/installation"); writeFileSync(target + "/installation/brief
     expect(existsSync(new URL("installation/operator-roster.ts", starter))).toBe(true);
     expect(existsSync(new URL("installation/brief.ts", starter))).toBe(true);
     const usage = readFileSync(new URL("lifecycle.mjs", starter), "utf8");
-    expect(usage).toContain("| operator <e-mail> | sign-in-code <e-mail> |");
+    expect(usage).toContain("operator <e-mail>");
+    expect(usage).toContain("sign-in-code <e-mail>");
   });
 
   it("gives each store its own Compose project, which its later commands keep", async () => {

@@ -763,6 +763,7 @@ describe("exact-tree merge_group reuse", () => {
     expect(docLanes).toEqual({
       reuse: false,
       reuse_install_proof: true,
+      reuse_install_browser: true,
       reuse_managed_services: true,
       reuse_pgtap: true,
       reuse_blob_s3: true,
@@ -771,21 +772,49 @@ describe("exact-tree merge_group reuse", () => {
     expect(reuseDecisionLog(docLanes.reuse, "merge_group", docReasons[0]!, docLanes))
       .toContain("Partial merge-group reuse (install-proof, managed-services, pgtap, blob-s3)");
 
-    // Main advanced on packages/platform/src/: install-proof and blob-s3 must rerun; managed-services & pgtap reuse.
+    // Main advanced on packages/platform/src/: install-proof, install-browser and blob-s3 must rerun; managed-services & pgtap reuse.
     const pkgMove = makeMovedFixture(["M", "packages/platform/src/orders/index.ts"]);
     expect(await completedPullRequestLanesForMergeGroup(pkgMove.input)).toEqual({
       reuse: false,
       reuse_install_proof: false,
+      reuse_install_browser: false,
       reuse_managed_services: true,
       reuse_pgtap: true,
       reuse_blob_s3: false,
     });
 
-    // Main advanced on supabase/migrations/: pgtap and managed-services must rerun; install-proof & blob-s3 reuse.
+    // Main advanced on src/pages/Home.tsx: install-proof must rerun (reference build) while browser shards reuse cleanly.
+    const srcMove = makeMovedFixture(["M", "src/pages/Home.tsx"]);
+    const srcReasons: string[] = [];
+    const srcLanes = await resolveReuseLanes({ ...srcMove.input, onReason: r => srcReasons.push(r) });
+    expect(srcLanes).toEqual({
+      reuse: false,
+      reuse_install_proof: false,
+      reuse_install_browser: true,
+      reuse_managed_services: true,
+      reuse_pgtap: true,
+      reuse_blob_s3: true,
+    });
+    expect(reuseDecisionLog(srcLanes.reuse, "merge_group", srcReasons[0]!, srcLanes))
+      .toContain("Partial merge-group reuse (install-browser, managed-services, pgtap, blob-s3)");
+
+    // Main advanced on examples/neutral-store/host/server.ts: install-browser must rerun too.
+    const starterMove = makeMovedFixture(["M", "examples/neutral-store/host/server.ts"]);
+    expect(await completedPullRequestLanesForMergeGroup(starterMove.input)).toEqual({
+      reuse: false,
+      reuse_install_proof: false,
+      reuse_install_browser: false,
+      reuse_managed_services: true,
+      reuse_pgtap: true,
+      reuse_blob_s3: true,
+    });
+
+    // Main advanced on supabase/migrations/: pgtap and managed-services must rerun; install-proof, install-browser & blob-s3 reuse.
     const sqlMove = makeMovedFixture(["A", "supabase/migrations/20270101000000_add.sql"]);
     expect(await completedPullRequestLanesForMergeGroup(sqlMove.input)).toEqual({
       reuse: false,
       reuse_install_proof: true,
+      reuse_install_browser: true,
       reuse_managed_services: false,
       reuse_pgtap: false,
       reuse_blob_s3: true,
@@ -793,16 +822,17 @@ describe("exact-tree merge_group reuse", () => {
 
     const squash = squashFixture(sqlMove);
     expect(await resolveReuseLanes(squash.input)).toEqual({
-      reuse: false, reuse_install_proof: true, reuse_managed_services: false, reuse_pgtap: false, reuse_blob_s3: true,
+      reuse: false, reuse_install_proof: true, reuse_install_browser: true, reuse_managed_services: false, reuse_pgtap: false, reuse_blob_s3: true,
     });
     expect(squash.evidence.fetches).toEqual([]);
     expect(squash.evidence.reads).toBe(2);
 
-    // File deletion (D) or type change (T, e.g. symlink replacement) on main triggers run_package_gates -> install-proof reruns.
+    // File deletion (D) or type change (T, e.g. symlink replacement) on main triggers run_package_gates -> install-proof reruns while install-browser reuses.
     const deleteMove = makeMovedFixture(["D", "docs/platform/obsolete.md"]);
     expect(await completedPullRequestLanesForMergeGroup(deleteMove.input)).toEqual({
       reuse: false,
       reuse_install_proof: false,
+      reuse_install_browser: true,
       reuse_managed_services: true,
       reuse_pgtap: true,
       reuse_blob_s3: true,
@@ -811,6 +841,7 @@ describe("exact-tree merge_group reuse", () => {
     expect(await completedPullRequestLanesForMergeGroup(typeChangeMove.input)).toEqual({
       reuse: false,
       reuse_install_proof: false,
+      reuse_install_browser: true,
       reuse_managed_services: true,
       reuse_pgtap: true,
       reuse_blob_s3: true,
@@ -840,6 +871,7 @@ describe("exact-tree merge_group reuse", () => {
     expect(await completedPullRequestLanesForMergeGroup(failedManaged.input)).toEqual({
       reuse: false,
       reuse_install_proof: true,
+      reuse_install_browser: true,
       reuse_managed_services: false,
       reuse_pgtap: true,
       reuse_blob_s3: false,
@@ -903,6 +935,7 @@ describe("exact-tree merge_group reuse", () => {
     expect(await completedPullRequestLanesForMergeGroup(retriedManaged.input)).toEqual({
       reuse: false,
       reuse_install_proof: true,
+      reuse_install_browser: true,
       reuse_managed_services: false,
       reuse_pgtap: true,
       reuse_blob_s3: true,
@@ -1005,6 +1038,7 @@ describe("exact-tree merge_group reuse", () => {
       expect(lanes).toEqual({
         reuse: false,
         reuse_install_proof: false,
+        reuse_install_browser: false,
         reuse_managed_services: true,
         reuse_pgtap: true,
         reuse_blob_s3: false,
@@ -1042,6 +1076,7 @@ describe("exact-tree merge_group reuse", () => {
       expect(lanes).toEqual({
         reuse: false,
         reuse_install_proof: false,
+        reuse_install_browser: true,
         reuse_managed_services: false,
         reuse_pgtap: false,
         reuse_blob_s3: true,
@@ -1132,6 +1167,7 @@ describe("exact-tree merge_group reuse", () => {
         expect(await completedPullRequestLanesForMergeGroup(fMoved.input)).toEqual({
           reuse: false,
           reuse_install_proof: true,
+          reuse_install_browser: true,
           reuse_managed_services: true,
           reuse_pgtap: true,
           reuse_blob_s3: true,
@@ -1169,5 +1205,81 @@ describe("exact-tree merge_group reuse", () => {
     } finally {
       rmSync(r3.dir, { recursive: true, force: true });
     }
+  });
+
+  it("safely reuses completed lanes when pull_request run is still in_progress (e.g. advisory lookup-matrix running)", async () => {
+    const makeInProgress = ({ managedConclusion = "success", blobConclusion = "skipped", managedStatus = "completed", blobStatus = "completed", lookupStatus = "in_progress" } = {}) => {
+      const f = mergeGroupFixture();
+      f.state.run.status = "in_progress";
+      f.state.run.conclusion = "";
+      f.state.listing.workflow_runs[0]!.status = "in_progress";
+      f.state.listing.workflow_runs[0]!.conclusion = "";
+      f.state.jobs.push(
+        { id: 60, run_id: f.state.run.id, run_attempt: 1, name: "managed-services", head_sha: f.state.pr.head.sha, status: managedStatus, conclusion: managedConclusion },
+        { id: 61, run_id: f.state.run.id, run_attempt: 1, name: "blob-s3", head_sha: f.state.pr.head.sha, status: blobStatus, conclusion: blobConclusion },
+        { id: 62, run_id: f.state.run.id, run_attempt: 1, name: "lookup-matrix", head_sha: f.state.pr.head.sha, status: lookupStatus, conclusion: "" },
+      );
+      return f;
+    };
+
+    // Full reuse when all PR_CHECKS plus managed-services and blob-s3 already succeeded/skipped on attempt 1.
+    const full = makeInProgress();
+    expect(await resolveReuseLanes(full.input)).toEqual(ALL_REUSE_LANES);
+
+    // Partial reuse downgrade when managed-services or blob-s3 has not finished yet.
+    const pendingManaged = makeInProgress({ managedStatus: "in_progress", managedConclusion: "" });
+    const pendingReasons: string[] = [];
+    expect(await resolveReuseLanes({ ...pendingManaged.input, onReason: r => pendingReasons.push(r) })).toEqual({
+      reuse: false,
+      reuse_install_proof: true,
+      reuse_install_browser: true,
+      reuse_managed_services: false,
+      reuse_pgtap: true,
+      reuse_blob_s3: true,
+    });
+    expect(pendingReasons).toEqual(["pull_request run still in progress; reusing only completed lanes"]);
+
+    // Fails closed if any PR_CHECKS job is still in_progress.
+    const pendingTest = makeInProgress();
+    pendingTest.state.jobs.find(j => j.name === "test")!.status = "in_progress";
+    pendingTest.state.jobs.find(j => j.name === "test")!.conclusion = "";
+    expect(await resolveReuseLanes(pendingTest.input)).toEqual(NO_REUSE_LANES);
+
+    // Fails closed if the in_progress PR run transitions to failure during TOCTOU revalidation.
+    const failingLater = makeInProgress();
+    const origFetcher = failingLater.input.fetcher;
+    let revalidated = false;
+    failingLater.input.fetcher = async (url, options) => {
+      const response = await origFetcher(url, options);
+      if (url.includes("/artifacts/")) revalidated = true;
+      if (revalidated && url.includes(`/actions/runs/${failingLater.state.run.id}`) && !url.includes("/jobs") && !url.includes("/artifacts")) {
+        return new Response(JSON.stringify({ ...failingLater.state.run, status: "completed", conclusion: "failure" }));
+      }
+      return response;
+    };
+    expect(await resolveReuseLanes(failingLater.input)).toEqual(NO_REUSE_LANES);
+
+    // Moved base + in_progress PR run: completed disjoint lanes reuse while still-running optional lanes do not.
+    const oldMain = "9".repeat(40);
+    const oldTestedTree = "8".repeat(40);
+    const movedInProgress = makeInProgress({ managedStatus: "in_progress", managedConclusion: "", blobConclusion: "skipped" });
+    movedInProgress.state.prTreePayload.pr_base_sha = oldMain;
+    movedInProgress.state.prTreePayload.parent1_sha = oldMain;
+    movedInProgress.state.prTreePayload.tested_tree_sha = oldTestedTree;
+    const origMovedGit = movedInProgress.input.runGit;
+    movedInProgress.input.runGit = (args: string[]) => {
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") return "";
+      if (args[0] === "merge-tree" && args[1] === "--write-tree") return `${oldTestedTree}\n`;
+      if (args[0] === "diff" && args.includes("--name-status")) return "M\0docs/platform/README.md\0";
+      return origMovedGit(args);
+    };
+    expect(await completedPullRequestLanesForMergeGroup(movedInProgress.input)).toEqual({
+      reuse: false,
+      reuse_install_proof: true,
+      reuse_install_browser: true,
+      reuse_managed_services: false,
+      reuse_pgtap: true,
+      reuse_blob_s3: true,
+    });
   });
 });
