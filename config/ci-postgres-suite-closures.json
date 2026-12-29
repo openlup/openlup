@@ -1239,7 +1239,15 @@
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/subscriptionManagedStock.test.ts": [
-      "@managedCompat"
+      "@managedCompat",
+      "src/domains/accounting/accountingConstants.ts",
+      "src/domains/accounting/accountingControlContracts.ts",
+      "src/domains/accounting/invoiceContracts.ts",
+      "src/domains/accounting/invoiceDeliveryPorts.ts",
+      "src/domains/accounting/ports.ts",
+      "src/domains/accounting/providerPorts.ts",
+      "src/lib/schemas/fields/taxId.ts",
+      "src/lib/validation/zod.ts"
     ],
     "tests/postgres/subscriptionMethodHealthCompatibility.test.ts": [],
     "tests/postgres/subscriptionNoticeDelivery.test.ts": [
