@@ -498,7 +498,7 @@ $$;
 
 CREATE OR REPLACE FUNCTION public.commerce_payment_control_apply_result(p_idempotency_key text, p_payment_intent_id uuid, p_payment_event_id uuid, p_result_status text, p_occurred_at timestamp with time zone, p_failure_reason text, p_failure_class text DEFAULT NULL::text, p_failure_class_decided_by text DEFAULT NULL::text) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_catalog'
+    SET search_path TO 'pg_catalog', 'public', 'pg_temp'
     AS $$
 DECLARE
   v_hint record;
