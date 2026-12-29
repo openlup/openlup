@@ -61,7 +61,7 @@ while the dispute remains unresolved.
 The payment transitions exported from `@openlup/core/payment`
 (`transitionPaymentIntent`, `transitionPaymentAttempt`,
 `applyProviderPaymentEvent`) and the
-[verified evidence contracts](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/packages/platform/src/payments/contracts/evidence.ts)
+[verified evidence contracts](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/packages/platform/src/payments/contracts/evidence.ts)
 define these separate boundaries. Other commerce domains have their own status
 types; do not substitute payment statuses for them.
 
@@ -82,7 +82,7 @@ A redirect or client-confirmation handoff tells the host how to continue the
 interaction, not whether money settled. Client-confirmation payloads and customer
 authorization are transient secrets: do not persist, log or fingerprint them.
 Keep only explicitly redacted diagnostics. See the
-[execution contract](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/packages/platform/src/payments/contracts/adapter.ts)
+[execution contract](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/packages/platform/src/payments/contracts/adapter.ts)
 and [idempotency](idempotency.md#idempotency-contract) before retrying an attempt.
 
 For a new settlement, the native PostgreSQL payment owner requires durable

@@ -10,6 +10,19 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.25.0]
+
+- Publishable on the npm `latest` dist-tag as `1.25.0`, from tag
+  `openlup-core-v1.25.0`.
+
+- The starter worker schedules sandbox invoice issuance when enabled and skips it when an external invoice provider is mounted.
+- Operators can decide return stock without a custom binding when the store explicitly declares manual stock ownership. Provider-owned stock stays with the provider.
+- The first manual parcel records delivery details for later replacements on eligible orders without an existing delivery selection. Confirm replacement delivery only after the customer receives it.
+
+- Add an optional US tax-exclusive test renewal check to the starter job. Collection stays manual unless the owner supplies the exact test rail, exclusive collection policy and current fiscal evidence.
+
+Migration: Apply the sale and dispatch forwards and update the worker, payment ingress and tax processor together before considering opt-in. For pristine starters use the candidate `owned/settings-host.ts` and `owned/renewal.config.ts`. For customized starters keep your files and copy the `renewal.usSaleRetry` entry from the candidate settings host. Omit `usSaleRetry` or set it to false in your renewal configuration. Verify the file value with `openlup settings --app ./owned/settings-host.ts show renewal.usSaleRetry --json`. No installed policy write is required. Existing startup refusals for invalid renewal settings and missing provider bindings still apply. A missing test owner, unsupported database or absent evidence leaves declined renewals manual. Never enable this during upgrade.
+
 ## [1.24.0]
 
 - Publishable on the npm `latest` dist-tag as `1.24.0`, from tag
@@ -43,9 +56,3 @@ The starter now requires `createOwnedFulfillmentRegistry()` in `owned/fulfillmen
 First-checkout stock seeding in `host/purchase-composition.ts` now acquires the per-SKU `starter-stock:<sku>` transaction lock and re-reads `public.fulfillment_stock_current` before writing `purchase.stock.quantities[sku]`. This corrects the earlier 1.18.0 upgrade note claim that the first-checkout overwrite had already been eliminated: before this fix, a racing first checkout could still overwrite a concurrent manual `0` count (including when `sale_ceiling` was `NULL`).
 
 Migration: If an upgraded starter store uses manual operator stock counts and keeps an older or customized `owned/fulfillment-adapter.ts`, update `createOwnedFulfillmentRegistry()` to return `{ mode: 'sandbox', registry: null, stockAuthority: 'manual' }`. If an external warehouse sync owns stock, set `stockAuthority: 'provider'` and confirm counts through that sync instead.
-
-## [1.22.0]
-
-- Publishable on the npm `latest` dist-tag as `1.22.0`, from tag
-  `openlup-core-v1.22.0`.
-- The Core runtime, contracts, and exports are unchanged from `1.21.0`. Updated bundled reader guide, `v1-22-0.md` upgrade notes, and release index.

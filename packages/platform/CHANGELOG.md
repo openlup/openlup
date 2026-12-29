@@ -10,6 +10,24 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.25.0]
+
+- Publishable on the npm `latest` dist-tag as `1.25.0`, from tag
+  `openlup-platform-v1.25.0`.
+
+- Add a one-time dispatch check and a capture evidence reader for explicitly enrolled test renewals. Ordinary renewals keep their existing behavior.
+
+Migration: Apply the next ordered native migration before mounting a compatible worker. Keep the opt-in off while upgrading. Retain all evidence and reconcile any marked attempts before rollback.
+
+- Report `tax_transaction_capture_review` when a renewal capture needs reconciliation before tax posting or reversal.
+- Hold an enrolled test renewal if the cancellation response supplies incomplete or conflicting renewal metadata, even when both recovery reads agree. Existing clients that omit metadata still need both verified reads.
+
+Migration: Upgrade the starter and payment adapter together before enabling test renewals. Keep the original payment and tax evidence. If you see this reason, verify the captured attempt, installation and tax calculation before resuming tax work. Do not collect again.
+
+- Expose `receivedCondition` in `public.commerce_return_contents(uuid)` so runtime connections can read the recorded receipt condition without direct table `SELECT` access on `public.commerce_return_receipts`.
+
+Migration: Apply the next ordered native migration (`20261227140018_return_contents_received_condition.sql`) to replace `public.commerce_return_contents(uuid)` in place with the additive `receivedCondition` field while preserving its `lines`, `receivedAt`, `SECURITY DEFINER`, pinned search path, and execute grants.
+
 ## [1.24.0]
 
 - Publishable on the npm `latest` dist-tag as `1.24.0`, from tag
@@ -141,37 +159,3 @@ Order portable payment method registrations and lifecycle updates by provider ev
 - Require `row.attemptRef === reference` in `createPostgresProviderRenewalPaymentRecorder` before returning `{ kind: "recorded", result: "failed", replayed: true }` on refused-renewal failure readbacks, refusing mismatched or missing references instead of replaying unrelated failures.
 
 Migration: Apply `db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql`, `db/platform/migrations/20261227140003_return_amounts.sql`, and `db/platform/migrations/20261227140004_capture_review.sql` on native PostgreSQL (and `supabase/migrations/20261227140002_managed_return_amounts.sql` on managed PostgreSQL). Callers handling `applyPostgresPaymentMethodLifecycleEvent` on absent `method_revoked` / `method_expired` / `method_suspended` events now receive `{ outcome: "tombstoned", reason: "method_ref_absent" }` and record a tombstone row instead of no-op skipping. Consumers of `AccountActionRequired["cta"]` may now receive `"add_payment_method"` for `payment_method_missing`.
-
-## [1.22.0]
-
-- Publishable on the npm `latest` dist-tag as `1.22.0`, from tag
-  `openlup-platform-v1.22.0`.
-
-- Added `runCarrierTrackingSweep`, `buildCarrierTrackingDeliveredIdempotencyKey`, `parseTimezoneExplicitIsoTimestamp`, and sweep defaults/contracts to `@openlup/platform/shipping` (`packages/platform/src/shipping/carrierTrackingSweep.ts`) to poll undelivered parcels via `CarrierTrackingPort` in bounded oldest/stalest-first batches with deterministic arrival idempotency keys and strict refusal of non-delivered statuses or missing/invalid `deliveredAtIso` timestamps.
-
-- Delegate customer billing profile tax identifier normalization and validation strictly to the configured `BillingProfileTaxPolicy`, and coerce client-supplied verification assertions to `manual_unverified`.
-- Derive deterministic short `correctionOid` values (`<= 40` characters) in `runInvoiceCorrectionJob` and honor `resolveReadbackId` / `providerSessionId` in `readInvoicePaymentEvidence`.
-
-Classify payment-method tombstone refusal and adapter failure codes (`payment_method_ref_tombstone_invalid_input`, `method_ref_tombstone_failed`) in `@openlup/platform/payments` webhook failure reporting.
-
-Harden payment webhook ingress and `@openlup/platform/payments/tpay` verification/reconciliation:
-
-- Add optional `expectedMerchantId` and `securityCode` (`md5sum` verification) on `@openlup/platform/payments/tpay` webhook verification and adapter configuration, keeping omitted defaults unchanged.
-- Add opt-in `requireExplicitZeroPaidOnFailure` on `@openlup/platform/payments/tpay` reconciliation to quarantine failed readbacks missing zero received-funds proof, keeping omitted 1.x defaults unchanged.
-- Preserve optional `responseBody` and `contentType` on `PaymentIngressResult` and verified evidence so plain-text provider acknowledgements (such as `"TRUE"`) pass through `createVerifiedPaymentIngress` without breaking JSON callers.
-- Export `errorText` from `@openlup/platform/payments` to extract readable text from plain PostgREST error objects (`code`, `message`, `details`, `hint`) and emit non-blocking `provider_payment_refund_manual_review_required` diagnostics when `payment.refunded` lacks automatic reversal evidence.
-
-Migration: `PaymentIngressPort.receive` now returns `Promise<PaymentIngressResult>` (with optional `responseBody?: string; contentType?: string;` alongside `status` and `data`), and `createTpayPaymentReconciliationProvider` / `normalizeTpayTransaction` accept an optional second `TpayPaymentReconciliationProviderOptions` argument (`{ requireExplicitZeroPaidOnFailure?: boolean }`). Existing callers reading `status`/`data` or omitting the second argument require no changes; pass `{ requireExplicitZeroPaidOnFailure: true }` to opt into strict zero-paid failure readback checks.
-
-Support optional `CRON_SECRET_PREVIOUS` secret rotation alongside `CRON_SECRET` across scheduler auth helpers and guards using constant-time comparison, reject non-ASCII and invalid opaque SKU path segments fail-closed in `@openlup/platform/fulfillment/omnipack` `listStockedSkus()`, record per-SKU stage and HTTP status diagnostics in `runFulfillmentProductSyncWorker`, isolate non-handover `state_conflict` errors in `verifyAndNormalizeFulfillmentObservation`, and safely percent-decode paths before sensitive-route checks in `createAnalyticsRoutePolicy`.
-
-Migration: Existing two-argument `cronSecretMatches(presented, expected)` calls and `{ CRON_SECRET }` environments remain source- and runtime-compatible; `cronSecretMatches(presented, expected, previous?)` adds an optional third rotation parameter and `authorizeCron`, `verifyCronAuth`, `createVercelScheduler`, `createDeclarativeHttpScheduler`, `createNodeScheduler`, and `createScheduledJobHttpEntry` accept optional `CRON_SECRET_PREVIOUS?: string` alongside `CRON_SECRET?: string` (before: `cronSecretMatches(token, env.CRON_SECRET)` / `{ CRON_SECRET }`; after: `cronSecretMatches(token, env.CRON_SECRET, env.CRON_SECRET_PREVIOUS)` / `{ CRON_SECRET, CRON_SECRET_PREVIOUS }`). `ProductSyncResult` also adds optional `errors?: ProductSyncFailureDiagnostic[]` with no breaking change to existing callers.
-
-Harden `@openlup/platform` customer-read governance, operator removal, PostgREST filter escaping, email rendering, magic-link return paths, and quote limits:
-
-- Fail closed in `createPostgresCustomerSupportJourneyPort` when machine-actor read auditing fails, and mask `email`, `phone`, `displayName`, and journey `addresses` when `isMachineActor` is true.
-- Require `isMachineActor === false` in `runRemoveAdminUserUseCase` and `createRemoveAdminUserGateway.findAdminUser` (`RemoveAdminUserGateway.findAdminUser` now includes `isMachineActor: boolean`).
-- Double-quote and escape search terms passed to `.or()` in `createSupabaseRiskAdminPort`.
-- Strip ASCII and Unicode control characters from email subjects in `renderEmail`, and export `escapeEmailMarkdown` from `@openlup/platform/communications/contracts`.
-- Reject nested `returnTo` query parameters in `normalizeMagicLinkReturnPath`.
-- Cap total quote units at `500` and reject duplicate SKUs (after trim/case normalization) in `createCommerceQuoteSchemas`.
