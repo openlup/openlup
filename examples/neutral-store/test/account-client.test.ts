@@ -875,7 +875,7 @@ test('the reschedule range names only days whose noon the store accepts', () => 
 
 test('renewal sale exposes only scoped review facts and never an action to charge again', () => {
   const row = { id: '9e42e116-7b6a-40cf-9160-97cb83375013', obligation_id: 'fcf2eb20-94af-494c-bf37-16616ef7ec12',
-    net_fixed: true, observed_at: '2027-01-03T00:00:00Z', failure_code: 'soft_retryable', amount_minor: '1205',
+    net_fixed: true, observed_at: '2040-01-03T00:00:00Z', failure_code: 'soft_retryable', amount_minor: '1205',
     currency_code: 'USD', provider_ref: 'hidden', address: 'hidden', state: 'review_required', enrolled: true, sale_enabled: true };
   const verification = reviewFor({ ...row, sale_step: 'verify' });
   const disabled = reviewFor({ ...row, sale_enabled: false, sale_step: 'bound' });
@@ -886,7 +886,7 @@ test('renewal sale exposes only scoped review facts and never an action to charg
   assert.equal(verification.sale?.amountMinor, 1205);
   assert.equal(verification.sale?.action, 'verify');
   assert.equal(verification.nextRetryAt, null);
-  assert.equal(verification.sale?.revision, reviewFor({ ...row, sale_step: 'verify', observed_at: '2027-01-03T01:00:00Z' }).sale?.revision);
+  assert.equal(verification.sale?.revision, reviewFor({ ...row, sale_step: 'verify', observed_at: '2040-01-03T01:00:00Z' }).sale?.revision);
   for (const [extra, expected] of [
     [{ sale_supported: false }, 'unsupported'], [{ enrolled: false }, 'missing_binding'], [{ held: true }, 'evidence_unverified'],
     [{ withdrawn: true }, 'withdrawn'], [{ lease_expired: true }, 'verification_failed'], [{ state: 'retry_processing' }, 'payment_unconfirmed'],

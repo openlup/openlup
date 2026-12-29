@@ -4,11 +4,11 @@ import type { Pool } from 'pg';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { evaluationDigest, makeTaxQuoteRequest, verifyTaxQuoteRequest, verifyTaxQuoteResult } from '@openlup/platform/tax';
 import type { TaxQuoteRequestV1, TaxQuoteResultV1 } from '@openlup/platform/tax/contracts';
-import { verifyRenewalTaxProbe } from '@openlup/platform/tax/stripe';
+import { restoreRenewalTaxRequest, verifyRenewalTaxProbe } from './tax-transactions.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { readJobsHold } from './job-admission.ts';
-import { mixedPaymentScope, readInstalledTaxCoverage, resolveSubscriptionDestinationForTax,
+import { mixedPaymentScope, readInstalledTaxCoverage,
   usesExplicitLocalTestTaxTable, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 
 type Final = Extract<TaxQuoteResultV1, { kind: 'final' }>;
@@ -83,7 +83,7 @@ export function renewalSalePolicy(db: Pool, config: StoreConfig, tax: UsTaxLifec
       || coverage.coverageDigest !== evaluationDigest('coverage-revision', coverage.coverage)) return;
     // The installation retains declaration order. The quote owner sorts
     // declarations before hashing. Rebuild through the same owner.
-    return restoreRequest(db, subscription, { ...sealed, request: {
+    return restoreRenewalTaxRequest(db, subscription, { ...sealed, request: {
       ...sealed.request, input: { ...input, coverage: coverage.coverage },
     } });
   }
@@ -102,35 +102,4 @@ export function renewalSalePolicy(db: Pool, config: StoreConfig, tax: UsTaxLifec
       return { result, proofDigest: saleDigest(seal), captureBefore: verified.captureBefore, postBefore: verified.postBefore };
     },
   };
-}
-
-
-type Reader = Parameters<typeof resolveSubscriptionDestinationForTax>[0];
-
-async function restoreRequest(db: Reader, subscription: string, sealed: { request: TaxQuoteRequestV1; result: Final }, orderId?: string) {
-  const { input, key, inputDigest } = sealed.request;
-  const location = await resolveSubscriptionDestinationForTax(db, subscription, orderId);
-  if (!location || location.countryCode !== 'US') return;
-  const { line1, line2, city, subdivisionCode, postalCode, countryCode } = location;
-  const address = { line1, ...(line2 ? { line2 } : {}), city, subdivisionCode, postalCode, countryCode };
-  const request = makeTaxQuoteRequest(key, { ...input, destination: { ...input.destination, address } });
-  if (request.inputDigest !== inputDigest || verifyTaxQuoteRequest(request) || verifyTaxQuoteResult(request, sealed.result)) return;
-  return { request, result: sealed.result };
-}
-
-// Rebuild only from the frozen destination after capture. A later change of
-// the subscription address must not change the transaction being reported.
-export async function restoreSaleQuote(db: Reader, orderId: string, digest: string, result: Final) {
-  const { rows } = await db.query(
-    `SELECT sc.subscription_id, public.tax_calculation_read_probe_v1(o.tax_calculation_id,$2) proof
-     FROM public.commerce_orders o JOIN public.subscription_cycles sc ON sc.id=o.subscription_cycle_id
-     WHERE o.id=$1`, [orderId, digest]);
-  const sealed = rows[0]?.proof as { request: TaxQuoteRequestV1; result: Final } | null;
-  const subscription = rows[0]?.subscription_id;
-  if (!sealed || typeof subscription !== 'string') return;
-  const source = await restoreRequest(db, subscription, sealed, orderId);
-  if (!source) return;
-  const request = makeTaxQuoteRequest(source.request.key, { ...source.request.input, taxDate: result.evidence.taxDate });
-  if (verifyTaxQuoteRequest(request) || verifyTaxQuoteResult(request, result)) return;
-  return { request, result, closed: false };
 }

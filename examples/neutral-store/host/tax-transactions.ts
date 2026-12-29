@@ -11,12 +11,14 @@ import {
   type NormalizedProviderPaymentWebhook,
   type PaymentWebhookControlPort,
 } from '@openlup/platform/payments';
-import { restoreSaleQuote } from './renewal-sale-policy.ts';
-import { buildTaxPostingSnapshot, stripePaymentCapabilities } from './us-exclusive-tax.ts';
-import { makeStripeTaxRequestDigest } from '@openlup/platform/tax/stripe';
-import { taxReverseRequestV1Schema, type TaxQuoteResultV1, type TaxCapabilitiesV1, type TaxCommitRequestV1, type TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
+import { makeTaxQuoteRequest, verifyTaxQuoteRequest, verifyTaxQuoteResult } from '@openlup/platform/tax';
+import { buildTaxPostingSnapshot, resolveSubscriptionDestinationForTax, stripePaymentCapabilities } from './us-exclusive-tax.ts';
+import { makeStripeTaxRequestDigest, verifyRenewalTaxProbe } from '@openlup/platform/tax/stripe';
+import { taxReverseRequestV1Schema, type TaxQuoteRequestV1, type TaxQuoteResultV1, type TaxCapabilitiesV1, type TaxCommitRequestV1, type TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
 import type { CommittedUsTaxOriginal, CommittedUsTaxUnit, PersistedTaxPostingSnapshot, UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { isRecord } from '../shared/offer.ts';
+
+export { verifyRenewalTaxProbe };
 
 export interface TaxTransactionRecord {
   id: string;
@@ -288,6 +290,37 @@ function buildCommittedOriginal(input: {
     refundedMinor: 0,
     units,
   };
+}
+
+type Final = Extract<TaxQuoteResultV1, { kind: 'final' }>;
+type Reader = Parameters<typeof resolveSubscriptionDestinationForTax>[0];
+
+export async function restoreRenewalTaxRequest(db: Reader, subscription: string, sealed: { request: TaxQuoteRequestV1; result: Final }, orderId?: string) {
+  const { input, key, inputDigest } = sealed.request;
+  const location = await resolveSubscriptionDestinationForTax(db, subscription, orderId);
+  if (!location || location.countryCode !== 'US') return;
+  const { line1, line2, city, subdivisionCode, postalCode, countryCode } = location;
+  const address = { line1, ...(line2 ? { line2 } : {}), city, subdivisionCode, postalCode, countryCode };
+  const request = makeTaxQuoteRequest(key, { ...input, destination: { ...input.destination, address } });
+  if (request.inputDigest !== inputDigest || verifyTaxQuoteRequest(request) || verifyTaxQuoteResult(request, sealed.result)) return;
+  return { request, result: sealed.result };
+}
+
+// Rebuild only from the frozen destination after capture. A later change of
+// the subscription address must not change the transaction being reported.
+async function restoreSaleQuote(db: Reader, orderId: string, digest: string, result: Final) {
+  const { rows } = await db.query(
+    `SELECT sc.subscription_id, public.tax_calculation_read_probe_v1(o.tax_calculation_id,$2) proof
+     FROM public.commerce_orders o JOIN public.subscription_cycles sc ON sc.id=o.subscription_cycle_id
+     WHERE o.id=$1`, [orderId, digest]);
+  const sealed = rows[0]?.proof as { request: TaxQuoteRequestV1; result: Final } | null;
+  const subscription = rows[0]?.subscription_id;
+  if (!sealed || typeof subscription !== 'string') return;
+  const source = await restoreRenewalTaxRequest(db, subscription, sealed, orderId);
+  if (!source) return;
+  const request = makeTaxQuoteRequest(source.request.key, { ...source.request.input, taxDate: result.evidence.taxDate });
+  if (verifyTaxQuoteRequest(request) || verifyTaxQuoteResult(request, result)) return;
+  return { request, result, closed: false };
 }
 
 async function readOrder(db: PgQueryExecutor, orderId: string): Promise<OrderTaxRow | null> {

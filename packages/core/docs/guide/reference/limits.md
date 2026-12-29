@@ -552,7 +552,7 @@ existing scheduled renewal job. It needs no hosted service from OpenLup.
    for `renewal.enabled` and `renewal.usSaleRetry` from the target
    `owned/settings-host.ts`. Leave `usSaleRetry` absent or false in
    `owned/renewal.config.ts`. Before restart, run
-   `npm --silent run settings -- check --configuration <id>`.
+   `./lifecycle settings check --configuration <id>`.
 2. In your server composition, pass `saleOwner` to `runScheduledRenewal`
    alongside the test payment adapter and tax lifecycle. Implement
    `RenewalSaleOwner` in `host/renewal-sale-policy.ts` against your trusted
