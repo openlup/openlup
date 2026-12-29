@@ -20126,6 +20126,11 @@
       "path": "supabase/migrations/20261227140012_managed_renewal_predecessor.sql",
       "sha256": "3c8cb7515bff20d6d057c16a7fcd019f616e5ba9ba1b35bcae6453850cfdb407",
       "prefixSha256": "20e7692fd78ee824189532d5677b19b4f74ee94b2a0401fb455d63c8cc4194df"
+    },
+    {
+      "path": "supabase/migrations/20261227140017_managed_full_correction.sql",
+      "sha256": "6ef7460899345b94722b2adcae028f48d2e0bd0876b8bf385c1e3383e8c3516e",
+      "prefixSha256": "fefe19564bdd6cd2bb78fb08cfae834ce838337f6d227de968a1bee284aba7a0"
     }
   ]
 }
