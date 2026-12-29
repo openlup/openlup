@@ -1,6 +1,6 @@
 -- pgTAP: managed renewal, pause, and dunning hardening checks.
 BEGIN;
-SELECT plan(33);
+SELECT plan(39);
 UPDATE public.subscription_delivery_alignment_control SET mode = 'off' WHERE singleton;
 
 INSERT INTO public.catalog_products (id, slug, name, status)
@@ -366,6 +366,50 @@ SELECT i.id, i.active_attempt_id, a.provider, c.retry_attempt, c.next_retry_at
 FROM public.commerce_payment_intents i JOIN public.subscription_cycles c ON c.id=i.subscription_cycle_id
 JOIN public.commerce_payment_attempts a ON a.id=i.active_attempt_id
 WHERE c.id='c9500000-0000-4000-8000-000000000005';
+CREATE TEMP TABLE _before_blocked AS
+SELECT i.id, to_jsonb(i) AS intent, to_jsonb(payment) AS payment
+FROM public.commerce_payment_intents i JOIN public.commerce_payments payment ON payment.id=i.payment_id
+WHERE i.id=(SELECT id FROM _promised);
+SELECT public.commerce_payment_control_record_attempt(
+  'no-call-import', (SELECT id FROM _promised), (SELECT provider FROM _promised), NULL, NULL,
+  'blocked_preflight', NULL, '{}', '{"providerCall":false}');
+SELECT is(public.commerce_payment_control_record_attempt(
+  'no-call-import', (SELECT id FROM _promised), (SELECT provider FROM _promised), NULL, NULL,
+  'blocked_preflight', NULL, '{}', '{"providerCall":false}') #>> '{paymentAttempt,replayed}',
+  'true', 'no-call receipt survives replay');
+SELECT ok(EXISTS (
+  SELECT FROM public.commerce_payment_intents i JOIN public.commerce_payments payment ON payment.id=i.payment_id
+  JOIN _before_blocked b ON b.id=i.id WHERE b.intent=to_jsonb(i) AND b.payment=to_jsonb(payment)
+), 'no-call import cannot displace the automatic attempt or change payment state');
+SELECT throws_ok($$
+  SELECT public.commerce_payment_control_record_attempt(
+    'payer-import', (SELECT id FROM _promised), (SELECT provider FROM _promised), 'payer-import-id', NULL,
+    'requires_action', 'redirect', '{"providerFlow":"one_time_payment"}', '{}')
+$$, '55000','payment_control_recovery_authority_invalid','import cannot replace the scheduled predecessor');
+SELECT throws_ok($$
+  SELECT public.commerce_payment_control_record_attempt(
+    'unknown-import', (SELECT id FROM _promised), (SELECT provider FROM _promised), NULL, 'redirect-session',
+    'requires_action', 'redirect', '{}', '{}')
+$$, '55000','payment_control_recovery_authority_invalid','unclassified redirect cannot replace an automatic predecessor');
+UPDATE public.commerce_payment_state_transitions SET payload=payload || '{"providerFlow":"one_time_payment"}'::jsonb
+WHERE payment_attempt_id=(SELECT active_attempt_id FROM _promised) AND reason='provider_attempt_prepared';
+SELECT throws_ok($$
+  SELECT public.commerce_payment_control_prepare_provider_attempt(
+    'hard-retry-prep2-valid',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
+    'off_session_payment','pm_due_retry_1','{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}')
+$$, '55000','payment_control_recovery_authority_invalid','original payer flow survives conflicting finalization');
+UPDATE public.commerce_payment_state_transitions SET payload=payload || '{"providerFlow":"off_session_payment"}'::jsonb
+WHERE payment_attempt_id=(SELECT active_attempt_id FROM _promised) AND reason='provider_attempt_prepared';
+-- Recreate an older failed payer session carrying otherwise eligible evidence.
+UPDATE public.commerce_payment_attempts SET request_payload=request_payload || '{"providerFlow":"one_time_payment"}'::jsonb
+WHERE id=(SELECT active_attempt_id FROM _promised);
+SELECT throws_ok($$
+  SELECT public.commerce_payment_control_prepare_provider_attempt(
+    'hard-retry-prep2-valid',(SELECT id FROM _promised),(SELECT provider FROM _promised),'hard:card:prep2:valid','fp:prep2:valid',
+    'off_session_payment','pm_due_retry_1','{"source":"pgTAP","retryAttempt":1,"providerAttemptSequence":0}')
+$$, '55000','payment_control_recovery_authority_invalid','payer failure cannot authorize an automatic charge');
+UPDATE public.commerce_payment_attempts SET request_payload=request_payload || '{"providerFlow":"off_session_payment"}'::jsonb
+WHERE id=(SELECT active_attempt_id FROM _promised);
 SELECT throws_ok($$
   SELECT public.commerce_payment_control_prepare_provider_attempt(
     'payer-takes-rung', (SELECT id FROM _promised), (SELECT provider FROM _promised), 'payer-key', 'payer-fp',

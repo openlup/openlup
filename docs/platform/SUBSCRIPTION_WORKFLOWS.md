@@ -54,6 +54,13 @@ separate recovery setup handler for a customer changing a payment method.
 Only `off_session_payment` and `recurring_charge` can spend an automatic
 retry authorization. The forward leaves existing retry dates in place.
 
+For a managed renewal with an automatic provider attempt, direct imports
+that contacted the provider must identify the unattended flow. A blocked
+preflight records a replayable receipt without replacing the active attempt.
+A prior payer failure cannot grant unattended authority, even after later
+updates to the request. Older rows without a flow still require the existing
+recovery evidence. A preflight-only renewal keeps its original retry schedule.
+
 ## Renew one cycle
 
 The hosted charge and failure files are application policy facades over the

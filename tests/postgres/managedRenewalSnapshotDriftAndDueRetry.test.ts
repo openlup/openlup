@@ -439,10 +439,41 @@ describe("managed renewal snapshot drift immunity & retry_attempt refusal", () =
 
       // Restore the offered rung. Two workers can race, but only one may dispatch.
       await db.query("UPDATE public.subscription_cycles SET retry_attempt = 1 WHERE id = $1", [firstOrder.cycleId]);
-      const attempts = await Promise.all([prepare("off_session_payment"), prepare("off_session_payment")]);
+      // Hold the subscription root and prove a distinct competing key waits
+      // before allowing the first worker to commit its new provider attempt.
+      const winner = await db.connect();
+      const contender = await db.connect();
+      const race = async () => {
+        await winner.query("BEGIN");
+        await winner.query("SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE", [subId]);
+        const blocker = (await winner.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+        const waiting = (await contender.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+        const competing = contender.query(`SELECT public.commerce_payment_control_prepare_provider_attempt(
+          'drift-prep-other', $1, $2, 'drift:card:other', 'fp:drift:other', 'off_session_payment', 'pm_drift_1',
+          '{"retryAttempt":1,"providerAttemptSequence":0}')`, [intentId, paymentProvider]);
+        const observed = competing.catch((error: unknown) => error);
+        try {
+          let blocked = false;
+          for (let n = 0; n < 300 && !blocked; n++) {
+            blocked = (await db.query("SELECT $1::int=ANY(pg_blocking_pids($2)) AS blocked", [blocker, waiting])).rows[0].blocked;
+          }
+          expect(blocked).toBe(true);
+          const first = await winner.query(`SELECT public.commerce_payment_control_prepare_provider_attempt(
+            'drift-prep-2', $1, $2, 'drift:card:2', 'fp:drift:2', 'off_session_payment', 'pm_drift_1',
+            '{"retryAttempt":1,"providerAttemptSequence":0}')`, [intentId, paymentProvider]);
+          await winner.query("COMMIT");
+          return [first, await competing];
+        } finally {
+          await winner.query("ROLLBACK");
+          await observed;
+        }
+      };
+      const attempts = await race().finally(() => { contender.release(); winner.release(); });
       const results = attempts.map(answer => answer.rows[0].commerce_payment_control_prepare_provider_attempt.paymentAttempt);
       expect(results.map(row => row.replayed).sort()).toEqual([false, true]);
       expect(results[0].id).toBe(results[1].id);
+      expect((await prepare("off_session_payment")).rows[0].commerce_payment_control_prepare_provider_attempt.paymentAttempt)
+        .toMatchObject({ id: results[0].id, replayed: true });
       expect(await promise()).toEqual([{ ...before[0], active_attempt_id: results[0].id }]);
     });
   });
