@@ -2026,6 +2026,7 @@ test('lifecycle CLI UX: grouped help, jobs --json on error, 4-part operator refu
     assert.equal(noBin.stderr, '');
     const noBinDoc = oneLine(noBin.stdout);
     assert.equal(noBinDoc.formatVersion, 1);
+    assert.equal(noBinDoc.command, 'readiness');
     assert.equal(noBinDoc.status, 'unknown');
     assert.equal(noBinDoc.findings[0].code, 'starter_installed_verify_unavailable');
 
@@ -2056,6 +2057,7 @@ test('lifecycle CLI UX: grouped help, jobs --json on error, 4-part operator refu
       assert.equal(r.stderr, '');
       const doc = oneLine(r.stdout);
       assert.equal(doc.formatVersion, 1);
+      assert.equal(doc.command, cmd);
       assert.equal(doc.mode, 'local');
       assert.equal(doc.target, 'local');
       assert.equal(doc.status, 'unsatisfied');
@@ -2086,6 +2088,7 @@ test('lifecycle CLI UX: grouped help, jobs --json on error, 4-part operator refu
     const probed = invoke('readiness', '--configuration', cfgId, '--json');
     assert.equal(probed.status, 1, probed.stderr);
     const probedDoc = oneLine(probed.stdout);
+    assert.equal(probedDoc.command, 'readiness');
     assert.ok(probedDoc.items.some((i: { id: string; passed: boolean | null }) => i.id === 'worker:worker' && i.passed === true));
 
     const stoppedProbe = spawnSync(process.execPath, ['lifecycle.mjs', 'readiness', '--configuration', cfgId, '--json'], {

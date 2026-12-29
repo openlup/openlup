@@ -150,7 +150,7 @@ function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typ
   };
 }
 
-const paymentRailPath = 'owned/payment-rail.ts', verifyRecheck = './lifecycle verify --json';
+const paymentRailPath = 'owned/payment-rail.ts', verifyRecheck = './lifecycle verify --json', briefRecheck = 'Run ./lifecycle up --brief <file>, then ./lifecycle readiness --json.';
 type ProviderRow = NonNullable<StorefrontReadinessObservation['providers']>[number];
 export interface VerificationInputOptions { readonly configurations?: Readonly<Record<string, StoreConfig>>; readonly configuration?: string; readonly target?: string; readonly origin?: string; readonly env?: Readonly<Record<string, string | undefined>>; readonly backgroundStatus?: unknown; readonly statusOrigin?: string; readonly stockAvailability?: Readonly<Record<string, number>>; readonly proofObserved?: NonNullable<StorefrontReadinessObservation['readinessMeta']>['proofObserved'] }
 interface OwnedProviderFile extends OwnedTestEmail { ownedPaymentAdapters?: readonly PaymentAdapter[]; createOwnedEmailTransport?(): { mode: string }; createOwnedFulfillmentRegistry?(): { mode: string }; taxQuoteAdapter?: TaxCalculationPortV1; createOwnedTaxQuoteAdapter?(): { adapter: TaxCalculationPortV1 | null } }
@@ -190,9 +190,9 @@ async function observeProviders(root: string, config: StoreConfig, requested: Pa
     emailMode: emailDelivery.mode, fulfillmentKind: null,
   });
   return (['payments', 'tax', 'email', 'shipping'] as const).map((kind): ProviderRow => {
-    const s = resolved[kind], make = (effective: string, file: string, bound: boolean, passed: boolean | null, observed: string, cause: string, fix: string, code?: string): ProviderRow =>
-      ({ kind, requested: s.requested, effective, file, bound, passed, ...(code ? { code } : {}), observed, cause, fix, recheck: verifyRecheck });
-    if (owned.unreadable !== undefined) return s.localDefault && kind !== 'payments' ? make(s.requested, 'owned/brief.ts', true, true, `${kind} uses ${s.requested}.`, '', '')
+    const s = resolved[kind], make = (effective: string, file: string, bound: boolean, passed: boolean | null, observed: string, cause: string, fix: string, code?: string, recheck = verifyRecheck): ProviderRow =>
+      ({ kind, requested: s.requested, effective, file, bound, passed, ...(code ? { code } : {}), observed, cause, fix, recheck });
+    if (owned.unreadable !== undefined) return s.localDefault && kind !== 'payments' ? make(s.requested, 'brief.json', true, true, `${kind} uses ${s.requested}.`, '', '')
       : make('unknown', owned.unreadable, false, null, `The store asks for ${s.requested} for ${kind}, but ${owned.unreadable} could not be read.`, `${owned.unreadable} does not load, or the starter refuses what it exports.`, `Correct the exports of ${owned.unreadable} and run npm run typecheck.`);
     if (kind === 'payments' && owned.payments && !storeMode(config).legacy)
       return make('none', owned.payments.file, false, false, `The store asks for ${s.requested} payments and ${owned.payments.what}. It does not start like this.`, storeGuidance.payment_test_key_required.cause, storeGuidance.payment_test_key_required.fix, 'payment_test_key_required');
@@ -200,11 +200,11 @@ async function observeProviders(root: string, config: StoreConfig, requested: Pa
       const code = kind === 'email' ? 'starter_email_provider_unused' : 'starter_fulfillment_provider_unused';
       return make('none', (kind === 'email' ? owned.emailUnused : owned.shippingUnused)!, false, false, `The store asks for ${s.requested} for ${kind} and connects an unused provider seam.`, unusedSeamGuidance[code].cause, unusedSeamGuidance[code].fix, code);
     }
-    if (s.bound) return make(s.boundKind ?? s.requested, 'owned/brief.ts', true, true, `${kind} uses ${s.boundKind ?? s.requested}.`, '', '');
-    if (kind === 'payments' || kind === 'tax') { const r = unboundProviderRefusal(kind, s.requested); return make('unbound', 'owned/brief.ts', false, false, r.observed, r.cause, r.fix, r.code); }
+    if (s.bound) return make(s.boundKind ?? s.requested, 'brief.json', true, true, `${kind} uses ${s.boundKind ?? s.requested}.`, '', '');
+    if (kind === 'payments' || kind === 'tax') { const r = unboundProviderRefusal(kind, s.requested); return make('unbound', 'brief.json', false, false, r.observed, r.cause, r.fix, r.code, briefRecheck); }
     const fallback = kind === 'email' ? emailDelivery.mode : 'manual';
     const fix = kind === 'email' && emailDelivery.issue ? `${emailDelivery.issue.fix} Or set providers.email to "capture" for local use.` : `Set providers.${kind} to ${JSON.stringify(kind === 'email' ? 'capture' : 'manual')} for local use, or wire a ${s.requested} adapter.`;
-    return make(fallback, 'owned/brief.ts', false, false, `The store asks for ${s.requested} for ${kind}, but no matching adapter is bound (uses ${fallback}).`, `A provider name in the store brief does not bind a ${kind} adapter.`, fix);
+    return make(fallback, 'brief.json', false, false, `The store asks for ${s.requested} for ${kind}, but no matching adapter is bound (uses ${fallback}).`, `A provider name in the store brief does not bind a ${kind} adapter.`, fix, undefined, briefRecheck);
   });
 }
 
@@ -346,8 +346,9 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
   } : undefined;
   const proofObserved = options?.proofObserved !== undefined ? options.proofObserved : manifestProof;
   const expectedOriginForProof = compareOrigin ? (expectedOrigin ?? (mismatchedOrigin ? 'local' : null)) : null;
+  const inventoryComplete = !goal && ['@openlup/core', '@openlup/outbox', '@openlup/platform'].every(name => loadedPackages.some(pkg => pkg.name === name));
   return {
-    candidate, inventoryComplete: false, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
+    candidate, inventoryComplete, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
     bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
     schemaProbe: { async observe() { return { database: candidate.database, version: null, objects: [] }; } },
     storefront: {

@@ -2634,7 +2634,14 @@ test('createVerificationInput reuses canonical provider binding truth, recurring
   assert.ok(unboundReport.items.some(i => i.id === 'provider:shipping' && i.bound === false && i.passed === false));
   assert.ok(unboundReport.items.some(i => i.id === 'schedule:renewals' && i.passed === false));
   assert.ok(unboundReport.items.some(i => i.id === 'worker:worker' && i.passed === false));
+  assert.equal(unboundReport.nextAction?.file, 'brief.json');
   assert.equal(unboundReport.nextAction?.field, 'providers.payments');
+  assert.equal(unboundReport.nextAction?.recheck, 'Run ./lifecycle up --brief <file>, then ./lifecycle readiness --json.');
+  for (const kind of ['payments', 'tax', 'email', 'shipping'] as const) {
+    const row = unboundInput.storefront?.providers?.find(p => p.kind === kind);
+    assert.equal(row?.file, 'brief.json', kind);
+    assert.equal(row?.recheck, 'Run ./lifecycle up --brief <file>, then ./lifecycle readiness --json.', kind);
+  }
 
   // OPENLUP_EMAIL_MODE=test alone without FROM/RECIPIENT/API_KEY/transport stays unbound matching runtime.
   const incompleteEmailReport = await verifyApp(await createVerificationInput(app, undefined, undefined, {
@@ -2656,6 +2663,7 @@ test('createVerificationInput reuses canonical provider binding truth, recurring
   assert.ok(mountedPaymentReport.items.some(i => i.id === 'provider:payments' && i.bound === false && i.passed === false && i.code === 'payment_test_key_required'));
   assert.equal(mountedPaymentReport.nextAction?.file, 'owned/payment-rail.ts');
   assert.equal(mountedPaymentReport.nextAction?.field, undefined);
+  assert.equal(mountedPaymentReport.nextAction?.recheck, './lifecycle verify --json');
 
   // Unanswered worker reports passed: null and local-test-table binds with US tax-exclusive table.
   const localTax = structuredClone(base);
@@ -2669,7 +2677,9 @@ test('createVerificationInput reuses canonical provider binding truth, recurring
     shippingTaxClassKey: 'shipping', carrierRef: 'carrier-us', serviceRef: 'ground', registeredSubdivisions: ['NY'],
     origin: { line1: '100 Main St', city: 'Albany', postalCode: '12207', countryCode: 'US', subdivisionCode: 'NY' },
   };
-  const localTaxReport = await verifyApp(await createVerificationInput(app, undefined, undefined, { configurations: { [localTax.id]: localTax } }));
+  const localTaxInput = await createVerificationInput(app, undefined, undefined, { configurations: { [localTax.id]: localTax } });
+  assert.equal(localTaxInput.storefront?.providers?.find(p => p.kind === 'tax')?.file, 'brief.json');
+  const localTaxReport = await verifyApp(localTaxInput);
   assert.ok(localTaxReport.items.some(i => i.id === 'provider:tax' && i.bound === true && i.passed === true));
   assert.ok(localTaxReport.items.some(i => i.id === 'worker:worker' && i.passed === null));
 
@@ -3224,4 +3234,93 @@ test('live stock availability, occupied replenish guidance, foreign worker guard
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+test('createVerificationInput sets inventoryComplete from installed @openlup/* packages so a verified pristine starter reaches satisfied without overrides', async t => {
+  const { profile } = useDemoConfiguration(t);
+  const cfg = structuredClone(profile);
+  cfg.briefProviders = { payments: 'simulator', tax: 'none', email: 'capture', shipping: 'manual' };
+  for (const p of cfg.offer.products) Object.assign(p, { permittedPurchaseModes: ['one_time'] });
+  const proofFile = { ...shippedStorefrontProof, configurations: [cfg.id] as [string, ...string[]], widths: [1280] as [number, ...number[]] };
+  const app = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': JSON.stringify(proofFile),
+  });
+  const proofDef = await readStorefrontProof(app, undefined, undefined, '');
+  const fullProof: StorefrontProof = { ...proofDef, configuration: cfg.id, configurations: { [cfg.id]: cfg } };
+  const currentId = await storefrontBuildIdentity(app, fullProof, undefined, 'postgres_sandbox');
+  const digest = storefrontConfigDigest([cfg], proofDef.digest);
+  const oneTimeScenarios = storefrontScenarios.filter(s => s.purchaseMode !== 'subscription');
+  for (const flow of storefrontFlows) {
+    for (const tier of flow.tiers) {
+      for (const req of tier.scenarios) {
+        const scenario = oneTimeScenarios.find(s => s.id === req.id);
+        if (!scenario) continue;
+        const expected = expectedStorefrontResult(scenario, tier.id === 'fixture_preview' ? fixtureOutcomes : declared);
+        for (const width of tier.widths ?? [320, 1280]) {
+          const runId = `pristine-${tier.id}-${scenario.id}-${width}`;
+          const v = verdictFor(scenario, req.result, [], row => {
+            Object.assign(row, { runId, tier: tier.id, width, profile: cfg.id, build: currentId.build });
+            row.control.applied = scenario.control.kind !== 'none';
+            if (scenario.control.action) row.control.action = scenario.control.action;
+            if (scenario.control.kind === 'other_policy') row.control.negates = 'awaiting_payment';
+            row.harness.observer = tier.id === 'fixture_preview' ? 'fixture' : 'package';
+            row.harness.declaredOutcomes = expected.declared;
+          });
+          await writeStorefrontVerdict(app, v);
+          await recordStorefrontRun(app, 'pristine-run', { runId, scenario: scenario.id, width, configuration: cfg.id, tier: tier.id as 'fixture_preview' | 'postgres_sandbox', configDigest: digest });
+        }
+      }
+    }
+  }
+  const boundActions = Object.fromEntries(
+    ['offer.validate', 'checkout.create', 'checkout.read', 'checkout.continuation', 'checkout.payment', 'checkout.recovery'].map(k => [k, async () => ({ ok: true })]),
+  );
+  const boundBindings: ApplicationBindings = {
+    actions: boundActions as unknown as ApplicationBindings['actions'],
+    authenticate: async () => ({ customerRef: null, operatorRef: null }),
+    close: async () => {},
+  };
+  const input = await createVerificationInput(app, boundBindings, undefined, {
+    configurations: { [cfg.id]: cfg },
+    backgroundStatus: { configuration: cfg.id, project: 'demo', worker: true },
+  });
+  assert.equal(input.inventoryComplete, true);
+  const report = await verifyApp(input);
+  assert.equal(report.status, 'satisfied');
+  assert.equal(report.state, 'ready');
+  assert.equal(report.nextAction, null);
+  assert.equal(report.items.some(i => i.id.includes('inventory_incomplete')), false);
+
+  // Supplying a checkout goal keeps inventoryComplete false so offline --checkout retains checkout_inventory_incomplete.
+  const goal: CheckoutGoal = { configuration: cfg.id, client: 'managed', lines: [{ sku: cfg.offer.products[0]!.sku, quantity: 1, mode: 'one_time' }] };
+  const goalInput = await createVerificationInput(app, boundBindings, goal, { configurations: { [cfg.id]: cfg } });
+  assert.equal(goalInput.inventoryComplete, false);
+
+  // Missing one of the three @openlup/* packages fails closed before reporting inventoryComplete: true.
+  const partialPackages = Object.fromEntries(Object.entries(verificationPackages).filter(([k]) => !k.includes('@openlup/outbox')));
+  const incompleteApp = await application({
+    ...partialPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': JSON.stringify(proofFile),
+  });
+  await assert.rejects(
+    () => createVerificationInput(incompleteApp, boundBindings, undefined, {
+      configurations: { [cfg.id]: cfg },
+      backgroundStatus: { configuration: cfg.id, project: 'demo', worker: true },
+    }),
+    { code: 'starter_storefront_build_identity_unavailable' },
+  );
+
+  // Unreadable owned mount still attributes local-default brief providers to brief.json.
+  const unreadableApp = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/storefront-proof.json': JSON.stringify(proofFile),
+    'owned/host-mount.ts': 'throw new Error("broken");\n',
+  });
+  const unreadableInput = await createVerificationInput(unreadableApp, undefined, undefined, { configurations: { [cfg.id]: cfg } });
+  assert.equal(unreadableInput.storefront?.providers?.find(p => p.kind === 'tax')?.file, 'brief.json');
+  assert.equal(unreadableInput.storefront?.providers?.find(p => p.kind === 'payments')?.file, 'owned/host-mount.ts');
 });
