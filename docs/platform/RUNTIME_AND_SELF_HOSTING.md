@@ -1130,10 +1130,12 @@ and authorization. Overview requires a host reader over host-owned overview data
 describe their shared typed refusal.
 
 For Managed payout imports, the default reconciliation job reads charge rows
-and records payment-level evidence. A host that needs separate balance items
-can pass its account-scoped reader and an `InvoiceSettlementPort` as the fifth
-and seventh arguments of `runPaymentProviderReconciliationCron`. Only the
-bound port receives those writes. Keep one durable receipt per balance transaction
+and records payment-level evidence. To import separate balance items,
+call `runPaymentProviderReconciliationCron` with a reader factory such as
+`() => reader` in argument five. Keep the activation resolver in argument six
+or pass `undefined` for its default. Pass an `InvoiceSettlementPort` for the
+same merchant account in argument seven. Only that port receives the writes.
+Keep one durable receipt per balance transaction
 and compare the payout, payment, signed amounts, currency and bank timestamp
 atomically on replay. A new observation time alone does not change the item.
 The host supplies verified refund rows and any return or invoice mapping.
