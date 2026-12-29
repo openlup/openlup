@@ -17,7 +17,6 @@ import {
   proveFulfillmentConsumer,
   provePaymentAdapterConsumer,
   provePaymentsConsumer,
-  installA1HostBinding,
   proveA1ReferenceBindingConsumer,
   ADAPTER_ENTRIES,
   assertConsumerIsolation,
