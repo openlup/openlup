@@ -115,7 +115,10 @@ describe.sequential('binds a mixed test card capture to its original card and re
         [providerKind, 'signed_webhook', ownAccountRef]);
       await installLimits(store.owner);
       await exerciseCard(scenario, undefined, undefined, { ...store, installer: store.owner }, interruption);
-    } finally { await Promise.all([store.owner.end(), store.runtime.end()]); }
+    } finally {
+      await Promise.all([store.owner.end(), store.runtime.end()]);
+      await bootstrap!.query(`DROP DATABASE ${database}`);
+    }
   }
 
   for (const reversal of ['refund', 'dispute', 'partial-dispute'] as const) {
@@ -974,7 +977,10 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
           expect(attempts).toHaveLength(3);
           expect(cancelled.size).toBe(1);
           expect(taxClient.stats()).toEqual({ commits: 1, reversals: 0 });
-        } finally { await Promise.all([copy.owner.end(), copy.runtime.end()]); }
+        } finally {
+          await Promise.all([copy.owner.end(), copy.runtime.end()]);
+          await bootstrap!.query(`DROP DATABASE ${name}`);
+        }
       }
       // A fresh webhook worker has no cached sale. Resolve the committed
       // transaction and the successor allocation before reversing it.
