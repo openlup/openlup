@@ -34430,6 +34430,14 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/starterBackupFixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/starterBackupRestore.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/starterGraduationCadence.test.ts",
       "class": "public-output"
     },
@@ -34439,6 +34447,14 @@
     },
     {
       "path": "tests/postgres/starterUpgradeVolumes.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/starterUpgradeVolumesFixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/starterUpgradeVolumesOverrides.test.ts",
       "class": "public-output"
     },
     {
