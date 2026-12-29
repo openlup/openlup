@@ -219,3 +219,44 @@ it("keeps the classic quote byte-identical with no callback and with permissive 
   const admitted = await createClassicPackageRepricer({ ...f.ports, readPort: f.readPort, admitSubscriptionTerms: admit }).quote(request());
   expect(JSON.stringify(admitted)).toBe(JSON.stringify(original)); expect(admit).toHaveBeenCalledOnce();
 });
+
+describe("retaining historical cadence during classic repricing", () => {
+  it.each([14, 3661])("requires the unchanged nominal plan %i and retained billing facts", async planDays => {
+    const f = fixture();
+    f.subscription.cadenceDays = 3661;
+    if (planDays === 3661) f.subscription.compositionConstraint = null;
+    const input = { ...request(), planDays };
+    await expect(f.quote(input)).rejects.toThrow("subscription_reprice_invalid_plan_length");
+    const allowHistoricalCadence = vi.fn(() => true);
+    const admitSubscriptionTerms = vi.fn();
+    const quote = createClassicPackageRepricer({ ...f.ports, readPort: f.readPort, allowHistoricalCadence, admitSubscriptionTerms }).quote;
+    expect(await quote(input)).toMatchObject({ cadenceDays: 3661, currentRecurringPrice: money(1700), newRecurringPrice: money(1400) });
+    expect(allowHistoricalCadence).toHaveBeenCalledExactlyOnceWith({ subscriptionId: id, nominalPlanDays: planDays, cadenceDays: 3661 });
+    expect(admitSubscriptionTerms).toHaveBeenCalledWith(expect.objectContaining({ cadenceDays: 3661, nominalPlanDays: planDays }));
+    expect(f.ports.quotePort.createServerAuthoritativeQuote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cadenceDays: 3661 }));
+  });
+
+  it("never authorizes a fresh oversized plan or an invalid interval and requires explicit approval", async () => {
+    const f = fixture(), allowHistoricalCadence = vi.fn(() => true);
+    const quote = createClassicPackageRepricer({ ...f.ports, readPort: f.readPort, allowHistoricalCadence }).quote;
+    for (const planDays of [0, -1, 3661.5, Number.MAX_SAFE_INTEGER + 1, 3661]) {
+      await expect(quote({ ...request(), planDays })).rejects.toThrow("subscription_reprice_invalid_plan_length");
+    }
+    f.subscription.cadenceDays = 3661;
+    await expect(quote({ ...request(), planDays: 3662 })).rejects.toThrow("subscription_reprice_invalid_plan_length");
+    expect(allowHistoricalCadence).not.toHaveBeenCalled();
+    allowHistoricalCadence.mockReturnValue(false);
+    await expect(quote(request())).rejects.toThrow("subscription_reprice_invalid_plan_length");
+    expect(f.ports.quoteCatalogReadPort.listQuoteCatalogItems).not.toHaveBeenCalled();
+    expect(f.ports.quotePort.createServerAuthoritativeQuote).not.toHaveBeenCalled();
+  });
+
+  it("keeps ordinary quotes and migration back into the supported window independent of the hook", async () => {
+    const f = fixture(), allowHistoricalCadence = vi.fn(() => false);
+    const quote = createClassicPackageRepricer({ ...f.ports, readPort: f.readPort, allowHistoricalCadence }).quote;
+    expect(JSON.stringify(await quote(request()))).toBe(JSON.stringify(await f.quote(request())));
+    f.subscription.cadenceDays = 3661;
+    expect((await quote({ ...request(), planDays: 21 })).cadenceDays).toBe(21);
+    expect(allowHistoricalCadence).not.toHaveBeenCalled();
+  });
+});
