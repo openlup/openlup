@@ -610,23 +610,32 @@ if (command === 'refusals') {
     const { countUnconfirmedRenewals } = await import('./host/support-exceptions.ts');
     const { readJobsHold } = await import('./host/job-admission.ts');
     const owner = await import('./owned/store.config.ts').catch(() => undefined);
-    const config = owner ? (configuration === undefined ? owner.selectConfiguration() : owner.configurations?.[configuration]) : undefined;
-    const status = await freshRuntimeRead(runtimeConnectionString(), async db => {
-      const hold = await readJobsHold(db), unconfirmed = await countUnconfirmedRenewals(db);
-      let stockAvailability;
-      const skus = config?.offer.products.map(p => p.sku) ?? [];
-      if (config && skus.length) {
-        try {
-          const { createPostgresStockAvailability } = await import('@openlup/platform/inventory');
-          const stock = await createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`, now: () => new Date().toISOString() }).readInstalled(skus);
-          stockAvailability = Object.fromEntries(skus.map(sku => [sku, stock.get(sku)?.stale ? 0 : stock.get(sku)?.availableForNewPurchases ?? 0]));
-        } catch { /* Preserve worker/hold status if stock availability cannot be read. */ }
-      }
-      const base = hold ? { worker: false, unconfirmed, hold: jobsHeldGuidance(hold) }
-        : { worker: await workerConnected(db, config?.id ?? configuration, noWait ? 0 : undefined), unconfirmed };
-      return { ...base, ...(config ? { configuration: config.id } : {}), ...(stockAvailability ? { stockAvailability } : {}) };
-    });
-    process.stdout.write(JSON.stringify(status) + '\n');
+    const runningConfig = await readFile(resolve(root, '.context/running-configuration'), 'utf8')
+      .then(t => t.trim(), () => undefined);
+    const validRunning = runningConfig && owner?.configurations && Object.hasOwn(owner.configurations, runningConfig)
+      ? runningConfig : undefined;
+    if (configuration !== undefined && validRunning && configuration !== validRunning) {
+      process.stdout.write(JSON.stringify({ worker: false, unconfirmed: 0, configuration: validRunning }) + '\n');
+    } else {
+      const effectiveId = configuration ?? validRunning;
+      const config = owner ? (effectiveId === undefined ? owner.selectConfiguration() : owner.configurations?.[effectiveId]) : undefined;
+      const status = await freshRuntimeRead(runtimeConnectionString(), async db => {
+        const hold = await readJobsHold(db), unconfirmed = await countUnconfirmedRenewals(db);
+        let stockAvailability;
+        const skus = config?.offer.products.map(p => p.sku) ?? [];
+        if (config && skus.length) {
+          try {
+            const { createPostgresStockAvailability } = await import('@openlup/platform/inventory');
+            const stock = await createPostgresStockAvailability(db, { sourceKey: `starter-demo:${config.id}`, now: () => new Date().toISOString() }).readInstalled(skus);
+            stockAvailability = Object.fromEntries(skus.map(sku => [sku, stock.get(sku)?.stale ? 0 : stock.get(sku)?.availableForNewPurchases ?? 0]));
+          } catch { /* Preserve worker/hold status if stock availability cannot be read. */ }
+        }
+        const base = hold ? { worker: false, unconfirmed, hold: jobsHeldGuidance(hold) }
+          : { worker: await workerConnected(db, config?.id ?? configuration, noWait ? 0 : undefined), unconfirmed };
+        return { ...base, ...(config ? { configuration: config.id } : {}), ...(stockAvailability ? { stockAvailability } : {}) };
+      });
+      process.stdout.write(JSON.stringify(status) + '\n');
+    }
   } catch { process.exitCode = 2; }
 } else if (command === 'serve-demo') {
   // Internal container entry: private runtime state never enters the image or Compose values.
@@ -636,6 +645,8 @@ if (command === 'refusals') {
     const options = parseHostArguments(args, false);
     const config = selectConfiguration(options.configuration);
     assertConfig(config);
+    await mkdir(resolve(root, '.context'), { recursive: true, mode: 0o700 });
+    await writeFile(resolve(root, '.context/running-configuration'), config.id + '\n', { mode: 0o600 });
     const { prepareDemonstrationQuoteKey } = await import('./installation/install.ts');
     const keyFile = await freshRuntimeRead(runtimeConnectionString(options.databaseUrl),
       connection => prepareDemonstrationQuoteKey(connection, resolve(root, '.context'), config));
@@ -1151,23 +1162,117 @@ if (command === 'refusals') {
   process.exitCode = 2;
 }
 
+async function probeApplicationStatus(project, configId) {
+  try {
+    const ps = spawnSync('docker', ['compose', '--project-name', project, 'ps', '--format', 'json', 'application'],
+      { cwd: root, env, encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'] });
+    if (ps.status !== 0 || !ps.stdout?.trim()) return undefined;
+    const [container] = ps.stdout.trim().split('\n').flatMap(line => line ? JSON.parse(line) : []);
+    const port = container?.Publishers?.find(entry => entry?.PublishedPort > 0)?.PublishedPort;
+    if (!Number.isInteger(port) || port <= 0) return undefined;
+    let targetOrigin = `http://127.0.0.1:${port}`;
+    if (configId) {
+      const owner = await import('./owned/store.config.ts').catch(() => undefined);
+      const pub = owner?.configurations?.[configId]?.publicOrigin;
+      if (typeof pub === 'string' && pub) targetOrigin = pub;
+    }
+    const url = new URL(targetOrigin);
+    const { request } = await import('node:http');
+    const body = await new Promise((resolveBody) => {
+      const req = request({
+        host: '127.0.0.1', port, path: actionPath('application.status'), method: 'POST', timeout: 2_000,
+        headers: { host: url.host, origin: url.origin, 'x-starter-request': '1', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      }, res => {
+        if (res.statusCode !== 200) { res.resume(); resolveBody(undefined); return; }
+        let bytes = 0;
+        const chunks = [];
+        res.on('data', chunk => {
+          bytes += chunk.length;
+          if (bytes > 256 * 1024) { req.destroy(); resolveBody(undefined); return; }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          try { resolveBody(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolveBody(undefined); }
+        });
+      });
+      req.on('error', () => resolveBody(undefined));
+      req.on('timeout', () => { req.destroy(); resolveBody(undefined); });
+      req.end('{}');
+    });
+    if (body?.ok !== true || body?.replayed === true || !body.value || !Array.isArray(body.value.bindings)) return undefined;
+    if (body.value.dataMode !== 'database' && body.value.dataMode !== 'preview') return undefined;
+    const configuration = typeof body.value.configuration === 'string' && body.value.configuration ? body.value.configuration : undefined;
+    if (!configuration) return undefined;
+    const boundOperations = [...new Set(body.value.bindings
+      .filter(b => b && typeof b === 'object' && b.bound === true && typeof b.operation === 'string')
+      .map(b => b.operation))];
+    return { configuration, boundOperations };
+  } catch { return undefined; }
+}
+
+function execBackgroundStatus(project, configId) {
+  const probe = spawnSync('docker', ['compose', '--project-name', project, 'exec', '-T', 'application',
+    'node', 'lifecycle.mjs', 'background-status', '--no-wait', ...(configId ? ['--configuration', configId] : [])],
+    { cwd: root, env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
+  if (probe.status !== 0 || !probe.stdout?.trim()) return undefined;
+  const parsed = JSON.parse(probe.stdout.trim());
+  return typeof parsed?.worker === 'boolean' ? parsed : undefined;
+}
+
 async function probeLocalBackgroundStatus(configId) {
   try {
     const project = await recordedProject();
     if (!project) return undefined;
-    const probe = spawnSync('docker', ['compose', '--project-name', project, 'exec', '-T', 'application',
-      'node', 'lifecycle.mjs', 'background-status', '--no-wait', ...(configId ? ['--configuration', configId] : [])],
-      { cwd: root, env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
-    if (probe.status !== 0 || !probe.stdout?.trim()) return undefined;
-    const parsed = JSON.parse(probe.stdout.trim());
-    if (typeof parsed?.worker !== 'boolean') return undefined;
+    let parsed = execBackgroundStatus(project, configId);
+    if (!parsed) return undefined;
+    let configuration = typeof parsed.configuration === 'string' ? parsed.configuration : configId ?? '';
+    if (configId && configuration && configuration !== configId) return { configuration, project, worker: false };
+    const liveStatus = await probeApplicationStatus(project, configuration || configId);
+    if (liveStatus && configuration && liveStatus.configuration !== configuration) {
+      if (configId) return { configuration: liveStatus.configuration, project, worker: false };
+      const rechecked = execBackgroundStatus(project, liveStatus.configuration);
+      if (rechecked && rechecked.configuration === liveStatus.configuration) {
+        parsed = rechecked;
+        configuration = liveStatus.configuration;
+      }
+    }
+    const effectiveConfig = configuration || liveStatus?.configuration || '';
+    const boundOperations = liveStatus && effectiveConfig && liveStatus.configuration === effectiveConfig
+      ? liveStatus.boundOperations : undefined;
     return {
-      configuration: typeof parsed.configuration === 'string' ? parsed.configuration : configId ?? '',
+      configuration: effectiveConfig,
       project, worker: parsed.worker,
       ...(parsed.hold ? { hold: parsed.hold } : {}),
       ...(parsed.stockAvailability ? { stockAvailability: parsed.stockAvailability } : {}),
+      ...(boundOperations ? { boundOperations } : {}),
     };
   } catch { return undefined; }
+}
+
+async function readLocalProofWithLiveStock(kit, tier, targetUrl) {
+  const anyStaticEmpty = p => {
+    const c = p.configurations?.[p.configuration], q = c?.purchase?.stock?.quantities;
+    return Boolean(c && q && c.offer.products.some(item => !(q[item.sku] > 0)));
+  };
+  let proof;
+  try {
+    proof = await kit.readStorefrontProof(root, tier, undefined, targetUrl, {});
+  } catch (error) {
+    if (targetUrl || installationFinding(error)?.code !== 'starter_storefront_selection_unsellable') throw error;
+    const bg = await probeLocalBackgroundStatus();
+    if (!bg?.configuration || !bg.stockAvailability || !Object.keys(bg.stockAvailability).length) throw error;
+    const recovered = await kit.readStorefrontProof(root, tier, undefined, targetUrl, bg.stockAvailability);
+    if (recovered.configuration !== bg.configuration) throw error;
+    return { proof: recovered, liveStock: bg.stockAvailability };
+  }
+  if (!targetUrl && anyStaticEmpty(proof)) {
+    const bg = await probeLocalBackgroundStatus(proof.configuration);
+    if (bg?.configuration === proof.configuration && bg.stockAvailability && Object.keys(bg.stockAvailability).length) {
+      const validated = await kit.readStorefrontProof(root, tier, undefined, targetUrl, bg.stockAvailability);
+      return { proof: validated, liveStock: bg.stockAvailability };
+    }
+  }
+  return { proof, liveStock: undefined };
 }
 
 async function runReadinessCommand(cmd, argv) {
@@ -1866,7 +1971,7 @@ async function storefrontProofFixture(argv) {
     progressOut.write(`storefront proof phase ${name}: ${Math.round(performance.now() - start)} ms\n`);
     return result.status ?? 1;
   };
-  let kit, scenarios, proof, widths, targetUrl;
+  let kit, scenarios, proof, liveStock, widths, targetUrl;
   const parsedArgs = parseFixtureProofArgs(argv);
   const scenario = parsedArgs?.scenario;
   const width = parsedArgs?.width;
@@ -1893,7 +1998,7 @@ async function storefrontProofFixture(argv) {
       if (!scenarios.length) throw fixtureProofRefusal('starter_storefront_scenario_unknown', 'The scenario id is absent from the installed catalogue.',
         'The fixture proof uses the installed storefront scenario catalogue.', 'Choose a scenario available in the installed storefront testing entry.', command);
     }
-    proof = await kit.readStorefrontProof(root, tier, undefined, targetUrl);
+    ({ proof, liveStock } = await readLocalProofWithLiveStock(kit, tier, targetUrl));
     widths = kit.storefrontProofWidths(tier, proof.proofFile.widths);
     if (width !== undefined) {
       if (!widths.includes(Number(width))) throw fixtureProofRefusal('starter_fixture_proof_width_unknown', 'The width is absent from the fixture proof.',
@@ -1908,8 +2013,10 @@ async function storefrontProofFixture(argv) {
     ...env,
     OPENLUP_STOREFRONT_FIXTURE_ONLY: '1',
     OPENLUP_STOREFRONT_PROOF_RUN: proofRunTag(),
+    ...(liveStock ? { OPENLUP_STOREFRONT_LIVE_STOCK: JSON.stringify(liveStock) } : {}),
     ...(targetUrl ? { OPENLUP_STOREFRONT_TARGET_URL: targetUrl, ...(parsedArgs.allowLocalTarget ? { OPENLUP_STOREFRONT_ALLOW_LOCAL_TARGET: '1' } : {}) } : {}),
   };
+  if (!liveStock) delete childEnv.OPENLUP_STOREFRONT_LIVE_STOCK;
   const tag = childEnv.OPENLUP_STOREFRONT_PROOF_RUN;
   let identity;
   if (targetUrl) {
@@ -1956,6 +2063,7 @@ async function storefrontProofFixture(argv) {
   try {
     const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
       proof: { ...proof, configuration }, ...(identity ? { identity } : {}), scenarios, playwrightExit, widths, tier,
+      ...(liveStock && configuration === proof.configuration ? { liveStock } : {}),
     })));
     progressOut.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n`);
     process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
@@ -2092,7 +2200,7 @@ async function storefrontProofPostgres(argv) {
   const kit = await import('./browser/storefront-proof-kit.ts');
   const { createPageHandle, storefrontScenarios } = await import('@openlup/platform/storefront/testing');
   let scenarios = storefrontScenarios;
-  let proof, scenarioId, databaseUrl, staticRoot, identity;
+  let proof, liveStock, scenarioId, databaseUrl, staticRoot, identity;
   try {
     scenarioId = options['--scenario'];
     if (scenarioId) {
@@ -2105,7 +2213,7 @@ async function storefrontProofPostgres(argv) {
           recheck: 'Run `npm run proof:postgres` again.' });
       }
     }
-    proof = await kit.readStorefrontProof(root, tier, undefined, targetUrl);
+    ({ proof, liveStock } = await readLocalProofWithLiveStock(kit, tier, targetUrl));
     if (options['--database-url'] && proof.proofFile.configurations.length > 1)
       throw proofDatabaseRefusal('starter_proof_database_configuration_count', 'A supplied disposable database can prove one configuration per run.');
     if (options['--database-url']) {
@@ -2164,7 +2272,9 @@ async function storefrontProofPostgres(argv) {
       if (options['--checkout'] && scenarioId === undefined) selection.push(storefrontProofFiles(moduleDir).expectations.source);
       playwrightExit = await databaseBrowserRecipe(selection, false,
         { configurations: proof.proofFile.configurations, environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag,
-          OPENLUP_STOREFRONT_PURCHASE_EVIDENCE: options['--checkout'] ? '1' : '0' },
+          OPENLUP_STOREFRONT_PURCHASE_EVIDENCE: options['--checkout'] ? '1' : '0',
+          OPENLUP_STOREFRONT_LIVE_STOCK: liveStock ? JSON.stringify(liveStock) : '' },
+          ...(liveStock ? { liveStock: { [proof.configuration]: liveStock } } : {}),
           databaseUrl, staticRoot, phases, returnTestExit: true, quietStdout: jsonMode });
     } catch (error) {
       if (!databaseUrl && !error.observed && !jsonMode) throw error;
@@ -2175,6 +2285,7 @@ async function storefrontProofPostgres(argv) {
   }
   const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
     proof: { ...proof, configuration }, ...(identity ? { identity } : {}), staticRoot, scenarios, playwrightExit, checkout: options['--checkout'] === true, suppliedClient: Boolean(staticRoot),
+    ...(liveStock && configuration === proof.configuration ? { liveStock } : {}),
   })));
   progressOut.write(Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join(''));
   process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
@@ -2328,7 +2439,11 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     }
     const entries = [];
     if (options.configurations && installed.length !== options.configurations.length) throw new Error('starter_database_browser_configuration_unknown');
-    for (const config of installed) {
+    for (const rawConfig of installed) {
+      const liveQuantities = options.liveStock?.[rawConfig.id];
+      const config = liveQuantities
+        ? { ...rawConfig, purchase: { ...rawConfig.purchase, stock: { ...rawConfig.purchase.stock, quantities: { ...rawConfig.purchase.stock.quantities, ...liveQuantities } } } }
+        : rawConfig;
       enter('install');
       let ownerUrl, owner;
       if (externalOwner) {
