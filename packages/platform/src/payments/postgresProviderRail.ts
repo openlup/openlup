@@ -5,7 +5,7 @@ import type { PreparedAttemptPersistenceResult } from "./contracts/preparedAttem
 import type { PostgresPaymentTruthOptions } from "./contracts/truth.js";
 import { createPostgresProviderPaymentControlPort } from "./postgresProviderControl.js";
 import type { PaymentProviderExecutor } from "./postgresPreparedAttempt.js";
-import { decodeProviderAttempt } from "./postgresPreparedAttempt.js";
+import { createPostgresPreparedAttemptPersistencePort, decodeProviderAttempt } from "./postgresPreparedAttempt.js";
 import { createPostgresPaymentProviderReconciliationPort } from "./postgresPaymentProviderReconciliation.js";
 import { createPostgresPaymentWebhookControlPort } from "./postgresProviderWebhook.js";
 import { consumePostgresPaymentMethodDelivery, createPostgresPaymentWebhookMethodRefPort } from "./postgresPaymentMethods.js";
@@ -38,6 +38,11 @@ const snapshot: z.ZodType<PostgresProviderAttemptSnapshot> = z.object({ orderId:
   paymentAttempt: z.object({ id: z.guid(), paymentIntentId: z.guid(), paymentId: z.guid(), provider: z.string(),
     status: z.string(), providerAttemptId: z.string().nullable(), providerSessionId: z.string().nullable(), idempotencyKey: z.string() }) });
 
+function isSaleRetry(request: Parameters<PaymentAttemptPort["validateInput"]>[0]): boolean {
+  return !!request.paymentScope && request.purpose === "renewal-unattended"
+    && typeof request.attemptRef === "string" && request.attemptRef.startsWith("sale-retry:");
+}
+
 /** Explicit host selection; no SDK construction, provider call or automatic reopen. */
 export function createPostgresProviderPaymentRail(input: {
   /** Independently committed calls; never execute a provider inside a host transaction. */
@@ -69,8 +74,31 @@ export function createPostgresProviderPaymentRail(input: {
   const webhook = createPostgresPaymentWebhookControlPort(input.executor, input.truth);
   const methods = createPostgresPaymentWebhookMethodRefPort(input.executor);
   const reconciliation = createPostgresPaymentProviderReconciliationPort(input.executor, input.truth);
-  const readRow = async (intentId: string, attemptId: string | null) =>
-    (await input.executor.query("SELECT public.payment_provider_attempt_read($1::uuid,$2::uuid) AS response", [intentId, attemptId])).rows[0]?.response;
+  // Only an opted-in rail can own a sale. Keep its original account and
+  // database for finalization even if the host reconfigures after sending.
+  const saleOwner = input.saleRetryLease && bindSale(input.saleRetryLease);
+  function bindSale(leaseFor: NonNullable<typeof input.saleRetryLease>) {
+    const { adapter, executor, mode } = input;
+    const { attemptPort, accountScope } = adapter;
+    const { validateInput, execute } = attemptPort;
+    const { query } = executor;
+    const db = { query: query.bind(executor) };
+    const account = accountScope && { accountRef: accountScope.accountRef, mode: accountScope.mode };
+    return {
+      account, db, leaseFor, persistence: createPostgresPreparedAttemptPersistencePort(db),
+      validate: validateInput.bind(attemptPort), send: execute.bind(attemptPort),
+      check() {
+        if (!account || input.adapter !== adapter || input.mode !== mode || adapter.capabilities.providerKind !== provider
+          || adapter.accountScope?.accountRef !== account.accountRef || adapter.accountScope?.mode !== account.mode
+          || adapter.attemptPort !== attemptPort || attemptPort.execute !== execute || attemptPort.validateInput !== validateInput
+          || input.executor !== executor || executor.query !== query || input.saleRetryLease !== leaseFor) {
+          throw new Error("subscription_retry_recovery_not_authorized");
+        }
+      },
+    };
+  }
+  const readRow = async (intentId: string, attemptId: string | null, db = input.executor) =>
+    (await db.query("SELECT public.payment_provider_attempt_read($1::uuid,$2::uuid) AS response", [intentId, attemptId])).rows[0]?.response;
   return {
     provider, mode: input.mode, adapter: input.adapter, control, reconciliation,
     controlFor: executor => ({ ...createPostgresProviderPaymentControlPort(executor, input.truth),
@@ -82,9 +110,21 @@ export function createPostgresProviderPaymentRail(input: {
     async execute(supplied: Parameters<PaymentAttemptPort["validateInput"]>[0]) {
       // Only the prepared row names the attempt; a caller's own value never reaches the adapter.
       const { attemptId: _callerAttemptId, ...own } = supplied as Parameters<PaymentAttemptPort["execute"]>[0];
-      // Admission and dispatch must see the same scoped request across the database await.
-      const request = own.paymentScope ? structuredClone(own) : own;
-      input.adapter.attemptPort.validateInput(request);
+      // Preserve ordinary synchronous normalization. A validator must neither
+      // promote an ordinary request into a sale nor retain the dispatched input.
+      const candidate = own.paymentScope ? structuredClone(own) : own;
+      const suppliedSale = isSaleRetry(candidate);
+      const owner = suppliedSale ? saleOwner : undefined;
+      if (owner) {
+        owner.check();
+        owner.validate(structuredClone(candidate));
+      } else input.adapter.attemptPort.validateInput(suppliedSale ? structuredClone(candidate) : candidate);
+      // Snapshot the routing fields and amount before the first await. Ordinary
+      // adapters can supply method and payer objects with inherited accessors.
+      const request = suppliedSale ? candidate : {
+        ...candidate,
+        money: { ...candidate.money, amountMinor: candidate.money.amountMinor, currency: candidate.money.currency },
+      };
       if (request.mode !== input.mode) throw new Error("payment_provider_mode_mismatch");
       const selected = request.paymentScope;
       const scope = selected && {
@@ -105,25 +145,35 @@ export function createPostgresProviderPaymentRail(input: {
         purpose: request.purpose, mode: request.mode, amountMinor: request.money.amountMinor, currency: request.money.currency,
         orderMode: request.purpose === "renewal-unattended" ? "subscription_cycle" : request.orderMode ?? "one_time",
         methodSelection: request.methodSelection ?? null, storedMethod: request.storedMethod ?? null };
-      const sale = scope && request.purpose === "renewal-unattended" && request.attemptRef.startsWith("sale-retry:");
-      const leaseFor = input.saleRetryLease;
-      if (sale && (!leaseFor || scope.mode !== "test" || scope.currency !== "USD" || scope.methodKey !== "card"
+      if (isSaleRetry(request) && (!owner || !scope || scope.mode !== "test" || scope.currency !== "USD" || scope.methodKey !== "card"
         || request.attemptRef !== request.providerIdempotencyKey)) throw new Error("subscription_retry_recovery_not_authorized");
-      const prepared = await control.prepareProviderAttempt({ idempotencyKey: request.attemptRef, paymentIntentId: request.intentRef,
+      owner?.check();
+      const persistence = owner?.persistence ?? control;
+      const prepared = await persistence.prepareProviderAttempt({ idempotencyKey: request.attemptRef, paymentIntentId: request.intentRef,
         provider, providerIdempotencyKey: request.providerIdempotencyKey, providerRequestFingerprint: request.fingerprint,
         providerFlow: flow, paymentMethodRef: request.storedMethod?.reference ?? null, requestPayload });
       if (prepared.replayed) throw new Error("provider_attempt_in_flight");
       // Each persistence call commits before dispatch; transport/finalize failures
       // retain the prepared row. A restart can only read/reconcile that attempt.
-      if (sale) {
+      if (owner) {
+        owner.check();
         const generation = request.attemptRef.slice("sale-retry:".length);
-        const lease = await leaseFor!(request.intentRef, generation);
-        if (!lease || (await input.executor.query(
+        const { leaseFor } = owner;
+        const { digest, deadline } = await leaseFor(request.intentRef, generation) ?? {};
+        owner.check();
+        const allowed = digest && deadline && (await owner.db.query(
           "SELECT public.renewal_sale_dispatch($1::uuid,$2::uuid,$3::uuid,$4::text,$5::timestamptz) AS allowed",
-          [request.intentRef, prepared.paymentAttemptId, generation, lease.digest, lease.deadline],
-        )).rows[0]?.allowed !== true) throw new Error("subscription_retry_recovery_not_authorized");
+          [request.intentRef, prepared.paymentAttemptId, generation, digest, deadline],
+        )).rows[0]?.allowed;
+        owner.check();
+        if (allowed !== true || !deadline || !(Date.now() < Date.parse(deadline))) {
+          // A delayed database reply must not outlive the readback lease.
+          // Leave its durable stamp consumed. Only reconciliation may follow.
+          throw new Error("subscription_retry_recovery_not_authorized");
+        }
       }
-      const execution = await input.adapter.attemptPort.execute({ ...request, attemptId: prepared.paymentAttemptId });
+      const dispatch = { ...request, attemptId: prepared.paymentAttemptId };
+      const execution = owner ? await owner.send(dispatch) : await input.adapter.attemptPort.execute(dispatch);
       const facts = execution.persistence;
       const providerAttemptId = execution.dispatch.kind === "dispatched" ? execution.dispatch.providerPaymentRef : null;
       const providerSessionId = facts?.providerSessionId ?? providerAttemptId;
@@ -136,7 +186,7 @@ export function createPostgresProviderPaymentRail(input: {
             ? "sca_required"
             : null);
       // A later charge closes this payment only in the account and mode that took it.
-      const { accountScope } = input.adapter;
+      const accountScope = owner ? owner.account : input.adapter.accountScope;
       const mergedRequestPayload = { ...facts?.requestPayload, ...requestPayload,
         ...(accountScope ? { providerAccount: { accountRef: accountScope.accountRef, mode: accountScope.mode } } : {}) };
       const responsePayload = facts?.responsePayload ?? {
@@ -145,7 +195,7 @@ export function createPostgresProviderPaymentRail(input: {
         outcomeKind: execution.outcome.kind,
         ...(execution.outcome.kind === "decline" ? { refusalCode: execution.outcome.refusal.code } : {}),
       };
-      const attempt = await control.finalizeProviderAttempt({ idempotencyKey: `${request.attemptRef}:finalize`,
+      const attempt = await persistence.finalizeProviderAttempt({ idempotencyKey: `${request.attemptRef}:finalize`,
         paymentIntentId: request.intentRef, paymentAttemptId: prepared.paymentAttemptId,
         providerIdempotencyKey: request.providerIdempotencyKey, providerRequestFingerprint: request.fingerprint,
         providerAttemptId,
@@ -156,7 +206,7 @@ export function createPostgresProviderPaymentRail(input: {
           ...(execution.outcome.kind === "decline" ? { refusal: execution.outcome.refusal } : {}),
           ...(kindUnknown ? { nextActionKindReplaced: true } : {}) } }).catch(async (error: unknown) => {
         // The signed event of a payment can save its reference before the reply arrives.
-        const saved = providerAttemptId ? await readRow(request.intentRef, prepared.paymentAttemptId).then(decodeProviderAttempt).catch(() => null) : null;
+        const saved = providerAttemptId ? await readRow(request.intentRef, prepared.paymentAttemptId, owner?.db).then(decodeProviderAttempt).catch(() => null) : null;
         if (!saved?.providerAttemptId) throw error;
         if (saved.providerAttemptId !== providerAttemptId) throw Object.assign(new Error("payment_provider_second_payment"), { secondPaymentRef: providerAttemptId });
         return saved;

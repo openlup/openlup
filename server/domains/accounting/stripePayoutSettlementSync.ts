@@ -25,6 +25,33 @@ export type StripePayoutSettlementSyncResult = {
 // A closed mapped DTO also fits the existing cron's Record<string, unknown> envelope.
 } | (Pick<InvoiceUnsupported, keyof InvoiceUnsupported> & { checked: 0; recorded: 0; replayed: 0; skipped: true });
 
+// The host compares immutable evidence across runs. Within one delivery also
+// verify that it returns a stable receipt and acknowledges duplicate inserts as replays.
+function itemReceiver(port: InvoiceSettlementPort): Pick<InvoiceSettlementPort, "record"> {
+  const seen = new Map<string, { facts: string; receipt: string }>();
+  return {
+    async record(item) {
+      const { batchRef, itemRef, providerPaymentRef, grossMinor, feeMinor, netMinor, currency, bankReceivedAt } = item;
+      if (![batchRef, itemRef, providerPaymentRef].every(id => typeof id === "string" && id.trim())
+        || ![grossMinor, feeMinor, netMinor].every(Number.isSafeInteger)
+        || grossMinor - feeMinor !== netMinor || !/^[A-Z]{3}$/.test(currency)) {
+        throw new Error("invalid_payout_item");
+      }
+      const facts = JSON.stringify([batchRef, providerPaymentRef, grossMinor, feeMinor, netMinor, currency, bankReceivedAt]);
+      const prior = seen.get(itemRef);
+      if (prior && prior.facts !== facts) throw new Error("identity_mismatch");
+      const write = await port.record(item);
+      if (write.kind === "recorded") {
+        if (!write.settlementItemRef?.trim() || (prior && (prior.receipt !== write.settlementItemRef || !write.replayed))) {
+          throw new Error("identity_mismatch");
+        }
+        seen.set(itemRef, { facts, receipt: write.settlementItemRef });
+      }
+      return write;
+    },
+  };
+}
+
 export async function syncStripePayoutSettlements(input: {
   reader: StripePayoutSettlementReader;
   /** Legacy managed recorder preserves donor calls/counts; package receipts
@@ -40,7 +67,7 @@ export async function syncStripePayoutSettlements(input: {
   const providerRef = "stripe";
   const legacy = { recorded: 0, replayed: 0 };
   const accountingPort = input.accountingPort;
-  const settlement: Pick<InvoiceSettlementPort, "record"> = input.itemSettlement ?? {
+  const settlement: Pick<InvoiceSettlementPort, "record"> = input.itemSettlement ? itemReceiver(input.itemSettlement) : {
     record: async item => {
       const write = await accountingPort!.recordPaymentSettlement({
         idempotencyKey: item.requestKey, providerKind: providerRef,
@@ -69,6 +96,9 @@ export async function syncStripePayoutSettlements(input: {
     }),
     settlement,
   });
+  if (input.itemSettlement && result.items.some(item => item.kind === "conflict")) {
+    throw new Error("identity_mismatch");
+  }
   // Preserve the donor facade's aggregate result, including legacy collapsed rows.
   return { checked: result.checked, ...(input.itemSettlement ? { recorded: result.recorded, replayed: result.replayed } : legacy) };
 }

@@ -94,8 +94,9 @@ export function runRequiredPackageGates(
     console.log(`Package API ${name}: ${Math.round(performance.now() - phase)} ms`);
   }
   // Every publishable package's ci:required consumes the immutable prebuilt dist/ and verified
-  // tarballs inside its own isolated temp directory and disposable database; cap at 2 concurrent
-  // package lanes so 4-vCPU hosted runners overlap heavy proofs without 3-way Vitest worker thrashing.
+  // tarballs inside its own isolated temp directory and disposable database; run one ci:required
+  // proof per package inside a 2-slot pool so sibling packages overlap without running
+  // @openlup/platform's heavy test:coverage and test:consumer concurrently on 4-vCPU runners.
   return (async () => {
     const queue = [...packages];
     const failures: unknown[] = [];
@@ -122,7 +123,7 @@ export function runRequiredPackageGates(
           if (failure.stdout) process.stdout.write(failure.stdout);
           if (failure.stderr) process.stderr.write(failure.stderr);
           console.error(`Package proof ${name} FAILED (${Math.round(performance.now() - phase)} ms): ${failure.message}`);
-          failures.push(failure);
+          failures.push(failure instanceof Error ? new Error(failure.message) : failure);
         }
       }
     }));

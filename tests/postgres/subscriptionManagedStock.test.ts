@@ -1,3 +1,5 @@
+import type { InvoiceSettlementPort } from "@openlup/platform/invoicing/contracts";
+import { syncStripePayoutSettlements } from "../../server/domains/accounting/stripePayoutSettlementSync.js";
 import { createPostgresStockWaitReads, stockWaitHealth } from "@openlup/platform/subscriptions";
 import { readFileSync, readdirSync } from "node:fs";
 import { Pool, type PoolClient, type QueryResult } from "pg";
@@ -266,4 +268,54 @@ it("reads scoped managed stock waits and verifies canonical evidence and snapsho
   expect(transferred).toBe(true);
   await expect(customerReads.listCustomer()).rejects.toThrow("stock_wait_customer_forbidden");
   await db.query("SET ROLE postgres; SET search_path=public,extensions");
+});
+
+// Reuse the Managed refund fixture's database. This disposable host table is
+// independent of the legacy batch/payment RPC and survives connection loss.
+it.each([3796, 3797])("reconciles two signed payout items after losing the receipt for %i", async first => {
+  const items = [first, 7593 - first].map(amount => ({
+    payoutId: "po_pair", providerPaymentId: "pi_pair", balanceTransactionId: "txn_" + amount,
+    grossMinor: -amount, feeMinor: 0, netMinor: -amount, currency: "XTS", bankReceivedAt: "2020-07-16T10:00:00.000Z",
+  }));
+  await db.query("CREATE TABLE public.test_balance_receipts (item text PRIMARY KEY, request_key text UNIQUE, facts jsonb NOT NULL)");
+  try {
+    async function sync(batch: typeof items, loseReply = false) {
+      const connection = await pool.connect();
+      try {
+        await connection.query("SET ROLE postgres");
+        const record: InvoiceSettlementPort["record"] = async item => {
+          const facts = { ...item, proof: { evidenceRef: item.proof.evidenceRef, fingerprint: item.proof.fingerprint } };
+          const args = [item.itemRef, item.requestKey, facts];
+          const inserted = await connection.query(
+            "INSERT INTO public.test_balance_receipts VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", args);
+          if (loseReply) throw new Error("receipt lost after commit");
+          const match = await connection.query(
+            "SELECT item FROM public.test_balance_receipts WHERE item=$1 AND request_key=$2 AND facts=$3", args);
+          if (!match.rowCount) return { kind: "conflict", code: "identity_mismatch", itemRef: item.itemRef };
+          return { kind: "recorded", itemRef: item.itemRef, settlementItemRef: item.itemRef, replayed: !inserted.rowCount };
+        };
+        return await syncStripePayoutSettlements({
+          reader: { listRecentSettledPayoutItems: async () => batch },
+          itemSettlement: { record, resolve: async () => { throw new Error("unexpected lookup"); } },
+        });
+      } finally {
+        connection.release(true);
+      }
+    }
+    await expect(sync(items, true)).rejects.toThrow("receipt lost after commit");
+    expect((await db.query("SELECT item FROM public.test_balance_receipts")).rows).toEqual([{ item: "txn_" + first }]);
+    expect(await sync([...items].reverse())).toEqual({ checked: 2, recorded: 1, replayed: 1 });
+    expect(await sync(items)).toEqual({ checked: 2, recorded: 0, replayed: 2 });
+    for (const change of [{ grossMinor: -1, netMinor: -1 }, { providerPaymentId: "other" }, { payoutId: "other" }]) {
+      await expect(sync([{ ...items[0], ...change }])).rejects.toThrow("identity_mismatch");
+    }
+    const saved = await db.query(`SELECT item, request_key = (facts->>'providerRef') || '-settlement:' || item AS keyed,
+      facts->>'batchRef' AS batch, facts->>'providerPaymentRef' AS payment,
+      (facts->>'netMinor')::integer AS net FROM public.test_balance_receipts ORDER BY item`);
+    expect(saved.rows).toEqual([3796, 3797].map(amount => ({
+      item: "txn_" + amount, keyed: true, batch: "po_pair", payment: "pi_pair", net: -amount,
+    })));
+  } finally {
+    await db.query("DROP TABLE public.test_balance_receipts");
+  }
 });

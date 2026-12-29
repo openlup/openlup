@@ -747,6 +747,8 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const saleAction = async (action: string, input: object = {}) => (await runtime!.query(
         'SELECT public.renewal_sale_retry($1,$2,$3) AS data', [intent, action, { digest: policy.digest, ...input }])).rows[0].data;
       expect(await saleAction('read')).toMatchObject({ policy, versions: [] });
+      expect((await runtime!.query('SELECT public.renewal_sale_capture($1) IS NULL AS original',
+        [row.order_id])).rows).toEqual([{ original: true }]);
       // The normal settlement pass asks again before the 24-hour retry.
       // Its corroborating answer must not replace the original refusal.
       decline = false;
@@ -1184,11 +1186,132 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         const markers = await Promise.all([marker(), marker()]);
         expect(markers.map(p => p.paymentAttempt.replayed).sort()).toEqual([false, true]);
         expect(markers[0].paymentAttempt.id).toBe(markers[1].paymentAttempt.id);
+        const attempt = markers[0].paymentAttempt.id;
+        const lease = (await runtime!.query('SELECT public.subscription_retry_job_claim_readback($1,$2,clock_timestamp())::text AS until',
+          [row.id, prepares[0].attemptSequence])).rows[0].until;
+        const sendSql = 'SELECT public.renewal_sale_dispatch($1,$2,$3,$4,$5) ok';
+        const params = [intent, attempt, generation, policy.digest, lease];
+        const send = async () => (await runtime!.query(sendSql, params)).rows[0].ok;
+        await afterTaxChange(async client => {
+          expect((await client.query(sendSql, params)).rows[0].ok).toBe(false);
+        });
+        const captured = async () => (await runtime!.query('SELECT public.renewal_sale_capture($1) data',[row.order_id])).rows[0].data;
+        expect(await captured()).toEqual({kind:'review'});
+        for (const [index, mismatch] of [[1,randomUUID()],[2,randomUUID()],[3,'f'.repeat(64)],[4,new Date(0).toISOString()]] as const) {
+          const changed = [...params];
+          changed[index] = mismatch;
+          expect((await runtime!.query(sendSql, changed)).rows[0].ok).toBe(false);
+        }
+        const withdrawn = await runtime!.connect();
+        try {
+          await withdrawn.query('BEGIN');
+          await withdrawn.query("SELECT public.renewal_sale_retry($1,'disable',$2)",[intent, {digest: policy.digest}]);
+          expect((await withdrawn.query(sendSql, params)).rows[0].ok).toBe(false);
+        } finally { await withdrawn.query('ROLLBACK'); withdrawn.release(); }
+        const stale = await installer!.connect();
+        try {
+          await stale.query('BEGIN');
+          // A delayed success can reach the rail just before lease expiry.
+          // Preserve both fiscal margins through that last possible send.
+          for (const field of ['captureBefore', 'postBefore']) {
+            await stale.query('SAVEPOINT short_window');
+            await stale.query(`UPDATE public.tax_transactions
+              SET renewal_retry=jsonb_set(renewal_retry,ARRAY['versions','0',$2],to_jsonb($3::timestamptz))
+              WHERE order_id=$1`, [row.order_id, field, lease]);
+            expect((await stale.query(sendSql, params)).rows[0].ok).toBe(false);
+            await stale.query('ROLLBACK TO short_window');
+          }
+          // A valid decision now must cover the last possible response too.
+          for (const limit of ['method', 'age']) {
+            await stale.query('SAVEPOINT short_authority');
+            if (limit === 'method') {
+              await stale.query(`UPDATE public.payment_method_refs SET expires_at=$2::timestamptz-interval '1 second'
+                WHERE id=public.subscription_active_method_id($1)`, [sub, lease]);
+            } else {
+              // Age the single synthetic promise and its matching claim together.
+              await stale.query(`UPDATE public.subscription_retry_receipts SET result=jsonb_set(result,'{next_retry_at}',
+                to_jsonb($2::timestamptz-make_interval(hours=>$3)-interval '1 second'))
+                WHERE obligation_id=$1 AND kind='failure'`, [row.id, lease, policy.maxAgeHours]);
+              await stale.query(`UPDATE public.tax_transactions SET renewal_retry=jsonb_set(renewal_retry,'{claim,token,history}',(
+                SELECT to_jsonb(encode(sha256(convert_to(jsonb_build_array(jsonb_build_array(a.id,r.id,a.request_payload,
+                  a.response_payload,a.provider_attempt_id,r.input,r.result->'next_retry_at'))::text,'UTF8')),'hex'))
+                FROM public.subscription_retry_receipts r JOIN public.payment_provider_attempts a
+                  ON a.id::text=r.input->>'paymentAttemptId' WHERE r.obligation_id=$1 AND r.kind='failure'))
+                WHERE order_id=$2`, [row.id, row.order_id]);
+            }
+            expect((await stale.query("SELECT public.renewal_sale_retry_state($1,true,$2)->>'step' step",
+              [row.id, attempt])).rows[0].step).toBe('bound');
+            expect.soft((await stale.query(sendSql, params)).rows[0].ok, limit).toBe(false);
+            await stale.query('ROLLBACK TO short_authority');
+          }
+          await stale.query('SAVEPOINT short_stock');
+          const stock = await stale.query(`UPDATE public.fulfillment_stock_current SET stale_after=$1::timestamptz - interval '1 second'
+            WHERE stale_after>$1::timestamptz AND last_synced_at<clock_timestamp()`, [lease]);
+          expect(stock.rowCount).toBeGreaterThan(0);
+          expect((await stale.query(sendSql, params)).rows[0].ok).toBe(false);
+          await stale.query('ROLLBACK TO short_stock');
+          const expired = await stale.query(`UPDATE public.subscription_retry_readback_leases
+            SET available_at=clock_timestamp()-interval '1 second' WHERE obligation_id=$1 RETURNING available_at::text`,[row.id]);
+          expect((await stale.query(sendSql,[...params.slice(0,4),expired.rows[0].available_at])).rows[0].ok).toBe(false);
+          await stale.query('ROLLBACK');
+          await stale.query('BEGIN');
+          await stale.query(`INSERT INTO public.payment_provider_attempt_evidence
+            (provider,provider_event_id,event_type,settlement_intent_id,payment_attempt_id,signature_verified)
+            SELECT provider,$2,'payment.succeeded',$1,id,true FROM public.payment_provider_attempts
+            WHERE settlement_intent_id=$1 AND id<>$3`, [intent, randomUUID(), attempt]);
+          expect((await stale.query(sendSql, params)).rows[0].ok).toBe(false);
+        } finally { await stale.query('ROLLBACK'); stale.release(); }
+        expect((await Promise.all([send(), send()])).sort()).toEqual([false,true]);
+        expect(await send()).toBe(false);
         expect((await saleAction('disable')).withdrawn).toBe(true);
         expect((await saleAction('read')).versions).toEqual([proof]);
         expect(await saleAction('enroll',{policy,paymentScope:scope,taxScope:result.evidence.scope})).toBeNull();
         expect((await marker()).paymentAttempt.replayed).toBe(true);
         expect(await alignment()).toEqual(beforeRetry);
+        // The adapter and transport are controlled. Report a distinct payment
+        // for the one dispatch, then process its signed success twice.
+        const paid = { ...attempts[1]!, id:'pi_'+randomUUID().replaceAll('-', ''), key };
+        const early = await installer!.connect();
+        try {
+          await early.query('BEGIN');
+          const late = { ...paid, id: 'pi_' + randomUUID().replaceAll('-', '') };
+          await paymentEvent(late)({ ...bindings, paymentWebhook: compose(early).paymentRail.ingress });
+          expect((await early.query('SELECT status FROM public.commerce_settlement_intents WHERE id=$1',[intent])).rows[0].status).toBe('settled');
+          expect((await early.query('SELECT public.renewal_sale_capture($1) data',[row.order_id])).rows[0].data).toEqual({kind:'review'});
+        } finally { await early.query('ROLLBACK'); early.release(); }
+        await runtime!.query(`SELECT public.payment_provider_attempt_finalize($1,$2,$3,$4,$5,$6,$6,'processing',NULL,$7,$8)`,
+          [key+':finalize',intent,attempt,key,source.fingerprint,paid.id,source.payload,
+            {providerCall:true, providerAttemptId:paid.id, providerStatus:'processing'}]);
+        const accept = paymentEvent(paid);
+        expect(await accept()).toMatchObject({status:200});
+        expect(await accept()).toMatchObject({status:200});
+        const verified = await captured();
+        expect(verified).toMatchObject({ kind: 'verified', version: proof, installationRef: cfg.installationRef });
+        const delayed = await installer!.connect();
+        try {
+          await delayed.query('BEGIN');
+          // Exercise the reader after simulated persisted refunds. A cumulative
+          // webhook alone cannot authorize a scoped renewal refund without positions.
+          await delayed.query('SAVEPOINT captured');
+          for (const status of ['partially_refunded', 'refunded']) {
+            expect((await delayed.query(`UPDATE public.payment_provider_states SET status=$1,payment_status=$1
+              WHERE id=$2 AND active_attempt_id=$3 AND status=$4 RETURNING status,payment_status`,
+              [status, intent, attempt, status === 'refunded' ? 'partially_refunded' : 'succeeded'])).rows)
+              .toEqual([{ status, payment_status: status }]);
+            if (status === 'refunded') expect((await delayed.query(
+              "UPDATE public.commerce_orders SET status='refunded' WHERE id=$1 AND status='paid' RETURNING status",
+              [row.order_id])).rows).toEqual([{ status }]);
+            expect((await delayed.query('SELECT public.renewal_sale_capture($1) data', [row.order_id])).rows)
+              .toEqual([{ data: verified }]);
+          }
+          await delayed.query('ROLLBACK TO SAVEPOINT captured');
+          await delayed.query(`UPDATE public.tax_transactions
+            SET renewal_retry=jsonb_set(renewal_retry,'{versions,0,captureBefore}',to_jsonb($2::timestamptz)) WHERE order_id=$1`,
+            [row.order_id,verified.capturedAt]);
+          expect((await delayed.query('SELECT public.renewal_sale_capture($1) data',[row.order_id])).rows[0].data).toEqual({kind:'review'});
+          expect((await delayed.query('SELECT status FROM public.commerce_settlement_intents WHERE id=$1',[intent])).rows[0].status).toBe('settled');
+        } finally { await delayed.query('ROLLBACK'); delayed.release(); }
+        expect(await send()).toBe(false);
       } finally {
         await installer!.query('UPDATE public.subscription_delivery_alignment_control SET mode=$1',[control.rows[0].mode]);
       }

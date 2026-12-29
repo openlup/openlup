@@ -3,7 +3,7 @@ import { lstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isolatedConsumerEnv } from "../pack-manifest-input.ts";
 import { REFERENCE_DELEGATION_TYPES } from "../reference-delegation-consumer-proof.ts";
-import { command } from "./harness.ts";
+import { command, commandAsync } from "./harness.ts";
 
 /** Separate incremental build info by optional-peer stage and compiler options inside one consumer root. */
 export function consumerTsBuildInfo(consumer: string, profile: string): string {
@@ -11,8 +11,49 @@ export function consumerTsBuildInfo(consumer: string, profile: string): string {
   return join(consumer, `.tsbuildinfo-${stage}-${profile}`);
 }
 
-/** Installed type witness for neutral analytics facts and host step literals. */
-export function compileMarketingAnalyticsConsumer(consumer: string, compiler: string): void {
+export async function compileTypeFilesBatchAsync(
+  consumer: string,
+  compiler: string,
+  profile: string,
+  files: readonly string[],
+  options: { skipLibCheck?: boolean; target?: "ES2020" | "ES2022"; env?: NodeJS.ProcessEnv } = {},
+): Promise<void> {
+  const skipLibCheck = options.skipLibCheck ?? false;
+  const target = options.target ?? "ES2022";
+  const outcomes = await Promise.allSettled((["NodeNext", "Bundler"] as const).map(async (mode) => {
+    const configuration = join(consumer, `${profile}-${mode.toLowerCase()}-tsconfig.json`);
+    writeFileSync(configuration, JSON.stringify({
+      compilerOptions: {
+        target,
+        module: mode === "NodeNext" ? "NodeNext" : "ESNext",
+        moduleResolution: mode,
+        strict: true,
+        skipLibCheck,
+        noEmit: true,
+        types: ["node"],
+        typeRoots: [join(consumer, "node_modules/@types")],
+        incremental: true,
+        tsBuildInfoFile: consumerTsBuildInfo(consumer, `${profile}-${mode}`),
+      },
+      files,
+    }));
+    return await commandAsync(process.execPath, [compiler, "-p", configuration], consumer, options.env);
+  }));
+  const failures: unknown[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.status === "fulfilled") {
+      if (outcome.value) process.stdout.write(outcome.value);
+    } else {
+      failures.push(outcome.reason);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `TypeScript batch ${profile} failed in multiple resolution modes`);
+  }
+}
+
+export function writeMarketingAnalyticsConsumerSource(consumer: string): string {
   const file = join(consumer, "marketing-analytics.ts");
   writeFileSync(file, [
     'import { createAnalyticsDataLayer, projectPaidPurchase, selectMarketingHistoricalConsentTime } from "@openlup/platform/marketing";',
@@ -26,6 +67,12 @@ export function compileMarketingAnalyticsConsumer(consumer: string, compiler: st
     'declare const command: MarketingHistoricalConsentCommand;',
     'export const consent = selectMarketingHistoricalConsentTime({ command, state: { consent: "unknown", suppressions: [] }, now: new Date() });',
   ].join("\n"));
+  return file;
+}
+
+/** Installed type witness for neutral analytics facts and host step literals. */
+export function compileMarketingAnalyticsConsumer(consumer: string, compiler: string): void {
+  const file = writeMarketingAnalyticsConsumerSource(consumer);
   for (const mode of ["NodeNext", "Bundler"]) {
     const configuration = join(consumer, "marketing-analytics-tsconfig.json");
     writeFileSync(configuration, JSON.stringify({ compilerOptions: {
@@ -38,10 +85,9 @@ export function compileMarketingAnalyticsConsumer(consumer: string, compiler: st
   }
 }
 
-/** Two separate methods keep their own request and result shapes in both module-resolution modes. */
-export function compileOperationsConsumer(consumer: string, compiler: string): void {
-  const file=join(consumer,"operations-types.ts");
-  writeFileSync(file,`
+export function writeOperationsConsumerSource(consumer: string): string {
+  const file = join(consumer, "operations-types.ts");
+  writeFileSync(file, `
 import { createOperationsClients } from "@openlup/platform/operations";
 import type { OperationsRequestBff } from "@openlup/platform/operations";
 import type { PlatformControlPlanePort } from "@openlup/platform/operations/contracts";
@@ -73,6 +119,12 @@ const otherDecision: import("@openlup/platform/operations/contracts").AlertDecis
 runPlatformWatchdog({evidencePort:{collectSnapshot:async()=>({checkedAt:"instant"})},ledgerPort:hostLedger,sinkPort:hostSink,catalog:[],checkOnly:false,evaluate:()=>[otherDecision]});
 void setting;void pipeline;void wrong;void hostChannel;
 `);
+  return file;
+}
+
+/** Two separate methods keep their own request and result shapes in both module-resolution modes. */
+export function compileOperationsConsumer(consumer: string, compiler: string): void {
+  const file = writeOperationsConsumerSource(consumer);
   const configuration=join(consumer,"operations-types.json");
   for(const [module,moduleResolution] of [["NodeNext","NodeNext"],["ESNext","Bundler"]]) {
     writeFileSync(configuration,JSON.stringify({compilerOptions:{module,moduleResolution,target:"ES2022",strict:true,noEmit:true,skipLibCheck:false,types:["node"],typeRoots:[join(consumer,"node_modules/@types")],incremental:true,tsBuildInfoFile:consumerTsBuildInfo(consumer,`operations-${moduleResolution}`)},files:[file]}));
@@ -80,8 +132,7 @@ void setting;void pipeline;void wrong;void hostChannel;
   }
 }
 
-/** Compile legacy and current S3 loader calls against the installed declarations. */
-export function compileS3LoaderConsumer(consumer: string, compiler: string): void {
+export function writeS3LoaderConsumerSources(consumer: string): string[] {
   const legacyFile = join(consumer, "s3-loader-legacy.ts");
   writeFileSync(legacyFile, `
 import { createS3ClientFromEnv } from "@openlup/platform/blob";
@@ -164,6 +215,12 @@ export function usePresigner(sdk: LoaderSdk) {
 }
 `);
 
+  return [legacyFile, currentFile];
+}
+
+/** Compile legacy and current S3 loader calls against the installed declarations. */
+export function compileS3LoaderConsumer(consumer: string, compiler: string): void {
+  const files = writeS3LoaderConsumerSources(consumer);
   const configuration = join(consumer, "s3-loader-tsconfig.json");
   for (const mode of ["NodeNext", "Bundler"]) {
     writeFileSync(configuration, JSON.stringify({ compilerOptions: {
@@ -171,14 +228,19 @@ export function usePresigner(sdk: LoaderSdk) {
       strict: true, skipLibCheck: false, noEmit: true, types: ["node"],
       typeRoots: [join(consumer, "node_modules/@types")],
       incremental: true, tsBuildInfoFile: consumerTsBuildInfo(consumer, `s3-${mode}`),
-    }, files: [legacyFile, currentFile] }));
+    }, files }));
     command(process.execPath, [compiler, "-p", configuration], consumer);
     console.log(`S3 loader declarations PASS (${mode})`);
   }
 }
 
-export function compileConsumerWithTax(consumer: string, entries: readonly string[], compiler: string, taxAdapterEntry: string): void {
-  const file = join(consumer, "consumer.ts");
+export function writeConsumerSources(
+  consumer: string,
+  entries: readonly string[],
+  taxAdapterEntry: string,
+  fileName = "consumer.ts",
+): string {
+  const file = join(consumer, fileName);
   const surfaces = entries.map((name, index) => `import type * as Entry${index} from "@openlup/platform/${name}";\nexport type Surface${index} = typeof Entry${index};`);
   if (entries.includes("tax") && entries.includes("tax/contracts")) surfaces.push(
     'import { localRateTable, makeTaxQuoteRequest, runTaxAdapterConformance, type LocalRateTableOptionsV1, type TaxConformanceSubjectV1 } from "@openlup/platform/tax";',
@@ -356,6 +418,11 @@ export function compileConsumerWithTax(consumer: string, entries: readonly strin
     'export const invoiceAbsent: InvoiceReadbackResult = { kind: "absent", identity: invoiceIdentity, evidence: { exact: true, complete: true, scope: invoiceIdentity, evidenceRef: "lookup-a", fingerprint: "fingerprint-a", observedAt: "2026-10-22T12:00:00Z" } };',
   ].join("\n"));
   writeFileSync(file, surfaces.join("\n"));
+  return file;
+}
+
+export function compileConsumerWithTax(consumer: string, entries: readonly string[], compiler: string, taxAdapterEntry: string): void {
+  const file = writeConsumerSources(consumer, entries, taxAdapterEntry);
   for (const mode of ["NodeNext", "Bundler"]) {
     const configuration = join(consumer, "tsconfig.json");
     writeFileSync(configuration, JSON.stringify({ compilerOptions: {
@@ -369,9 +436,14 @@ export function compileConsumerWithTax(consumer: string, entries: readonly strin
   }
 }
 
-export function compileReferenceDelegationTypes(consumer: string, compiler: string): void {
+export function writeReferenceDelegationTypesSource(consumer: string): string {
   const file = join(consumer, "reference-delegation-types.ts");
   writeFileSync(file, REFERENCE_DELEGATION_TYPES);
+  return file;
+}
+
+export function compileReferenceDelegationTypes(consumer: string, compiler: string): void {
+  const file = writeReferenceDelegationTypesSource(consumer);
   const configuration = join(consumer, "reference-delegation-types.json");
   for (const mode of ["NodeNext", "Bundler"]) {
     writeFileSync(configuration, JSON.stringify({ compilerOptions: {
@@ -384,8 +456,7 @@ export function compileReferenceDelegationTypes(consumer: string, compiler: stri
   }
 }
 
-/** Compile and emit the GCS runtime witness using only the installed declarations. */
-export function compileGcsConsumer(consumer: string, compiler: string): void {
+export function writeGcsConsumerSource(consumer: string): string {
   const file = join(consumer, "gcs-proof.ts");
   writeFileSync(file, `
 import assert from "node:assert/strict";
@@ -424,7 +495,21 @@ try {
   mock.timers.reset();
 }
 `);
+  return file;
+}
+
+/** Compile and emit the GCS runtime witness using only the installed declarations. */
+export function compileGcsConsumer(consumer: string, compiler: string): void {
+  const file = writeGcsConsumerSource(consumer);
   command(process.execPath, [
     compiler, "--ignoreConfig", "--module", "NodeNext", "--target", "ES2022", "--strict", "--types", "node", file,
   ], consumer, isolatedConsumerEnv());
+}
+
+export async function compileGcsConsumerAsync(consumer: string, compiler: string): Promise<void> {
+  const file = writeGcsConsumerSource(consumer);
+  const out = await commandAsync(process.execPath, [
+    compiler, "--ignoreConfig", "--module", "NodeNext", "--target", "ES2022", "--strict", "--types", "node", file,
+  ], consumer, isolatedConsumerEnv());
+  if (out) process.stdout.write(out);
 }
