@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { createPostgresStockWaitReads, stockWaitHealth, stockWaitTimeline, type SubscriptionQueryExecutor } from "@openlup/platform/subscriptions";
 import type { StockWaitReadProjection } from "@openlup/platform/subscriptions/contracts";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 
 const uuid = (id: number) => `00000000-0000-4000-8000-${String(id).padStart(12, "0")}`;
@@ -11,15 +12,23 @@ const subscription = uuid(11), otherSubscription = uuid(12), omittedSubscription
 const caseA = uuid(21), caseB = uuid(22), caseC = uuid(23), caseD = uuid(24);
 const operationB = uuid(32), orderB = uuid(51), cycleB = uuid(54), intentB = uuid(55);
 const total = (missing: number, cases: number) => [{ sku: "ITEM", displayName: "Item", missingUnits: missing, affectedCases: cases }];
-let container: PostgresContainer | undefined, pool: Pool, db: PoolClient, now: Date;
+let container: PostgresContainer | undefined, lease: PgTemplateLease | null = null, pool: Pool, db: PoolClient, now: Date;
 
 beforeAll(async () => {
+  lease = await tryLeaseTemplateDatabase("legacy", "stock-wait-reads");
+  if (lease) {
+    pool = new Pool({ connectionString: lease.ownerUrl });
+    return;
+  }
   container = await runPostgresContainer({ name: `stock-wait-reads-${process.pid}`, password: "synthetic-conformance" });
   if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Stock wait reads require PostgreSQL");
   pool = new Pool({ connectionString: container.connectionString });
   await createPostgresMigrationRunner({ connectionString: container.connectionString }, { poolFactory: () => pool }).apply();
 }, postgresSetupTimeoutMs);
-afterAll(() => closePostgres(container, pool), postgresTeardownTimeoutMs);
+afterAll(async () => {
+  try { await closePostgres(container, pool); }
+  finally { await lease?.release(); }
+}, postgresTeardownTimeoutMs);
 beforeEach(async () => {
   db = await pool.connect();
   await db.query("BEGIN");

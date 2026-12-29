@@ -17,43 +17,56 @@ import {
   closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs,
   runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer,
 } from "../helpers/postgresContainer.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 
 const exec = promisify(execFile);
 const volume = `m19-st-rec-${process.pid}-${randomUUID()}`;
 let volumeCreated = false;
 let container: PostgresContainer | undefined;
+let pgLease: PgTemplateLease | null = null;
 let admin: Pool;
-let migration: Pool;
+let migration: Pool | undefined;
 let runtime: Pool;
 let lane: ReturnType<typeof createPostgresRoleFreeTransactionLane>;
 let port: ReturnType<typeof createPostgresCheckoutRecoveryTokenPort>;
 const queries: Array<{ sql: string; values?: unknown[] }> = [];
 const selection = { generation: "qualified-v2", roleMode: "installer-managed", bootstrapLogin: "postgres",
   migrationLogin: "postgres", runtimeLogin: "recovery_runtime", restoreLogin: "recovery_restore" } as const;
+let activeRuntimeLogin: string = selection.runtimeLogin;
 
 beforeAll(async () => {
-  if (!await dockerAvailable()) throw new Error("Recovery token proof requires Docker PostgreSQL");
-  await exec("docker", ["volume", "create", volume]);
-  volumeCreated = true;
-  container = await runPostgresContainer({ name: `m19-st-rec-${process.pid}`, password: "synthetic-conformance",
-    runOptions: ["--mount", `type=volume,source=${volume},target=/var/lib/postgresql/recovery-data`,
-      "-e", "PGDATA=/var/lib/postgresql/recovery-data/data"],
-  });
-  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Recovery PostgreSQL unavailable");
-  admin = new Pool({ connectionString: container.connectionString });
-  await admin.query(`CREATE ROLE recovery_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
-    NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-only';
-    CREATE ROLE recovery_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
-  migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(selection) });
-  const runner = createPostgresMigrationRunner({ connectionString: container.connectionString }, {
-    installation: selection, poolFactory: () => migration,
-  });
-  await runner.apply();
-  expect((await runner.status()).pending).toEqual([]);
-  const url = new URL(container.connectionString);
-  url.username = "recovery_runtime"; url.password = "synthetic-only";
-  runtime = new Pool({ connectionString: url.toString() });
-  lane = createPostgresRoleFreeTransactionLane({ connectionString: url.toString() }, { poolFactory: () => runtime });
+  pgLease = await tryLeaseTemplateDatabase("qualified-v2", "checkout-recovery-token-port");
+  let rtUrl: string;
+  if (pgLease) {
+    admin = new Pool({ connectionString: pgLease.ownerUrl });
+    runtime = new Pool({ connectionString: pgLease.runtimeUrl });
+    rtUrl = pgLease.runtimeUrl;
+    activeRuntimeLogin = pgLease.runtimeLogin;
+  } else {
+    if (!await dockerAvailable()) throw new Error("Recovery token proof requires Docker PostgreSQL");
+    await exec("docker", ["volume", "create", volume]);
+    volumeCreated = true;
+    container = await runPostgresContainer({ name: `m19-st-rec-${process.pid}`, password: "synthetic-conformance",
+      runOptions: ["--mount", `type=volume,source=${volume},target=/var/lib/postgresql/recovery-data`,
+        "-e", "PGDATA=/var/lib/postgresql/recovery-data/data"],
+    });
+    if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Recovery PostgreSQL unavailable");
+    admin = new Pool({ connectionString: container.connectionString });
+    await admin.query(`CREATE ROLE recovery_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
+      NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-only';
+      CREATE ROLE recovery_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
+    migration = new Pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(selection) });
+    const runner = createPostgresMigrationRunner({ connectionString: container.connectionString }, {
+      installation: selection, poolFactory: () => migration!,
+    });
+    await runner.apply();
+    expect((await runner.status()).pending).toEqual([]);
+    const url = new URL(container.connectionString);
+    url.username = "recovery_runtime"; url.password = "synthetic-only";
+    rtUrl = url.toString();
+    runtime = new Pool({ connectionString: rtUrl });
+  }
+  lane = createPostgresRoleFreeTransactionLane({ connectionString: rtUrl }, { poolFactory: () => runtime });
   port = createPostgresCheckoutRecoveryTokenPort({
     run: work => lane.run(gateway => work({ query(sql: string, values?: unknown[]) {
       queries.push({ sql, values });
@@ -63,8 +76,9 @@ beforeAll(async () => {
 }, postgresSetupTimeoutMs);
 
 afterAll(async () => {
-  try { await closePostgres(container, [admin, migration, runtime]); }
+  try { await closePostgres(container, [admin, migration, runtime].filter((p): p is Pool => Boolean(p))); }
   finally {
+    await pgLease?.release();
     if (volumeCreated) {
       await exec("docker", ["volume", "rm", volume]);
       await expect(exec("docker", ["volume", "inspect", volume])).rejects.toMatchObject({ code: 1 });
@@ -196,8 +210,8 @@ it.each(["paid", "cancelled"])("waits for the canonical order lock and refuses a
     // Observe an actual blocked row-lock waiter, not an arbitrary sleep.
     let blocked = false;
     for (let tries = 0; tries < 100 && !blocked; tries++) {
-      blocked = (await admin.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename='recovery_runtime'
-        AND wait_event_type='Lock' AND query LIKE '%FROM public.commerce_orders WHERE id =%') AS blocked`)).rows[0].blocked;
+      blocked = (await admin.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename=$1
+        AND wait_event_type='Lock' AND query LIKE '%FROM public.commerce_orders WHERE id =%') AS blocked`, [activeRuntimeLogin])).rows[0].blocked;
       if (!blocked) await new Promise(resolve => setTimeout(resolve, 10));
     }
     expect(blocked).toBe(true);
@@ -217,7 +231,7 @@ it("uses effective installer-managed grants and refuses both browser roles at th
   const grants = (await runtime.query(`SELECT current_user, pg_has_role(current_user,'service_role','USAGE') AS service,
     has_table_privilege(current_user,'public.commerce_checkout_recovery_tokens','SELECT,INSERT,UPDATE') AS tokens,
     has_table_privilege(current_user,'public.subscription_activations','SELECT') AS declarations`)).rows[0];
-  expect(grants).toMatchObject({ current_user: "recovery_runtime", service: true, tokens: true, declarations: true });
+  expect(grants).toMatchObject({ current_user: activeRuntimeLogin, service: true, tokens: true, declarations: true });
   const o = await order();
   for (const role of ["anon", "authenticated"]) {
     const browser = createPostgresCheckoutRecoveryTokenPort({ run: work => lane.run(async gateway => {

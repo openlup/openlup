@@ -21,9 +21,10 @@ import { applyPromotionCodesV2 } from "../../server/domains/commerce/dbBackedCom
 import { createRoutePromotionAcceptanceIssuer } from "../../server/bff/commerce/promotionCodeQuoteComposition.js";
 import { deriveOfferAvailability } from "../../src/domains/commerce/offerAvailability.js";
 import { createResponse } from "../helpers/catalogRouteResponse.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, dockerAvailable, runPostgresContainer, waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 
-let container: PostgresContainer | undefined, pool: Pool;
+let container: PostgresContainer | undefined, lease: PgTemplateLease | null = null, databaseUrl = "", pool: Pool;
 const actor = "c7000000-0000-4000-8000-000000000001";
 const token = "synthetic-operator-credential-000000000000";
 const manifest = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8"));
@@ -38,11 +39,18 @@ const events = async (key: string) => (await pool.query("SELECT bundle_code,acti
 
 beforeAll(async () => {
   expect(manifest.forward[69].file).toBe(catalogueMigration);
-  if (!await dockerAvailable()) throw new Error("M05 composition proof requires real PostgreSQL");
-  container = await runPostgresContainer({ name: `m05-p7-${process.pid}`, password: "synthetic-conformance" });
-  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("M05 PostgreSQL unavailable");
-  pool = new Pool({ connectionString: container.connectionString });
-  await createPostgresMigrationRunner({ connectionString: container.connectionString }, { poolFactory: () => pool }).apply();
+  lease = await tryLeaseTemplateDatabase("legacy", "m05-composition");
+  if (lease) {
+    databaseUrl = lease.ownerUrl;
+    pool = new Pool({ connectionString: databaseUrl });
+  } else {
+    if (!await dockerAvailable()) throw new Error("M05 composition proof requires real PostgreSQL");
+    container = await runPostgresContainer({ name: `m05-p7-${process.pid}`, password: "synthetic-conformance" });
+    if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("M05 PostgreSQL unavailable");
+    databaseUrl = container.connectionString;
+    pool = new Pool({ connectionString: databaseUrl });
+    await createPostgresMigrationRunner({ connectionString: databaseUrl }, { poolFactory: () => pool }).apply();
+  }
   const product = (await pool.query("INSERT INTO public.catalog_products(slug,name) VALUES ('p7-unit','Synthetic unit') RETURNING id")).rows[0].id;
   const sku = (await pool.query("INSERT INTO public.catalog_skus(product_id,sku,title,net_weight_g,status,sellable_standalone,sellable_in_subscription) VALUES ($1,'P7-UNIT','Synthetic unit',100,'active',true,true) RETURNING id", [product])).rows[0].id;
   const revision = (await pool.query("INSERT INTO public.catalog_product_document_revisions(product_id,revision_no,schema_id,document_ref,document_payload,provenance,source_ref,digest) VALUES ($1,1,'synthetic:unit','document:unit','{}','{}','source:unit',$2) RETURNING id", [product, "a".repeat(64)])).rows[0].id;
@@ -52,7 +60,10 @@ beforeAll(async () => {
   await pool.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor) VALUES ($1,$2,'one_time',1000),($1,$2,'subscription',900)", [list, sku]);
   await pool.query("INSERT INTO public.platform_communication_operators(principal_id,active) VALUES ($1,true)", [actor]);
 }, postgresSetupTimeoutMs);
-afterAll(async () => { await closePostgres(container, pool); }, postgresTeardownTimeoutMs);
+afterAll(async () => {
+  try { await closePostgres(container, pool); }
+  finally { await lease?.release(); }
+}, postgresTeardownTimeoutMs);
 
 it("native-mounted-bundle-admin-stock-readback", async () => {
   const code = "p7-stock";
@@ -89,13 +100,13 @@ it("native-mounted-bundle-admin-stock-readback", async () => {
     readPort: injectedStockReaderDouble, functionMissingFallback: null, functionMissingError: "synthetic_missing_function",
     defaultLowStockThreshold: 20, defaultHorizonDays: 30, deriveOfferAvailability, observe,
   }, options);
-  const auth = resolveAdminAuthBinding({ PLATFORM_BUNDLE: "node-postgres", PLATFORM_OPERATOR_ID: actor, PLATFORM_OPERATOR_TOKEN: token, DATABASE_URL: container!.connectionString });
+  const auth = resolveAdminAuthBinding({ PLATFORM_BUNDLE: "node-postgres", PLATFORM_OPERATOR_ID: actor, PLATFORM_OPERATOR_TOKEN: token, DATABASE_URL: databaseUrl });
   if (!auth.binding) throw new Error("native auth unavailable");
   const unused = () => { throw new Error("unselected_callback"); };
   // Match the native gateway's timestamp contract for validated HTTP readback.
-  const readPool = new Pool({ connectionString: container!.connectionString, types: createPostgresGatewayTypeOverrides(TypeOverrides) });
+  const readPool = new Pool({ connectionString: databaseUrl, types: createPostgresGatewayTypeOverrides(TypeOverrides) });
   const binding = createM05CatalogBinding({
-    executor: executor(readPool), data: { connectionString: container!.connectionString }, auth: auth.binding, stock,
+    executor: executor(readPool), data: { connectionString: databaseUrl }, auth: auth.binding, stock,
     registry: createCatalogProductTypeRegistry([]), version: JSON.parse(readFileSync("packages/platform/package.json", "utf8")).version,
     catalogue: { version: "complete-catalogue", migration: catalogueMigration },
     quote: unused, offer: unused, applyPromotions: unused, flags: { read: true },
@@ -221,13 +232,13 @@ it("native consumer readback preserves quote authority, draft receipts and unsup
   const requestFor = (_item: unknown, mode: "one_time" | "subscription"): CreateQuoteRequest => ({ mode, lines: [{ sku: "P7-UNIT", quantity: 2 }], promoCodes: [] });
   const offer = () => projectCommerceOfferPricing({ quoteCatalogReadPort: facts, quoteWithPromotions: quote, quoteWithoutPromotions: quote,
     isOfferProduct: item => item.isPrimarySku === true, requestFor, unitCount: 2, minimumProductPayableMinor: 1, scopeV1: "synthetic", scopeV2: "synthetic" });
-  const auth = resolveAdminAuthBinding({ PLATFORM_BUNDLE: "node-postgres", PLATFORM_OPERATOR_ID: actor, PLATFORM_OPERATOR_TOKEN: token, DATABASE_URL: container!.connectionString });
+  const auth = resolveAdminAuthBinding({ PLATFORM_BUNDLE: "node-postgres", PLATFORM_OPERATOR_ID: actor, PLATFORM_OPERATOR_TOKEN: token, DATABASE_URL: databaseUrl });
   if (!auth.binding) throw new Error("native auth unavailable");
   // Phase A consumer does not select stock serving. The required injected port refuses every read.
   const stock = { getAvailability: async () => { throw new Error("native_stock_binding_pending"); } };
   const version = JSON.parse(readFileSync("packages/platform/package.json", "utf8")).version;
   const catalogue = { version: "complete-catalogue", migration: catalogueMigration };
-  const binding = createM05CatalogBinding({ executor: db, data: { connectionString: container!.connectionString }, auth: auth.binding, stock,
+  const binding = createM05CatalogBinding({ executor: db, data: { connectionString: databaseUrl }, auth: auth.binding, stock,
     registry: createCatalogProductTypeRegistry([{ key: "synthetic:unit", version: 1, units: [{ code: "unit:piece", dimension: "count", integral: true }], netContentUnits: ["unit:piece"], dimensions: [], validateContent: () => [] }]),
     version, catalogue, quote: quote.createQuote, offer, applyPromotions,
   });

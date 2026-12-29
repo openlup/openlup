@@ -18,6 +18,7 @@ import {
 } from "@openlup/platform/promotions";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions } from "../../server/adapters/postgres/qualifiedInstall.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 import {
   assertNativeStoreForward,
   readReviewedForwardRegistry,
@@ -78,6 +79,8 @@ const installation = {
 } as const;
 
 let container: PostgresContainer | undefined;
+let lease: PgTemplateLease | null = null;
+let runtimeLogin: string = installation.runtimeLogin;
 let owner: Pool;
 let runtime: Pool;
 let clientId: string;
@@ -183,31 +186,38 @@ async function insertMethodSub(daysAhead: number | null): Promise<string> {
 }
 
 beforeAll(async () => {
-  container = await runPostgresContainer({
-    name: `settings-wave1-${process.pid}`,
-    password: "synthetic-wave1-policy",
-  });
-  if (!await waitForPostgresTcpReady(container.connectionString)) {
-    throw new Error("settings wave1 PostgreSQL unavailable");
-  }
-  owner = new Pool({
-    connectionString: container.connectionString,
-    options: qualifiedPostgresStartupOptions(installation),
-  });
-  await owner.query(`CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'synthetic-runtime';
-    CREATE ROLE starter_restore LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;`);
-  const runner = createPostgresMigrationRunner(
-    { connectionString: container.connectionString },
-    { installation, poolFactory: () => owner },
-  );
-  await runner.apply();
-  expect(await runner.status()).toMatchObject({ pending: [] });
-  expect(await runner.apply()).toEqual({ applied: [] });
+  lease = await tryLeaseTemplateDatabase("qualified-v2", "settings-wave1");
+  if (lease) {
+    runtimeLogin = lease.runtimeLogin;
+    owner = new Pool({ connectionString: lease.ownerUrl, options: `-c timezone=UTC` });
+    runtime = new Pool({ connectionString: lease.runtimeUrl });
+  } else {
+    container = await runPostgresContainer({
+      name: `settings-wave1-${process.pid}`,
+      password: "synthetic-wave1-policy",
+    });
+    if (!await waitForPostgresTcpReady(container.connectionString)) {
+      throw new Error("settings wave1 PostgreSQL unavailable");
+    }
+    owner = new Pool({
+      connectionString: container.connectionString,
+      options: qualifiedPostgresStartupOptions(installation),
+    });
+    await owner.query(`CREATE ROLE starter_runtime LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS PASSWORD 'synthetic-runtime';
+      CREATE ROLE starter_restore LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;`);
+    const runner = createPostgresMigrationRunner(
+      { connectionString: container.connectionString },
+      { installation, poolFactory: () => owner },
+    );
+    await runner.apply();
+    expect(await runner.status()).toMatchObject({ pending: [] });
+    expect(await runner.apply()).toEqual({ applied: [] });
 
-  const runtimeUrl = new URL(container.connectionString);
-  runtimeUrl.username = "starter_runtime";
-  runtimeUrl.password = "synthetic-runtime";
-  runtime = new Pool({ connectionString: runtimeUrl.toString() });
+    const runtimeUrl = new URL(container.connectionString);
+    runtimeUrl.username = "starter_runtime";
+    runtimeUrl.password = "synthetic-runtime";
+    runtime = new Pool({ connectionString: runtimeUrl.toString() });
+  }
 
   // Retain the previous definition of subscription_method_health_read under a
   // temporary name to verify exact JSONB parity when the policy row is absent.
@@ -268,7 +278,8 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await closePostgres(container, [owner, runtime]);
+  try { await closePostgres(container, [owner, runtime]); }
+  finally { await lease?.release(); }
 }, postgresTeardownTimeoutMs);
 
 it("admits the Wave 1 forward migration against the manifest prefix and locks function ACLs", async () => {
@@ -296,7 +307,7 @@ it("admits the Wave 1 forward migration against the manifest prefix and locks fu
       p.proconfig,
       has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_exec,
       has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth_exec,
-      has_function_privilege('starter_runtime', p.oid, 'EXECUTE') AS rt_exec
+      has_function_privilege($2, p.oid, 'EXECUTE') AS rt_exec
     FROM unnest($1::text[]) WITH ORDINALITY AS t(sig, ord)
     JOIN pg_catalog.pg_proc p ON p.oid = t.sig::regprocedure
     ORDER BY t.ord`,
@@ -304,7 +315,7 @@ it("admits the Wave 1 forward migration against the manifest prefix and locks fu
       ...newHelpers,
       "public.subscription_method_health_read(uuid)",
       "public.commerce_create_promoted_order_draft_with_outbox(text,jsonb,jsonb,uuid)",
-    ]],
+    ], runtimeLogin],
   );
 
   expect(procRows).toEqual([

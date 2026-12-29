@@ -17,10 +17,13 @@ import { createPostgresNativeCheckoutPersistence } from "@openlup/platform/comme
 import type { PgQueryExecutor } from "@openlup/platform/data";
 import { closePostgres, dockerAvailable, runPostgresContainer, waitForPostgresTcpReady,
   postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
+import { tryLeaseTemplateDatabase, type PgTemplateLease } from "../helpers/pgTemplateBroker.js";
 
 const name = `m19-st-reg-${process.pid}`, volume = `${name}-data`, admin = randomUUID();
 const pools: Pool[] = [], ports: { close(): Promise<void> }[] = [];
-let container: PostgresContainer | undefined, owner: Pool, runtime: Pool, runtimeUrl: string;
+let container: PostgresContainer | undefined, pgLease: PgTemplateLease | null = null, volumeCreated = false;
+let owner: Pool, runtime: Pool, runtimeUrl: string;
+let activeRuntimeLogin = "contact_runtime";
 let registrar: ReturnType<typeof createPostgresContactClientRegistrar>;
 let challenges: ReturnType<typeof createPostgresCustomerChallengeStore>;
 const input = (email: string) => ({ email, acquisitionSource: "checkout", lifecycleStage: "lead" as const });
@@ -29,27 +32,36 @@ const success = (result: EnsureContactClientResult) => { expect(result.ok).toBe(
 const pool = (connectionString: string, options?: string) => { const value = new Pool({ connectionString, options }); pools.push(value); return value; };
 
 beforeAll(async () => {
-  if (!await dockerAvailable()) throw new Error("Contact registrar requires real PostgreSQL");
-  execFileSync("docker", ["volume", "create", volume]);
-  container = await runPostgresContainer({ name, password: "synthetic-conformance",
-    runOptions: ["-e", "PGDATA=/var/lib/postgresql/data/contact-data", "-v", `${volume}:/var/lib/postgresql/data/contact-data`] });
-  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Contact PostgreSQL unavailable");
-  owner = pool(container.connectionString);
-  await owner.query(`CREATE ROLE contact_runtime LOGIN PASSWORD 'synthetic-runtime' NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
-    CREATE ROLE contact_restore LOGIN PASSWORD 'synthetic-restore' NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS`);
-  const installation = { generation: "qualified-v2", roleMode: "installer-managed", bootstrapLogin: "postgres",
-    migrationLogin: "postgres", runtimeLogin: "contact_runtime", restoreLogin: "contact_restore" } as const;
-  const migrator = pool(container.connectionString, qualifiedPostgresStartupOptions(installation));
-  // The installed package's complete immutable SQL history, not a reduced fixture.
-  const runner = createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => migrator });
-  await runner.apply(); expect((await runner.status()).pending).toEqual([]);
-  const url = new URL(container.connectionString); url.username = "contact_runtime"; url.password = "synthetic-runtime";
-  runtimeUrl = url.toString(); runtime = pool(runtimeUrl);
+  pgLease = await tryLeaseTemplateDatabase("qualified-v2", "contact-client-registrar");
+  if (pgLease) {
+    owner = pool(pgLease.ownerUrl);
+    runtimeUrl = pgLease.runtimeUrl;
+    runtime = pool(runtimeUrl);
+    activeRuntimeLogin = pgLease.runtimeLogin;
+  } else {
+    if (!await dockerAvailable()) throw new Error("Contact registrar requires real PostgreSQL");
+    execFileSync("docker", ["volume", "create", volume]);
+    volumeCreated = true;
+    container = await runPostgresContainer({ name, password: "synthetic-conformance",
+      runOptions: ["-e", "PGDATA=/var/lib/postgresql/data/contact-data", "-v", `${volume}:/var/lib/postgresql/data/contact-data`] });
+    if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Contact PostgreSQL unavailable");
+    owner = pool(container.connectionString);
+    await owner.query(`CREATE ROLE contact_runtime LOGIN PASSWORD 'synthetic-runtime' NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
+      CREATE ROLE contact_restore LOGIN PASSWORD 'synthetic-restore' NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS`);
+    const installation = { generation: "qualified-v2", roleMode: "installer-managed", bootstrapLogin: "postgres",
+      migrationLogin: "postgres", runtimeLogin: "contact_runtime", restoreLogin: "contact_restore" } as const;
+    const migrator = pool(container.connectionString, qualifiedPostgresStartupOptions(installation));
+    // The installed package's complete immutable SQL history, not a reduced fixture.
+    const runner = createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, { installation, poolFactory: () => migrator });
+    await runner.apply(); expect((await runner.status()).pending).toEqual([]);
+    const url = new URL(container.connectionString); url.username = "contact_runtime"; url.password = "synthetic-runtime";
+    runtimeUrl = url.toString(); runtime = pool(runtimeUrl);
+  }
   registrar = createPostgresContactClientRegistrar({ connectionString: runtimeUrl }); ports.push(registrar);
   challenges = createPostgresCustomerChallengeStore({ connectionString: runtimeUrl }); ports.push(challenges);
   expect((await runtime.query(`SELECT current_user, r.rolsuper, r.rolbypassrls,
     pg_has_role(current_user,'service_role','USAGE') AS service FROM pg_roles r WHERE rolname=current_user`)).rows)
-    .toEqual([{ current_user: "contact_runtime", rolsuper: false, rolbypassrls: false, service: true }]);
+    .toEqual([{ current_user: activeRuntimeLogin, rolsuper: false, rolbypassrls: false, service: true }]);
   // Human administrator and install-time fictional catalogue only. All journey
   // clients, orders and principals below are created through native writers.
   await owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,'contact-admin@example.test')", [admin]);
@@ -64,7 +76,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   try { await closePostgres(container, pools, ports.map(port => () => port.close())); }
-  finally { execFileSync("docker", ["volume", "rm", volume]); }
+  finally {
+    await pgLease?.release();
+    if (volumeCreated) execFileSync("docker", ["volume", "rm", volume]);
+  }
 }, postgresTeardownTimeoutMs);
 
 const row = async (id: string) => (await owner.query("SELECT to_jsonb(c)::text AS bytes, xmin::text AS version, ctid::text AS position FROM public.clients c WHERE id=$1", [id])).rows[0];
@@ -198,7 +213,7 @@ it("rechecks the unlinked UPDATE predicate after a concurrent challenge redempti
       journey: { idempotencyKey: "must-not-update", locale: "en", mode: "one_time" } });
     let waiting = false;
     for (let i = 0; i < 100; i++) {
-      waiting = Number((await owner.query("SELECT count(*) AS count FROM pg_stat_activity WHERE usename='contact_runtime' AND wait_event_type='Lock' AND query LIKE 'UPDATE public.clients SET%'" )).rows[0].count) > 0;
+      waiting = Number((await owner.query("SELECT count(*) AS count FROM pg_stat_activity WHERE usename=$1 AND wait_event_type='Lock' AND query LIKE 'UPDATE public.clients SET%'", [activeRuntimeLogin])).rows[0].count) > 0;
       if (waiting) break;
       await new Promise(resolve => setTimeout(resolve, 10));
     }
