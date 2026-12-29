@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -40,7 +40,7 @@ import {
   proveCatalogConformanceConsumer,
   runPlatformColdConsumer,
 } from "./platform-cold-consumer.ts";
-import { createConsumerFixture, createPackedA1Fixture, createTemporaryTracker, packageFixture, root } from "./platformColdConsumerFixture.ts";
+import { createConsumerFixture, createPackedA1Fixture, createTemporaryTracker, root } from "./platformColdConsumerFixture.ts";
 
 const { scratch } = createTemporaryTracker();
 const fixture = () => createConsumerFixture(scratch);

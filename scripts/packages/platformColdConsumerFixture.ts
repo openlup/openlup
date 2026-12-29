@@ -1,6 +1,6 @@
 /** Shared installed-consumer fixture helpers for platform cold-consumer Vitest suites. */
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -154,10 +154,13 @@ export function packedA1Fixture(consumer: string): string {
     consumer,
     { env: { ...isolatedConsumerEnv(), npm_config_cache: join(consumer, "cache") } },
   );
+  const tarExecutable = existsSync("/usr/bin/tar") ? "/usr/bin/tar" : "/bin/tar";
   for (const [index, name] of names.entries()) {
     const target = join(consumer, "node_modules/@openlup", name);
     mkdirSync(target, { recursive: true });
-    execFileSync("tar", ["-xzf", tarballs[index]!, "-C", target, "--strip-components=1"]);
+    execFileSync(tarExecutable, ["-xzf", tarballs[index]!, "-C", target, "--strip-components=1"], {
+      env: { PATH: "/usr/bin:/bin" },
+    });
   }
   cpSync(join(root, "node_modules/zod"), join(consumer, "node_modules/zod"), { recursive: true });
   installA1HostBinding(consumer);
