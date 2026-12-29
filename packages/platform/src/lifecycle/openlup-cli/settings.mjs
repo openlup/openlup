@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { Console } from "node:console";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { promises as fs } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 let inventorySettingKey;
@@ -862,15 +862,39 @@ async function applySettings({ database, app, configuration, dryRun, exportSql, 
   }
 
   if (app) {
-    const { createSettingsBindings } = await import(pathToFileURL(resolve(app)).href);
+    const resolvedApp = resolve(app);
+    const { createSettingsBindings } = await import(pathToFileURL(resolvedApp).href);
     const preloaded = await createSettingsBindings({ db: undefined, configuration });
     if (preloaded && !("configurationIds" in preloaded)) {
-      const authority = preloaded.policyAuthority;
+      let authority = preloaded.policyAuthority;
+      let starterDefaultFallback = false;
+      if (authority === undefined && typeof preloaded.stockSourceKey === "string" && preloaded.stockSourceKey.startsWith("starter-demo:")) {
+        starterDefaultFallback = true;
+        const siblingConfigPath = resolve(dirname(resolvedApp), "store.config.ts");
+        if (existsSync(siblingConfigPath)) {
+          try {
+            const siblingConfig = await import(pathToFileURL(siblingConfigPath).href);
+            const selected = typeof siblingConfig.selectConfiguration === "function"
+              ? siblingConfig.selectConfiguration(configuration ?? preloaded.file?.configuration)
+              : undefined;
+            authority = selected && Object.hasOwn(selected, "policyAuthority") && selected.policyAuthority !== undefined
+              ? selected.policyAuthority
+              : "repo";
+          } catch {
+            authority = "repo";
+          }
+        } else {
+          authority = "repo";
+        }
+      }
       if (authority === "repo") {
+        const hint = starterDefaultFallback
+          ? "Observed: starter settings binding omitted policyAuthority and sibling owned/store.config.ts defaults to policyAuthority: 'repo'. Cause: direct database settings apply is refused while repository configuration owns policy (the next ./lifecycle up would overwrite DB writes). Fix: forward policyAuthority: resolvePolicyAuthority(config) from owned/settings-host.ts, or set policyAuthority: 'database' explicitly in owned/store.config.ts if database-managed settings are intended."
+          : "Observed: application uses policyAuthority: 'repo'. Cause: direct database settings apply is refused while repository configuration owns policy. Fix: edit your application configuration (or set policyAuthority: 'database' explicitly if database-managed settings are intended) and re-run installation.";
         return makeRefusal("commerce_setting_apply_unsupported", {
           path: ["policyAuthority"],
           rule: "Direct database settings apply is refused while policyAuthority is 'repo' (repository configuration owns policy).",
-          hint: "Observed: application uses policyAuthority: 'repo'. Cause: direct database settings apply is refused while repository configuration owns policy. Fix: edit your application configuration (or set policyAuthority: 'database' explicitly if database-managed settings are intended) and re-run installation.",
+          hint,
           remediation: {
             retry: false,
             action: "Edit your application configuration and re-run installation (or switch policyAuthority to 'database'), then re-run openlup settings diff / apply.",

@@ -18,15 +18,17 @@ const ownedFulfillment = '../owned/fulfillment-adapter.ts';
 const ownedEmail = '../owned/email-transport.ts';
 const ownedInvoice = '../owned/invoice-provider.ts';
 const ownedTax = '../owned/tax-adapter.ts';
+const ownedBrief = '../owned/brief.ts';
 const storeOperations = resolve(root, 'host/store-operations.ts');
 const ownedMount = '../owned/host-mount.ts';
-const optionalOwnedImports = new Map<string, readonly { name: string; specifier: string }[]>([
+const optionalOwnedImports = new Map<string, readonly { name: string; specifier: string; declaration?: string }[]>([
   [nativeComposition, [
     { name: 'ownedRail', specifier: ownedRail },
     { name: 'ownedFulfillment', specifier: ownedFulfillment },
     { name: 'ownedEmail', specifier: ownedEmail },
     { name: 'ownedInvoice', specifier: ownedInvoice },
     { name: 'ownedTax', specifier: ownedTax },
+    { name: 'ownedBrief', specifier: ownedBrief, declaration: 'const ownedBrief = briefFile ?? defaultOwnedBrief();' },
   ]],
   [storeOperations, [{ name: 'ownedMount', specifier: ownedMount }]],
   [resolve(root, 'host/server.ts'), [{ name: 'ssrEntry', specifier: '../owned/client/dist-server/entry-server.js' }]],
@@ -325,7 +327,7 @@ test('the starter type-check covers recipe source but not recipe suites', async 
 
 // TypeScript is already an installed starter dependency. Parse modules so erased type edges
 // and executable imports are distinguished in the same way for TS, JSX and JS.
-function imports(source: string, optionalImports?: readonly { name: string; specifier: string }[], browserPath?: string): string[] {
+function imports(source: string, optionalImports?: readonly { name: string; specifier: string; declaration?: string }[], browserPath?: string): string[] {
   const file = ts.createSourceFile(browserPath ?? 'module.ts', source, ts.ScriptTarget.Latest, true);
   const result: string[] = [];
   function visit(node: ts.Node): void {
@@ -349,7 +351,7 @@ function imports(source: string, optionalImports?: readonly { name: string; spec
         if (specifier && ts.isStringLiteralLike(specifier)) result.push(specifier.text);
         else {
           const matchedOptional = optionalImports?.find(opt => specifier?.getText(file) === `${opt.name}.href`
-            && source.includes(`const ${opt.name} = new URL('${opt.specifier}', import.meta.url);`));
+            && source.includes(opt.declaration ?? `const ${opt.name} = new URL('${opt.specifier}', import.meta.url);`));
           if (matchedOptional) {
             result.push(matchedOptional.specifier);
           } else {
@@ -548,6 +550,15 @@ test('the optional store mount remains subject to the runtime import boundary wh
   assert.doesNotThrow(() => assertRuntimeBoundary(files, [storeOperations], 'host'));
   files.set(mount, "import '../installation/install.ts';");
   assert.throws(() => assertRuntimeBoundary(files, [storeOperations], 'host'), /starter_runtime_install_import_forbidden/);
+});
+
+test('the optional brief module remains subject to the runtime import boundary when present', () => {
+  const brief = resolve(root, 'owned/brief.ts');
+  const files = new Map([[nativeComposition,
+    'const ownedBrief = briefFile ?? defaultOwnedBrief();\nconst load = () => import(ownedBrief.href);']]);
+  assert.doesNotThrow(() => assertRuntimeBoundary(files, [nativeComposition], 'host'));
+  files.set(brief, "import '../installation/install.ts';");
+  assert.throws(() => assertRuntimeBoundary(files, [nativeComposition], 'host'), /starter_runtime_install_import_forbidden/);
 });
 
 // `./lifecycle` runs before `npm ci` (`./lifecycle candidate` writes the lock the install reads, and `ownership` and

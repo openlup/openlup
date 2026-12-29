@@ -37,7 +37,7 @@ import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
 import { storeMode, type StoreConfig } from '../shared/config.ts';
-import { storeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
+import { completeRefusal, storeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
 import { storeMailSigns } from '../shared/store-sign.ts';
 import { warnLegacyStore } from './demonstration-marker.ts';
 import type { StoreProviderBindings } from './store-operations.ts';
@@ -48,7 +48,8 @@ import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce
 import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { createStoreEmailDelivery, testEmailTransport, type OwnedTestEmail, type StoreEmailOptions } from './email-delivery.ts';
 import { createOrderContactPrivacyContributor, identityMail, signedBody } from './order-mail.ts';
-import { resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout } from 'node:timers/promises';
 import { resolveCustomerSessionBinding, createCapturedCustomerChallengeDelivery,
   createOperatorSessionService, createPostgresOperatorIdentityStore,
@@ -320,6 +321,60 @@ const taxAdapterMatches = (requested: string, boundAdapter: string): boolean => 
   return req === bound || (req === referenceCardProvider && bound === `${referenceCardProvider}tax`);
 };
 
+function defaultOwnedBrief(): URL {
+  const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const appRoot = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;
+  return pathToFileURL(join(appRoot, 'owned', 'brief.ts'));
+}
+
+function unreadableBriefProviders(observed: string): Error {
+  return completeRefusal(
+    'starter_brief_providers_unreadable',
+    'owned/brief.ts',
+    observed,
+    'An upgraded brief store whose owned/brief-store.ts omits config.briefProviders must read providers from owned/brief.ts; falling back to local defaults is refused.',
+    'Repair syntax or export errors in owned/brief.ts, or update owned/brief-store.ts to attach briefProviders onto StoreConfig.',
+  );
+}
+
+/** Falls back to `owned/brief.ts` providers when an upgraded brief store's `owned/brief-store.ts` omits `config.briefProviders`. */
+export async function resolveEffectiveBriefProviders(
+  config: StoreConfig,
+  briefFile?: URL,
+): Promise<StoreConfig['briefProviders']> {
+  if (config.briefProviders) return config.briefProviders;
+  if (!config.soleStore) return undefined;
+  const ownedBrief = briefFile ?? defaultOwnedBrief();
+  if (!existsSync(ownedBrief)) return undefined;
+  let loaded: unknown;
+  try {
+    loaded = await import(ownedBrief.href);
+  } catch {
+    throw unreadableBriefProviders('The store brief module owned/brief.ts could not be loaded.');
+  }
+  if (!isRecord(loaded) || !Object.hasOwn(loaded, 'brief')) {
+    throw unreadableBriefProviders('The store brief module owned/brief.ts does not export `brief`.');
+  }
+  if (loaded.brief === null || loaded.brief === undefined) return undefined;
+  if (!isRecord(loaded.brief) || !isRecord(loaded.brief.providers)) {
+    throw unreadableBriefProviders('The exported `brief` in owned/brief.ts is missing a `providers` object.');
+  }
+  if (isRecord(loaded.brief.store) && typeof loaded.brief.store.id === 'string' && loaded.brief.store.id !== config.id) return undefined;
+  const p = loaded.brief.providers;
+  const defaults = { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' } as const;
+  for (const slot of ['payments', 'email', 'tax', 'shipping'] as const) {
+    if (p[slot] !== undefined && typeof p[slot] !== 'string') {
+      throw unreadableBriefProviders(`The exported \`brief.providers.${slot}\` in owned/brief.ts must be a string.`);
+    }
+  }
+  return {
+    payments: (p.payments as string | undefined) ?? defaults.payments,
+    email: (p.email as string | undefined) ?? defaults.email,
+    tax: (p.tax as string | undefined) ?? defaults.tax,
+    shipping: (p.shipping as string | undefined) ?? defaults.shipping,
+  };
+}
+
 /** Compares brief-requested provider names against actual bound adapters; a configured name alone is never a binding. */
 export function resolveProviderBindingStatus(
   config: StoreConfig,
@@ -484,6 +539,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       + 'Fix: Pass the selected StoreConfig as argument three and the optional keyring as argument four.\n'
       + 'Recheck: Rerun the same readiness check or startup after correcting the call.');
   }
+  const briefProviders = await resolveEffectiveBriefProviders(config);
   // Computed specifiers let upgraded stores typecheck without optional owned seam modules.
   const ownedRailModule = await loadOwnedPaymentRailModule();
   const { configuredPaymentAdapter, paymentElement } = resolveOwnedPaymentComposition(ownedRailModule, options);
@@ -846,7 +902,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return cardSetup ? { ...rail, ingress: cardSetup.ingress(db => createRail(db).ingress) } : rail;
       })()
       : undefined);
-  const providerStatus = resolveProviderBindingStatus(config, {
+  const providerStatus = resolveProviderBindingStatus(briefProviders ? { ...config, briefProviders } : config, {
     paymentKind: activePaymentRail?.provider ?? configuredPaymentAdapter?.capabilities.providerKind ?? null,
     taxAdapterKind: externalTaxKind,
     emailMode: delivery.mode,

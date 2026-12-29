@@ -10,7 +10,7 @@ import { z } from "zod";
 import { readInput } from "../../src/lifecycle/brief/files.js";
 import { readImageFacts } from "../../src/lifecycle/brief/image.js";
 import { briefSchema, describeField } from "../../src/lifecycle/brief/schema.js";
-import { checkStoreBrief, storeBriefJsonSchema } from "../../src/lifecycle/index.js";
+import { checkStoreBrief, storeBriefJsonSchema, type StoreBrief } from "../../src/lifecycle/index.js";
 import encoded from "./fixtures/brief-images.json" with { type: "json" };
 
 // The real functions, with their calls counted.
@@ -998,4 +998,37 @@ describe("one mistake in a brief does not hide another", () => {
     }
     expect(other.sort()).toEqual(dependent.flatMap(([, one, others]) => others.filter(name => apart(mistakes.get(one)!, mistakes.get(name)!)).map(name => [one, name].sort().join(" + "))).sort());
   });
+});
+
+it("accepts 1.23.0 StoreBrief literals without offer, oneTime, or permittedPurchaseModes while checkStoreBrief still emits them", async () => {
+  const legacyBrief: StoreBrief = {
+    format: "openlup.brief/v1",
+    store: { id: "northleaf", mode: "test_store" },
+    brand: {
+      name: "Northleaf", strapline: "Daily goods", description: "Small team.", supportEmail: "help@northleaf.example",
+      colors: { ink: "#14231b", paper: "#fbfaf6", accent: "#1f6b45", accentInk: "#ffffff", border: "#d9ddd3" },
+      hero: { alt: "Bottles", title: "Feel steady", body: "Pick a routine." },
+    },
+    market: { country: "US", currency: "USD", locale: "en", timezone: "America/New_York" },
+    products: [{
+      slug: "magnesium", sku: "MAG-60", name: "Magnesium", description: "Daily capsules.", details: "Details.",
+      contents: "60 capsules", priceMinor: 2900, subscribable: true, stock: 25, netWeightG: 90,
+    }],
+    plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountBps: 1000 },
+    shipping: { flatMinor: 500, freeFromMinor: 5000 },
+    tax: { mode: "not_calculated_test_only" },
+    providers: { payments: "simulator", email: "capture", tax: "none", shipping: "manual" },
+    target: { kind: "local" },
+  };
+  expect(legacyBrief.offer).toBeUndefined();
+  expect(legacyBrief.products[0]?.oneTime).toBeUndefined();
+  expect(legacyBrief.products[0]?.permittedPurchaseModes).toBeUndefined();
+  const checked = await check(brief());
+  expect(checked.status).toBe("valid");
+  expect(checked.brief?.offer).toEqual({
+    profile: "one_time_with_subscriptions",
+    leadingMode: "one_time",
+    permittedPurchaseModes: ["one_time", "subscription"],
+  });
+  expect(checked.brief?.products.every(item => item.oneTime === true && Array.isArray(item.permittedPurchaseModes) && item.permittedPurchaseModes.length > 0)).toBe(true);
 });
