@@ -275,7 +275,7 @@ it("reads scoped managed stock waits and verifies canonical evidence and snapsho
 it.each([3796, 3797])("reconciles two signed payout items after losing the receipt for %i", async first => {
   const items = [first, 7593 - first].map(amount => ({
     payoutId: "po_pair", providerPaymentId: "pi_pair", balanceTransactionId: "txn_" + amount,
-    grossMinor: -amount, feeMinor: 0, netMinor: -amount, currency: "XTS", bankReceivedAt: "2026-07-16T10:00:00.000Z",
+    grossMinor: -amount, feeMinor: 0, netMinor: -amount, currency: "XTS", bankReceivedAt: "2020-07-16T10:00:00.000Z",
   }));
   await db.query("CREATE TABLE public.test_balance_receipts (item text PRIMARY KEY, request_key text UNIQUE, facts jsonb NOT NULL)");
   try {
@@ -309,10 +309,11 @@ it.each([3796, 3797])("reconciles two signed payout items after losing the recei
     for (const change of [{ grossMinor: -1, netMinor: -1 }, { providerPaymentId: "other" }, { payoutId: "other" }]) {
       await expect(sync([{ ...items[0], ...change }])).rejects.toThrow("identity_mismatch");
     }
-    const saved = await db.query(`SELECT item, request_key, facts->>'batchRef' AS batch, facts->>'providerPaymentRef' AS payment,
+    const saved = await db.query(`SELECT item, request_key = (facts->>'providerRef') || '-settlement:' || item AS keyed,
+      facts->>'batchRef' AS batch, facts->>'providerPaymentRef' AS payment,
       (facts->>'netMinor')::integer AS net FROM public.test_balance_receipts ORDER BY item`);
     expect(saved.rows).toEqual([3796, 3797].map(amount => ({
-      item: "txn_" + amount, request_key: "stripe-settlement:txn_" + amount, batch: "po_pair", payment: "pi_pair", net: -amount,
+      item: "txn_" + amount, keyed: true, batch: "po_pair", payment: "pi_pair", net: -amount,
     })));
   } finally {
     await db.query("DROP TABLE public.test_balance_receipts");

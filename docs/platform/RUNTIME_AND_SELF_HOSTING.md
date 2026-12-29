@@ -1129,7 +1129,7 @@ payload, signed-label link or mutation. Commerce list/detail select the existing
 and authorization. Overview requires a host reader over host-owned overview data; [native parity boundaries](ARCHITECTURE_AND_EXTENSIONS.md#native-parity-boundaries)
 describe their shared typed refusal.
 
-For Managed payout imports, the default reconciliation job reads Stripe charges
+For Managed payout imports, the default reconciliation job reads charge rows
 and records payment-level evidence. A host that needs separate balance items
 can pass its account-scoped reader and an `InvoiceSettlementPort` as the fifth
 and seventh arguments of `runPaymentProviderReconciliationCron`. Only the
