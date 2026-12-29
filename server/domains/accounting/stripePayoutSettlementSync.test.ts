@@ -6,6 +6,38 @@ const expectedProvider = "stripe";
 const expectedKeyPrefix = "stripe-settlement:";
 
 describe("Stripe payout settlement sync", () => {
+  it.each([
+    { payment: { payoutId: " " } }, { payment: { providerPaymentId: "" } },
+    { payment: { balanceTransactionId: "" } }, { payment: { grossMinor: 10_001 } },
+    { payment: { grossMinor: 1.5, feeMinor: 0, netMinor: 1.5 } },
+    { payment: { grossMinor: 2 ** 53, feeMinor: 0, netMinor: 2 ** 53 } },
+  ])("rejects malformed balance evidence before writing $payment", async ({ payment }) => {
+    const record = vi.fn();
+    await expect(syncStripePayoutSettlements({
+      reader: { listRecentSettledPayoutItems: async () => [{ ...settlement("txn", "pi"), ...payment }] },
+      itemSettlement: { record, resolve: vi.fn() },
+    })).rejects.toThrow("invalid_payout_item");
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["blank receipt", "txn", "", true, 2],
+    ["changed receipt", "txn", "other", true, 2],
+    ["duplicate insert", "txn", "first", false, 2],
+    ["collapsed receipt", "another", "first", true, 2],
+    ["changed payment", "txn", "first", true, 1],
+  ] as const)("refuses %s", async (label, id, receipt, replayed, calls) => {
+    const record = vi.fn<InvoiceSettlementPort["record"]>()
+      .mockResolvedValueOnce({ kind: "recorded", itemRef: "txn", settlementItemRef: "first", replayed: false })
+      .mockResolvedValueOnce({ kind: "recorded", itemRef: id, settlementItemRef: receipt, replayed });
+    const second = settlement(id, label === "changed payment" ? "another-payment" : "pi");
+    await expect(syncStripePayoutSettlements({
+      reader: { listRecentSettledPayoutItems: async () => [settlement("txn", "pi"), second] },
+      itemSettlement: { record, resolve: vi.fn() },
+    })).rejects.toThrow("identity_mismatch");
+    expect(record).toHaveBeenCalledTimes(calls);
+  });
+
   it("records distinct balance items for the same payout/payment through an item-capable host port with exact original keys and nullable links", async () => {
     const stored = new Map<string, string>();
     const record = vi.fn<InvoiceSettlementPort["record"]>(async item => {

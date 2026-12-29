@@ -1129,6 +1129,20 @@ payload, signed-label link or mutation. Commerce list/detail select the existing
 and authorization. Overview requires a host reader over host-owned overview data; [native parity boundaries](ARCHITECTURE_AND_EXTENSIONS.md#native-parity-boundaries)
 describe their shared typed refusal.
 
+For Managed payout imports, the default reconciliation job reads Stripe charges
+and records payment-level evidence. A host that needs separate balance items
+can pass its account-scoped reader and an `InvoiceSettlementPort` as the fifth
+and seventh arguments of `runPaymentProviderReconciliationCron`. Only the
+bound port receives those writes. Keep one durable receipt per balance transaction
+and compare the payout, payment, signed amounts, currency and bank timestamp
+atomically on replay. A new observation time alone does not change the item.
+The host supplies verified refund rows and any return or invoice mapping.
+
+Check `stripeSettlement` even when the payment sweep succeeds. On
+`payout_items_require_reconciliation`, inspect durable receipts and replay the
+same item keys. A previous write may have committed. Do not retry through the
+payment-level recorder or infer a customer payment or correction from a payout.
+
 Reference payment composition now calls the experimental vendor-subpath
 execution, reconciliation, HTTP, mapping and evidence helpers documented in the
 [package reference-support surface](PLATFORM_PACKAGE_REFERENCE.md#reference-support-surface).
