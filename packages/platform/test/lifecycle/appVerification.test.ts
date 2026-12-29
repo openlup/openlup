@@ -234,18 +234,36 @@ describe("composed application diagnosis", () => {
     }
   });
 
-  it("explains the starter inventory gap in human output with an explicit recheck", () => {
+  it("explains an incomplete inventory gap in human output with an explicit recheck and omits it for a complete starter", () => {
     const cli = fileURLToPath(new URL("../../src/lifecycle/openlup.mjs", import.meta.url));
-    const app = fileURLToPath(new URL("../../../../examples/neutral-store/verification-input.ts", import.meta.url));
-    const run = spawnSync(process.execPath, [cli, "verify", "--app", app], { encoding: "utf8", timeout: 15_000 });
-    expect(run.status).toBe(1);
-    expect(run.stderr).toBe("");
-    expect(run.stdout).toContain("verify: unsatisfied");
-    expect(run.stdout).toContain("OPENLUP_E_APP_UNKNOWN");
-    expect(run.stdout).toContain("createVerificationInput()");
-    expect(run.stdout).toContain("inventoryComplete");
-    expect(run.stdout).toContain(`Recheck: openlup verify --app '${app}'`);
-    expect(run.stdout).not.toContain("OPENLUP_E_SET_MISMATCH");
+    const starter = fileURLToPath(new URL("../../../../examples/neutral-store/verification-input.ts", import.meta.url));
+    const starterRun = spawnSync(process.execPath, [cli, "verify", "--app", starter], { encoding: "utf8", timeout: 15_000 });
+    expect(starterRun.status).toBe(1);
+    expect(starterRun.stderr).toBe("");
+    expect(starterRun.stdout).toContain("verify: unsatisfied");
+    expect(starterRun.stdout).not.toContain("OPENLUP_E_APP_UNKNOWN");
+    expect(starterRun.stdout).not.toContain("inventoryComplete");
+
+    const directory = mkdtempSync(join(tmpdir(), "openlup-verify-incomplete-"));
+    const app = join(directory, "incomplete.mjs");
+    const { candidate, loadedPackages } = composition();
+    const facts = { candidate, inventoryComplete: false, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
+      bindings: { ports: {}, env: {}, routes: {}, triggers: {} } };
+    writeFileSync(app, `export const createVerificationInput = () => ({ ...${JSON.stringify(facts)}, schemaProbe: { observe() { throw Error("unexpected probe"); } } });`);
+    try {
+      const run = spawnSync(process.execPath, [cli, "verify", "--app", app], { encoding: "utf8", timeout: 15_000 });
+      expect(run.status).toBe(2);
+      expect(run.stderr).toBe("");
+      expect(run.stdout).toContain("verify: unknown");
+      expect(run.stdout).toContain("OPENLUP_E_APP_UNKNOWN");
+      expect(run.stdout).toContain("createVerificationInput()");
+      expect(run.stdout).toContain("inventoryComplete");
+      expect(run.stdout).toContain(`Recheck: openlup verify --app '${app}'`);
+      expect(run.stdout).not.toContain("OPENLUP_E_SET_MISMATCH");
+    } finally {
+      unlinkSync(app);
+      rmdirSync(directory);
+    }
   });
 
   it.each(["missing", "ambiguous", "matched"])("checks a whole-package schema only for one matching loader row: %s", async mode => {
@@ -808,6 +826,14 @@ describe("truthful readiness JSON contract", () => {
       expect.objectContaining({ id: "provider:tax", kind: "provider", supported: true, bound: false, passed: false }),
     ]));
     expect(failed.body.nextAction).toMatchObject({ type: "configure", code: "starter_payment_provider_unbound", file: "owned/brief.ts", field: "providers.payments" });
+
+    const briefSource = runVerifyJson(readyStoreInput({
+      providers: [
+        { kind: "payments", requested: "card-gateway", effective: "unbound", file: "brief.json", bound: false, passed: false, code: "starter_payment_provider_unbound", observed: 'Payment provider "card-gateway" is configured, but no matching adapter is bound.', cause: "A provider name alone never binds an adapter.", fix: 'Set providers.payments to "simulator" or mount card-gateway.', recheck: "Run ./lifecycle up --brief <file>, then ./lifecycle readiness --json." },
+      ],
+    }));
+    expect(briefSource.exitCode).toBe(1);
+    expect(briefSource.body.nextAction).toMatchObject({ type: "configure", code: "starter_payment_provider_unbound", file: "brief.json", field: "providers.payments", recheck: "Run ./lifecycle up --brief <file>, then ./lifecycle readiness --json." });
 
     const fixed = runVerifyJson(readyStoreInput({
       providers: [

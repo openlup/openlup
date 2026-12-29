@@ -1213,7 +1213,23 @@ async function runReadinessCommand(cmd, argv) {
         if (bg) childEnv.OPENLUP_STARTER_BACKGROUND_STATUS = JSON.stringify(bg);
       }
     }
-    delegate(binary, ['verify', ...forwarded, ...(explicitApp ? [] : ['--app', `./${managedPrefix}verification-input.ts`])], childEnv);
+    const verifyArgs = ['verify', ...forwarded, ...(explicitApp ? [] : ['--app', `./${managedPrefix}verification-input.ts`])];
+    if (cmd === 'readiness' && json) {
+      const result = spawnSync(binary, verifyArgs, { cwd: root, env: childEnv, stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+      if (result.error) throw result.error;
+      const out = result.stdout ?? '', trimmed = out.trim();
+      let written = out;
+      if (trimmed && !trimmed.includes('\n')) {
+        try {
+          const doc = JSON.parse(trimmed);
+          if (doc && typeof doc === 'object' && !Array.isArray(doc)) { doc.command = 'readiness'; written = JSON.stringify(doc) + '\n'; }
+        } catch { /* Preserve non-JSON stdout unchanged. */ }
+      }
+      if (written) process.stdout.write(written);
+      process.exitCode = result.status ?? 1;
+    } else {
+      delegate(binary, verifyArgs, childEnv);
+    }
   } catch (error) {
     const finding = commandRefusal(error, '/arguments', true);
     if (json) {

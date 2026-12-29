@@ -180,7 +180,7 @@ function buildChecklist(input: ReadinessInput, report: ReadinessReport, coreFind
   for (const r of providerRows) {
     const kind: ReadinessChecklistKind = r.schedule ? (r.kind === "worker" ? "worker" : "schedule") : "provider", bound = rowBound(r), passed = rowPassed(r), id = `${kind}:${r.kind}`;
     items.push({ id, kind, label: `${r.kind} (${r.requested})`, supported: r.supported ?? true, bound, passed, ...(passed === true ? {} : { code: r.code ?? (r.schedule ? "OPENLUP_E_SCHEDULE_UNBOUND" : "OPENLUP_E_PORT_MISSING"), observed: r.observed, cause: r.cause, fix: r.fix, recheck: r.recheck }) });
-    if (passed !== true) hints.set(id, kind === "provider" ? { file: r.file, ...(r.file === "owned/brief.ts" ? { field: `providers.${r.kind}` } : {}) } : kind === "schedule" ? { file: r.file, field: "renewal.enabled" } : { file: r.file, command: r.effective === "held" ? "./lifecycle jobs" : "./lifecycle up" });
+    if (passed !== true) hints.set(id, kind === "provider" ? { file: r.file, ...(r.file === "brief.json" || r.file === "owned/brief.ts" ? { field: `providers.${r.kind}` } : {}) } : kind === "schedule" ? { file: r.file, field: "renewal.enabled" } : { file: r.file, command: r.effective === "held" ? "./lifecycle jobs" : "./lifecycle up" });
   }
   if (proofItem) { items.push(proofItem); if (proofItem.passed !== true) hints.set(proofItem.id, { command: proofItem.recheck }); }
   return { items, hints };

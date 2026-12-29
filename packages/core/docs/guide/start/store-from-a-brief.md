@@ -44,15 +44,13 @@ lists what it needs. Then write `brief.json` in the new directory:
 
 ## Describe the products and images
 
-Leave out `plans` when no product has `subscribable: true`. Add images as
-`brand.hero.image` and `products[].image`, with paths inside the folder of the
-brief. A product can also have `gtin`, `imageAlt` and `warning`. The
+Leave out `plans` when no product has `subscribable: true`. Set `offer.leadingMode` to `"one_time"` or `"subscription"` to choose the default purchase mode, and set `oneTime: false` on a product to make it subscription-only. Optional `returns` configures `days` (return window) and `reasons` (`code` and `label` entries), and optional `operator.email` records the intended initial operator (it never grants access on its own). For local US tax-exclusive testing, set `tax.mode` to `"us_exclusive_test_table"` together with `providers.tax: "local-test-table"`. Add images as `brand.hero.image` and `products[].image`, with paths inside the folder of the brief. A product can also have `gtin`, `imageAlt` and `warning`. The
 [brief reference](https://github.com/openlup/openlup/blob/openlup-core-v1.23.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#store-brief)
-describes every field and limit. To read each field, its limits and which ones are
-required without a network, run this in the directory of the store:
+describes every field and limit. To inspect the schema or validate a brief offline, run in the directory of the store:
 
 ```sh
-node -e "import('@openlup/platform/lifecycle').then(m => console.log(JSON.stringify(m.storeBriefJsonSchema, null, 2)))"
+npx --no -- openlup brief schema
+npx --no -- openlup brief check brief.json --json
 ```
 
 Leave out `shipping.freeFrom` when delivery is never free. Delivery intervals are in
@@ -62,6 +60,8 @@ days, so every two weeks is 14.
 
 ```sh
 ./lifecycle up --brief brief.json
+# Or bootstrap the initial operator in the same step:
+./lifecycle up --brief brief.json --operator owner@northleaf.example
 ```
 
 `create` gave the store its own Docker Compose project name in `.env`, so several
@@ -88,9 +88,14 @@ for the operator panel. Add `--json` for a report on stdout.
   carries a digest of the fields that it keeps, and each start compares it.
 - **An image that changes while the command runs** is refused with
   `starter_brief_image_changed`. The store gets exactly the checked images.
-- **Providers** in the brief are names. This command connects none of them. It says
-  so when a name differs from the four in the example, and the store uses those.
-  To finish a test order in the shop, select "Complete payment", "Pay" and "Simulate successful payment".
+- **Providers** in the brief are names; `./lifecycle up --brief` connects none of
+  them. A named payment or tax provider without a mounted adapter refuses checkout
+  or tax calculation with `starter_payment_provider_unbound` or
+  `starter_tax_provider_unbound` (HTTP `503`) rather than silently substituting
+  the local payment simulator or local test tax table. Run
+  `./lifecycle readiness --json` to inspect effective bindings and next actions.
+  With the local payment simulator, finish a test order in the shop by selecting
+  "Complete payment", "Pay" and "Simulate successful payment".
 
 ## Keep the generated files
 
