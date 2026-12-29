@@ -418,12 +418,13 @@ if (outcome === "fail") {
   it("settles all batched compiler invocations before throwing when a sibling fails", async () => {
     const consumer = realpathSync(mkdtempSync(join(tmpdir(), "batch-compiler-settle-")));
     roots.push(consumer);
-    const dummySource = join(consumer, "entry.ts");
+    const entrySource = join(consumer, "entry.ts");
     const marker = join(consumer, "bundler-settled.txt");
-    const fakeCompiler = join(consumer, "fake-tsc.mjs");
-    writeFileSync(dummySource, "export {};\n");
-    writeFileSync(fakeCompiler, `
+    const syntheticCompiler = join(consumer, "synthetic-tsc.mjs");
+    writeFileSync(entrySource, "export {};\n");
+    writeFileSync(syntheticCompiler, `
 import { readFileSync, writeFileSync } from "node:fs";
+import { env as childEnv } from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 const config = JSON.parse(readFileSync(process.argv[3], "utf8"));
 if (config.compilerOptions.moduleResolution === "NodeNext") {
@@ -432,17 +433,17 @@ if (config.compilerOptions.moduleResolution === "NodeNext") {
 }
 await delay(100);
 writeFileSync(${JSON.stringify(marker)}, "settled");
-if (process.env.DUAL_FAIL === "1") process.exit(3);
+if (childEnv.DUAL_FAIL === "1") process.exit(3);
 `);
 
     await expect(
-      compileTypeFilesBatchAsync(consumer, fakeCompiler, "settle", [dummySource], { env: {} }),
+      compileTypeFilesBatchAsync(consumer, syntheticCompiler, "settle", [entrySource], { env: {} }),
     ).rejects.toThrow("nodenext-failed");
     expect(existsSync(marker)).toBe(true);
 
     rmSync(marker, { force: true });
     await expect(
-      compileTypeFilesBatchAsync(consumer, fakeCompiler, "settle", [dummySource], { env: { DUAL_FAIL: "1" } }),
+      compileTypeFilesBatchAsync(consumer, syntheticCompiler, "settle", [entrySource], { env: { DUAL_FAIL: "1" } }),
     ).rejects.toBeInstanceOf(AggregateError);
     expect(existsSync(marker)).toBe(true);
   }, 30_000);
