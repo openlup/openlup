@@ -306,10 +306,6 @@ it('enforces manual-only return stock authority, restocks once with storefront v
       requestOrigin: 'http://127.0.0.1:4319',
     },
   }) as never;
-  const readCondition = async (returnRequestId: string) => (await owner.query<{ received_condition: 'intact' | 'opened' | 'damaged' }>(
-    'SELECT received_condition FROM public.commerce_return_receipts WHERE return_request_id=$1',
-    [returnRequestId],
-  )).rows[0]?.received_condition ?? null;
   const readStockRow = async () => (await owner.query<{ qty: number; ceiling: number | null; pending: number; count_key: string }>(
     `SELECT for_sale_quantity::int AS qty, sale_ceiling::int AS ceiling, pending_consumption::int AS pending,
             idempotency_key AS count_key
@@ -322,7 +318,7 @@ it('enforces manual-only return stock authority, restocks once with storefront v
     storeConfig,
     undefined,
     undefined,
-    { decideReturnStock: { mode: 'manual', readCondition }, ...extra },
+    extra,
   );
 
   // Release any leftover holds from earlier buyer-entry cases so this SKU starts with exact clean stock = units.
@@ -389,7 +385,7 @@ it('enforces manual-only return stock authority, restocks once with storefront v
     expect((await dispatchAction(active, 'operator.returnRecordReceipt', {
       returnRef: returnRequestId, receivedCondition: condition, lines: [{ orderItemId: row!.item_id, quantity: units }], locale,
     }, opCtx())).ok).toBe(true);
-    return { returnRequestId, orderItemId: row!.item_id };
+    return { orderId: cv.orderRef, clientId: row!.client_id, buyerPrincipal, returnRequestId, orderItemId: row!.item_id };
   };
 
   let bindings = await composeManual();
@@ -405,6 +401,15 @@ it('enforces manual-only return stock authority, restocks once with storefront v
 
     // 1. Purchase exhausts stock to 0, deliver, and receive an intact return.
     const intact = await deliverAndReceive(bindings, 'intact');
+    expect((await runtime.query('SELECT public.commerce_return_contents($1) AS contents', [intact.returnRequestId])).rows[0]?.contents)
+      .toMatchObject({ receivedCondition: 'intact', receivedAt: expect.any(String) });
+    expect((await dispatchAction(bindings, 'operator.workspaceMetadata', {}, opCtx())))
+      .toMatchObject({ ok: true, value: { capabilities: { returnDecideStock: true } } });
+    expect((await dispatchAction(bindings, 'operator.returnsList', { page: 1, pageSize: 10 }, opCtx())).ok).toBe(true);
+    expect((await dispatchAction(bindings, 'account.orders', { orderRef: intact.orderId, includeItems: true }, {
+      config: storeConfig, commandKey: randomUUID(),
+      actor: { customerRef: intact.clientId, principalRef: intact.buyerPrincipal, operatorRef: null },
+    } as never)).ok).toBe(true);
     expect(await bindings.readAvailability!(storeConfig, sku)).toBe(0);
     const offersExhausted = await bindings.resolvePublishedOffers!(storeConfig, products => products.find(p => p.sku === sku));
     expect(offersExhausted.ok).toBe(true);
@@ -424,23 +429,16 @@ it('enforces manual-only return stock authority, restocks once with storefront v
       const adapterPath = join(tempRoot, 'owned/fulfillment-adapter.ts');
       const runWithSeam = () => {
         const program = `
-          import pg from 'pg';
           import { composeNativeBindings } from './host/native-composition.ts';
           import { createOriginPolicy } from './host/origin-policy.ts';
           const config = ${JSON.stringify(storeConfig)};
-          const ownerPool = new pg.Pool({ connectionString: ${JSON.stringify(container!.connectionString)}, max: 1 });
-          const bindings = await composeNativeBindings(${JSON.stringify(runtimeUrl)}, createOriginPolicy(config, 4319), config, undefined, undefined, {
-            decideReturnStock: {
-              mode: 'manual',
-              readCondition: async id => (await ownerPool.query('SELECT received_condition FROM public.commerce_return_receipts WHERE return_request_id=$1', [id])).rows[0]?.received_condition ?? null,
-            },
-          });
+          const bindings = await composeNativeBindings(${JSON.stringify(runtimeUrl)}, createOriginPolicy(config, 4319), config);
           try {
             const ctx = { config, commandKey: ${JSON.stringify(randomUUID())}, actor: { operatorRef: ${JSON.stringify(principalId)}, customerRef: null, sessionToken: ${JSON.stringify(opToken)} } };
             const meta = await bindings.actions['operator.workspaceMetadata']({}, ctx);
             const result = await bindings.actions['operator.returnDecideStock']({ returnRef: ${JSON.stringify(intact.returnRequestId)}, orderItemId: ${JSON.stringify(intact.orderItemId)}, disposition: 'restock' }, ctx);
             console.log(JSON.stringify({ meta, result }));
-          } finally { await bindings.close(); await ownerPool.end(); }
+          } finally { await bindings.close(); }
         `;
         const run = spawnSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '--eval', program], { cwd: tempRoot, encoding: 'utf8' });
         expect(run.status, run.stderr).toBe(0);
@@ -546,6 +544,8 @@ it('enforces manual-only return stock authority, restocks once with storefront v
 
     // 6. Fresh buyer purchases the restocked units, receives delivery, and returns them DAMAGED -> isolated, never restocked.
     const damaged = await deliverAndReceive(bindings, 'damaged');
+    expect((await runtime.query('SELECT public.commerce_return_contents($1) AS contents', [damaged.returnRequestId])).rows[0]?.contents)
+      .toMatchObject({ receivedCondition: 'damaged', receivedAt: expect.any(String) });
     expect(await bindings.readAvailability!(storeConfig, sku)).toBe(0);
     const stockBeforeDamaged = await readStockRow();
     expect(await dispatchAction(bindings, 'operator.returnDecideStock', {
