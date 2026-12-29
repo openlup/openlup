@@ -829,6 +829,8 @@ const AREA_EXCLUDED_TESTS = new Set([
   "scripts/packages/distribution-cli-proof.test.ts",
   "scripts/packages/distribution-cli-settings.test.ts",
   "scripts/packages/platform-cold-consumer.test.ts",
+  "scripts/packages/platform-cold-consumer-domains.test.ts",
+  "scripts/packages/platform-cold-consumer-rp2.test.ts",
   "scripts/packages/reference-delegation-consumer.test.ts",
 ]);
 const CATALOG_BOUNDARY_TEST = "scripts/catalog-document-boundary.test.ts";

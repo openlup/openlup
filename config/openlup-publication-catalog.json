@@ -16154,6 +16154,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/platform-cold-consumer-domains.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/platform-cold-consumer-rp2.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/platform-cold-consumer.test.ts",
       "class": "public-output"
     },
@@ -16167,6 +16175,10 @@
     },
     {
       "path": "scripts/packages/platform-migration-projection.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/platformColdConsumerFixture.ts",
       "class": "public-output"
     },
     {

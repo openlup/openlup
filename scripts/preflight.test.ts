@@ -570,6 +570,8 @@ describe("area preflight", () => {
     "scripts/packages/distribution-cli-proof.test.ts",
     "scripts/packages/distribution-cli-settings.test.ts",
     "scripts/packages/platform-cold-consumer.test.ts",
+    "scripts/packages/platform-cold-consumer-domains.test.ts",
+    "scripts/packages/platform-cold-consumer-rp2.test.ts",
     "scripts/packages/reference-delegation-consumer.test.ts",
     "tests/postgres/nativeStoreForwardCatalog.serviceRole.test.ts",
     "tests/postgres/nativeStoreForwardCatalog.noServiceRole.test.ts",
