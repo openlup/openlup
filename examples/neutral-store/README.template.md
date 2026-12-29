@@ -69,11 +69,36 @@ A null amount supplies no payment evidence. Never infer a payout from it.
 Check actual receipt, disposition, stock movement, payment and notification
 separately before acting. An approved request records a decision only.
 For linked net-fixed renewals, reconcile a prepared attempt with its original
-provider. Route a refusal to the merchant for review. Native retries exclude
-these renewals. Historical exceptions can already be resolved.
+provider. Route a refusal to the merchant for review. Manual handling is the
+default. Historical exceptions can already be resolved.
 The report shows the first 100 rows per list. If `truncated` is true, inspect
 the remaining records with the operator. Never charge, refund or restock
 from this report alone.
+
+### Check a US renewal after a decline
+
+In **Dunning & Failed Renewals**, match the buyer’s renewal reference and
+subscription. Open **Decision details**. Match the reference to `operationId`
+in `saleReviews` from the original order command above. Compare
+`obligationId`, amount, currency and decision revision. Agents can read
+the same facts in `operator.dunningList` under `sale`. Refresh stale data.
+
+- Only the scheduled worker can verify an enrolled test renewal. A time
+  or a revision never gives permission to charge. Keep `renewal.usSaleRetry`
+  off unless the test payment and tax owners meet every prerequisite in
+  the platform guide under **Check a declined US renewal**.
+- For `inspect`, have the operator check the binding and tax evidence.
+  For `reconcile`, confirm the exact attempt in the original payment account.
+  Never create another payment to find out what happened.
+- For `review_tax`, tell the buyer the payment was received. Match the tax
+  transaction before replay. After a restart use the same authorized job
+  with the same database. Never collect again to repair a tax posting.
+
+After the provider result arrives, refresh both the panel and order evidence.
+Confirm the payment and tax records agree with the original account before
+closing the support case. If the review remains, keep the hold and escalate
+to the payment or tax owner. A missing row alone proves nothing.
+Do not use `renewal-result` to resolve a retry.
 
 For eligible sandbox or offline card test orders, run
 `./lifecycle repair-activation` inside the
@@ -183,7 +208,7 @@ even when versions match. An unavailable report, an unknown runtime value or a
 missing required export means you need more evidence before enabling that flow.
 Use the running store to verify the resolver, provider, active catalogue and
 scheduled jobs. A selection marked `requires_quote` still needs a fresh quote
-and buyer acceptance. The native retry schedule skips net-fixed obligations.
+and buyer acceptance. The default retry schedule skips net-fixed obligations.
 
 Before building a client, append `--proposal` and pipe one JSON object into
 the command. Use the same V1 or V2 `cart` as `offer.validate`. For example,
@@ -209,7 +234,7 @@ The quote check cannot confirm an active code, price or stock. A V2 profile
 can accept a code on an eligible gross one-time cart while `operatorEdit`
 blocks scheduling. Fresh gross V2 checkout requires the sandbox channel.
 Keep provider checkout closed for that cart. Renewal and recovery describe
-scheduled work on retained agreements. A net renewal needs manual recovery.
+scheduled work on retained agreements. A net renewal defaults to manual recovery.
 
 When the report includes `declaredOffer`, check its currency before converting
 the requested threshold to minor units. `shippingMinor` and

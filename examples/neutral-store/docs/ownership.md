@@ -278,8 +278,9 @@ produce a new forecast. Check the subscription and
 `subscription-delivery-rescheduled` mail controls before retrying. Never
 confirm a replacement to clear a queue entry before actual arrival.
 
-The worker also enables `reportDeclinedRenewals`. When a renewal with tax on
-top is declined, the customer gets one notice, because no retry follows. A
+The worker also enables `reportDeclinedRenewals`. By default a declined renewal
+with tax on top gets one notice and stays manual. An enrolled US test
+renewal can instead enter verification. The notice never authorizes payment. A
 decline older than 72 hours stays silent. `declinedRenewalAdvice` in
 `shared/renewal-config.ts` holds the advice for the notice and the account.
 Switch the mail off with the `subscription-renewal-declined` control.
@@ -612,8 +613,10 @@ with the supplied settings, and longer with a larger `renewal.leaseSeconds`:
   the result at the provider. It finishes the renewal when the provider has a
   result, and asks again later when it has none.
 - If the reference was not saved, the worker looks for the payment in the provider's
-  list of the customer's payments and records the result. If the complete list does
-  not have it, nothing was taken, and the next retry charges.
+  list of the customer's payments and records the result. For ordinary retries the worker can
+  use a complete list to establish absence. For an enrolled US test renewal,
+  absence never authorizes collection. Check the original payment account and
+  the decision in **Dunning & Failed Renewals**. Never repeat a marked attempt.
 
 Until the renewal has a final result, the operator panel shows it under Exceptions as
 **Renewal payment not confirmed**. The [exceptions guide](support-exceptions.md) says what to do

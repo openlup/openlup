@@ -119,6 +119,8 @@
     "host/provider-retry.ts",
     "host/renewal-job.ts",
     "host/renewal-review.ts",
+    "host/renewal-sale-policy.ts",
+    "host/renewal-sale-retry.ts",
     "host/renewal-sandbox.ts",
     "host/return-stock.ts",
     "host/scheduled-renewal.ts",

@@ -1,9 +1,10 @@
+import type { createSaleRetry } from './renewal-sale-retry.ts';
 import { starterDiagnostic, starterDiagnosticCode } from '../shared/refusals.ts';
 import type { PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { NativeRetryDriverOptions, NativeRetryRow } from '@openlup/platform/subscriptions';
 import type { RenewalExecutionRequest, RenewalFailureHandoffPort, RenewalFrozenSnapshot } from '@openlup/platform/subscriptions/contracts';
 
-type Retry = Pick<NativeRetryDriverOptions, 'readFrozenMandate' | 'retryInput' | 'payments' | 'freshOperationIds'>;
+type Retry = Pick<NativeRetryDriverOptions, 'readFrozenMandate' | 'retryInput' | 'payments' | 'freshOperationIds' | 'saleRetry'>;
 interface Due {
   operationId: string; subscriptionId: string; intentId: string; orderId: string; attemptSequence: number;
   amountMinor: string; currency: string; methodRef: string | null; customerRef: string | null;
@@ -34,6 +35,7 @@ export function createProviderRetry(input: {
   failures: RenewalFailureHandoffPort;
   /** The simulator's retries, for subscriptions of the same store that it charges. */
   simulator: Retry;
+  sale?: Awaited<ReturnType<typeof createSaleRetry>>;
   charge(snapshot: RenewalFrozenSnapshot, row: NativeRetryRow, method: { methodRef: string; customerRef: string | null }):
     Omit<RenewalExecutionRequest, 'executionIdempotencyKey' | 'externalIdempotencyKey'>;
   /** True for a subscription of another store in this database. Its own worker closes its payments. */
@@ -182,6 +184,7 @@ export function createProviderRetry(input: {
       for (const id of input.simulator.freshOperationIds ?? []) fresh.add(id);
       const until = performance.now() + input.leaseSeconds * 1000 / 3;
       await openCases(until);
+      await input.sale?.refresh(fresh, input.limit, until);
       for (const due of await read()) {
         if (await input.skipSubscription?.(due.subscriptionId)) continue;
         // SQL holds the other retries for the customer or for a person.
@@ -201,8 +204,14 @@ export function createProviderRetry(input: {
     held: () => [...blocked].map(([operationId, reason]) => ({ operationId, status: 'deferred', reason, nextStep: nextSteps[reason] })),
     retry: {
       freshOperationIds: fresh,
+      ...(input.sale ? { saleRetry: { digest: input.sale.digest,
+        execute: (request: RenewalExecutionRequest, deadline: string) => input.sale!.execute(request, deadline, input.payments) } } : {}),
       async readFrozenMandate(snapshot) {
         if (snapshot.settlementChannelKey !== provider) return input.simulator.readFrozenMandate(snapshot);
+        if (snapshot.pricingSnapshot.pricingMode === 'net_fixed') {
+          const method = await input.sale?.mandate(snapshot.subscriptionId);
+          return { authorized: Boolean(method), authorizationRef: snapshot.authorizationRef, paymentMethodRef: method ?? '' };
+        }
         const due = [...cleared.values()].find(row => row.subscriptionId === snapshot.subscriptionId);
         const reason = due && await changed(due);
         if (due && reason) blocked.set(due.operationId, reason);
@@ -210,6 +219,10 @@ export function createProviderRetry(input: {
       },
       retryInput(snapshot, row) {
         if (snapshot.settlementChannelKey !== provider) return input.simulator.retryInput(snapshot, row);
+        if (snapshot.pricingSnapshot.pricingMode === 'net_fixed' && input.sale) {
+          const saved = input.sale.request(row.settlementIntentId);
+          return { ...input.charge(snapshot, row, saved), executionIdempotencyKey: saved.key, externalIdempotencyKey: saved.key };
+        }
         const due = cleared.get(row.settlementIntentId);
         if (!due) throw new Error('starter_renewal_retry_not_checked');
         return { ...input.charge(snapshot, row, due),

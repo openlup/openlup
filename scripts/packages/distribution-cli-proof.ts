@@ -715,7 +715,9 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     const mounted = ["renewal", "care", "checkout-recovery"];
     const renewalConfig = join(from, "owned/renewal.config.ts");
     const oldRenewal = site("renewal_config_read", "renewal_config_read", () => readFileSync(renewalConfig, "utf8"));
-    site("renewal_fixture", "renewal_fixture", () => assert(oldRenewal.includes("enabled: false")));
+    // The occupied store must remain manual even after its ordinary job is enabled.
+    site("renewal_fixture", "renewal_fixture", () => assert(oldRenewal.includes("enabled: false")
+      && !/usSaleRetry\s*:\s*true/u.test(oldRenewal)));
     site("renewal_config_write", "renewal_config_write", () => writeFileSync(renewalConfig, oldRenewal.replace("enabled: false", "enabled: true")));
     site("renewal_fixture_start", "renewal_fixture_start", () => up(), { exit: true });
     const olderCompose = env.OPENLUP_STARTER_COMPOSE_V2;

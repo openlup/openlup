@@ -1074,7 +1074,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     }));
     // Release the actor transaction before the projection borrows this pool.
     const renewal = actor && await readAccountRenewal(pool, { principalId: actor.actorId, clientId: actor.clientId,
-      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled, retryMaxAgeHours: retryMaxAgeHours(config.renewal) });
+      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled, retryMaxAgeHours: retryMaxAgeHours(config.renewal),
+      usSaleRetry: config.renewal.enabled && config.renewal.usSaleRetry === true });
     const ids = renewal ? renewal.subscriptions.map(row => String(row.subscriptionId)) : [];
     const cards = actor && await readCardBindings(pool, { principalId: actor.actorId, clientId: actor.clientId }, ids, cardSetup?.provider);
     const offers = actor && await offerAcceptor(pool, context.config.renewal.subscriptionCare).readPresentations({

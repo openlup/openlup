@@ -591,3 +591,38 @@ test('local US test tax table computes exact tax for NY/CA and 0 for tax-free OR
   assert.equal(ca.money.taxTotal, 246);
   assert.equal(or.money.taxTotal, 0);
 });
+
+test('US sale authority requires a bound test profile and rechecks withdrawal and restore holds', async () => {
+  const { renewalSalePolicy } = await import('../host/renewal-sale-policy.ts');
+  const { mixedPaymentScope, referenceCardProvider } = await import('../host/us-exclusive-tax.ts');
+  const config = makeUsConfig();
+  const cfg = config.purchase.taxExclusive!;
+  cfg.channelKey = cfg.providerKey = referenceCardProvider;
+  config.renewal.enabled = true;
+  delete config.briefProviders;
+  const offline = createUsTaxLifecycleBridge({ config });
+  let capable = true;
+  const lifecycle = { ...offline, offline: false, reportingInstallationRef: cfg.installationRef, taxAdapter: { ...offline.taxAdapter,
+    capabilities: () => ({ ...offline.taxAdapter.capabilities(), reversals: capable ? ['full', 'lines'] as const : ['full'] as const }) } };
+  let held = false;
+  const db = { query: async () => ({ rows: held ? [{ value_text: 'unreadable' }] : [] }) } as unknown as Parameters<typeof renewalSalePolicy>[0];
+  const owner = { paymentScope: mixedPaymentScope(config)!, taxScope: offline.marketPack.scope, revision: 'v1',
+    captureMs: 2000, postingMs: 2000, probeLimit: 2, authorized: async () => true, attest: async () => null };
+  config.renewal.usSaleRetry = false;
+  assert.equal(renewalSalePolicy(db, config, lifecycle, owner), undefined);
+  config.renewal.usSaleRetry = true;
+  assert.equal(renewalSalePolicy(db, config, offline, owner), undefined);
+  assert.equal(renewalSalePolicy(db, config, lifecycle, { ...owner, probeLimit: 4 }), undefined);
+  assert.equal(renewalSalePolicy(db, config, lifecycle, { ...owner, taxScope: { ...owner.taxScope, accountRef: 'different' } }), undefined);
+  assert.equal(renewalSalePolicy(db, config, { ...lifecycle, reportingInstallationRef: 'other' }, owner), undefined);
+  const policy = renewalSalePolicy(db, config, lifecycle, owner)!;
+  assert.equal(await policy.authorized(), true);
+  held = true;
+  assert.equal(await policy.authorized(), false);
+  held = false;
+  capable = false;
+  assert.equal(await policy.authorized(), false);
+  capable = true;
+  owner.authorized = async () => { owner.revision = 'v2'; return true; };
+  assert.equal(await policy.authorized(), false);
+});

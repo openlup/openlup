@@ -10,7 +10,7 @@ export function demoRenewalConfig(configuration: string): RenewalConfig {
     batchLimit: 10, leaseSeconds: 180, sandbox: { initial: 'declined', retry: 'succeeded' },
     recovery: { activeGraceSeconds: 21600, exhaustedTtlSeconds: 86400 },
     notices: { locale: market.defaultLocale, countryLocales: {}, copy: renewalNoticeCopy },
-    retryMaxAgeHours: 72 };
+    usSaleRetry: false, retryMaxAgeHours: 72 };
 }
 
 

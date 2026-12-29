@@ -399,11 +399,13 @@ export async function openTestProvider(
 export type VerifiedTestProvider = Awaited<ReturnType<typeof openTestProvider>>;
 
 export function composeProviderTax(provider: VerifiedTestProvider, options: Omit<Options, 'client'>) {
-  return createStripeTaxAdapter({ ...options, client: provider.tax });
+  return composeProviderTaxClient({ ...options, client: provider.tax });
 }
 
 export function composeProviderTaxClient(options: Options) {
-  return createStripeTaxAdapter(options);
+  // The installation is part of the provider's recovery key. Carry the
+  // same frozen value through the bridge for both posting and reversal.
+  return Object.assign(createStripeTaxAdapter({ ...options }), { reportingInstallationRef: options.installationRef });
 }
 
 function refundFacts({ id, status, amount, currency, metadata }: ProviderSdk.Refund) {
@@ -434,6 +436,32 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
       || (error.payment_method?.type && error.payment_method.type !== 'card')
       || (error.decline_code && !decline) || (error.advice_code && !advice)) throw new ProviderUnavailable();
     return { type: error.type, code: reason, ...(decline ? { decline_code: decline } : {}), ...(advice ? { advice_code: advice } : {}) };
+  }
+  // Keep the ordinary recovery response unchanged unless the provider
+  // returned a test renewal and its expanded charge on this same read.
+  function renewalFacts(payment: ReadIntent) {
+    const charge = payment.latest_charge;
+    const metadata = payment.metadata;
+    const error = payment.last_payment_error;
+    if (metadata?.mode !== 'subscription_cycle' || metadata.providerFlow !== 'off_session_payment'
+      || metadata.source !== 'openlup.payment-control' || !metadata.orderRef || !metadata.providerRequestFingerprint
+      || payment.livemode !== false || payment.capture_method !== 'automatic' || payment.next_action !== null
+      || payment.amount_capturable !== 0 || payment.payment_method === undefined || !charge || typeof charge !== 'object'
+      || charge.livemode !== false || charge.status !== 'failed' || !charge.payment_method
+      || charge.payment_method_details?.type !== 'card' || charge.payment_intent !== payment.id
+      || typeof charge.customer !== 'string' || typeof payment.customer !== 'string'
+      || charge.customer !== payment.customer || charge.amount_captured !== 0 || charge.amount_refunded !== 0
+      || charge.paid !== false || charge.captured !== false || charge.refunded !== false
+      || payment.last_payment_error === undefined) return {};
+    return { renewal: {
+      livemode: payment.livemode, source: metadata.source, providerFlow: metadata.providerFlow, mode: metadata.mode,
+      orderRef: metadata.orderRef, providerRequestFingerprint: metadata.providerRequestFingerprint,
+      amountCapturable: payment.amount_capturable, errorCharge: error?.charge ?? null, errorMethod: error?.payment_method?.id ?? null,
+      charge: { id: charge.id, intent: charge.payment_intent, customer: charge.customer, method: charge.payment_method,
+        methodType: charge.payment_method_details.type, status: charge.status, amount: charge.amount, currency: charge.currency,
+        livemode: charge.livemode, paid: charge.paid, captured: charge.captured, refunded: charge.refunded,
+        amountCaptured: charge.amount_captured, amountRefunded: charge.amount_refunded },
+    } };
   }
   const readFacts = (intent: ReadIntent) => ({
     id: intent.id,
@@ -495,7 +523,7 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
     /** One read of the payment with the order that it names and the time of its latest charge. */
     async retrievePaymentIntentForRecovery(paymentIntentId: string) {
       const payment = await provider.card.retrieve(paymentIntentId);
-      return { intent: readFacts(payment), localIntentId: payment.metadata?.paymentIntentId ?? null,
+      return { ...renewalFacts(payment), intent: readFacts(payment), localIntentId: payment.metadata?.paymentIntentId ?? null,
         chargedAt: typeof payment.latest_charge === 'object' ? payment.latest_charge?.created ?? null : null };
     },
     /** Every payment of one customer with the order that it names. The provider shows a new payment in this list at once. */
@@ -513,18 +541,7 @@ export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
     async cancelPaymentIntent(paymentIntentId: string) {
       // Cancelling twice is harmless. The provider repeats its first answer to a key, also an error, so each call has its own key.
       const intent = await provider.card.cancel(paymentIntentId, { idempotencyKey: `cancel:${paymentIntentId}:${randomUUID()}` });
-      return {
-        id: intent.id,
-        status: intent.status,
-        amount: intent.amount,
-        amount_received: intent.amount_received,
-        currency: intent.currency,
-        client_secret: intent.client_secret ?? null,
-        customer: typeof intent.customer === 'string' ? intent.customer : intent.customer?.id ?? null,
-        payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
-        latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
-        next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
-      };
+      return readFacts(intent);
     },
     async createRefund(input: { paymentIntent: string; amount: number; metadata: Record<string, string> },
       options: { idempotencyKey: string }) {

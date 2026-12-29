@@ -681,6 +681,7 @@ export interface CommittedUsTaxOriginal {
 }
 
 export interface UsTaxLifecycleBridge {
+  readonly reportingInstallationRef?: string;
   readonly offline?: boolean;
   readonly taxAdapter: TaxCalculationPortV1;
   readonly marketPack: ReturnType<typeof buildUsTaxMarketPack>;
@@ -688,6 +689,7 @@ export interface UsTaxLifecycleBridge {
   linkCalculationId(calculationId: string, evidenceDigest: string): void;
   getAcceptedByCalculationId(calculationId: string): AcceptedUsTaxQuote | undefined;
   getAcceptedByEvidenceDigest(evidenceDigest: string): AcceptedUsTaxQuote | undefined;
+  hydrateAccepted?(entry: AcceptedUsTaxQuote): void;
   hydratePostingSnapshot(calculationId: string, snapshot: PersistedTaxPostingSnapshot): void;
   hydrateCommittedOriginal(orderId: string, original: CommittedUsTaxOriginal): void;
   getPostingSnapshot(calculationId: string, evidenceDigest?: string | null): PersistedTaxPostingSnapshot | undefined;
@@ -784,7 +786,7 @@ function createBoundedSet(maxEntries: number): Set<string> {
 export function createUsTaxLifecycleBridge(input: {
   config: StoreConfig;
   ratesBps?: Readonly<Record<string, number>>;
-  adapter?: TaxCalculationPortV1;
+  adapter?: TaxCalculationPortV1 & { readonly reportingInstallationRef?: string };
   now?: () => Date;
   maxCacheEntries?: number;
 }): UsTaxLifecycleBridge {
@@ -937,6 +939,7 @@ export function createUsTaxLifecycleBridge(input: {
   };
 
   return {
+    ...(adapter?.reportingInstallationRef ? { reportingInstallationRef: adapter.reportingInstallationRef } : {}),
     offline: !adapter && cfg.mode === 'test',
     taxAdapter,
     marketPack,
@@ -948,6 +951,9 @@ export function createUsTaxLifecycleBridge(input: {
     },
     getAcceptedByCalculationId: calculationId => acceptedByCalculationId.get(calculationId),
     getAcceptedByEvidenceDigest: digest => acceptedByEvidenceDigest.get(digest),
+    hydrateAccepted(entry) {
+      acceptedByEvidenceDigest.set(entry.result.evidenceDigest, entry);
+    },
     hydratePostingSnapshot(calculationId, snapshot) {
       hydratedByCalculationId.set(calculationId, snapshot);
       hydratedByProviderRef.set(snapshot.calculationRef, snapshot);
@@ -1787,10 +1793,12 @@ async function destinationSubdivision(db: NativeCheckoutQuery, subscriptionId: s
 export async function resolveSubscriptionDestinationForTax(
   db: NativeCheckoutQuery,
   subscriptionId: string,
+  frozenOrderId?: string,
 ): Promise<SubscriptionTaxDestination | null> {
   const destRow = (await db.query(
-    "SELECT public.commerce_read_destination('subscription', $1::uuid) AS destination",
-    [subscriptionId],
+    frozenOrderId ? "SELECT public.commerce_read_destination('order', $1::uuid) AS destination"
+      : "SELECT public.commerce_read_destination('subscription', $1::uuid) AS destination",
+    [frozenOrderId ?? subscriptionId],
   )).rows[0];
   const dest = destRow?.destination;
   if (!dest || typeof dest !== 'object' || Array.isArray(dest)) return null;

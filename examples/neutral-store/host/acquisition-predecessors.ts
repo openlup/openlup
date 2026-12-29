@@ -2,6 +2,7 @@ import type { CreateExclusiveQuoteResponse, NativeAcquisitionCheckoutPool, Nativ
 import * as promotions from '@openlup/platform/promotions';
 import * as checkout from '@openlup/platform/commerce/server/native-checkout';
 import type { Pool } from 'pg';
+import { renewalReview, saleReview, saleReviewAvailable } from './renewal-review.ts';
 import { createPostgresTransactionRunner } from '@openlup/platform/data';
 import { createPostgresPaymentMethodStore, createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
 import { AcquisitionTermsError, ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
@@ -45,7 +46,9 @@ export function singleActivationPending(store: '$1' | '$2' | '$4') {
 
 // This snapshot describes requests and renewal exceptions. It grants no authority to retry or refund.
 export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: string) {
-  const { rows } = await db.query(`WITH target AS (
+  const installed = await saleReviewAvailable(db);
+  const reviews = renewalReview(false, undefined, installed, config.renewal.enabled && config.renewal.usSaleRetry === true);
+  const { rows } = await db.query(`${reviews}, target AS (
     SELECT o.id,o.client_id,o.currency_code FROM public.commerce_orders o WHERE o.id=$1
       AND ${starterOrder('$2')}
     ), linked AS (
@@ -53,6 +56,14 @@ export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: str
       UNION SELECT g.subscription_id FROM target t CROSS JOIN LATERAL public.subscription_purchase_group_links(t.id,NULL) g
     )
     SELECT t.id AS "orderRef", t.currency_code AS currency,
+      ARRAY(SELECT to_jsonb(facts) FROM (
+        SELECT c.id,c.obligation_id,c.attempt_sequence,c.net_fixed,c.state,c.failure_code,c.updated_at,
+          c.amount_minor::text,c.currency_code,c.observed_at,c.eligible_at,
+          ${installed ? 'c.sale_enabled,c.enrolled,c.held,c.withdrawn,c.lease_expired,c.sale_step,c.sale_revision,c.paid_review' : 'c.sale_supported'}
+        FROM cases c JOIN linked USING(subscription_id)
+         WHERE c.client_id=t.client_id AND c.net_fixed AND c.currency_code='USD' AND c.obligation_id IS NOT NULL
+         ORDER BY c.updated_at DESC,c.id LIMIT 101
+      ) facts) AS reviews,
       ARRAY(SELECT jsonb_build_object('orderItemId',i.id,'lineOrdinal',i.line_ordinal,'orderedQuantity',i.quantity)
         FROM public.commerce_order_items i WHERE i.order_id=t.id ORDER BY i.line_ordinal LIMIT 101) AS items,
       ARRAY(SELECT jsonb_build_object('requestRef',r.id,'decision',r.status,'refundMode',r.refund_mode,
@@ -69,7 +80,11 @@ export async function orderEvidence(db: Pool, config: StoreConfig, orderRef: str
   return { schemaVersion: 1, orderRef: result.orderRef, nextAction: 'manual_review',
     currency: result.currency, orderItems: result.items.slice(0, 100),
     returnLines: 'unknown', returnRequests: result.requests.slice(0, 100), netFixedExceptions: result.exceptions.slice(0, 100),
-    truncated: result.items.length > 100 || result.requests.length > 100 || result.exceptions.length > 100,
+    saleReviews: result.reviews.slice(0, 100).flatMap((row: Record<string, unknown>) => {
+      const sale = saleReview(row);
+      return sale ? [{ operationId: row.id, ...sale }] : [];
+    }),
+    truncated: result.reviews.length > 100 || result.items.length > 100 || result.requests.length > 100 || result.exceptions.length > 100,
     receipt: 'unknown', inventory: 'unknown', payment: 'unknown', communication: 'unknown' };
 }
 
