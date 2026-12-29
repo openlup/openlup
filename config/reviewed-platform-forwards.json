@@ -20129,7 +20129,7 @@
     },
     {
       "path": "supabase/migrations/20261227140017_managed_full_correction.sql",
-      "sha256": "0e0adc10036a3e9ff9b0be72ea691644b0ed2886dc6bb002c0d8284ec5af6c6c",
+      "sha256": "96b722f7a045810660f1643f750461db8366c9f14496b162157c3e99684a2fb3",
       "prefixSha256": "fefe19564bdd6cd2bb78fb08cfae834ce838337f6d227de968a1bee284aba7a0"
     }
   ]
