@@ -63,9 +63,11 @@ intent lock, a fresh eventless failure for a different active attempt raises
 `payment_control_preflight_attempt_changed`. Reconcile the live attempt before
 retrying. Custom workers must preserve those fields and the key pairing.
 When two workers share a generation, the active `:prepare-attempt` and its
-matching `:finalize-attempt` transition can still settle a distinct
-`provider_declined` result for processing or `off_session_sca_required` for
-a required action. A completed result retains its fingerprint and replay rules.
+matching `:finalize-attempt` transition can still settle a synchronous refusal
+whose reason differs from the preflight reason. The worker handles both
+`provider_declined` and `blik_recurring_unsupported_bank` before checking
+`processing`, `sent_to_provider` or `requires_action`. Only `requires_action`
+can settle `off_session_sca_required`. A completed result retains its fingerprint and replay rules.
 A prior payer failure cannot grant unattended authority, even after later
 updates to the request. Older rows without a flow still require the existing
 recovery evidence. A preflight-only renewal keeps its original retry schedule.

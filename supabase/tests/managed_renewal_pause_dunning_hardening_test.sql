@@ -1,6 +1,6 @@
 -- pgTAP: managed renewal, pause, and dunning hardening checks.
 BEGIN;
-SELECT plan(47);
+SELECT plan(69);
 UPDATE public.subscription_delivery_alignment_control SET mode = 'off' WHERE singleton;
 
 INSERT INTO public.catalog_products (id, slug, name, status)
@@ -487,45 +487,70 @@ SELECT ok(EXISTS (
 ), 'live automatic attempt, rung, promise and subscription survive the competing refusal');
 
 
-SAVEPOINT competing_failure;
-SELECT public.commerce_payment_control_finalize_provider_attempt(
-  'hard-retry-prep2-valid:finalize-attempt',intent_id,attempt_id,
-  'hard:card:prep2:valid','fp:prep2:valid',NULL,NULL,'processing',NULL,'{}','{}')
-FROM _retry_prep2_ids;
-SELECT throws_ok($$
-  SELECT public.commerce_payment_control_apply_result(
-    'hard-retry-prep2-valid:apply-result',(SELECT intent_id FROM _retry_prep2_ids),
-    NULL,'failed',now(),'payment_method_revoked')
-$$,'55000','payment_control_preflight_attempt_changed','competing refusal stays inert after processing');
-SELECT is(public.commerce_payment_control_apply_result(
-  'hard-retry-prep2-valid:apply-result',intent_id,NULL,'failed',now(),'provider_declined')
-  #>> '{paymentResult,paymentAttemptId}',attempt_id::text,'provider_declined settles its own provider attempt')
-FROM _retry_prep2_ids;
-SELECT is(public.commerce_payment_control_apply_result(
-  'hard-retry-prep2-valid:apply-result',intent_id,NULL,'failed',now(),'provider_declined')
-  #>> '{paymentResult,replayed}','true','provider_declined replays without another retry')
-FROM _retry_prep2_ids;
-ROLLBACK TO competing_failure;
-RELEASE SAVEPOINT competing_failure;
+-- A synchronous decline takes precedence over the nonterminal status.
+-- Restore the same live generation between cases, including all receipts.
+CREATE FUNCTION pg_temp.check_competing_failure(final_status text, outcome text)
+RETURNS SETOF text LANGUAGE plpgsql AS $case$
+DECLARE
+  ids record;
+  label text := final_status || ' / ' || outcome;
+  rung integer;
+BEGIN
+  SELECT * INTO STRICT ids FROM _retry_prep2_ids;
+  PERFORM public.commerce_payment_control_finalize_provider_attempt(
+    'hard-retry-prep2-valid:finalize-attempt',ids.intent_id,ids.attempt_id,
+    'hard:card:prep2:valid','fp:prep2:valid',NULL,NULL,final_status,
+    CASE WHEN final_status='requires_action' THEN 'sca_required' END,'{}','{}');
+  RETURN NEXT throws_ok($$
+    SELECT public.commerce_payment_control_apply_result(
+      'hard-retry-prep2-valid:apply-result',(SELECT intent_id FROM _retry_prep2_ids),
+      NULL,'failed',now(),'payment_method_revoked')
+  $$,'55000','payment_control_preflight_attempt_changed',label || ' rejects competing refusal');
+  RETURN NEXT is(public.commerce_payment_control_apply_result(
+    'hard-retry-prep2-valid:apply-result',ids.intent_id,NULL,'failed',now(),outcome)
+    #>> '{paymentResult,paymentAttemptId}',ids.attempt_id::text,label || ' settles the provider attempt');
+  SELECT c.retry_attempt INTO STRICT rung FROM public.subscription_cycles c
+    JOIN public.commerce_payment_intents i ON i.subscription_cycle_id=c.id WHERE i.id=ids.intent_id;
+  RETURN NEXT is(public.commerce_payment_control_apply_result(
+    'hard-retry-prep2-valid:apply-result',ids.intent_id,NULL,'failed',now(),outcome)
+    #>> '{paymentResult,replayed}','true',label || ' replays');
+  RETURN NEXT ok(EXISTS (
+    SELECT FROM public.commerce_payment_intents i
+    JOIN public.subscription_cycles c ON c.id=i.subscription_cycle_id
+    JOIN public.subscriptions s ON s.id=c.subscription_id
+    JOIN public.commerce_payment_attempts a ON a.id=i.active_attempt_id
+    WHERE i.id=ids.intent_id AND a.id=ids.attempt_id AND a.status='failed'
+      AND c.retry_attempt=rung AND s.status='active'
+  ), label || ' replay preserves the rung and active subscription');
+END;
+$case$;
 
 SAVEPOINT competing_failure;
-SELECT public.commerce_payment_control_finalize_provider_attempt(
-  'hard-retry-prep2-valid:finalize-attempt',intent_id,attempt_id,
-  'hard:card:prep2:valid','fp:prep2:valid',NULL,NULL,'requires_action','sca_required','{}','{}')
-FROM _retry_prep2_ids;
-SELECT throws_ok($$
-  SELECT public.commerce_payment_control_apply_result(
-    'hard-retry-prep2-valid:apply-result',(SELECT intent_id FROM _retry_prep2_ids),
-    NULL,'failed',now(),'payment_method_revoked')
-$$,'55000','payment_control_preflight_attempt_changed','competing refusal stays inert after requires_action');
-SELECT is(public.commerce_payment_control_apply_result(
-  'hard-retry-prep2-valid:apply-result',intent_id,NULL,'failed',now(),'off_session_sca_required')
-  #>> '{paymentResult,paymentAttemptId}',attempt_id::text,'off_session_sca_required settles its own provider attempt')
-FROM _retry_prep2_ids;
-SELECT is(public.commerce_payment_control_apply_result(
-  'hard-retry-prep2-valid:apply-result',intent_id,NULL,'failed',now(),'off_session_sca_required')
-  #>> '{paymentResult,replayed}','true','off_session_sca_required replays without another retry')
-FROM _retry_prep2_ids;
+SELECT * FROM pg_temp.check_competing_failure('processing','blik_recurring_unsupported_bank');
+ROLLBACK TO competing_failure;
+RELEASE SAVEPOINT competing_failure;
+SAVEPOINT competing_failure;
+SELECT * FROM pg_temp.check_competing_failure('processing','provider_declined');
+ROLLBACK TO competing_failure;
+RELEASE SAVEPOINT competing_failure;
+SAVEPOINT competing_failure;
+SELECT * FROM pg_temp.check_competing_failure('sent_to_provider','blik_recurring_unsupported_bank');
+ROLLBACK TO competing_failure;
+RELEASE SAVEPOINT competing_failure;
+SAVEPOINT competing_failure;
+SELECT * FROM pg_temp.check_competing_failure('sent_to_provider','provider_declined');
+ROLLBACK TO competing_failure;
+RELEASE SAVEPOINT competing_failure;
+SAVEPOINT competing_failure;
+SELECT * FROM pg_temp.check_competing_failure('requires_action','blik_recurring_unsupported_bank');
+ROLLBACK TO competing_failure;
+RELEASE SAVEPOINT competing_failure;
+SAVEPOINT competing_failure;
+SELECT * FROM pg_temp.check_competing_failure('requires_action','provider_declined');
+ROLLBACK TO competing_failure;
+RELEASE SAVEPOINT competing_failure;
+SAVEPOINT competing_failure;
+SELECT * FROM pg_temp.check_competing_failure('requires_action','off_session_sca_required');
 ROLLBACK TO competing_failure;
 RELEASE SAVEPOINT competing_failure;
 

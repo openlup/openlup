@@ -564,7 +564,9 @@ BEGIN
             AND t.reason='provider_attempt_finalized' AND t.to_status=live.status
             AND t.idempotency_key=left(p_idempotency_key,-length(':apply-result')) || ':finalize-attempt:attempt_finalized'
             AND NULLIF(a.response_payload->>'reason','') <> p_failure_reason
-            AND ((live.status='processing' AND p_failure_reason='provider_declined')
+            -- The worker handles a synchronous decline before checking for SCA.
+            AND ((live.status IN ('processing','sent_to_provider','requires_action')
+              AND p_failure_reason IN ('provider_declined','blik_recurring_unsupported_bank'))
               OR (live.status='requires_action' AND p_failure_reason='off_session_sca_required'))
         )
     ) AND NOT EXISTS (
