@@ -5,8 +5,8 @@
     "npm": "11.21.3"
   },
   "inventory": {
-    "digest": "sha256-21ef4921ae91fe721b132f357268289b0fbe192e54d64e18e6e020469692934e",
-    "classDigest": "sha256-7b0e2bd79b324aaa89b5ea9ec6421507463e9ea51c1dc4c5d2ef5db8962d01f4"
+    "digest": "sha256-e0ab748bb4d2728f06752354ca0fc1e88c150b223b88cd814a237ae6e30d8d3d",
+    "classDigest": "sha256-bec487d1f0d4b8b8d94a025c33c9191a92ecbb59f97c88905d345f06def028e8"
   },
   "packages": {
     "manifestDigest": "sha256-ef8a885dd94aa2b0235a138ce6849ca1b5aa25baf051bbc830b61c7d097fffc8",
@@ -15,7 +15,7 @@
   },
   "platformMigrationManifest": {
     "path": "config/platform-migration-manifest.json",
-    "digest": "sha256-05625b29fc5ed12c51565a45a7001b3c4cfc164d45362b9586abac92827e5ff3"
+    "digest": "sha256-839d81d6ac07138db91067692abfccf4cfc1ba0973c98a5c95ef2fb95566e72e"
   },
   "databaseSchema": {
     "path": "src/integrations/supabase/types.ts",
@@ -25,7 +25,7 @@
   },
   "policy": {
     "registryDigest": "sha256-f0195d424ae5fef0201ce30e000a8eb9181c42955db67868ee9204676b5be5b9",
-    "publicationCatalogDigest": "sha256-461309e0a43024ad017050c60879bad4fc4b029418e3b903ffbb2c5000e76952"
+    "publicationCatalogDigest": "sha256-b63411596563e8398a47860cdf8a6bea1abd6d553bda429e3d5b2176e8ba905e"
   },
   "compatibility": {
     "typecheck": {
