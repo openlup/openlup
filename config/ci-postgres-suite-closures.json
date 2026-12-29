@@ -1161,7 +1161,12 @@
       "@src"
     ],
     "tests/postgres/starterBackup.test.ts": [
-      "@starter"
+      "@starter",
+      "tests/postgres/starterBackupFixture.ts"
+    ],
+    "tests/postgres/starterBackupRestore.test.ts": [
+      "@starter",
+      "tests/postgres/starterBackupFixture.ts"
     ],
     "tests/postgres/starterGraduationCadence.test.ts": [
       "@managedCompat"
@@ -1171,7 +1176,13 @@
     ],
     "tests/postgres/starterUpgradeVolumes.test.ts": [
       "@starter",
-      "packages/core/docs/guide/how-to/build/customize-the-starter.md"
+      "packages/core/docs/guide/how-to/build/customize-the-starter.md",
+      "tests/postgres/starterUpgradeVolumesFixture.ts"
+    ],
+    "tests/postgres/starterUpgradeVolumesOverrides.test.ts": [
+      "@starter",
+      "packages/core/docs/guide/how-to/build/customize-the-starter.md",
+      "tests/postgres/starterUpgradeVolumesFixture.ts"
     ],
     "tests/postgres/storeJourneyAcceptance.test.ts": [],
     "tests/postgres/storeJourneyChallengeTransfer.test.ts": [],
