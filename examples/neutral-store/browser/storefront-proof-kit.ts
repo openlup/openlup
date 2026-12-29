@@ -1326,13 +1326,17 @@ export type StorefrontProofResult = {
   findings: ProofFinding[];
 };
 
-function emptyStockNextAction(config: StoreConfig | undefined, tier: ProofTier): ProofNextAction | null {
+function emptyStockNextAction(config: StoreConfig | undefined, tier: ProofTier, occupied = false): ProofNextAction | null {
   const quantities = stockOf(config);
   if (!config || !quantities || !config.offer.products.length || config.offer.products.some(p => !isOutOfStock(quantities, p.sku))) return null;
   const emptySkus = config.offer.products.map(p => p.sku);
-  return { type: 'configure', code: 'OPENLUP_E_INVENTORY_EMPTY', file: config.briefProviders ? 'owned/brief.ts' : 'owned/store.config.ts', field: config.briefProviders ? 'products' + '[' + '].stock' : 'purchase.stock.quantities',
+  return {
+    type: 'configure', code: 'OPENLUP_E_INVENTORY_EMPTY',
+    file: occupied ? 'operator panel (/admin)' : config.briefProviders ? 'owned/brief.ts' : 'owned/store.config.ts',
+    field: occupied ? 'operator.stockCount' : config.briefProviders ? 'products' + '[' + '].stock' : 'purchase.stock.quantities',
     observed: `All ${emptySkus.length} offered SKU(s) (${emptySkus.join(', ')}) have 0 stock in configuration ${JSON.stringify(config.id)}.`,
-    cause: 'Storefront proof cannot prove a sale when every offered SKU is out of stock.', recheck: tierRecheck(tier) };
+    cause: 'Storefront proof cannot prove a sale when every offered SKU is out of stock.', recheck: tierRecheck(tier),
+  };
 }
 
 /** Resolves the configurations declared by a proof file in deterministic order for configDigest hashing. */
@@ -1371,7 +1375,8 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   const problem = (text: string, path: string, item: Omit<ProofFinding, 'path'>) => { problems.push(redact(text)); findings.push(redacted({ ...item, path })); };
   const build = options.identity ? { identity: options.identity } : await finalStorefrontBuild(root, proof, options.staticRoot, tier);
   if (build.finding) problem(`${build.finding.code}: observed ${build.finding.observed} cause ${build.finding.cause} fix ${build.finding.fix} recheck ${build.finding.recheck}`, proof.client?.outputPath ?? clientRoot, build.finding);
-  const activeConfig = proof.configurations?.[proof.configuration], emptyStock = emptyStockNextAction(activeConfig, tier);
+  const occupied = await lstat(join(root, '.context/compose-project')).then(() => true, () => false);
+  const activeConfig = proof.configurations?.[proof.configuration], emptyStock = emptyStockNextAction(activeConfig, tier, occupied);
   if (emptyStock) problem(`storefront proof: ${emptyStock.code}: observed ${emptyStock.observed} cause ${emptyStock.cause} fix Replenish stock above 0 for at least one offered SKU. recheck ${emptyStock.recheck}`, emptyStock.file ?? proofPath, { code: emptyStock.code, observed: emptyStock.observed, cause: emptyStock.cause, fix: 'Replenish stock above 0 for at least one offered SKU.', recheck: emptyStock.recheck });
   const scenarios = options.scenarios.flatMap(item => storeScenario(item, activeConfig) ?? []);
   if (!scenarios.length) problem('storefront proof: no requested scenario applies to this store. Choose a scenario for one-time purchases, or permit subscription purchases of a product.', '--scenario', { code: 'starter_storefront_scenario_not_applicable', observed: 'No requested scenario applies to this store.', cause: 'The store sells no subscriptions, and the scenario needs one.', fix: 'Choose a scenario for one-time purchases, or permit subscription purchases of a product.', recheck: tierRecheck(tier) });
@@ -1407,13 +1412,25 @@ export async function storefrontProofReport(root: string, tag: string, options: 
       if (!judgement.ok) findings.push(...[...found, ...(found.length && verdict.result !== 'not_run' ? [] : [redacted({ code: judgement.reason, observed: judgement.detail, cause: 'The verdict is not the expected one for this scenario.', fix: 'Check the browser diagnostics of this scenario.', recheck })])].map(({ code, ...parts }) => ({ code, path: `${verdictDirectory}/${name}`, ...parts })));
     }
   }
-  const { playwrightExit } = options, green = !emptyStock && playwrightExit === 0 && problems.length === 0 && entries.every(e => e.judgement.ok);
+  const allNotRun = entries.length > 0 && entries.every(e => e.verdict.result === 'not_run');
+  if (allNotRun && !emptyStock && !build.finding) {
+    const rerun = tier === 'postgres_sandbox' && !options.checkout ? 'npm run proof:postgres -- --checkout' : tierRecheck(tier);
+    const unexecuted = {
+      code: 'OPENLUP_E_PROOF_UNVERIFIED',
+      observed: `All ${entries.length} selected storefront proof scenario(s) ended as not_run, so no scenario executed.`,
+      cause: 'A proof run with zero executed scenarios cannot establish storefront readiness.',
+      fix: `Run an executable scenario or enable the required proof tier options: ${rerun}`,
+      recheck: rerun,
+    };
+    problem(`storefront proof: ${unexecuted.code}: observed ${unexecuted.observed} cause ${unexecuted.cause} fix ${unexecuted.fix} recheck ${unexecuted.recheck}`, proofPath, unexecuted);
+  }
+  const { playwrightExit } = options, green = !emptyStock && !allNotRun && playwrightExit === 0 && problems.length === 0 && entries.every(e => e.judgement.ok);
   if (playwrightExit !== 0 || (tier === 'fixture_preview' && !green)) problems.unshift(`storefront proof: Playwright exited with status ${playwrightExit}. ${tierRecheck(tier)}`);
   const ownedRoot = build.identity?.ownedClientRoot ?? proof.client?.outputPath, notApplicable = options.scenarios.filter(({ id }) => !scenarios.some(i => i.id === id)).map(({ id }) => id);
   const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration, clientDigest: build.identity ? summaryClientDigest(build.identity) : 'none', ...(ownedRoot ? { ownedRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false, notApplicable }, problems);
   const digestConfigs = declaredProofConfigs(proof);
   const proofMeta: ProofMetadata = { buildDigest: build.identity && build.identity.build.clients.length ? summaryClientDigest(build.identity) : null, configDigest: digestConfigs.length ? storefrontConfigDigest(digestConfigs, proof.digest) : proof.digest, origin: options.origin ?? env.OPENLUP_STOREFRONT_TARGET_URL ?? activeConfig?.publicOrigin ?? null, mode: env.OPENLUP_STOREFRONT_TARGET_URL ? 'external' : 'local', version: build.identity?.build.packages.find(p => p.name === '@openlup/platform')?.version ?? null, time: entries.map(e => e.verdict.completedAt).sort().at(-1) ?? null, scope: `${tier}:${proof.configuration}` };
-  const incompleteProof = Boolean(emptyStock) || !scenarios.length || entries.length < scenarios.length * widths.length || entries.some(e => !e.judgement.ok && e.verdict.result === 'not_run');
+  const incompleteProof = Boolean(emptyStock) || allNotRun || !scenarios.length || entries.length < scenarios.length * widths.length || entries.some(e => !e.judgement.ok && e.verdict.result === 'not_run');
   const witnessedFailure = entries.some(e => !e.judgement.ok && e.verdict.result !== 'not_run') || Boolean(build.finding);
   const passed: boolean | null = green ? true : witnessedFailure ? false : incompleteProof ? null : false;
   const firstFinding = findings[0], nextAction: ProofNextAction | null = green ? null : emptyStock ?? (firstFinding ? { type: 'run', code: firstFinding.code, observed: firstFinding.observed, cause: firstFinding.cause, command: firstFinding.recheck, recheck: firstFinding.recheck } : null);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -38,7 +39,7 @@ async function localProofKit() {
 const {
   checkRequiredStoreOperations, declaredProofConfigs, expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
   judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, readStorefrontRunContexts,
-  postgresProofOutcomes, proofOwnsCheckout, storefrontConfigDigest, storefrontProofWidths, summaryClientDigest, verdictDirectory,
+  postgresProofOutcomes, proofOwnsCheckout, storefrontConfigDigest, storefrontProofWidths, storeScenario, summaryClientDigest, verdictDirectory,
 } = await localProofKit();
 
 const appRoot = applicationRoot;
@@ -99,7 +100,8 @@ async function readVerdicts(root: string) {
 }
 
 function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
-  identity: Awaited<ReturnType<typeof observeStorefrontBuild>>) {
+  identity: Awaited<ReturnType<typeof observeStorefrontBuild>>,
+  expectedBinding: { configDigest: string; origin: string | null; requireOrigin: boolean }) {
   const { verdict, slot, contextRefusal, filename } = retained;
   const { runId, scenario, tier, width, profile } = slot;
   const fixture = tier === 'fixture_preview';
@@ -127,6 +129,10 @@ function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typ
       recheck,
     };
   }
+  if (retained.configDigest !== undefined && retained.configDigest !== expectedBinding.configDigest)
+    return { observed: `${place} was recorded for a different store configuration (${retained.configDigest}).`, cause: 'Each retained verdict must match the current store configuration digest.', fix: 'Rerun the starter proof for this slot against the current configuration.', recheck };
+  if (retained.origin !== undefined ? retained.origin !== expectedBinding.origin : expectedBinding.requireOrigin)
+    return { observed: `${place} was recorded ${retained.origin ? `for origin ${retained.origin}` : 'without an origin'}${expectedBinding.origin ? `, not ${expectedBinding.origin}` : ''}.`, cause: 'Each retained verdict must match the current store origin.', fix: 'Rerun the starter proof for this slot against the current store origin.', recheck };
   const expected = expectedStorefrontResult(target, fixture ? fixtureOutcomes : postgresProofOutcomes(
     !!verdict.purchaseEvidence || verdict.harness.declaredOutcomes.includes('activation_pending')));
   const judged = judgeStorefrontVerdict(expected, verdict, {
@@ -146,7 +152,7 @@ function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typ
 
 const paymentRailPath = 'owned/payment-rail.ts', verifyRecheck = './lifecycle verify --json';
 type ProviderRow = NonNullable<StorefrontReadinessObservation['providers']>[number];
-export interface VerificationInputOptions { readonly configurations?: Readonly<Record<string, StoreConfig>>; readonly target?: string; readonly origin?: string; readonly env?: Readonly<Record<string, string | undefined>>; readonly backgroundStatus?: unknown; readonly statusOrigin?: string; readonly proofObserved?: NonNullable<StorefrontReadinessObservation['readinessMeta']>['proofObserved'] }
+export interface VerificationInputOptions { readonly configurations?: Readonly<Record<string, StoreConfig>>; readonly configuration?: string; readonly target?: string; readonly origin?: string; readonly env?: Readonly<Record<string, string | undefined>>; readonly backgroundStatus?: unknown; readonly statusOrigin?: string; readonly stockAvailability?: Readonly<Record<string, number>>; readonly proofObserved?: NonNullable<StorefrontReadinessObservation['readinessMeta']>['proofObserved'] }
 interface OwnedProviderFile extends OwnedTestEmail { ownedPaymentAdapters?: readonly PaymentAdapter[]; createOwnedEmailTransport?(): { mode: string }; createOwnedFulfillmentRegistry?(): { mode: string }; taxQuoteAdapter?: TaxCalculationPortV1; createOwnedTaxQuoteAdapter?(): { adapter: TaxCalculationPortV1 | null } }
 
 const inertReceipts = {
@@ -202,27 +208,33 @@ async function observeProviders(root: string, config: StoreConfig, requested: Pa
   });
 }
 
-const bgStatusSchema = z.object({ configuration: z.string(), project: z.string(), worker: z.boolean(), hold: z.object({ observed: z.string(), fix: z.string() }).optional() });
+const bgStatusSchema = z.object({ configuration: z.string(), project: z.string(), worker: z.boolean(), hold: z.object({ observed: z.string(), fix: z.string() }).optional(), stockAvailability: z.record(z.string(), z.number().int().min(0)).optional() });
+type BackgroundStatus = z.infer<typeof bgStatusSchema>;
 
-async function readWorkerStatus(options?: VerificationInputOptions) {
+async function readWorkerStatus(root: string, activeConfigs: readonly StoreConfig[], options: VerificationInputOptions | undefined, runtimeEnv: Readonly<Record<string, string | undefined>>): Promise<BackgroundStatus | undefined> {
+  const recorded = await readFile(join(root, '.context/compose-project'), 'utf8').then(t => (/^[a-z0-9][a-z0-9_-]*\n$/u.test(t) ? t.trim() : undefined), () => undefined);
+  const expectedProject = recorded ?? (runtimeEnv.COMPOSE_PROJECT_NAME?.trim() || undefined);
+  const matchesStore = (data: BackgroundStatus) => (!expectedProject || data.project === expectedProject) && (!activeConfigs.length || activeConfigs.some(c => c.id === data.configuration));
   let raw: unknown = options?.backgroundStatus;
-  if (raw === undefined) { try { raw = JSON.parse(env.OPENLUP_STARTER_BACKGROUND_STATUS ?? 'null'); } catch { raw = null; } }
+  if (raw === undefined) { try { raw = JSON.parse(runtimeEnv.OPENLUP_STARTER_BACKGROUND_STATUS ?? 'null'); } catch { raw = null; } }
   const direct = bgStatusSchema.safeParse(raw);
-  if (direct.success) return direct.data;
-  const origin = options?.statusOrigin ?? env.OPENLUP_STARTER_STATUS_URL;
+  if (direct.success) return matchesStore(direct.data) ? direct.data : undefined;
+  const origin = options?.statusOrigin ?? runtimeEnv.OPENLUP_STARTER_STATUS_URL;
   if (!origin) return undefined;
   try {
-    const res = await fetch(origin.replace(/\/+$/u, '') + actionPath('application.status'), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(1500), headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1' }, body: '{}' });
+    const res = await fetch(origin.replace(/\/+$/u, '') + actionPath('application.status'), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(1500), headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'Idempotency-Key': randomUUID() }, body: '{}' });
     if (!res.ok) return undefined;
     const body = await res.json() as { value?: { configuration?: string; worker?: boolean; background?: unknown } };
-    return bgStatusSchema.safeParse(body?.value?.background ?? (typeof body?.value?.worker === 'boolean' ? { configuration: body.value.configuration ?? 'local', project: 'running', worker: body.value.worker } : null)).data;
+    const parsed = bgStatusSchema.safeParse(body?.value?.background ?? (typeof body?.value?.worker === 'boolean' && typeof body?.value?.configuration === 'string'
+      ? { configuration: body.value.configuration, project: expectedProject ?? 'running', worker: body.value.worker } : null)).data;
+    return parsed && matchesStore(parsed) ? parsed : undefined;
   } catch { return undefined; }
 }
 
-async function observeRecurringWork(root: string, activeConfigs: readonly StoreConfig[], options?: VerificationInputOptions): Promise<ProviderRow[]> {
+function observeRecurringWork(root: string, activeConfigs: readonly StoreConfig[], status: BackgroundStatus | undefined): ProviderRow[] {
   const file = ['owned/renewal.config.ts', 'owned/store.config.ts'].find(n => existsSync(join(root, n))) ?? 'owned/store.config.ts';
   const subConfigs = activeConfigs.filter(c => soldModes(c).includes('subscription')), off = subConfigs.filter(c => !c.renewal.enabled).map(({ id }) => id);
-  const status = await readWorkerStatus(options), w = { kind: 'worker', schedule: true, requested: 'running', file: 'compose.yaml', recheck: verifyRecheck };
+  const w = { kind: 'worker', schedule: true, requested: 'running', file: 'compose.yaml', recheck: verifyRecheck };
   return [
     ...(subConfigs.length ? [off.length
       ? { kind: 'renewals', schedule: true, requested: 'on', effective: 'off', file, bound: false, passed: false, recheck: verifyRecheck, observed: `Renewals are off for ${off.join(', ')}, which ${off.length === 1 ? 'sells' : 'sell'} subscriptions. No subscription is charged again.`, cause: 'Renewals stay off until the owner turns them on, because a renewal charges a customer who is not present.', fix: `Set enabled to true in ${file} and run ./lifecycle up.` }
@@ -234,9 +246,12 @@ async function observeRecurringWork(root: string, activeConfigs: readonly StoreC
   ];
 }
 
-function observeInventory(activeConfigs: readonly StoreConfig[], hasBriefFile: boolean) {
-  const products = activeConfigs.flatMap(c => c.offer.products.map(p => ({ sku: p.sku, qty: c.purchase.stock.quantities[p.sku] ?? 0 })));
-  return { sellableCount: products.filter(p => p.qty > 0).length, totalCount: products.length, emptySkus: products.filter(p => p.qty <= 0).map(p => p.sku), file: hasBriefFile ? 'owned/brief.ts' : 'owned/store.config.ts', field: hasBriefFile ? 'products[].stock' : 'purchase.stock.quantities', recheck: verifyRecheck };
+async function observeInventory(activeConfigs: readonly StoreConfig[], bindings: ApplicationBindings, liveStock: Readonly<Record<string, number>> | undefined, hasBriefFile: boolean, isLiveStore: boolean) {
+  const occupied = isLiveStore || Boolean(bindings.readAvailability) || Boolean(liveStock && Object.keys(liveStock).length > 0);
+  const products = await Promise.all(activeConfigs.flatMap(c => c.offer.products.map(async p => ({
+    sku: p.sku, qty: bindings.readAvailability ? (await bindings.readAvailability(c, p.sku)) ?? 0 : liveStock && Object.hasOwn(liveStock, p.sku) ? (liveStock[p.sku] ?? 0) : (c.purchase.stock.quantities[p.sku] ?? 0),
+  }))));
+  return { sellableCount: products.filter(p => p.qty > 0).length, totalCount: products.length, emptySkus: products.filter(p => p.qty <= 0).map(p => p.sku), file: occupied ? 'operator panel (/admin)' : hasBriefFile ? 'owned/brief.ts' : 'owned/store.config.ts', field: occupied ? 'operator.stockCount' : hasBriefFile ? 'products[].stock' : 'purchase.stock.quantities', recheck: occupied ? './lifecycle readiness --json' : verifyRecheck };
 }
 
 /** Reports the local database-less composition by default. A host can supply its already composed bindings. */
@@ -270,8 +285,31 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     requestedProviders(pathToFileURL(join(root, 'owned/brief.ts'))),
   ]);
   const { build } = identity;
+  const runtimeEnv = options?.env ?? env;
+  const selectedId = goal?.configuration ?? options?.configuration ?? runtimeEnv.OPENLUP_VERIFY_CONFIGURATION?.trim() ?? undefined;
+  const selectedConfig = selectedId && Object.hasOwn(configurations, selectedId) ? configurations[selectedId] : undefined;
+  const profile = goal ? selectedConfig : undefined;
+  const activeConfigs = selectedId ? (selectedConfig ? [selectedConfig] : []) : Object.values(configurations);
+  const primaryConfig = selectedConfig ?? configurations[proof?.configuration ?? defaultConfigurationId] ?? activeConfigs[0];
+  const target = (options?.target ?? runtimeEnv.OPENLUP_VERIFY_TARGET ?? '').trim() || 'local', mode = target === 'local' ? 'local' as const : 'external' as const;
+  const declaredConfigs = proof ? declaredProofConfigs(proof, configurations) : [];
+  const proofConfigs = declaredConfigs.length ? declaredConfigs : activeConfigs;
+  const configDigest = storefrontConfigDigest(proofConfigs, proof?.digest ?? null);
+  const expectedOrigin = options?.origin ?? runtimeEnv.OPENLUP_STOREFRONT_TARGET_URL ?? primaryConfig?.publicOrigin ?? null;
+  const applicableRetained = [...retained.values()].filter(r => {
+    const { profile: p, scenario: s, tier: t, width: w } = r.slot;
+    if (!(proof ? proof.proofFile.configurations.includes(p) : activeConfigs.some(c => c.id === p))) return false;
+    const sc = storefrontScenarios.find(item => item.id === s);
+    if (!sc || !storeScenario(sc, configurations[p])) return false;
+    return !proof || (w !== undefined && storefrontProofWidths(t === 'fixture_preview' ? 'fixture_preview' : 'postgres_sandbox', proof.proofFile.widths).includes(w));
+  }).sort((a, b) => a.verdict.completedAt.localeCompare(b.verdict.completedAt));
+  const hasRecordedConfig = applicableRetained.some(r => r.configDigest !== undefined);
+  const hasRecordedOrigin = applicableRetained.some(r => r.origin !== undefined);
+  const compareFullConfig = options?.proofObserved !== undefined || hasRecordedConfig;
+  const compareOrigin = options?.proofObserved !== undefined || options?.origin !== undefined || Boolean(runtimeEnv.OPENLUP_STOREFRONT_TARGET_URL) || hasRecordedOrigin;
+  const requireOrigin = compareOrigin && expectedOrigin !== null;
   const checked = [...retained].map(([slot, row]) => {
-    const refusal = proof && verdictRefusal(row, proof, identity);
+    const refusal = proof && verdictRefusal(row, proof, identity, { configDigest, origin: expectedOrigin, requireOrigin });
     const { scenario, tier, profile, channel, width, runId } = row.slot;
     const result = (refusal || proofFileRefusal) && positiveStorefrontVerdict(row.verdict) ? 'failed' : row.verdict.result;
     return {
@@ -284,34 +322,30 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
   const loadedPackages: ReadinessInput['loadedPackages'] = build.packages.map(({ name, version }) => ({
     name, version, kind: name === '@openlup/core' ? 'kernel' : 'rail', modules: [],
   }));
-  const runtimeEnv = options?.env ?? env;
-  const profile = goal && Object.hasOwn(configurations, goal.configuration) ? configurations[goal.configuration] : undefined;
-  const activeConfigs = goal ? (profile ? [profile] : []) : Object.values(configurations);
-  const primaryConfig = profile ?? configurations[proof?.configuration ?? defaultConfigurationId] ?? activeConfigs[0];
-  const target = (options?.target ?? runtimeEnv.OPENLUP_VERIFY_TARGET ?? '').trim() || 'local', mode = target === 'local' ? 'local' as const : 'external' as const;
+  const workerStatus = goal ? undefined : await readWorkerStatus(root, activeConfigs, options, runtimeEnv);
+  const liveStock = options?.stockAvailability ?? workerStatus?.stockAvailability;
   const hasBriefFile = existsSync(join(root, 'owned/brief.ts')) && Boolean(primaryConfig?.briefProviders || requested);
-  const inventory = activeConfigs.length ? observeInventory(activeConfigs, hasBriefFile) : undefined;
-  const providers = [...(primaryConfig ? await observeProviders(root, primaryConfig, requested, runtimeEnv) : []), ...(goal ? [] : await observeRecurringWork(root, activeConfigs, options))];
+  const isLiveStore = existsSync(join(root, '.context/compose-project'));
+  const inventory = activeConfigs.length ? await observeInventory(activeConfigs, bindings, liveStock, hasBriefFile, isLiveStore) : undefined;
+  const providers = [...(primaryConfig ? await observeProviders(root, primaryConfig, requested, runtimeEnv) : []), ...(goal ? [] : observeRecurringWork(root, activeConfigs, workerStatus))];
   const profileExclusions = !activeConfigs.length ? []
     : activeConfigs.every(c => !soldModes(c).includes('subscription')) ? [{ id: 'subscriptions', reason: 'Commercial profile one_time_only excludes subscriptions and scheduled renewals.' }]
     : activeConfigs.every(c => !soldModes(c).includes('one_time')) ? [{ id: 'one_time_checkout', reason: 'Commercial profile subscription_only excludes one-time checkout.' }] : [];
-  const declaredConfigs = proof ? declaredProofConfigs(proof, configurations) : [];
-  const proofConfigs = declaredConfigs.length ? declaredConfigs : activeConfigs;
-  const configDigest = storefrontConfigDigest(proofConfigs, proof?.digest ?? null);
   const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: primaryConfig?.id ?? proof?.configuration ?? defaultConfigurationId, environment: mode === 'local' ? 'local' : target, database: 'unobserved', schema: 'unobserved' };
   const platformVersion = build.packages.find(pkg => pkg.name === '@openlup/platform')?.version ?? null;
-  const latestRetained = [...retained.values()].sort((a, b) => a.verdict.completedAt.localeCompare(b.verdict.completedAt)).at(-1);
-  const expectedOrigin = options?.origin ?? runtimeEnv.OPENLUP_STOREFRONT_TARGET_URL ?? primaryConfig?.publicOrigin ?? null;
-  const manifestProof = latestRetained && (latestRetained.configDigest !== undefined || latestRetained.origin !== undefined) ? {
-    buildDigest: latestRetained.verdict.build.clients.find(c => c.name === 'owned')?.digest ?? latestRetained.verdict.build.clients[0]?.digest ?? null,
-    configDigest: latestRetained.configDigest ?? latestRetained.verdict.build.proofFile ?? null,
-    origin: latestRetained.origin ?? null, mode,
-    version: latestRetained.verdict.build.packages.find(p => p.name === '@openlup/platform')?.version ?? null,
-    time: latestRetained.verdict.completedAt, scope: `${latestRetained.slot.tier}:${latestRetained.slot.profile}`,
+  const latestRetained = applicableRetained.at(-1);
+  const mismatchedConfig = applicableRetained.find(r => r.configDigest !== undefined && r.configDigest !== configDigest);
+  const mismatchedOrigin = applicableRetained.find(r => r.origin !== undefined ? r.origin !== expectedOrigin : requireOrigin);
+  const summaryRow = mismatchedConfig ?? mismatchedOrigin ?? latestRetained;
+  const manifestProof = summaryRow && (hasRecordedConfig || hasRecordedOrigin || Boolean(mismatchedOrigin)) ? {
+    buildDigest: summaryRow.verdict.build.clients.find(c => c.name === 'owned')?.digest ?? summaryRow.verdict.build.clients[0]?.digest ?? null,
+    configDigest: mismatchedConfig?.configDigest ?? applicableRetained.findLast(r => r.configDigest !== undefined)?.configDigest ?? summaryRow.verdict.build.proofFile ?? null,
+    origin: mismatchedOrigin ? (mismatchedOrigin.origin ?? null) : (applicableRetained.findLast(r => r.origin !== undefined)?.origin ?? null), mode,
+    version: summaryRow.verdict.build.packages.find(p => p.name === '@openlup/platform')?.version ?? null,
+    time: latestRetained?.verdict.completedAt ?? summaryRow.verdict.completedAt, scope: `${summaryRow.slot.tier}:${summaryRow.slot.profile}`,
   } : undefined;
   const proofObserved = options?.proofObserved !== undefined ? options.proofObserved : manifestProof;
-  const compareFullConfig = options?.proofObserved !== undefined || latestRetained?.configDigest !== undefined;
-  const compareOrigin = options?.proofObserved !== undefined || latestRetained?.origin !== undefined;
+  const expectedOriginForProof = compareOrigin ? (expectedOrigin ?? (mismatchedOrigin ? 'local' : null)) : null;
   return {
     candidate, inventoryComplete: false, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
     bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
@@ -324,7 +358,7 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
       ...(profile && goal ? { checkoutSelection: observeSelection(profile, goal) } : {}),
       conditions: starterSellingConditions(activeConfigs, requested?.payments ?? primaryConfig?.briefProviders?.payments), providers,
       readinessMeta: { mode, target, notForLive: true, profileExclusions,
-        proofExpected: { buildDigest: build.clients.length ? summaryClientDigest(identity) : null, configDigest: compareFullConfig ? configDigest : (proof?.digest ?? null), origin: compareOrigin ? expectedOrigin : null, mode, version: platformVersion },
+        proofExpected: { buildDigest: build.clients.length ? summaryClientDigest(identity) : null, configDigest: compareFullConfig ? configDigest : (proof?.digest ?? null), origin: expectedOriginForProof, mode, version: platformVersion },
         ...(proofObserved !== undefined ? { proofObserved } : {}), ...(inventory ? { inventory } : {}) },
       judgedVerdicts, verdictRefusals, ...(proofFileRefusal ? { proofFileRefusal } : { build }),
       recheckByTier: { fixture_preview: 'npm run proof:fixture -- --scenario {scenario} --width {width}', ...(goal?.lines.some(line => line.mode === 'subscription') ? { postgres_sandbox: 'npm run proof:postgres -- --checkout' } : {}) },
