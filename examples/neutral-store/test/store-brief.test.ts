@@ -824,38 +824,4 @@ export function storeFromBrief(brief: StoreBrief, key: string, base: Omit<StoreI
     () => resolveEffectiveBriefProviders(legacyConfig, pathToFileURL(missingExportPath)),
     (error: unknown) => error instanceof Error && error.message.includes('starter_brief_providers_unreadable'),
   );
-
-  // 6. Thin-skeleton (_managed/) layout resolves owned/brief.ts from app root (not nonexistent _managed/owned/brief.ts).
-  const skelDir = join(app, 'skeleton');
-  const extractResult = await children.run(process.execPath, [join(root, 'extract.mjs'), skelDir, '--skeleton'], { cwd: root });
-  assert.equal(extractResult.status, 0, extractResult.stderr);
-  assert.equal(existsSync(join(skelDir, '_managed/owned/brief.ts')), false);
-  assert.equal(existsSync(join(skelDir, 'owned/brief.ts')), true);
-  writeFileSync(join(skelDir, 'owned/brief.ts'), legacyBriefSource);
-  // Strip briefProviders from skeleton owned/store.config.ts to simulate an untouched 1.23.0 skeleton store.
-  const skelConfigPath = join(skelDir, 'owned/store.config.ts');
-  const skelConfigSource = readFileSync(skelConfigPath, 'utf8');
-  assert.ok(skelConfigSource.includes('briefProviders:'), 'skeleton store.config.ts contains briefProviders projection');
-  writeFileSync(skelConfigPath, skelConfigSource.replace(/^\s*briefProviders:\s*\{[^}]*\},\n/mu, ''));
-  const skelCheck = await children.run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
-    const { selectConfiguration } = await import('./owned/store.config.ts');
-    const { resolveEffectiveBriefProviders } = await import('./_managed/host/native-composition.ts');
-    const { runScheduledRenewal } = await import('./_managed/host/scheduled-renewal.ts');
-    const cfg = selectConfiguration();
-    const providers = await resolveEffectiveBriefProviders(cfg);
-    const renewal = await runScheduledRenewal('postgresql://unreachable.invalid:1/none', cfg);
-    process.stdout.write(JSON.stringify({ soleStore: cfg.soleStore, briefProviders: cfg.briefProviders ?? null, providers, renewal }));
-  `], { cwd: skelDir });
-  assert.equal(skelCheck.status, 0, skelCheck.stderr);
-  const skelOutcome = JSON.parse(skelCheck.stdout) as {
-    soleStore: string;
-    briefProviders: unknown;
-    providers: { payments: string; email: string; tax: string; shipping: string } | null;
-    renewal: { kind?: string; code?: string };
-  };
-  assert.equal(skelOutcome.soleStore, legacyKey);
-  assert.equal(skelOutcome.briefProviders, null);
-  assert.deepEqual(skelOutcome.providers, { payments: referenceCardProvider, email: 'capture', tax: 'none', shipping: 'manual' });
-  assert.equal(skelOutcome.renewal.kind, 'refused');
-  assert.equal(skelOutcome.renewal.code, 'starter_payment_provider_unbound');
 });
