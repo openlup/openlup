@@ -114,6 +114,24 @@ export function mergeStarterCareFile(directory: string, previous: Buffer, local:
   } finally { rmSync(merge, { recursive: true, force: true }); }
 }
 
+// Only called on disposable, freshly extracted predecessors before fixture customization.
+export function captureBriefUpgrade(app: string, from: string, to: string) {
+  if (from !== "1.23.0" || !/^1\.24\.0(?:-candidate\.[a-f0-9]{12})?$/u.test(to)) return;
+  const baseline = ["owned/acquisition-policy.ts", "owned/brief-store.ts", "owned/store.config.ts"]
+    .map(path => ({ path, previous: readFileSync(join(app, path)) }));
+  return {
+    baseline,
+    reconcile(workspace: string, target: string) {
+      // A conflict in any file must stop the entire reconciliation before writing.
+      const changes = baseline.map(({ path, previous }) => ({
+        path, bytes: mergeStarterCareFile(workspace, previous, readFileSync(join(app, path)), readFileSync(join(target, path))),
+      }));
+      for (const { path, bytes } of changes) writeFileSync(join(app, path), bytes);
+      return changes;
+    },
+  };
+}
+
 export type CatalogueBrowser = {
   reference: string;
   localImage?: string | undefined;
