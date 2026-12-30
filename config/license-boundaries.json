@@ -100,7 +100,6 @@
     "src/test": {"owner": "Public reference", "targetTier": "test"}
   },
   "existingImports": [
-    ["examples/neutral-store/client/buyer-view.ts", "type", "@openlup/core/subscription"],
     ["examples/neutral-store/owned/brief-store.ts", "type", "@openlup/platform/lifecycle"],
     ["examples/neutral-store/owned/brief.ts", "type", "@openlup/platform/lifecycle"],
     ["examples/neutral-store/owned/store.config.ts", "type", "@openlup/platform/lifecycle"],
