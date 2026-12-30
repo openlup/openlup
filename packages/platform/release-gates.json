@@ -1305,6 +1305,7 @@
       "./risk/contracts": 32,
       "./company-identity/contracts": 23,
       "./channels/contracts": 23,
+      "./lifecycle/contracts": 23,
       "./storefront": 11604
     }
   }
