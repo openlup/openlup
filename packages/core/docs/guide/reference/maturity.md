@@ -54,6 +54,7 @@ case, read the declaration.
 | `./shipping` | kernel | stable |
 | `./standard-schema` | kernel | experimental |
 | `./subscription` | kernel | stable |
+| `./subscription/limits` | kernel | stable |
 | `./testing` | testing | testing |
 <!-- /generated:maturity:core -->
 

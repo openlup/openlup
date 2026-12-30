@@ -1,5 +1,5 @@
 import { starterDiagnostic } from './refusals.ts';
-import { MAX_CADENCE_DAYS } from '@openlup/core/subscription';
+import { MAX_CADENCE_DAYS } from '@openlup/core/subscription/limits';
 import { contains, choices, maximum, range, type Numbers } from './policy.ts';
 export { set, range, contains, choices, maximum, type Numbers } from './policy.ts';
 

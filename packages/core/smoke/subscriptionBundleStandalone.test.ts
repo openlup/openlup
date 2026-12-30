@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Bundle } from "@openlup/core/bundle";
 import {
-  createInitialSubscriptionCheckoutModel, pauseSubscription, planSubscriptionCycle, resumeSubscription, swapTemplateLine,
+  MAX_CADENCE_DAYS, createInitialSubscriptionCheckoutModel, pauseSubscription, planSubscriptionCycle, resumeSubscription, swapTemplateLine,
   type SubscriptionEngineResult, type SubscriptionTemplateSnapshot,
 } from "@openlup/core/subscription";
+import * as limits from "@openlup/core/subscription/limits";
 import { createNullCompositionRulesPort } from "./nullAdapters.js";
 import { stubBrand } from "./stubBrand.js";
 
@@ -35,6 +36,7 @@ function unwrap<T>(result: SubscriptionEngineResult<T>): T {
 
 describe("subscription + bundle standalone smoke", () => {
   it("runs a neutral subscription lifecycle and bundle composition in memory", async () => {
+    expect({ ...limits }).toEqual({ MAX_CADENCE_DAYS });
     const initial = unwrap(createInitialSubscriptionCheckoutModel({
       subscriptionId: "sub-core-smoke",
       clientRef: "client-core-smoke",
