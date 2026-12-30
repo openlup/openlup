@@ -68,7 +68,7 @@ test('the payment-status page shows a pending attempt, and a declined attempt th
 });
 
 // K4: no anchor value is written by hand in the starter's page code. Anchors are markup, so the scan covers `client/`;
-// `shared/storefront-bindings.ts` names outcome classes such as `awaiting_authority`, which are not anchors.
+// `shared/checkout-continuation.ts` names outcome classes such as `awaiting_authority`, which are not anchors.
 test('anchor values are read from storefrontAnchor, never written as literals', () => {
   // Only names that are anchors and nothing else; plain words such as `email` or `paid`, and `sign_in` (`payment.next`), also name statuses or steps.
   const names = [...Object.values(storefrontAnchor.action), ...Object.values(storefrontAnchor.state),
@@ -90,7 +90,7 @@ test('anchor values are read from storefrontAnchor, never written as literals', 
 // Only the bindings module sends `checkout.create`. The operation registry declares the name.
 // Browser rows assert that every create's Idempotency-Key equals the stored record's `id`.
 test('only the checkout bindings name checkout.create as a request', () => {
-  const binding = join(root, 'shared/storefront-bindings.ts');
+  const binding = join(root, 'shared/checkout-continuation.ts');
   const schemaMap = join(root, 'shared/operation-types.ts');
   const found = [...files(join(root, 'client')), ...files(join(root, 'shared'))]
     .filter(path => {
@@ -100,7 +100,7 @@ test('only the checkout bindings name checkout.create as a request', () => {
       return /['"`]checkout\.create['"`]/u.test(checkedSource);
     });
   assert.deepEqual(found, []);
-  assert.match(readFileSync(join(root, 'shared/storefront-bindings.ts'), 'utf8'), /act\('checkout\.create'/);
+  assert.match(readFileSync(join(root, 'shared/checkout-continuation.ts'), 'utf8'), /act\('checkout\.create'/);
 });
 
 // K5: the status map is typed `satisfies Record<PurchaseContinuationSnapshot['status'], …>`, so `npm run typecheck`

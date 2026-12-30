@@ -1,13 +1,16 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { build } from 'vite';
+import { relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { createPurchaseContinuation, toAttemptNumber, toCommandKey, toContinuationId } from '@openlup/platform/storefront';
 import { actionRequestTimeoutMs, type ActionResult } from '../shared/api.ts';
 import { actWithNewKey } from '../client/api.ts';
 import { act, browserIdentifierUnavailable, createBrowserIdentifier } from '../shared/transport.ts';
 
-type Bindings = typeof import('../shared/storefront-bindings.ts');
+type Bindings = typeof import('../shared/checkout-continuation.ts');
 type Call = { operation: string; key: string | null; body: Record<string, unknown>; bytes: string; scope: string | null };
 
 const idA = '0f8fad5b-d9cb-469f-a165-70867728950e', idB = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
@@ -22,7 +25,7 @@ afterEach(() => { globalThis.fetch = originalFetch; });
 
 /** Each import is a fresh document: its create bookkeeping and document start are its own. */
 async function freshDocument(): Promise<Bindings> {
-  return import(new URL(`../shared/storefront-bindings.ts?document-${++documents}`, import.meta.url).href) as Promise<Bindings>;
+  return import(new URL(`../shared/checkout-continuation.ts?document-${++documents}`, import.meta.url).href) as Promise<Bindings>;
 }
 
 /** Stubs HTTP only, so the shared `act` runs unchanged. */
@@ -767,4 +770,22 @@ test('a resume that reads the order keeps the card handoff its continuation answ
   const value = snapshot.result?.ok ? snapshot.result.value as Record<string, unknown> : null;
   assert.deepEqual(value?.paymentHandoff, paymentHandoff);
   assert.equal(page.raw()?.includes('pi_renewed_secret'), false, 'the transient secret is never stored');
+});
+
+// A browser with its own UI, storage and transport needs no starter registry or store configuration.
+test('the injected checkout binding loads without a store or the server operation registry', async () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const facade = await import('../shared/storefront-bindings.ts');
+  const binding = await import('../shared/checkout-continuation.ts');
+  assert.equal(facade.createCheckoutBindings, binding.createCheckoutBindings);
+  assert.equal(facade.checkoutCreates, binding.checkoutCreates);
+  const loaded = new Set<string>();
+  await build({
+    root, configFile: false, publicDir: false, envFile: false, logLevel: 'silent',
+    build: { write: false, lib: { entry: 'shared/checkout-continuation.ts', formats: ['es'] } },
+    plugins: [{ name: 'observe-checkout', moduleParsed(module) { loaded.add(relative(root, module.id).replaceAll('\\', '/')); } }],
+  });
+  assert.ok(loaded.has('shared/checkout-continuation.ts'));
+  assert.deepEqual([...loaded].filter(path =>
+    /^(?:owned|host)\/|(?:^|\/)(?:@openlup\/core|packages\/core|zod)\/|^shared\/(?:api|operation-types)\.ts$/u.test(path)), []);
 });

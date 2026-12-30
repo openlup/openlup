@@ -1447,7 +1447,7 @@ test('the owned proof file can name the store action that sends the create comma
 /** Each request the managed pages send: the operation and the source text of its call, up to the next request. */
 async function managedRequests(): Promise<Array<{ file: string; operation: string; call: string }>> {
   const files = [...(await readdir(join(root, 'client/pages'))).map(name => join(root, 'client/pages', name)), join(root, 'client/purchase.ts'),
-    join(root, 'shared/storefront-bindings.ts'), join(root, 'shared/checkout-credentials.ts'), join(root, 'shared/checkout-flow.ts')];
+    join(root, 'shared/storefront-bindings.ts'), join(root, 'shared/checkout-continuation.ts'), join(root, 'shared/checkout-credentials.ts'), join(root, 'shared/checkout-flow.ts')];
   const found: Array<{ file: string; operation: string; call: string }> = [];
   for (const file of files) {
     const source = await readFile(file, 'utf8');
@@ -1469,7 +1469,7 @@ test('K8b T8 row 11: every status read of the managed pages is a read operation,
   }
   for (const file of [
     'client/pages/checkout-continuation-view.ts', 'client/pages/checkout-form-page.ts', 'client/pages/checkout.ts',
-    'client/pages/storefront.ts', 'client/purchase.ts', 'shared/storefront-bindings.ts', 'shared/checkout-credentials.ts',
+    'client/pages/storefront.ts', 'client/purchase.ts', 'shared/storefront-bindings.ts', 'shared/checkout-continuation.ts', 'shared/checkout-credentials.ts',
   ]) {
     assert.doesNotMatch(await readFile(join(root, file), 'utf8'), /'simulate'/, file);
   }
