@@ -308,6 +308,7 @@
     "shared/transport.ts",
     "shared/support.ts",
     "shared/storefront-bindings.ts",
+    "shared/checkout-continuation.ts",
     "shared/selling-conditions.ts",
     "shared/commerce-expectations.ts",
     "test/address-outcomes.test.ts",

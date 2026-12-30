@@ -10,12 +10,7 @@ export type ManagedOperation = typeof operations[number];
 export type StoreOperationName = `store.${string}`;
 export type Operation = ManagedOperation | StoreOperationName;
 
-/** A fresh checkout creation that obtains its key lock later than this after the
- * host received it is refused, so "no order under this key" becomes final once a
- * caller's own request timeout plus this bound have passed. A code constant. */
-export const checkoutLateCreateMs = 15_000;
-/** The browser gives up on an action request after this. A code constant. */
-export const actionRequestTimeoutMs = 20_000;
+export { actionRequestTimeoutMs, checkoutLateCreateMs } from './route-table.ts';
 export type ActionInput = Record<string, unknown>;
 export type SubscriptionCancelFeedbackInput = { subscriptionRef: string; cancelCommandKey: string; reasonCode: string };
 

@@ -108,8 +108,10 @@ the host owns and closes the native token transaction lane.
 The host names its single role-free lane after its capability, checkout recovery tokens, owns it and closes it.
 `shared/checkout-credentials.ts` owns the purchase reload convenience, its
 completion entry capture and the account handoff, and visible-response redaction;
-`client/purchase.ts` delegates to it. `shared/storefront-bindings.ts` owns the
-checkout continuation record that keeps one checkout key per purchase.
+`client/purchase.ts` delegates to it. `shared/checkout-continuation.ts` owns the
+checkout record that keeps one key per purchase. It takes the transport and
+storage from its caller. `shared/storefront-bindings.ts` still exports that
+binding alongside the starter’s document credentials and payment-page reads.
 `shared/checkout-flow.ts` is the one checkout and payment-status flow: the
 managed checkout and completion pages and the scaffolded owned client render its snapshot.
 `shared/checkout-browser.ts` is its browser adapter for both; `client/checkout-wiring.ts` and the owned

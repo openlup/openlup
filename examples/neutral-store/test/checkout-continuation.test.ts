@@ -1,5 +1,5 @@
 // The checkout page's earlier-order answers and their managed texts. The record, the key and the create bookkeeping
-// belong to `shared/storefront-bindings.ts` and are witnessed in `test/storefront-bindings.test.ts`.
+// belong to `shared/checkout-continuation.ts` and are witnessed in `test/storefront-bindings.test.ts`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { StatusReading } from '@openlup/platform/storefront';
