@@ -40,17 +40,18 @@ export function mapInvoiceClaimToProviderSnapshot(
   }, { defaultLineLabel: "Product", defaultBuyerLabel: "Customer", deliveryLabel: "Dostawa", defaultTaxRate: "8" });
 }
 
-// Pro-rata discount allocation in integer minor units over the item portion
-// of the charge (charged total minus any recognized delivery residual).
-// Largest-remainder rounding guarantees the allocated totals sum exactly to
-// the target. Fails closed on any shape it cannot make exact: a charge above
-// the line totals (e.g. shipping the order header cannot account for) must
-// never be smeared into item prices, and a discount cannot be spread over
-// zero-value lines.
+// A correction can only reverse the stored positions. An unexplained
+// delivery residual or discount needs reconciliation before provider work.
 export function mapCorrectionClaimToProviderSnapshot(
   claim: AccountingCorrectionOutboxTarget,
   env: Record<string, string | undefined>,
 ): AccountingProviderInvoiceSnapshot {
+  const lines = claim.invoice.linesSnapshot.map(mapCorrectionLineSnapshot);
+  if (!lines.length || !Number.isSafeInteger(claim.invoice.totalGrossCents)
+    || lines.some(line => !Number.isSafeInteger(line.totalGrossMinor) || line.totalGrossMinor < 0)
+    || lines.reduce((sum, line) => sum + line.totalGrossMinor, 0) !== claim.invoice.totalGrossCents) {
+    throw Object.assign(new Error("accounting_correction_amount_mismatch"), { kind: "blocked" });
+  }
   return {
     orderRef: claim.invoice.orderRef,
     issueDate: dateOnly(new Date().toISOString()),
@@ -66,7 +67,7 @@ export function mapCorrectionClaimToProviderSnapshot(
     },
     documentKind: claim.invoice.documentKind === "b2b_vat" ? "b2b_vat" : "b2c_named",
     governmentClearanceRequired: claim.invoice.ksefRequired,
-    lines: claim.invoice.linesSnapshot.map(mapCorrectionLineSnapshot),
+    lines,
   };
 }
 

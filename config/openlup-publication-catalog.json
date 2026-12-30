@@ -31654,6 +31654,10 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/migrations/20261227140019_managed_full_correction.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/abandoned_cart_tier_bounds_test.sql",
       "class": "public-output"
     },

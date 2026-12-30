@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "sourceCommit": "693e832a4c80dae6fd698dfc7b48eb38a3b1b8db",
+  "sourceCommit": "a836cfd68f847cd65fc61f16b641a8b217276b16",
   "scannerPins": {
     "packages/core/scripts/neutrality-source-scanner.ts": "ed0158a9149f9bdb53b70f9698e17ceff5f1181c",
     "packages/core/scripts/neutrality-shell-fold.ts": "8821a4797bf2988cf2904bc094ef2658ecbcd5ad",
@@ -1051,6 +1051,10 @@
     "2ef2e6f704255e7544148ddb6d264d1f2ecdc26bace502c666106db4ab170254": {
       "ui-15": 1
     },
+    "2f0ceae480976a7cf2a13b7a33d74e506eb14f21ec8ecb600c71a09fc3411d8c": {
+      "ui-13": 1,
+      "ui-17": 2
+    },
     "2f6dca7d10f47f74754fdc07db4c70334e2026b800065113a7d9760ec36b0bc8": {
       "ui-11": 1
     },
@@ -1291,7 +1295,7 @@
       "ui-13": 3
     },
     "3a7dae9b5602526affa5b3fb99a4e25c8a6835f267c602cdef283ab27a648333": {
-      "ui-15": 7,
+      "ui-15": 4,
       "ui-17": 1
     },
     "3a822f7c649561b4efd4eab4df2a20e0b19f4b124f6bd813eaa4fb863ff200b8": {
@@ -2484,7 +2488,7 @@
       "ui-16": 5
     },
     "7bcd15ed0844d3653441c7da825d33ddaaff4e1eee3f2da5c0e362dc49a44868": {
-      "ui-15": 2
+      "ui-15": 1
     },
     "7c1a42412fd1c5ba4035b9c1f83390e5c5ad9ae54dd053f82cdfdfee16f028a5": {
       "ui-13": 1,
@@ -2767,7 +2771,7 @@
     },
     "89138f52b9847a1f4627f97d473063e1b4461d23b3eb0699e2e07528439f0b7f": {
       "ui-5": 4,
-      "ui-13": 27,
+      "ui-13": 26,
       "ui-14": 13
     },
     "8962349804711608fc26b36ddab18938470b09f2c3a54351b3e6791cc01f2ba9": {
@@ -3742,7 +3746,7 @@
       "ui-15": 2
     },
     "bcbe2619038b89be2731568d731116261f2e3d49620c08b8d589079ad742c523": {
-      "ui-15": 7
+      "ui-15": 2
     },
     "bccea7c680afd1f0e4a687193a5f73a2920ebc5d8f4e38c7dccfc1f8628c0835": {
       "ui-15": 10
@@ -4077,7 +4081,7 @@
       "ui-13": 1
     },
     "d137b81066598948c513433824ea29ff4b49e74014d7f3279ddc4337f6f7e19a": {
-      "ui-15": 6,
+      "ui-15": 2,
       "ui-17": 1
     },
     "d1569c05875c390f7242f354948bd9cb5cc000225103b298f23305959789cc0f": {
@@ -4238,7 +4242,7 @@
       "ui-15": 3
     },
     "d9a436f81bb65d10253280a2bb1f1e122c22d16a81b51aaff75b07457a0f4142": {
-      "ui-15": 12
+      "ui-15": 3
     },
     "d9f9c1d967e91bea643ecce0ff46416b60ba7262cb84677d625bf96d2a108f27": {
       "store-1": 1
@@ -4420,7 +4424,7 @@
       "ui-15": 1
     },
     "e39ec317e33a6e0e680275a07b4563c70bae5b4947ba102149106aee60b5634f": {
-      "ui-15": 17
+      "ui-15": 15
     },
     "e3a5bd0166485047c79d66b7a5147bd250e26e59051536273a38422575a21ad5": {
       "ui-9": 1,

@@ -174,7 +174,7 @@ describe("accounting document provider adapter", () => {
     const createCorrection = vi.fn<FakturowniaClient["createCorrection"]>(async () => ({
       providerInvoiceId: "corr-new",
       providerInvoiceNumber: "KOR/NEW/2024",
-      raw: { id: 10, kind: "correction", from_invoice_id: "fv-1" },
+      raw: { id: "corr-new", kind: "correction", from_invoice_id: "fv-1" },
     }));
     const client = clientStub({ findInvoiceByOid, createCorrection });
     const provider = createFakturowniaAccountingDocumentProvider(client);
@@ -201,7 +201,7 @@ describe("accounting document provider adapter", () => {
     const recoveredFullRef = {
       providerInvoiceId: "corr-legacy",
       providerInvoiceNumber: "KOR/LEGACY/2024",
-      raw: { id: 11, kind: "correction", from_invoice_id: "fv-1" },
+      raw: { id: "corr-legacy", oid: correctionRef, kind: "correction", from_invoice_id: "fv-1" },
     };
     createCorrection.mockClear();
     findInvoiceByOid.mockResolvedValueOnce(null).mockResolvedValueOnce(recoveredFullRef);
@@ -214,6 +214,20 @@ describe("accounting document provider adapter", () => {
     })).resolves.toEqual(recoveredFullRef);
     expect(findInvoiceByOid).toHaveBeenNthCalledWith(1, correctionOid);
     expect(findInvoiceByOid).toHaveBeenNthCalledWith(2, correctionRef);
+    expect(createCorrection).not.toHaveBeenCalled();
+
+    const recover = () => provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
+      correctionReason: "order_refunded", correctedProviderInvoiceId: "fv-1", correctionRef, correctionOid, recoveryLookupRequired: true,
+    });
+    await expect(recover()).rejects.toThrow("accounting_correction_recovery_unknown");
+    findInvoiceByOid.mockResolvedValueOnce({ ...recoveredFullRef, raw: { kind: "correction" } });
+    await expect(recover()).rejects.toThrow("accounting_correction_parent_mismatch");
+    findInvoiceByOid.mockResolvedValueOnce({ ...recoveredFullRef, raw: { ...recoveredFullRef.raw, oid: correctionOid } })
+      .mockResolvedValueOnce({ ...recoveredFullRef, providerInvoiceId: "conflicting", raw: { ...recoveredFullRef.raw, id: "conflicting" } });
+    await expect(recover()).rejects.toThrow("accounting_correction_recovery_unknown");
+    findInvoiceByOid.mockResolvedValueOnce({ ...recoveredFullRef, raw: { ...recoveredFullRef.raw, oid: correctionOid } })
+      .mockResolvedValueOnce({ ...recoveredFullRef, providerInvoiceNumber: "different" });
+    await expect(recover()).rejects.toThrow("accounting_correction_recovery_unknown");
     expect(createCorrection).not.toHaveBeenCalled();
 
     findInvoiceByOid.mockResolvedValueOnce({
@@ -238,6 +252,73 @@ describe("accounting HTTP client transport hardening", () => {
     apiToken: "secret-accounting-token-999",
     timeoutMs: 25,
   };
+
+  it.each([false, true])("checks each correction receipt against its own request (recovery %s)", async recoveryLookupRequired => {
+    const options = { correctionReason: "full", correctedProviderInvoiceId: "fv-1", correctionRef: "original", correctionOid: "short", recoveryLookupRequired };
+    const snapshot = invoiceSnapshot();
+    const receipt = { id: 42, oid: "short", kind: "correction", currency: snapshot.currency, invoice_id: "fv-1", from_invoice_id: "fv-1", price_gross: "-10.80" };
+    const send = async (extra: Record<string, unknown>) => {
+      const row = { ...receipt, ...extra };
+      const fetchImpl = vi.fn(async () => Response.json([]))
+        .mockResolvedValueOnce(Response.json(recoveryLookupRequired ? [row] : row));
+      const provider = createFakturowniaAccountingDocumentProvider(createAccountingHttpClient(config, fetchImpl));
+      try {
+        return await provider.correctionRecovery!.createFullCorrection(snapshot, options);
+      } finally {
+        if (!recoveryLookupRequired) expect(fetchImpl).toHaveBeenCalledOnce();
+      }
+    };
+    for (const extra of [
+      { from_invoice_id: "other" }, { invoice_id: "other" }, { kind: "vat" }, { currency: "USD" },
+      { id: "fv-1" }, { price_gross: "-5.00" }, { price_gross: 10.8 }, { price_gross: "-10.801" },
+      { price_gross: null }, { oid: "different" },
+    ]) {
+      await expect(send(extra)).rejects.toMatchObject({ kind: "blocked" });
+    }
+    await expect(send({})).resolves.toMatchObject({ providerInvoiceId: "42" });
+    await expect(send({ price_gross: -10.8 })).resolves.toMatchObject({ providerInvoiceId: "42" });
+  });
+
+  it.each([false, true])("retains a partial credit without an ID before sparse recovery (lookup %s)", async recoveryLookupRequired => {
+    const row = { oid: "short", kind: "correction", from_invoice_id: "fv-1" };
+    const partial = { ...row, price_gross: "-5.00" };
+    const fetchImpl = vi.fn(async () => Response.json([]))
+      .mockResolvedValueOnce(Response.json(recoveryLookupRequired ? [partial] : partial))
+      .mockResolvedValueOnce(Response.json([{ ...row, id: 42 }]));
+    const provider = createFakturowniaAccountingDocumentProvider(createAccountingHttpClient(config, fetchImpl));
+    const send = (lookup: boolean) => provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
+      correctionReason: "full", correctedProviderInvoiceId: "fv-1", correctionRef: "original",
+      correctionOid: "short", recoveryLookupRequired: lookup,
+    });
+    await expect(send(recoveryLookupRequired)).rejects.toMatchObject({ kind: "blocked", message: "accounting_correction_amount_mismatch" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("distinguishes a missing ID alone from conflicting facts without leaking the receipt", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(Response.json({ price_gross: "-10.800" }))
+      .mockResolvedValueOnce(Response.json({ from_invoice_id: "other" }))
+      .mockResolvedValueOnce(Response.json({ price_gross: "-5.00" }));
+    const provider = createFakturowniaAccountingDocumentProvider(createAccountingHttpClient(config, fetchImpl));
+    const create = () => provider.createFullCorrection!(invoiceSnapshot(), { correctionReason: "full", correctedProviderInvoiceId: "fv-1" });
+    await expect(create()).rejects.toThrow("invoice_response_invalid");
+    await expect(create()).rejects.toMatchObject({ kind: "blocked", message: "accounting_correction_parent_mismatch" });
+    const error = await provider.createInvoice(invoiceSnapshot(), { recoveryLookupRequired: false }).catch(value => value);
+    expect(error.message).toContain("invoice_response_invalid");
+    expect(error.kind).toBeUndefined();
+    expect(JSON.stringify(error)).toBe("{}");
+  });
+
+  it("holds multiple exact matches without a second lookup or create", async () => {
+    const row = { id: 1, oid: "short", kind: "correction", invoice_id: "parent" };
+    const fetchImpl = vi.fn(async () => Response.json([row, { ...row, id: 2 }]));
+    const provider = createFakturowniaAccountingDocumentProvider(createAccountingHttpClient(config, fetchImpl));
+    await expect(provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
+      correctionReason: "full", correctedProviderInvoiceId: "parent", correctionRef: "original",
+      correctionOid: "short", recoveryLookupRequired: true,
+    })).rejects.toMatchObject({ kind: "blocked" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
 
   it("keeps timeout active through a stalled JSON response body read", async () => {
     let cancelled = false;

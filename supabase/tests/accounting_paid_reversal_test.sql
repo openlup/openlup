@@ -3,7 +3,7 @@
 -- Run via: supabase test db supabase/tests/accounting_paid_reversal_test.sql
 
 BEGIN;
-SELECT plan(73);
+SELECT plan(75);
 
 INSERT INTO public.clients (id, email, first_name, last_name)
 VALUES ('aa000000-0000-0000-0000-000000000001', 'paid-accounting@example.invalid', 'Paid', 'Buyer');
@@ -813,6 +813,13 @@ SELECT is(
   'true:1:2',
   'compensation preserves stale-attempt evidence across the reversal race'
 );
+
+SELECT is(public.accounting_invoice_request_reversal_from_order_status(
+  'ap-refund-after-compensation','aa400000-0000-0000-0000-000000000001','order_refunded','{}','fakturownia_test'
+)->>'replayed','true','refund after late issue reuses the cancellation duty');
+SELECT is((SELECT array_agg(o.correction_reason) FROM public.accounting_invoice_correction_outbox o
+  JOIN public.accounting_invoices i ON i.id=o.invoice_id WHERE i.order_id='aa400000-0000-0000-0000-000000000001'),
+  ARRAY['order_canceled'],'one compensation retains its first reason');
 
 SELECT throws_ok(
   $$UPDATE public.accounting_invoices

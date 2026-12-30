@@ -87,8 +87,8 @@ export function createFakturowniaClient(
       const matches = body.filter((entry) => (
         entry !== null && typeof entry === "object" && (entry as Record<string, unknown>).oid === oid
       ));
-      if (matches.length === 0) throw new Error("fakturownia_invoice_lookup_oid_mismatch");
-      if (matches.length > 1) throw new Error("fakturownia_invoice_lookup_ambiguous");
+      if (matches.length === 0) throw Object.assign(new Error("fakturownia_invoice_lookup_oid_mismatch"), { kind: "blocked" });
+      if (matches.length > 1) throw Object.assign(new Error("fakturownia_invoice_lookup_ambiguous"), { kind: "blocked" });
       return mapInvoiceResult(matches[0]);
     },
 
@@ -414,10 +414,25 @@ function mapKsefStatus(value: unknown): FakturowniaKsefStatusResult["ksefStatus"
   return "not_submitted";
 }
 
+// Preserve only allow-listed facts until the correction adapter can check
+// them. Keep them out of serialized errors and ordinary invoice failures.
+export class MissingInvoiceIdError extends Error {
+  readonly #receipt: Record<string, unknown>;
+
+  constructor(invoice: Record<string, unknown>) {
+    super("fakturownia_invoice_response_invalid");
+    this.#receipt = sanitizeProviderResponse(invoice);
+  }
+
+  get receipt() {
+    return this.#receipt;
+  }
+}
+
 function mapInvoiceResult(body: unknown): FakturowniaInvoiceResult {
   const invoice = body && typeof body === "object" ? body as Record<string, unknown> : {};
   const id = String(invoice.id ?? "");
-  if (!id) throw new Error("fakturownia_invoice_response_invalid");
+  if (!id) throw new MissingInvoiceIdError(invoice);
   return {
     providerInvoiceId: id,
     providerInvoiceNumber: typeof invoice.number === "string" ? invoice.number : null,

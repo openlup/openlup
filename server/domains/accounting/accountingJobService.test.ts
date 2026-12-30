@@ -550,6 +550,12 @@ it("selects only an explicit correction recovery bridge and preserves its exact 
   const correction = { outboxId: "correction-one", attemptCount: 2, providerKind: claim.providerKind, invoiceId: claim.invoice.id, providerInvoiceId: "parent", correctionReason: "full refund", payload: { providerCreateIdentity: "accounting-correction:correction-one" }, invoice: { ...claim.invoice, providerInvoiceId: "parent", providerInvoiceNumber: null } };
   port.claimInvoiceCorrections.mockResolvedValueOnce([correction]);
   const createFullCorrection = vi.fn(async () => ({ providerInvoiceId: "correction", providerInvoiceNumber: null, raw: {} }));
+  expect(await runAccountingInvoiceCorrectionJob({
+    ...input, expectedProviderKind: "different", provider: { ...provider, correctionRecovery: { createFullCorrection } },
+  })).toMatchObject({ failures: 1, updated: 0 });
+  expect(createFullCorrection).not.toHaveBeenCalled();
+  expect(port.markInvoiceCorrectionSucceeded).not.toHaveBeenCalled();
+  port.claimInvoiceCorrections.mockResolvedValueOnce([correction]);
   expect(await runAccountingInvoiceCorrectionJob({ ...input, provider: { ...provider, correctionRecovery: { createFullCorrection } } })).toMatchObject({ checked: 1, updated: 1 });
   expect(createFullCorrection).toHaveBeenCalledWith(expect.objectContaining({ lines: expect.arrayContaining([expect.objectContaining({ totalGrossMinor: 1080 })]) }), {
     correctionReason: "full refund", correctedProviderInvoiceId: "parent", correctionRef: "accounting-correction:correction-one", correctionOid: expect.stringMatching(/^cor-[0-9a-f]{36}$/), recoveryLookupRequired: true,
@@ -610,4 +616,23 @@ it("keys preview correction identities and numbers by correctionRef independentl
   expect(second.providerInvoiceNumber).not.toBe(first.providerInvoiceNumber);
   expect(first.providerInvoiceId).toContain(options.correctionRef);
   expect(first.providerInvoiceNumber).toContain(options.correctionRef);
+});
+
+it("parks a correction missing the original delivery amount before provider work", async () => {
+  const port = portStub();
+  const provider = providerStub();
+  const createFullCorrection = vi.fn();
+  port.claimInvoiceCorrections.mockResolvedValueOnce([{
+    outboxId: "saved", attemptCount: 1, providerKind: claim.providerKind, invoiceId: claim.invoice.id,
+    providerInvoiceId: "parent", correctionReason: "full refund", payload: { providerCreateIdentity: "accounting-correction:saved" },
+    invoice: { ...claim.invoice, providerInvoiceId: "parent", providerInvoiceNumber: null, totalGrossCents: 2990,
+      linesSnapshot: [{ name: "Item", quantity: 1, totalGrossMinor: 1490, vatRate: "8" }] },
+  }]);
+  expect(await runAccountingInvoiceCorrectionJob({ port, provider: { ...provider, correctionRecovery: { createFullCorrection } },
+    config: config({ createEnabled: true }), env: {} })).toMatchObject({ failures: 1, updated: 0 });
+  expect(createFullCorrection).not.toHaveBeenCalled();
+  expect(port.markInvoiceCorrectionSucceeded).not.toHaveBeenCalled();
+  expect(port.markInvoiceCorrectionFailed).toHaveBeenCalledWith(expect.objectContaining({
+    error: { message: "accounting_correction_amount_mismatch", kind: "blocked" },
+  }));
 });
