@@ -761,6 +761,7 @@ function skeletonManagedContent(path, content) {
   if (path === 'Dockerfile') {
     return content
       .replaceAll('node client-unit.mjs', 'node _managed/client-unit.mjs')
+      .replaceAll('"host/entrypoint.ts"', '"_managed/host/entrypoint.ts"')
       .replaceAll('"host/server.ts"', '"_managed/host/server.ts"');
   }
   if (path === 'client/main.ts') return operatorOnlyClientMain;

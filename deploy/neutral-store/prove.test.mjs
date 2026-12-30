@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { compareDigests, edgeFindings, parseArguments, rollbackDecision, hostHeaders, commandReference, replayReference, compareDataSnapshots } from './prove.mjs';
+import { fileURLToPath } from 'node:url';
+import { compareDigests, edgeFindings, main, parseArguments, rollbackDecision, hostHeaders, commandReference, replayReference, compareDataSnapshots, validatePortableBlueprints } from './prove.mjs';
 
 const a = 'sha256:' + 'a'.repeat(64);
 const b = 'sha256:' + 'b'.repeat(64);
@@ -18,8 +21,9 @@ test('digest comparison requires an actual changed image and exact original retu
 test('argument parsing refuses missing, extra and unknown command arguments', () => {
   assert.deepEqual(parseArguments(['digest', a, b, a]), { command: 'digest', values: [a, b, a] });
   assert.deepEqual(parseArguments(['edge', '/checkout']), { command: 'edge', values: ['/checkout'] });
+  assert.deepEqual(parseArguments(['blueprints', '/checkout']), { command: 'blueprints', values: ['/checkout'] });
   assert.deepEqual(parseArguments(['rollback', '/app', '/scratch']), { command: 'rollback', values: ['/app', '/scratch'] });
-  for (const args of [[], ['unknown'], ['edge'], ['edge', '/a', '/b'], ['rollback', '/a'], ['digest', a, b], ['digest', a, b, a, c]]) {
+  for (const args of [[], ['unknown'], ['edge'], ['edge', '/a', '/b'], ['blueprints'], ['blueprints', '/a', '/b'], ['rollback', '/a'], ['digest', a, b], ['digest', a, b, a, c]]) {
     assert.throws(() => parseArguments(args), /usage:/u);
   }
 });
@@ -114,4 +118,32 @@ test('data snapshots refuse every ledger, catalogue and record-count mismatch', 
     assert.throws(() => compareDataSnapshots(bad, original, 1), /data_snapshot_invalid/u);
   }
   for (const expected of [-1, 0.5, undefined]) assert.throws(() => compareDataSnapshots(original, original, expected), /record_count_mismatch/u);
+});
+
+test('portable blueprint validation accepts committed manifests and refuses drift or leaked secrets', async () => {
+  const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+  const result = await main(['blueprints', repoRoot]);
+  assert.equal(result.findings, 0);
+  assert.equal(result.checked.length, 3);
+
+  const baseline = {
+    dockerfile: readFileSync(resolve(repoRoot, 'examples/neutral-store/Dockerfile'), 'utf8'),
+    railwayJson: readFileSync(resolve(repoRoot, 'deploy/railway/railway.json'), 'utf8'),
+    renderYaml: readFileSync(resolve(repoRoot, 'deploy/render/render.yaml'), 'utf8'),
+  };
+  assert.deepEqual(validatePortableBlueprints(baseline), []);
+
+  assert.ok(validatePortableBlueprints({ ...baseline, dockerfile: 'FROM node:24-alpine\n' }).some(f => f.rule === 'base-image-line-1'));
+  assert.ok(validatePortableBlueprints({ ...baseline, railwayJson: '{bad' }).some(f => f.rule === 'valid-json'));
+  assert.ok(validatePortableBlueprints({ ...baseline, railwayJson: baseline.railwayJson.replace('/healthz', '/ready') }).some(f => f.rule === 'healthcheck-path'));
+  assert.ok(validatePortableBlueprints({ ...baseline, renderYaml: baseline.renderYaml.replace('private-cidr', '0.0.0.0/0') }).some(f => f.rule === 'trusted-proxy-private-cidr'));
+  assert.ok(validatePortableBlueprints({ ...baseline, renderYaml: baseline.renderYaml.replace('"16"', '"15"') }).some(f => f.rule === 'postgres-16'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml.replace('key: OPENLUP_OTP_SECRET\n        sync: false', 'key: OPENLUP_OTP_SECRET\n        value: hardcoded-secret'),
+  }).some(f => f.rule === 'secret-OPENLUP_OTP_SECRET'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml + '\n# postgres://user:pass@host/db\n',
+  }).some(f => f.rule === 'no-hardcoded-secrets'));
 });

@@ -32,9 +32,56 @@ export function rollbackDecision(observations) {
 export function parseArguments(args) {
   const [command, ...values] = args;
   if (command === 'digest' && values.length === 3) return { command, values };
-  if (command === 'edge' && values.length === 1) return { command, values };
+  if ((command === 'edge' || command === 'blueprints') && values.length === 1) return { command, values };
   if (['rollback', 'data-rollback'].includes(command) && values.length === 2) return { command, values };
-  throw new Error('usage: prove.mjs digest <A> <B> <restored-A> | edge <checkout> | rollback <prepared-app> <scratch-parent> | data-rollback <prepared-app> <scratch-parent>');
+  throw new Error('usage: prove.mjs digest <A> <B> <restored-A> | edge <checkout> | blueprints <checkout> | rollback <prepared-app> <scratch-parent> | data-rollback <prepared-app> <scratch-parent>');
+}
+
+const BLUEPRINT_SECRET_KEYS = [
+  'OPENLUP_OTP_SECRET',
+  'OPENLUP_OAUTH_COOKIE_SECRET',
+  'OPENLUP_QUOTE_ACCEPTANCE_KEY',
+  'OPENLUP_INSTALL_DATABASE_URL',
+  'OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN',
+];
+const HARDCODED_SECRET_PATTERN = /(?:postgres(?:ql)?:\/\/\S+|Bearer\s+\S+|\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]+|\/Users\/|\/home\/)/u;
+
+/** Offline static validation for starter Dockerfile, Railway JSON, and Render Blueprint YAML. */
+export function validatePortableBlueprints({ dockerfile, railwayJson, renderYaml }) {
+  const findings = [];
+  const check = (file, rule, ok) => { if (!ok) findings.push({ file, rule }); };
+  const dockerLines = String(dockerfile ?? '').split(/\r?\n/u);
+  check('Dockerfile', 'base-image-line-1', dockerLines[0] === 'FROM node:24.24.0-bookworm-slim AS application');
+  check('Dockerfile', 'single-stage', (String(dockerfile ?? '').match(/^FROM /gmu)?.length ?? 0) === 1);
+  check('Dockerfile', 'entrypoint-cmd', /CMD\s+\["node",\s*"--experimental-strip-types",\s*"host\/entrypoint\.ts"\]/u.test(dockerfile));
+  check('Dockerfile', 'healthz-probe', /\/healthz\b/u.test(dockerfile));
+  check('Dockerfile', 'no-hardcoded-secrets', !HARDCODED_SECRET_PATTERN.test(dockerfile));
+
+  let railway;
+  try { railway = JSON.parse(railwayJson); } catch { railway = null; }
+  const isObj = railway !== null && typeof railway === 'object' && !Array.isArray(railway);
+  check('deploy/railway/railway.json', 'valid-json', isObj);
+  check('deploy/railway/railway.json', 'dockerfile-builder', isObj && railway.build?.builder === 'DOCKERFILE' && railway.build?.dockerfilePath === 'Dockerfile');
+  check('deploy/railway/railway.json', 'healthcheck-path', isObj && railway.deploy?.healthcheckPath === '/healthz');
+  check('deploy/railway/railway.json', 'restart-policy', isObj && typeof railway.deploy?.restartPolicyType === 'string' && railway.deploy.restartPolicyType.length > 0);
+  check('deploy/railway/railway.json', 'no-hardcoded-secrets', !HARDCODED_SECRET_PATTERN.test(railwayJson));
+
+  const render = String(renderYaml ?? '');
+  check('deploy/render/render.yaml', 'services-and-databases', /^services:/mu.test(render) && /^databases:/mu.test(render));
+  check('deploy/render/render.yaml', 'web-service-docker', /type:\s*web[\s\S]*?runtime:\s*docker[\s\S]*?dockerfilePath:\s*\.\/Dockerfile[\s\S]*?healthCheckPath:\s*\/healthz/u.test(render));
+  check('deploy/render/render.yaml', 'install-predeploy', /preDeployCommand:\s*.*OPENLUP_ROLE=install\b.*host\/entrypoint\.ts/u.test(render));
+  check('deploy/render/render.yaml', 'worker-service-docker', /type:\s*worker[\s\S]*?runtime:\s*docker[\s\S]*?dockerfilePath:\s*\.\/Dockerfile/u.test(render));
+  check('deploy/render/render.yaml', 'web-and-worker-roles', /key:\s*OPENLUP_ROLE\s*\n\s*value:\s*web\b/u.test(render) && /key:\s*OPENLUP_ROLE\s*\n\s*value:\s*worker\b/u.test(render));
+  check('deploy/render/render.yaml', 'trusted-proxy-private-cidr', /key:\s*OPENLUP_TRUSTED_PROXY\s*\n\s*value:\s*private-cidr\b/u.test(render));
+  check('deploy/render/render.yaml', 'data-dir-mount', /mountPath:\s*\/var\/data\b/u.test(render) && /key:\s*OPENLUP_DATA_DIR\s*\n\s*value:\s*\/var\/data\b/u.test(render));
+  check('deploy/render/render.yaml', 'postgres-16', /postgresMajorVersion:\s*["']16["']/u.test(render));
+  for (const key of BLUEPRINT_SECRET_KEYS) {
+    const syncFalse = new RegExp(`key:\\s*${key}\\s*\\n\\s*sync:\\s*false\\b`, 'u').test(render);
+    const hardcodedValue = new RegExp(`key:\\s*${key}\\s*\\n\\s*value:`, 'u').test(render);
+    check('deploy/render/render.yaml', `secret-${key}`, syncFalse && !hardcodedValue);
+  }
+  check('deploy/render/render.yaml', 'no-hardcoded-secrets', !HARDCODED_SECRET_PATTERN.test(render));
+  return findings;
 }
 
 /** Conservative source-text check, not a general JavaScript security analyser. */
@@ -455,6 +502,16 @@ networks:
 export async function main(args) {
   const { command, values } = parseArguments(args);
   if (command === 'digest') return compareDigests(...values);
+  if (command === 'blueprints') {
+    const root = resolve(values[0]);
+    const findings = validatePortableBlueprints({
+      dockerfile: readFileSync(join(root, 'examples/neutral-store/Dockerfile'), 'utf8'),
+      railwayJson: readFileSync(join(root, 'deploy/railway/railway.json'), 'utf8'),
+      renderYaml: readFileSync(join(root, 'deploy/render/render.yaml'), 'utf8'),
+    });
+    if (findings.length) throw new Error('blueprint_check_failed: ' + JSON.stringify(findings));
+    return { checked: ['examples/neutral-store/Dockerfile', 'deploy/railway/railway.json', 'deploy/render/render.yaml'], findings: 0 };
+  }
   if (command === 'edge') {
     const root = resolve(values[0]);
     const files = [...sourceFiles(join(root, 'examples/neutral-store')), ...sourceFiles(recipeDirectory)];
