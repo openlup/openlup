@@ -115,7 +115,20 @@ describe('concurrent changed-store proofs', { concurrency: 2 }, () => {
     const scratch = resolve(root, '.context/changed-store-theme-');
     await mkdir(dirname(scratch), { recursive: true });
     const target = await realpath(await mkdtemp(scratch));
-    t.after(() => rm(target, { recursive: true, force: true }));
+    const host: { child?: ReturnType<typeof spawn> } = {};
+    t.after(async () => {
+      if (host.child && host.child.exitCode === null && host.child.signalCode === null) {
+        const exited = once(host.child, 'exit');
+        host.child.kill('SIGTERM');
+        const fallback = setTimeout(() => {
+          if (host.child && host.child.exitCode === null && host.child.signalCode === null) host.child.kill('SIGKILL');
+        }, 5000);
+        fallback.unref();
+        await exited;
+        clearTimeout(fallback);
+      }
+      await rm(target, { recursive: true, force: true });
+    });
     const customColors = { ink: '#102030', paper: '#f4f1ea', accent: '#7a2e1d', accentInk: '#fffef9', border: '#c7b8a1' };
     await run(process.execPath, ['extract.mjs', target], { cwd: root });
     await writeFile(resolve(target, 'brief.json'), JSON.stringify({
@@ -154,16 +167,7 @@ describe('concurrent changed-store proofs', { concurrency: 2 }, () => {
     });
 
     const child = spawn(process.execPath, ['host/server.ts', '--port', '0'], { cwd: target, stdio: ['ignore', 'pipe', 'pipe'] });
-    t.after(async () => {
-      if (child.exitCode === null) {
-        const exited = once(child, 'exit');
-        child.kill('SIGTERM');
-        const fallback = setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, 5000);
-        fallback.unref();
-        await exited;
-        clearTimeout(fallback);
-      }
-    });
+    host.child = child;
     const rl = createInterface({ input: child.stdout! });
     let origin = '';
     for await (const line of rl) {
