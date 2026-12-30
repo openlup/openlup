@@ -628,6 +628,7 @@
     "release-inputs/openlup-core-v1.24.0/snapshot.json",
     "release-inputs/openlup-core-v1.25.0/manifest.json",
     "release-inputs/openlup-core-v1.25.0/package-lock.json",
-    "release-inputs/openlup-core-v1.25.0/snapshot.json"
+    "release-inputs/openlup-core-v1.25.0/snapshot.json",
+    "release-inputs/openlup-core-v1.26.0/snapshot.json"
   ]
 }
