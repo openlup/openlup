@@ -2,8 +2,9 @@ import type { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { exportJWK, generateKeyPair } from 'jose';
 import { createPostgresMigrationRunner } from '../../server/adapters/postgres/migrationRunner.js';
+import { createPostgresCustomerSubscriptionSnapshotPort } from '@openlup/platform/account-support';
 import { createPostgresDataGateway, type PgGatewayClient } from '@openlup/platform/data';
-import { createCapturedCustomerChallengeDelivery, createCustomerIdentityVerifier, createPostgresCustomerMePort, resolveCustomerSessionBinding, type CustomerSessionBinding } from '@openlup/platform/identity';
+import { createCapturedCustomerChallengeDelivery, createCustomerIdentityVerifier, createPostgresCustomerMePort, createPostgresCustomerOtpStore, resolveCustomerSessionBinding, type CustomerSessionBinding } from '@openlup/platform/identity';
 import { createPostgresCustomerAuthPort } from '../../src/integrations/postgres/customerAuthPort';
 import { getCustomerMe } from '../../src/domains/customers/customerMeClient';
 import { tryLeaseTemplateDatabase, type PgTemplateLease } from '../helpers/pgTemplateBroker.js';
@@ -141,5 +142,126 @@ describe('direct browser identity on the complete selected PostgreSQL catalogue'
     await expect(createPostgresMigrationRunner({ connectionString: databaseUrl }, { poolFactory: () => pool }).apply()).resolves.toEqual({ applied: [] });
     expect(await ledgerRows()).toEqual(ledger);
     expect(await identityRows()).toEqual(identities);
+  });
+});
+
+describe('6-digit customer OTP principal linking on PostgreSQL', () => {
+  const OTP_SECRET = 'pg-test-otp-hmac-secret-at-least-32-chars';
+
+  it('links clients.principal_id on first 6-digit OTP verification so the customer can read their account and subscriptions', async () => {
+    const clientId = '66666666-6666-4666-8666-666666666666';
+    const subId = '77777777-7777-4777-8777-777777777777';
+    const email = 'first-otp@example.com';
+    await pool.query(
+      'INSERT INTO public.clients (id, email, principal_id, lifecycle_stage) VALUES ($1, $2, NULL, \'customer\')',
+      [clientId, email],
+    );
+    await pool.query(
+      'INSERT INTO public.subscriptions (id, client_id, cadence_days, status) VALUES ($1, $2, 28, \'active\')',
+      [subId, clientId],
+    );
+
+    const otpStore = createPostgresCustomerOtpStore({ connectionString: databaseUrl }, { pool, otpSecret: OTP_SECRET });
+    const issued = await otpStore.issueCode(email);
+    expect(issued.deliverable).toBe(true);
+    if (!issued.deliverable) throw new Error('expected deliverable OTP');
+
+    const beforeClient = (await pool.query('SELECT principal_id FROM public.clients WHERE id = $1', [clientId])).rows[0];
+    expect(beforeClient.principal_id).toBeNull();
+    const challengeRow = (await pool.query(
+      'SELECT principal_id FROM public.customer_identity_challenges WHERE client_id = $1 ORDER BY created_at DESC LIMIT 1',
+      [clientId],
+    )).rows[0];
+    expect(challengeRow.principal_id).toBeTruthy();
+    expect(challengeRow.principal_id).not.toBe(clientId);
+
+    const verified = await otpStore.verifyCode({ email, code: issued.code });
+    expect(verified).toEqual({ ok: true, principalId: challengeRow.principal_id, email });
+    if (!verified.ok) throw new Error('expected verified OTP');
+
+    const afterClient = (await pool.query('SELECT principal_id FROM public.clients WHERE id = $1', [clientId])).rows[0];
+    expect(afterClient.principal_id).toBe(verified.principalId);
+
+    const me = await gateway.asActor({ sub: verified.principalId }, (client) =>
+      createPostgresCustomerMePort(client as PgGatewayClient).getCustomerMe(verified.principalId));
+    expect(me).toMatchObject({ clientId, email });
+
+    const ownSubscriptions = await gateway.asActor({ sub: verified.principalId }, (raw) =>
+      createPostgresCustomerSubscriptionSnapshotPort(
+        raw as Parameters<typeof createPostgresCustomerSubscriptionSnapshotPort>[0],
+      ).getSnapshot());
+    expect(ownSubscriptions).toMatchObject({ subscriptions: [{ subscriptionId: subId }] });
+
+    await expect(otpStore.verifyCode({ email, code: issued.code })).resolves.toEqual({
+      ok: false,
+      reason: 'invalid_or_expired',
+    });
+  });
+
+  it('refuses an already-issued 6-digit OTP after a privacy erasure receipt is recorded', async () => {
+    const clientId = '88888888-8888-4888-8888-888888888888';
+    const actorPrincipalId = '99999999-9999-4999-8999-999999999999';
+    const email = 'erased-otp@example.com';
+    await pool.query(
+      'INSERT INTO public.clients (id, email, principal_id, lifecycle_stage) VALUES ($1, $2, NULL, \'customer\')',
+      [clientId, email],
+    );
+    await pool.query(
+      'INSERT INTO public.platform_human_principals (principal_id, email) VALUES ($1, $2)',
+      [actorPrincipalId, 'privacy-actor@example.invalid'],
+    );
+
+    const otpStore = createPostgresCustomerOtpStore({ connectionString: databaseUrl }, { pool, otpSecret: OTP_SECRET });
+    const issued = await otpStore.issueCode(email);
+    expect(issued.deliverable).toBe(true);
+    if (!issued.deliverable) throw new Error('expected deliverable OTP');
+
+    await pool.query(
+      `INSERT INTO public.identity_privacy_erasures
+         (erasure_id, idempotency_key, client_id, actor_principal_id, contract_version, contributor_versions, dispositions, retained_obligations, completed_at)
+       VALUES (gen_random_uuid(), gen_random_uuid(), $1, $2, 'identity.erasure.v1', '{"tax-calculations":"commerce.tax-calculations.v1"}', '{}', '[]', clock_timestamp())`,
+      [clientId, actorPrincipalId],
+    );
+
+    await expect(otpStore.verifyCode({ email, code: issued.code })).resolves.toEqual({
+      ok: false,
+      reason: 'invalid_or_expired',
+    });
+    const clientRow = (await pool.query('SELECT principal_id FROM public.clients WHERE id = $1', [clientId])).rows[0];
+    expect(clientRow.principal_id).toBeNull();
+    const challengeRow = (await pool.query(
+      'SELECT used_at FROM public.customer_identity_challenges WHERE client_id = $1 ORDER BY created_at DESC LIMIT 1',
+      [clientId],
+    )).rows[0];
+    expect(challengeRow.used_at).toBeNull();
+  });
+
+  it('fails closed cleanly on a 23505 principal conflict without overwriting clients.principal_id', async () => {
+    const clientId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const existingPrincipal = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const email = 'conflict-otp@example.com';
+    await pool.query(
+      'INSERT INTO public.clients (id, email, principal_id, lifecycle_stage) VALUES ($1, $2, NULL, \'customer\')',
+      [clientId, email],
+    );
+
+    const otpStore = createPostgresCustomerOtpStore({ connectionString: databaseUrl }, { pool, otpSecret: OTP_SECRET });
+    const issued = await otpStore.issueCode(email);
+    expect(issued.deliverable).toBe(true);
+    if (!issued.deliverable) throw new Error('expected deliverable OTP');
+
+    await pool.query('UPDATE public.clients SET principal_id = $2 WHERE id = $1', [clientId, existingPrincipal]);
+
+    await expect(otpStore.verifyCode({ email, code: issued.code })).resolves.toEqual({
+      ok: false,
+      reason: 'invalid_or_expired',
+    });
+    const clientRow = (await pool.query('SELECT principal_id FROM public.clients WHERE id = $1', [clientId])).rows[0];
+    expect(clientRow.principal_id).toBe(existingPrincipal);
+    const challengeRow = (await pool.query(
+      'SELECT used_at FROM public.customer_identity_challenges WHERE client_id = $1 ORDER BY created_at DESC LIMIT 1',
+      [clientId],
+    )).rows[0];
+    expect(challengeRow.used_at).toBeNull();
   });
 });

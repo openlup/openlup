@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   createPostgresRoleFreeTransactionLane,
   type PgQueryExecutor,
@@ -11,6 +11,16 @@ import { generateOtpSalt, generateSixDigitOtp, hashOtpCode, verifyOtpCode } from
 const emailFingerprint = (email: string) => createHash("sha256").update(email.trim().toLowerCase(), "utf8").digest("hex");
 const randomTokenHash = () => createHash("sha256").update(randomBytes(32)).digest("hex");
 const allowedOperatorRole = (role: unknown) => role === "admin" || role === "distributor";
+const CUSTOMER_IDENTITY_PRINCIPAL_CONFLICT = "customer_identity_principal_conflict";
+
+function isCustomerIdentityPrincipalConflict(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const pgError = error as { code?: unknown; message?: unknown; constraint?: unknown };
+  if (pgError.code !== "23505") return false;
+  const message = typeof pgError.message === "string" ? pgError.message : "";
+  const constraint = typeof pgError.constraint === "string" ? pgError.constraint : "";
+  return message.includes(CUSTOMER_IDENTITY_PRINCIPAL_CONFLICT) || constraint === CUSTOMER_IDENTITY_PRINCIPAL_CONFLICT;
+}
 
 export type OtpIssueResult =
   | { readonly deliverable: false }
@@ -67,7 +77,7 @@ export function createPostgresCustomerOtpStore(
         const code = generateSixDigitOtp();
         const salt = generateOtpSalt();
         const otpCodeHash = hashOtpCode(options.otpSecret, salt, code);
-        const principalId = clientRow.principal_id ? String(clientRow.principal_id) : clientId;
+        const principalId = clientRow.principal_id ? String(clientRow.principal_id) : randomUUID();
         const inserted = (await db.query(
           `INSERT INTO public.customer_identity_challenges
              (client_id, principal_id, email_fingerprint, token_hash, otp_code_hash, otp_salt, max_attempts, created_at, expires_at)
@@ -83,49 +93,71 @@ export function createPostgresCustomerOtpStore(
         };
       });
     },
-    verifyCode(input) {
+    async verifyCode(input) {
       const email = input.email.trim().toLowerCase();
-      return lane.run(async (db) => {
-        await db.query("LOCK TABLE public.customer_identity_challenges IN ROW EXCLUSIVE MODE");
-        const fp = emailFingerprint(email);
-        const challenge = (await db.query(
-          `SELECT c.* FROM public.customer_identity_challenges c
-           WHERE c.email_fingerprint = $1 AND c.otp_code_hash IS NOT NULL AND c.otp_salt IS NOT NULL
-             AND c.used_at IS NULL AND c.expires_at > clock_timestamp()
-           ORDER BY c.created_at DESC, c.id DESC LIMIT 1 FOR UPDATE`,
-          [fp],
-        )).rows[0];
-        if (!challenge) return { ok: false, reason: "invalid_or_expired" };
-        const attempts = Number(challenge.attempts ?? 0);
-        const challengeMax = Number(challenge.max_attempts ?? maxAttempts);
-        if (attempts >= challengeMax) {
-          return { ok: false, reason: "locked", remainingAttempts: 0 };
+      try {
+        return await lane.run(async (db) => {
+          await db.query("LOCK TABLE public.customer_identity_challenges IN ROW EXCLUSIVE MODE");
+          const fp = emailFingerprint(email);
+          const challenge = (await db.query(
+            `SELECT c.* FROM public.customer_identity_challenges c
+             WHERE c.email_fingerprint = $1 AND c.otp_code_hash IS NOT NULL AND c.otp_salt IS NOT NULL
+               AND c.used_at IS NULL AND c.expires_at > clock_timestamp()
+             ORDER BY c.created_at DESC, c.id DESC LIMIT 1 FOR UPDATE`,
+            [fp],
+          )).rows[0];
+          if (!challenge) return { ok: false, reason: "invalid_or_expired" };
+          const erased = await db.query(
+            `SELECT 1 FROM public.identity_privacy_erasures
+             WHERE client_id = $1 OR ($2::uuid IS NOT NULL AND principal_id = $2::uuid)
+             LIMIT 1`,
+            [challenge.client_id, challenge.principal_id ?? null],
+          );
+          if (erased.rows.length) return { ok: false, reason: "invalid_or_expired" };
+          const attempts = Number(challenge.attempts ?? 0);
+          const challengeMax = Number(challenge.max_attempts ?? maxAttempts);
+          if (attempts >= challengeMax) {
+            return { ok: false, reason: "locked", remainingAttempts: 0 };
+          }
+          const nextAttempts = attempts + 1;
+          await db.query("UPDATE public.customer_identity_challenges SET attempts = $2 WHERE id = $1", [challenge.id, nextAttempts]);
+          const matched = verifyOtpCode(
+            options.otpSecret,
+            String(challenge.otp_salt),
+            input.code.trim(),
+            String(challenge.otp_code_hash),
+          );
+          if (!matched) {
+            const remaining = Math.max(0, challengeMax - nextAttempts);
+            return { ok: false, reason: remaining === 0 ? "locked" : "invalid_or_expired", remainingAttempts: remaining };
+          }
+          const { rows } = await db.query(
+            "SELECT public.customer_identity_challenge_redeem($1, clock_timestamp()) AS result",
+            [String(challenge.token_hash ?? "")],
+          );
+          const result = rows[0]?.result;
+          if (result === null || result === undefined) {
+            return { ok: false, reason: "invalid_or_expired" };
+          }
+          if (!result || typeof result !== "object") {
+            throw new Error("customer challenge redeem response invalid");
+          }
+          const value = result as Record<string, unknown>;
+          if (typeof value.principalId !== "string" || typeof value.email !== "string") {
+            throw new Error("customer challenge redeem response invalid");
+          }
+          return {
+            ok: true,
+            principalId: value.principalId,
+            email: value.email.trim().toLowerCase(),
+          };
+        });
+      } catch (error) {
+        if (isCustomerIdentityPrincipalConflict(error)) {
+          return { ok: false, reason: "invalid_or_expired" };
         }
-        const nextAttempts = attempts + 1;
-        await db.query("UPDATE public.customer_identity_challenges SET attempts = $2 WHERE id = $1", [challenge.id, nextAttempts]);
-        const matched = verifyOtpCode(
-          options.otpSecret,
-          String(challenge.otp_salt),
-          input.code.trim(),
-          String(challenge.otp_code_hash),
-        );
-        if (!matched) {
-          const remaining = Math.max(0, challengeMax - nextAttempts);
-          return { ok: false, reason: remaining === 0 ? "locked" : "invalid_or_expired", remainingAttempts: remaining };
-        }
-        const consumed = (await db.query(
-          `WITH stamp AS (SELECT clock_timestamp() AS at)
-           UPDATE public.customer_identity_challenges SET used_at = stamp.at FROM stamp
-           WHERE id = $1 AND used_at IS NULL AND expires_at > stamp.at RETURNING client_id, principal_id`,
-          [challenge.id],
-        )).rows[0];
-        if (!consumed) return { ok: false, reason: "invalid_or_expired" };
-        return {
-          ok: true,
-          principalId: String(consumed.principal_id ?? consumed.client_id),
-          email,
-        };
-      });
+        throw error;
+      }
     },
     close: lane.close,
   };

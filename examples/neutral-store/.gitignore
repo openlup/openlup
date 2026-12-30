@@ -1,6 +1,7 @@
 node_modules/
 /package-lock.json
 dist/
+dist-server/
 artifacts/*.tgz
 artifacts/identity.json
 .context/
