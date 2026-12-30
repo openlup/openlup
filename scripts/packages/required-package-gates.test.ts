@@ -45,6 +45,7 @@ function fixture(options: FixtureOptions = {}) {
       ...(peerDeps ? { peerDependencies: peerDeps } : {}),
       publishConfig: { access: "public", provenance: true, tag: "preview" }, repository: { type: "git", url: PUBLIC_REPOSITORY_URL, directory: `packages/${name}` },
       exports: { ".": "./dist/index.js" }, scripts }));
+    write(`packages/${name}/LICENSE`, "Fixture licence\n");
     write(`packages/${name}/README.md`, `# @openlup/${name}\n\n${"Neutral package documentation fixture line for packing gates. ".repeat(4)}\n`);
     write(`packages/${name}/release-gates.json`, JSON.stringify({ pack: { code: { maxPackedBytes: 1000000, maxFiles: 1000 }, docs: { maxPackedBytes: 1000000, maxFiles: 1000 }, maxPackedBytes: 2000000, maxUnpackedBytes: 4000000, maxFiles: 2000, baseline: { version: "0.4.0", packedBytes: 1000000 }, browserEntries: {} } }));
     write(`packages/${name}/CHANGELOG.md`, "## [0.4.0]\n\n- Initial fixture.\n");
