@@ -51,3 +51,15 @@ test('a store with an explicit mode refuses each mounted payment connection, and
     await assertNoMountedPayment(earlier, broken);
   } finally { writes.mock.restore(); }
 });
+
+test('owned and mounted payment declarations report every conflicting source in startup order', async () => {
+  const { mountedPaymentRefusal } = await import('../host/store-operations.ts');
+  for (const slot of [undefined, { paymentAdapter: {}, paymentRailMode: 'live' as const }]) {
+    const refusal = mountedPaymentRefusal(slot, true);
+    assert.equal(refusal?.code, 'payment_test_key_required');
+    assert.equal(refusal?.path, 'ownedPaymentAdapters');
+    assert.equal(refusal?.observed, slot
+      ? 'The store configures `ownedPaymentAdapters` and `providerBindings.paymentAdapter` and `providerBindings.paymentRailMode`.'
+      : 'The store configures `ownedPaymentAdapters`.');
+  }
+});

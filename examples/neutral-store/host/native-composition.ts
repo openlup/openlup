@@ -37,7 +37,7 @@ import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
 import { storeMode, type StoreConfig } from '../shared/config.ts';
-import { completeRefusal, storeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
+import { completeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
 import { storeMailSigns } from '../shared/store-sign.ts';
 import { assertStoreDatabase, warnLegacyStore } from './demonstration-marker.ts';
 import type { StoreProviderBindings } from './store-operations.ts';
@@ -94,7 +94,7 @@ import { composeSubscriptionEditors, readEditorSubscriptions } from './subscript
 import { composeCatalogueStorefront } from './catalogue-storefront.ts';
 import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { createNativeQuoteService, quoteProduct } from './quote-composition.ts';
-import { refuseUnusedProviderSeams } from './store-operations.ts';
+import { mountedPaymentRefusal, refuseUnusedProviderSeams } from './store-operations.ts';
 import { resolveBundleCards } from './bundle-cards.ts';
 import { resolveDatabasePolicyConfig } from './editor-ports.ts';
 import { catalogueWatchdogPrincipalId, startCatalogueReadinessJobs } from './catalogue-readiness-jobs.ts';
@@ -420,20 +420,17 @@ function unboundProviderAction(kind: 'payments' | 'tax', requested: string): Act
 /** The host cannot see the key of a ready-made adapter, so a store with an explicit mode uses the simulator only. */
 export async function assertNoMountedPayment(config: StoreConfig, loadSlot: () => Promise<StoreProviderBindings | undefined>): Promise<void> {
   const { legacy } = storeMode(config);
-  const mounted: string[] = [];
+  let refusal;
   try {
     const slot = await loadSlot();
-    if ((await loadOwnedPaymentRailModule())?.ownedPaymentAdapters?.length) mounted.push('ownedPaymentAdapters');
-    if (slot?.paymentAdapter) mounted.push('providerBindings.paymentAdapter');
-    if (slot?.paymentRailMode === 'live') mounted.push('providerBindings.paymentRailMode');
+    refusal = mountedPaymentRefusal(slot, Boolean((await loadOwnedPaymentRailModule())?.ownedPaymentAdapters?.length));
   } catch (error) {
     // A legacy store meets the same load failure later, exactly where it did before this check.
     if (!legacy) throw error;
   }
-  if (!mounted.length) return;
-  const observed = `The store configures ${mounted.map(name => '`' + name + '`').join(' and ')}.`;
-  if (!legacy) throw storeRefusal('payment_test_key_required', mounted[0]!, observed);
-  warnLegacyStore('payment_test_key_required', observed);
+  if (!refusal) return;
+  if (!legacy) throw refusal;
+  warnLegacyStore('payment_test_key_required', refusal.observed);
 }
 
 /** Loads optional `owned/tax-adapter.ts` without static import coupling when absent in upgraded stores. */
@@ -545,6 +542,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const briefProviders = await resolveEffectiveBriefProviders(config);
   // Computed specifiers let upgraded stores typecheck without optional owned seam modules.
   const ownedRailModule = await loadOwnedPaymentRailModule();
+  if (localStorefrontTrial) {
+    const refusal = mountedPaymentRefusal(options, Boolean(ownedRailModule?.ownedPaymentAdapters?.length));
+    if (refusal) throw refusal;
+  }
   const { configuredPaymentAdapter, paymentElement } = resolveOwnedPaymentComposition(ownedRailModule, options);
   const ownedTaxAdapter = options?.taxAdapter || options?.taxLifecycle ? undefined : await loadOwnedTaxQuoteAdapter();
   const ownedFulfillment = new URL('../owned/fulfillment-adapter.ts', import.meta.url);

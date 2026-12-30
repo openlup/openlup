@@ -415,8 +415,15 @@ it('shares a subscription receipt across legacy and v1 HTTP and reads the buyer 
         await off.close();
       }
     }
+    for (const declaration of [{ paymentRailMode: 'live' }, { paymentAdapter: {} }]) {
+      const trial = { captureDirectory, localStorefrontTrial: true as const };
+      Object.assign(trial, declaration);
+      const refused = await composeNativeBindings(db.runtimeUrl, policy, config, acceptanceKey, undefined, trial)
+        .then(async unexpected => { await unexpected.close(); return null; }, error => error);
+      expect(refused).toMatchObject({ code: 'payment_test_key_required' });
+    }
     bindings = await composeNativeBindings(db.runtimeUrl, policy, config, acceptanceKey,
-      undefined, { captureDirectory, localStorefrontTrial: true });
+      undefined, { captureDirectory, localStorefrontTrial: true, paymentRailMode: 'test' });
     expect(bindings.localStorefrontTrial).toBe(config);
     server = createApplication(bindings, config, port, { dataMode: 'database' }).listen(port, '127.0.0.1');
     await once(server, 'listening');

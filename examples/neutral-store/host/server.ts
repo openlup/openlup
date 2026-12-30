@@ -28,7 +28,7 @@ import type { ActionResult } from '../shared/api.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { checkedRequesterKey, dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
-import { composeStoreOperations, loadStoreMount, refuseUnusedProviderSeams, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
+import { composeStoreOperations, loadStoreMount, mountedPaymentRefusal, refuseUnusedProviderSeams, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
 import { normalizeStoreJobsMount, createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, applyEnvPublicOrigin, createOriginPolicy, admitHost, admitRequest, parsePortableHostArguments, previewOriginOptions } from './origin-policy.ts';
@@ -298,6 +298,11 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
   const { operations: mountOperations, providerBindings, providerWebhookRoutes, storeJobs } = resolveStoreMountInput(mount);
+  const trialSelected = mode.dataMode === 'database' && activeBindings.localStorefrontTrial === activeConfig;
+  if (trialSelected) {
+    const refusal = mountedPaymentRefusal(providerBindings);
+    if (refusal) throw refusal;
+  }
   if (mode.dataMode !== 'fixture' && providerBindings) {
     refuseUnusedProviderSeams({
       fulfillment: Boolean(providerBindings.fulfillmentAdapters?.length),
@@ -352,7 +357,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const overridden = overrideConfig || overridePort !== undefined;
   let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort, undefined, undefined, Boolean(allowedFrame)) : originPolicy;
   const server = createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes, activeRequesterKey).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, trialSelected, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes, activeRequesterKey).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       process.stderr.write(error instanceof Error && error.message.startsWith('OPENLUP_E_') ? `${error.message}\n` : unexpectedFailure(request.url, error));
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -550,7 +555,7 @@ async function readWebhookBuffer(request: IncomingMessage, response: ServerRespo
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
-  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode,
+  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode, trialSelected: boolean,
   storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined, viteDev?: ViteDevHandle,
   providerWebhookRoutes: readonly ProviderWebhookRoute[] = [],
   cronRoutes: readonly StarterCronRoute[] = [],
@@ -665,7 +670,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     const versioned = url.pathname.startsWith(storefrontV1Root);
     const operation = versioned ? url.pathname.slice(storefrontV1Root.length) : url.pathname.slice('/api/actions/'.length);
     const selected = versioned && trialAction(operation) ? operation : undefined;
-    if ((versioned && (!selected || mode.dataMode !== 'database' || !testStore || !trialAvailable(bindings, activeConfig)))
+    if ((versioned && (!selected || !trialSelected || mode.dataMode !== 'database' || !testStore || !trialAvailable(bindings, activeConfig)))
       || !isOperation(operation) || (isStoreOperation(operation) && !storeOperations.has(operation))) {
       sendJson(response, 404, { ok: false, code: 'starter_operation_unknown',
         fix: 'Choose a supported action name from the installed starter’s operation list.', docs: actionAdmissionDocs });

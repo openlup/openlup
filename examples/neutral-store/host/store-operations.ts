@@ -9,7 +9,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
-import { starterDiagnostic, starterDiagnosticCode, unusedSeamCodes, unusedSeamGuidance } from '../shared/refusals.ts';
+import { starterDiagnostic, starterDiagnosticCode, storeRefusal, unusedSeamCodes, unusedSeamGuidance } from '../shared/refusals.ts';
 import { actionAdmission, dispatchAction, hostFailure, inspectActionEnvelope, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import type { StoreReturnStockBinding } from './return-stock.ts';
 
@@ -82,6 +82,18 @@ function mountRefusal(code: keyof typeof mountGuidance | 'starter_store_mount_in
 
 function invalidMount(explanation: string, fix: string, subject?: string, cause?: unknown) {
   return mountRefusal('starter_store_mount_invalid', subject, { cause: explanation, fix }, cause);
+}
+
+/** Use declared sources even when no adapter has yet been constructed. */
+export function mountedPaymentRefusal(slot: Pick<StoreProviderBindings, 'paymentAdapter' | 'paymentRailMode'> | undefined,
+  hasOwnedAdapters = false) {
+  const mounted: string[] = [];
+  if (hasOwnedAdapters) mounted.push('ownedPaymentAdapters');
+  if (slot?.paymentAdapter) mounted.push('providerBindings.paymentAdapter');
+  if (slot?.paymentRailMode === 'live') mounted.push('providerBindings.paymentRailMode');
+  if (!mounted.length) return;
+  const observed = `The store configures ${mounted.map(name => '`' + name + '`').join(' and ')}.`;
+  return storeRefusal('payment_test_key_required', mounted[0]!, observed);
 }
 
 /** This host has no consumer for these seams. Accepting an adapter would look like a working integration. */

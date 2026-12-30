@@ -981,7 +981,10 @@ For a disposable US test store only, the local harness can pass
 `localStorefrontTrial: true` to `composeNativeBindings`. The first database query checks the
 store marker against the selected configuration. Use the database installed
 for this brief, the local test tax table, simulated payments, manual shipping
-and private message capture. Keep the public origin unset. The normal host leaves this trial off.
+and private message capture. Keep the public origin unset. Use the simulator
+alone. Remove payment adapters and Live mode from owned configuration,
+composition options and the application mount. Select the trial before
+creating the application. The normal host leaves this trial off.
 This is an experimental interface with no release or Live support.
 
 Call `storefrontV1Path('application.status')` first. Use the same-origin
