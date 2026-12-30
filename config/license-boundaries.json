@@ -117,8 +117,6 @@
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "node:process"],
     ["examples/neutral-store/shared/selling-conditions.ts", "type", "@openlup/platform/lifecycle"],
     ["examples/neutral-store/shared/subscription-offer.ts", "runtime", "@openlup/core/subscription"],
-    ["examples/neutral-store/templates/owned-client/unit/src/main.tsx", "type", "@openlup/platform/marketing"],
-    ["examples/storefront-fixture-ui/blocks/src/main.tsx", "type", "@openlup/platform/marketing"],
     ["packages/platform/src/storefront/bindings.ts", "type", "@openlup/core/payment"],
     ["packages/platform/src/storefront/registry/index.ts", "type", "../../lifecycle/index.js"],
     ["packages/platform/src/storefront/registry/types.ts", "type", "../../lifecycle/index.js"],
