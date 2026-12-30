@@ -203,7 +203,7 @@ export function createSettingsBindings({ db, configuration }: {
         goal: 'Enable scheduled subscription renewal, in the sandbox or with a payment provider. While it is off, the store charges no subscription again.',
         schema: z.boolean(),
         effect: {
-          appliesTo: 'The background worker and an explicit renewal invocation may process due renewals in this configuration. Paid-order mail runs whether renewal is enabled or disabled.',
+          appliesTo: "The background worker and an explicit renewal invocation may process due renewals in this configuration. Paid-order mail runs whether renewal is enabled or disabled. In the sandbox, `sandbox.initial` defaults to `'declined'` for retry rehearsals; set it to `'succeeded'` for passing initial sandbox renewals.",
           frozenOn: [],
           impact: 'operations',
         },

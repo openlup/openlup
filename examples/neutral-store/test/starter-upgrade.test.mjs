@@ -600,3 +600,27 @@ test('candidate rehearsal keeps store dependencies and uses the selected archive
   assert.equal(await read('package-lock.json'), shopLock);
   assert.equal(await read('AGENTS.md'), `Store header\r\n${block('Old rules')}\nStore footer\r\n`);
 });
+
+test('applying an upgrade reports the survival next step and warns on stderr when package.json pins change', async t => {
+  const { target, put, read, run, log } = await store(t);
+  const manifest = JSON.stringify({
+    name: 'example-store',
+    private: true,
+    dependencies: {
+      '@openlup/core': '1.6.0',
+      '@openlup/outbox': '1.6.0',
+      '@openlup/platform': '1.6.0',
+    },
+  }, null, 2) + '\n';
+  const lock = '{"name":"example-store","lockfileVersion":3,"packages":{}}\n';
+  await put('package.json', manifest);
+  await put('package-lock.json', lock);
+  const errorLog = t.mock.method(console, 'error', () => undefined);
+  assert.equal(await run(), 0);
+  const parsed = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(parsed.next, './lifecycle upgrade --survival');
+  assert.ok(parsed.applied.includes('package.json'));
+  assert.equal(await read('package-lock.json'), lock);
+  const notes = errorLog.mock.calls.map(call => String(call.arguments[0]));
+  assert.ok(notes.some(line => line.includes('package-lock.json') && line.includes('--survival') && line.includes('npm install') && line.includes('npm ci')));
+});

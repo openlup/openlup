@@ -1283,11 +1283,24 @@ type StorefrontRunContext = StorefrontRunEntry & { configuration: string; tier: 
 
 /** Index complete manifest coordinates even when repeated entries make a verdict ineligible for credit. */
 export async function readStorefrontRunContexts(root: string, filenames: readonly string[]) {
-  const contexts = new Map<string, { runs: StorefrontRunContext[]; cause?: string }>();
+  const contexts = new Map<string, { runs: StorefrontRunContext[]; cause?: string; runFailure?: string }>();
+  const filenameSet = new Set(filenames);
   for (const filename of filenames) {
     if (!filename.startsWith('run-') || !filename.endsWith('.json')) continue;
     const tag = filename.slice(4, -5);
     if (!runTagPattern.test(tag)) continue;
+    let failedCause: string | undefined;
+    const failedName = `run-${tag}.failed.json`;
+    if (filenameSet.has(failedName)) {
+      try {
+        const parsed = JSON.parse(await readFile(join(root, verdictDirectory, failedName), 'utf8')) as { playwrightExit?: unknown };
+        failedCause = Number.isInteger(parsed?.playwrightExit)
+          ? `The proof browser run (${tag}) exited with status ${parsed.playwrightExit} (starter_storefront_browser_failed).`
+          : `The proof browser run (${tag}) recorded an invalid failure marker (${failedName}).`;
+      } catch {
+        failedCause = `The proof browser run (${tag}) recorded an unreadable failure marker (${failedName}).`;
+      }
+    }
     const entries = await readStorefrontRunManifest(root, tag).catch((error: unknown) => {
       if (installationFinding(error)?.code === 'starter_storefront_run_manifest_invalid'
         || ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return [];
@@ -1306,6 +1319,7 @@ export async function readStorefrontRunContexts(root: string, filenames: readonl
         context.cause = 'The manifest record needs an explicit valid configuration and tier.';
       }
       if (previous) context.cause = 'More than one manifest record names this verdict.';
+      if (failedCause) context.runFailure = failedCause;
       contexts.set(basename, context);
     }
   }

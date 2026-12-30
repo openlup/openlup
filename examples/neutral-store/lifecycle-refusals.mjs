@@ -537,6 +537,11 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_operator_email_invalid: { cause: 'The command received no usable e-mail address.', fix: 'Pass one e-mail address, for example `./lifecycle operator you@example.test`.', recheck: 'Repeat the command with that address.' },
   starter_operator_exists: { cause: 'The store already has its first operator, or the invitation of this address expired.', fix: 'Sign in with the address of that operator, who can invite another one as the identity guide describes. If the first invitation expired unused, rebuild a disposable demo.', recheck: 'Repeat the command with the address of the first operator.' },
   starter_sign_in_code_missing: { cause: 'The local mailbox holds no valid code for this address.', fix: 'Request a new code on the sign-in page. A store that sends real e-mail delivers the code to the inbox instead.', recheck: 'Repeat `./lifecycle sign-in-code <e-mail>` within ten minutes.' },
+  starter_sign_in_code_rate_limited: {
+    cause: 'Five sign-in codes were already issued for this address in the last hour (limit: 1 per minute, 5 per hour).',
+    fix: 'Wait for the oldest code to leave the 1-hour window before requesting another code, and reuse an authenticated session or Playwright storageState across repeated local runs.',
+    recheck: 'Request a new code after the window opens, then repeat `./lifecycle sign-in-code <e-mail>` within ten minutes.',
+  },
   starter_store_not_running: { cause: 'The command found no running store in this directory.', fix: 'Start the store with `./lifecycle up`.', recheck: 'Repeat the command.' },
   starter_runtime_project_busy: { fix: 'Wait for the lifecycle command in this directory to finish, then retry.', recheck: up },
   starter_runtime_project_mismatch: { cause: 'This application directory is assigned to another Compose project.', fix: 'Unset COMPOSE_PROJECT_NAME and run `./lifecycle down` to stop the project in .context/compose-project and clear the record. Then start the new project.', recheck: up },

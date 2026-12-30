@@ -60,6 +60,7 @@ type RetainedVerdict = {
   origin: string | undefined;
   configDigest: string | undefined;
   contextRefusal: string | undefined;
+  runFailure: string | undefined;
 };
 
 async function readVerdicts(root: string) {
@@ -82,6 +83,7 @@ async function readVerdicts(root: string) {
     const { verdict } = parsed;
     const context = contexts.get(filename);
     const contextRefusal = context ? context.cause : 'No readable manifest record names this verdict.';
+    const runFailure = context?.runFailure;
     const slots = context?.runs.length ? context.runs.map(run => ({
       slot: { scenario: run.scenario, tier: run.tier, profile: run.configuration, channel: 'browser_ui' as const, width: run.width, runId: run.runId },
       origin: typeof run.origin === 'string' ? run.origin : undefined,
@@ -92,7 +94,7 @@ async function readVerdicts(root: string) {
       const previous = newest.get(key);
       if (!previous || verdict.completedAt > previous.verdict.completedAt ||
         (verdict.completedAt === previous.verdict.completedAt && slot.runId > previous.slot.runId)) {
-        newest.set(key, { filename, verdict, slot, origin, configDigest, contextRefusal });
+        newest.set(key, { filename, verdict, slot, origin, configDigest, contextRefusal, runFailure });
       }
     }
   }
@@ -139,7 +141,17 @@ function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typ
     runId, scenario, width, proof: { ...proof, configuration: profile }, identity,
     tier: proofTier,
   });
-  if (judged.ok) return undefined;
+  if (judged.ok) {
+    if (retained.runFailure) {
+      return {
+        observed: `${place} passed during a failed starter proof run.`,
+        cause: retained.runFailure,
+        fix: 'Inspect the Playwright failure and rerun the starter proof until it exits 0.',
+        recheck,
+      };
+    }
+    return undefined;
+  }
   return {
     observed: `${place}: ${judged.detail}`,
     cause: `The starter proof judge rejected the verdict (${judged.reason}).${judged.refusal ? ` ${judged.refusal.cause}` : ''}`,

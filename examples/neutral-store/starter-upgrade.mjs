@@ -691,7 +691,11 @@ export async function starterUpgrade(launcherRoot, argv, loadOrigin, lifecycle, 
     catch {
       refuse('starter_upgrade_apply_failed', recordPath, 'The managed files were applied, but the origin update did not finish.', retry);
     }
-    console.log(JSON.stringify({ ...transition, applied: result.applied }, null, 2));
+    const next = `${base} --survival`;
+    if (result.applied.includes('package.json')) {
+      console.error(`Note: package.json was updated without changing package-lock.json. Run \`${next}\` (or \`npm install\`, not \`npm ci\`) to refresh package-lock.json and install the updated packages.`);
+    }
+    console.log(JSON.stringify({ ...transition, applied: result.applied, next }, null, 2));
     return 0;
   }
   const temporaryParent = await realpath(tmpdir());

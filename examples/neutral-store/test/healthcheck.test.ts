@@ -59,6 +59,7 @@ test('real lifecycle probe sends the configured Host; wrong Host and connection 
   let close: (() => Promise<void>) | undefined;
   try {
     for (const path of ['host', 'shared', 'owned', 'client-unit.mjs']) await cp(resolve(root, path), resolve(directory, path), { recursive: true });
+    await rm(resolve(directory, 'owned/storefront-proof.json'), { force: true });
     await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
     const config = { ...structuredClone(Object.values(configurations)[0]!), publicOrigin: 'https://store.example.test' };
     await writeFile(resolve(directory, 'owned/store.config.ts'),

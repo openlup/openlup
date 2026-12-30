@@ -1108,11 +1108,48 @@ if (command === 'refusals') {
     const compose = { args: ['compose', '--project-name', project], env };
     const notRunning = ({ stderr }) => /is not running|no such service|no container found/iu.test(stderr ?? '') ? 'starter_store_not_running' : undefined;
     if (command === 'sign-in-code') {
-      const messages = composeRun(compose, ['exec', '-T', '--user', 'node', 'application', 'sh', '-c',
-        'test ! -e .context/captured-messages/identity.jsonl || cat .context/captured-messages/identity.jsonl'], undefined, notRunning).stdout;
-      const message = messages.split('\n').filter(Boolean).map(line => JSON.parse(line))
-        .findLast(row => row.email.toLowerCase() === email.toLowerCase());
-      if (!message || Date.parse(message.expiresAt) <= Date.now()) throw starterDiagnostic('starter_sign_in_code_missing');
+      const raw = composeRun(compose, ['exec', '-T', '--user', 'node', 'application', 'sh', '-c',
+        'test ! -e .context/captured-messages/identity.jsonl || cat .context/captured-messages/identity.jsonl; test ! -e .context/captured-messages/identity-events.jsonl || cat .context/captured-messages/identity-events.jsonl'], undefined, notRunning).stdout;
+      const normalized = email.toLowerCase();
+      const rows = raw.split('\n').filter(Boolean).flatMap(line => {
+        try { return [JSON.parse(line)]; } catch { return []; }
+      });
+      const issued = rows.filter(row => row?.event !== 'code_not_issued' && typeof row?.email === 'string'
+        && row.email.toLowerCase() === normalized && typeof row.expiresAt === 'string');
+      const suppressed = rows.filter(row => row?.event === 'code_not_issued' && typeof row?.email === 'string'
+        && row.email.toLowerCase() === normalized && typeof row.at === 'string');
+      const now = Date.now();
+      const message = issued.at(-1);
+      const recentHourIssued = issued.filter(row => Date.parse(row.expiresAt) > now - 3_000_000);
+      const lastIssuedAt = message ? Date.parse(message.expiresAt) - 600_000 : -Infinity;
+      const latestSuppressed = suppressed.at(-1);
+      const suppressedAt = latestSuppressed ? Date.parse(latestSuppressed.at) : NaN;
+      const recentSuppressedAfterLast = Number.isFinite(suppressedAt) && suppressedAt > now - 3_600_000 && suppressedAt > lastIssuedAt;
+      if (!message || Date.parse(message.expiresAt) <= now) {
+        if (recentHourIssued.length >= 5) {
+          const oldestInCap = recentHourIssued.map(row => Date.parse(row.expiresAt) - 600_000).sort((a, b) => a - b).at(-5);
+          const windowOpensAt = new Date((oldestInCap ?? now) + 3_600_000).toISOString();
+          throw refusal('starter_sign_in_code_rate_limited', '/operator',
+            `No valid code for ${email}; ${recentHourIssued.length} codes were already issued in the last hour.`,
+            `Sign-in code issuance is limited to 1 code per minute and 5 per hour per address; the oldest counted code leaves the 1-hour window at ${windowOpensAt}.`,
+            `Wait until ${windowOpensAt} before requesting a new code, and reuse an authenticated session or Playwright storageState across repeated local runs.`,
+            `After ${windowOpensAt}, request a new code and repeat \`./lifecycle sign-in-code ${email}\` within ten minutes.`);
+        }
+        if (recentSuppressedAfterLast) {
+          throw refusal('starter_sign_in_code_missing', '/operator',
+            `No valid code for ${email}; a sign-in code request at ${latestSuppressed.at} was not issued.`,
+            'Issuance is limited to 1 code per minute and 5 per hour per address, and operator sign-in requires an existing operator roster entry.',
+            `Wait a minute for the 1-per-minute cooldown (or up to an hour after five codes), verify the operator exists with \`./lifecycle operator ${email}\` if signing in to the operator panel, and reuse an authenticated session or Playwright storageState across repeated local runs.`,
+            `Request a new code and repeat \`./lifecycle sign-in-code ${email}\` within ten minutes.`);
+        }
+        throw starterDiagnostic('starter_sign_in_code_missing');
+      }
+      if (recentSuppressedAfterLast) {
+        const reason = recentHourIssued.length >= 5
+          ? 'the 5-per-hour code cap was reached'
+          : 'the 1-per-minute cooldown, 5-per-hour cap, or account eligibility blocked it';
+        process.stderr.write(`Warning: a newer code request at ${latestSuppressed.at} was not issued (${reason}); returning the previous unexpired code. Reuse an authenticated session or Playwright storageState across repeated local runs.\n`);
+      }
       process.stderr.write(`${message.code ? '6-digit code' : 'Token for the token form'}, valid until ${message.expiresAt}\n`);
       process.stdout.write((message.code ?? message.token) + '\n');
     } else {
@@ -1939,7 +1976,13 @@ function proofRunTag() {
   return requested && /^[a-f0-9-]{36}$/u.test(requested) ? requested : randomUUID();
 }
 
-async function completeStorefrontProof(directory, tag, reports) {
+async function completeStorefrontProof(directory, tag, reports, playwrightExit = 0) {
+  if (playwrightExit !== 0 && reports.some(report => report.verdictFiles.length)) {
+    const failedDir = resolve(root, directory);
+    await mkdir(failedDir, { recursive: true, mode: 0o700 });
+    await writeFile(resolve(failedDir, `run-${tag}.failed.json`),
+      JSON.stringify({ tag, playwrightExit, code: 'starter_storefront_browser_failed' }) + '\n', { mode: 0o600 });
+  }
   if (reports.some(report => report.exitCode)) return 1;
   if (env.OPENLUP_STOREFRONT_UPGRADE_RUN === tag && reports.every(report => report.verdictFiles.length)) {
     const files = reports.flatMap(report => report.verdictFiles);
@@ -2145,7 +2188,7 @@ async function storefrontProofFixture(argv) {
       ...(liveStock && configuration === proof.configuration ? { liveStock } : {}),
     })));
     progressOut.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n`);
-    process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
+    process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports, playwrightExit);
     if (targetUrl && process.exitCode === 0) {
       await runPublishGate({
         targetUrl, proofFile: proof.proofFile,
@@ -2367,7 +2410,7 @@ async function storefrontProofPostgres(argv) {
     ...(liveStock && configuration === proof.configuration ? { liveStock } : {}),
   })));
   progressOut.write(Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join(''));
-  process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
+  process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports, playwrightExit);
   if (targetUrl && process.exitCode === 0) {
     try {
       await runPublishGate({

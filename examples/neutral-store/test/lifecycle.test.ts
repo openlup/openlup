@@ -41,6 +41,7 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
   try {
     for (const path of ['lifecycle', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs', 'host', 'shared', 'owned', 'installation'])
       cpSync(join(root, path), join(app, path), { recursive: true });
+    rmSync(join(app, 'owned/storefront-proof.json'), { force: true });
     writeFileSync(join(app, 'package.json'), '{"type":"module"}');
     writeFileSync(join(app, 'docker'), '#!/bin/sh\nprintf "docker\\n" >> io\nexit 70\n', { mode: 0o755 });
     const install = join(app, 'installation/install.ts');
@@ -1345,6 +1346,38 @@ test('operator and sign-in-code check the address first and add rosters only for
     assert.equal(code.stdout, '222222\n', code.stderr);
     refused('starter_sign_in_code_missing', '', 'sign-in-code', 'late@example.test');
     refused('starter_sign_in_code_missing', '', 'sign-in-code', 'nobody@example.test');
+
+    // Five expired codes in the last hour trigger starter_sign_in_code_rate_limited with window and storageState guidance.
+    const now = Date.now();
+    const expiredRecent = [50, 40, 30, 20, 11].map(minsAgo =>
+      line('capped@example.test', new Date(now - (minsAgo - 10) * 60_000).toISOString(), { code: '999999' })).join('');
+    // A suppressed request with no unexpired code produces enriched missing guidance.
+    const suppressedOnly = JSON.stringify({ event: 'code_not_issued', actor: 'operator', email: 'suppressed@example.test', at: new Date(now - 5_000).toISOString() }) + '\n';
+    // An unexpired code followed by a newer suppressed request prints the code on stdout and warns on stderr.
+    const activePlusSuppressed = line('cooldown@example.test', new Date(now + 540_000).toISOString(), { code: '444444' })
+      + JSON.stringify({ event: 'code_not_issued', actor: 'operator', email: 'cooldown@example.test', at: new Date(now - 5_000).toISOString() }) + '\n';
+    writeFileSync(join(app, 'mailbox'), expiredRecent + suppressedOnly + activePlusSuppressed);
+
+    const rateLimited = run('', 'sign-in-code', 'capped@example.test');
+    assert.equal(rateLimited.status, 2, rateLimited.stderr);
+    assert.equal(rateLimited.stderr.split('\n')[0], 'starter_sign_in_code_rate_limited');
+    assert.match(rateLimited.stderr, /5 per hour/u);
+    assert.match(rateLimited.stderr, /storageState/u);
+    assert.equal(rateLimited.stdout, '');
+
+    const suppressedMissing = run('', 'sign-in-code', 'suppressed@example.test');
+    assert.equal(suppressedMissing.status, 2, suppressedMissing.stderr);
+    assert.equal(suppressedMissing.stderr.split('\n')[0], 'starter_sign_in_code_missing');
+    assert.match(suppressedMissing.stderr, /1-per-minute cooldown/u);
+    assert.match(suppressedMissing.stderr, /\.\/lifecycle operator suppressed@example\.test/u);
+    assert.match(suppressedMissing.stderr, /storageState/u);
+    assert.equal(suppressedMissing.stdout, '');
+
+    const activeWarn = run('', 'sign-in-code', 'cooldown@example.test');
+    assert.equal(activeWarn.status, 0, activeWarn.stderr);
+    assert.equal(activeWarn.stdout, '444444\n');
+    assert.match(activeWarn.stderr, /Warning: a newer code request/u);
+    assert.match(activeWarn.stderr, /storageState/u);
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 

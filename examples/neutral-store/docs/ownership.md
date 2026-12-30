@@ -42,8 +42,12 @@ for reproducible local `npm ci`, not presented as final release pins. Released
 extraction replaces candidate `file:` pins with one exact public npm set, removes
 the lockfile ignore and commits the supplied registry `package-lock.json` with
 `.starter-origin.json`. Both remain generated, outside owned/managed upgrade
-snapshots; do not move the lockfile to managed. The upgrade CLI installs no
-dependencies. Install the selected set separately with `npm ci`.
+snapshots; do not move the lockfile to managed. `./lifecycle upgrade --to <version>`
+updates managed files and the `@openlup/*` pins in `package.json` without changing
+`package-lock.json` or installing packages. Run `./lifecycle upgrade --survival`
+(or `npm install`) to refresh `package-lock.json` and install the updated set;
+`npm ci` applies when `package.json` and `package-lock.json` already match, such as
+on a fresh extraction.
 The source archive, npm publication and an application deployment are different
 delivery boundaries; this starter authorizes none of them implicitly.
 
@@ -554,7 +558,10 @@ that option. The worker needs no other command or scheduler.
 A renewal charges a customer who is not present, so renewals are off until you
 set `enabled: true` in `owned/renewal.config.ts`, or in `owned/store.config.ts` in
 the skeleton layout. Until then `./lifecycle up` says that no subscription is
-charged again.
+charged again. In the sandbox, `sandbox.initial` defaults to `'declined'` (with
+`sandbox.retry: 'succeeded'`) so local rehearsals exercise decline and retry
+recovery; set `sandbox.initial: 'succeeded'` alongside `enabled: true` when
+testing passing initial sandbox renewals without a live payment provider.
 Order mail and tax posting do not wait for this setting. After you set it, the
 next start of the store charges due subscriptions without a further command.
 

@@ -20,6 +20,7 @@ async function fixture(origin?: unknown, insecure?: boolean) {
   const directory = await mkdtemp(resolve(root, '.context/origin-'));
   for (const path of ['host', 'shared', 'owned', 'installation', 'lifecycle.mjs', 'lifecycle-backup.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs'])
     await cp(resolve(root, path), resolve(directory, path), { recursive: true });
+  await rm(resolve(directory, 'owned/storefront-proof.json'), { force: true });
   await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
   const config = structuredClone(Object.values(configurations)[0]!);
   if (origin !== undefined) config.publicOrigin = origin as string;

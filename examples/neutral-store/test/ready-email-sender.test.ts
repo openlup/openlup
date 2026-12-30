@@ -2,10 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createGuardedEmailTransport, createInMemoryEmailTransport, type EmailEgressContext, type EmailEgressPolicy, type EmailMessage } from '@openlup/platform/communications';
 import type { TransactionalDeliveryReceiptStore } from '@openlup/platform/communications/contracts';
 import { createStoreEmailDelivery, createTestWebhookEmailSender, emailBinding, testEmailTransport, type OwnedTestEmail } from '../host/email-delivery.ts';
+import { identityMail } from '../host/order-mail.ts';
+import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import * as shipped from '../owned/email-transport.ts';
 
 const env = { OPENLUP_EMAIL_MODE: 'test', OPENLUP_EMAIL_FROM: 'store@example.test',
@@ -375,4 +381,28 @@ test('webhook credentials never bypass or leak into non-webhook transports, and 
     assert.deepEqual(await customWebhookBypass.send(message, capture), { state: 'unavailable' });
   }
   assert.equal(customProviderSends, 0);
+});
+
+test('identityMail.recordNotIssued writes identity-events.jsonl only in capture mode and never touches identity.jsonl', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'openlup-identity-events-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const config = selectDemoConfiguration();
+  const { owned } = provider();
+  const testDelivery = await deliver(owned);
+  assert.equal(testDelivery.mode, 'test');
+  const testMail = identityMail(config, testDelivery, dir);
+  assert.equal(await testMail.recordNotIssued('operator', 'owner@example.test'), false);
+  assert.equal(existsSync(join(dir, 'identity-events.jsonl')), false);
+
+  const captureDelivery = await deliver(owned, { OPENLUP_EMAIL_MODE: 'capture' });
+  assert.equal(captureDelivery.mode, 'capture');
+  const captureMail = identityMail(config, captureDelivery, dir);
+  assert.equal(await captureMail.recordNotIssued('operator', 'owner@example.test'), true);
+  assert.equal(existsSync(join(dir, 'identity.jsonl')), false);
+  const rows = (await readFile(join(dir, 'identity-events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].event, 'code_not_issued');
+  assert.equal(rows[0].actor, 'operator');
+  assert.equal(rows[0].email, 'owner@example.test');
+  assert.ok(Number.isFinite(Date.parse(rows[0].at)));
 });
