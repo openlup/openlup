@@ -3706,7 +3706,7 @@ test('failed browser proof marker refuses retained verdicts until a newer passin
   };
 
   await writeAllVerdicts('failedrun1', '2030-01-15T10:00:00.000Z');
-  await writeFile(join(app, verdictDirectory, 'failed-failedrun1-fixture.json'),
+  await writeFile(join(app, verdictDirectory, 'run-failedrun1-fixture.failed.json'),
     JSON.stringify({ tag: 'failedrun1-fixture', playwrightExit: 1, code: 'starter_storefront_browser_failed' }) + '\n');
 
   const files = (await readdir(join(app, verdictDirectory))).sort();
@@ -3720,40 +3720,62 @@ test('failed browser proof marker refuses retained verdicts until a newer passin
   const refused = await checkReadiness();
   assert.notEqual(refused.status, 'satisfied');
 
-  // Corrupt or unreadable failed-<tag>.json must also fail closed.
-  await writeFile(join(app, verdictDirectory, 'failed-failedrun1-fixture.json'), '{not-valid-json');
+  // Corrupt or unreadable run-<tag>.failed.json must also fail closed.
+  await writeFile(join(app, verdictDirectory, 'run-failedrun1-fixture.failed.json'), '{not-valid-json');
   const corruptContexts = await readStorefrontRunContexts(app, files);
   assert.ok([...corruptContexts.values()].some(c => c.cause === undefined && c.runFailure?.includes('unreadable failure marker')));
   assert.notEqual((await checkReadiness()).status, 'satisfied');
-
-  // A failed scenario verdict inside a run with failed-<tag>.json preserves its own specific refusal cause.
-  const duplicateScenario = applicableScenarios.find(s => s.id === 'duplicate_submit')!;
-  const failedRunId = 'failedscenario-fixture-duplicate_submit-320';
-  const failedVerdict = verdictFor(duplicateScenario, 'failed', [{
-    code: 'checkout_create_missing', run: 'clean', step: 0,
-    observed: 'No checkout create reached the host.', cause: 'The submit action anchor did not resolve.',
-    fix: 'Restore action:place_order.', recheck: 'Run npm run proof:fixture -- --scenario duplicate_submit --width 320.',
-  }], row => {
-    Object.assign(row, { runId: failedRunId, tier: 'fixture_preview', width: 320, profile: cfg.id, build: currentId.build, completedAt: '2030-01-15T10:02:00.000Z' });
-    row.control.applied = true;
-    row.harness = { ...row.harness, ...currentId.harness, observer: 'fixture', declaredOutcomes: [...fixtureOutcomes] };
-  });
-  await writeStorefrontVerdict(app, failedVerdict);
-  await recordStorefrontRun(app, 'failedscenario-fixture', {
-    runId: failedRunId, scenario: duplicateScenario.id, width: 320, configuration: cfg.id, tier: 'fixture_preview', configDigest: digest,
-  });
-  await writeFile(join(app, verdictDirectory, 'failed-failedscenario-fixture.json'),
-    JSON.stringify({ tag: 'failedscenario-fixture', playwrightExit: 1, code: 'starter_storefront_browser_failed' }) + '\n');
-  const failedScenarioReport = await checkReadiness();
-  const fixtureTier = failedScenarioReport.storefront!.flows.find(f => f.id === 'purchase_continuation')!.proven.tiers.find(t => t.id === 'fixture_preview')!;
-  const duplicateRow = fixtureTier.present.find(row => row.scenario === 'duplicate_submit' && row.width === 320);
-  assert.equal(duplicateRow?.result, 'failed');
-  assert.ok(duplicateRow?.refusal?.cause.includes('(checkout_create_missing)'), JSON.stringify(duplicateRow?.refusal));
-  assert.ok(duplicateRow?.refusal?.recheck.includes('--scenario duplicate_submit --width 320'), JSON.stringify(duplicateRow?.refusal));
 
   // A subsequent passing run with a newer tag and later timestamp supersedes the failed run cleanly.
   await writeAllVerdicts('passedrun2', '2030-01-15T10:05:00.000Z');
   const recovered = await checkReadiness();
   assert.equal(recovered.status, 'satisfied', JSON.stringify(recovered.items.filter(i => i.passed !== true)));
   assert.equal(recovered.state, 'ready');
+
+  // A failed owned-checkout scenario verdict inside a run with run-<tag>.failed.json preserves its own checkout_create_missing refusal.
+  const ownedProofFile = {
+    ...proofFile,
+    host: { client: { directory: 'owned/client', buildCommand: 'vite build', outputDirectory: 'dist', paths: 'all' as const } },
+  };
+  const ownedApp = await application({
+    ...verificationPackages,
+    'dist/index.html': '<!doctype html><script type="module" src="/assets/app.js"></script>',
+    'owned/client/dist/index.html': '<!doctype html><script type="module" src="/_owned-client/app.js"></script>',
+    'owned/storefront-proof.json': JSON.stringify(ownedProofFile),
+    '.context/compose-project': 'failed-owned-store\n',
+  });
+  const ownedAdmitted = await readStorefrontProof(ownedApp, 'fixture_preview', undefined, '', liveStock);
+  const ownedFullProof: StorefrontProof = { ...ownedAdmitted, configuration: cfg.id, configurations: { [cfg.id]: cfg } };
+  const ownedId = await storefrontBuildIdentity(ownedApp, ownedFullProof, undefined, 'fixture_preview');
+  const ownedDigest = storefrontConfigDigest([cfg], ownedAdmitted.digest);
+  const ownedClientDigest = ownedId.build.clients.find(c => c.name === 'owned')!.digest;
+  const duplicateScenario = applicableScenarios.find(s => s.id === 'duplicate_submit')!;
+  const duplicateExpected = expectedStorefrontResult(duplicateScenario, fixtureOutcomes);
+  const failedRunId = 'failedscenario-fixture-duplicate_submit-320';
+  const failedVerdict = verdictFor(duplicateScenario, 'failed', [{
+    code: 'stimulus_not_create', run: 'clean', step: 0,
+    observed: 'No checkout create reached the host.', cause: 'The submit action anchor did not resolve.',
+    fix: 'Restore action:place_order.', recheck: 'Run npm run proof:fixture -- --scenario duplicate_submit --width 320.',
+  }], row => {
+    Object.assign(row, { runId: failedRunId, tier: 'fixture_preview', width: 320, profile: cfg.id, build: ownedId.build, completedAt: '2030-01-15T10:02:00.000Z' });
+    row.control.applied = true;
+    row.stimulus = {};
+    row.steps = row.steps.map(step => ({ ...step, clientBuild: `owned:${ownedClientDigest}` }));
+    row.harness = { ...row.harness, ...ownedId.harness, observer: 'fixture', declaredOutcomes: duplicateExpected.declared };
+  });
+  await writeStorefrontVerdict(ownedApp, failedVerdict);
+  await recordStorefrontRun(ownedApp, 'failedscenario-fixture', {
+    runId: failedRunId, scenario: duplicateScenario.id, width: 320, configuration: cfg.id, tier: 'fixture_preview', configDigest: ownedDigest,
+  });
+  await writeFile(join(ownedApp, verdictDirectory, 'run-failedscenario-fixture.failed.json'),
+    JSON.stringify({ tag: 'failedscenario-fixture', playwrightExit: 1, code: 'starter_storefront_browser_failed' }) + '\n');
+  const failedScenarioReport = await verifyApp(await createVerificationInput(ownedApp, undefined, undefined, {
+    configurations: { [cfg.id]: cfg },
+    backgroundStatus: { configuration: cfg.id, project: 'failed-owned-store', worker: true, stockAvailability: liveStock, boundOperations: allOps },
+  }));
+  const fixtureTier = failedScenarioReport.storefront!.flows.find(f => f.id === 'purchase_continuation')!.proven.tiers.find(t => t.id === 'fixture_preview')!;
+  const duplicateRow = fixtureTier.present.find(row => row.scenario === 'duplicate_submit' && row.width === 320);
+  assert.equal(duplicateRow?.result, 'failed');
+  assert.ok(duplicateRow?.refusal?.cause.includes('(checkout_create_missing)'), JSON.stringify(duplicateRow?.refusal));
+  assert.ok(duplicateRow?.refusal?.recheck.includes('--scenario duplicate_submit --width 320'), JSON.stringify(duplicateRow?.refusal));
 });

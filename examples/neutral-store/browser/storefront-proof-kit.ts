@@ -1290,7 +1290,7 @@ export async function readStorefrontRunContexts(root: string, filenames: readonl
     const tag = filename.slice(4, -5);
     if (!runTagPattern.test(tag)) continue;
     let failedCause: string | undefined;
-    const failedName = `failed-${tag}.json`;
+    const failedName = `run-${tag}.failed.json`;
     if (filenameSet.has(failedName)) {
       try {
         const parsed = JSON.parse(await readFile(join(root, verdictDirectory, failedName), 'utf8')) as { playwrightExit?: unknown };

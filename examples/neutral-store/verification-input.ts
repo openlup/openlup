@@ -73,7 +73,7 @@ async function readVerdicts(root: string) {
   const contexts = await readStorefrontRunContexts(root, filenames);
   const newest = new Map<string, RetainedVerdict>();
   for (const filename of filenames) {
-    if (filename.startsWith('run-') || filename.startsWith('judged-') || filename.startsWith('failed-')) continue;
+    if (filename.startsWith('run-') || filename.startsWith('judged-')) continue;
     const text = await readFile(join(directory, filename), 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return '';
       throw error;

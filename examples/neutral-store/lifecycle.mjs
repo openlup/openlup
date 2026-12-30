@@ -1980,7 +1980,7 @@ async function completeStorefrontProof(directory, tag, reports, playwrightExit =
   if (playwrightExit !== 0 && reports.some(report => report.verdictFiles.length)) {
     const failedDir = resolve(root, directory);
     await mkdir(failedDir, { recursive: true, mode: 0o700 });
-    await writeFile(resolve(failedDir, `failed-${tag}.json`),
+    await writeFile(resolve(failedDir, `run-${tag}.failed.json`),
       JSON.stringify({ tag, playwrightExit, code: 'starter_storefront_browser_failed' }) + '\n', { mode: 0o600 });
   }
   if (reports.some(report => report.exitCode)) return 1;
