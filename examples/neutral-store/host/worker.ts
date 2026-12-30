@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { env } from 'node:process';
 import { setTimeout as wait } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { getSystemErrorMap } from 'node:util';
 import pg from 'pg';
 import type { InvoiceFacts, InvoiceLine } from '@openlup/platform/invoicing/contracts';
@@ -342,6 +342,9 @@ export interface StoreWorkerJobOptions {
 
 /** The same jobs as the `renewal`, `care` and `checkout-recovery` commands. The worker posts pending tax and sandbox invoices in jobs of their own. */
 export function storeWorkerJobs(connectionString: string, config: StoreConfig, publicOrigin: string, options?: StoreWorkerJobOptions): WorkerJob[] {
+  if (options?.renewalEverySeconds !== undefined && (!Number.isInteger(options.renewalEverySeconds) || options.renewalEverySeconds < 1 || options.renewalEverySeconds > 86_400)) {
+    throw starterDiagnostic('starter_worker_renewal_interval_invalid');
+  }
   const capture = options?.captureDirectory ? createPrivateCapture(resolve(options.captureDirectory)) : undefined;
   const renewalEvery = options?.renewalEverySeconds ?? config.renewal.cadenceSeconds;
   const jobs: Omit<WorkerJob, 'stuckAfterSeconds'>[] = [
@@ -408,8 +411,9 @@ export function parseStandaloneWorkerOptions(
     if (flag === '--standalone') continue;
     if (!standaloneValueFlags.has(flag)) throw starterDiagnostic('starter_worker_argument_unknown');
     const value = args[index++];
-    if (!value || value.startsWith('--')) throw starterDiagnostic('starter_worker_argument_value_required');
-    values.set(flag, value);
+    const trimmed = value?.trim();
+    if (!trimmed || trimmed.startsWith('--')) throw starterDiagnostic('starter_worker_argument_value_required');
+    values.set(flag, trimmed);
   }
   const urlFlag = values.get('--database-url'), fileFlag = values.get('--database-url-file');
   if (urlFlag !== undefined && fileFlag !== undefined) throw starterDiagnostic('starter_worker_database_url_conflict');
@@ -460,13 +464,18 @@ async function main() {
   const cliArgs = process.argv.slice(2), standalone = cliArgs.includes('--standalone');
   if (!standalone && typeof process.send !== 'function') throw starterDiagnostic('starter_worker_standalone_required');
   const { selectConfiguration } = await import('../owned/store.config.ts');
-  const { assertConfig } = await import('../shared/config.ts');
+  const { assertConfig, assertPublicOrigin } = await import('../shared/config.ts');
   const parsed = standalone ? parseStandaloneWorkerOptions(cliArgs, env) : undefined;
   const start = parsed ? undefined : await new Promise<WorkerStart>(done => process.once('message', message => done(message as WorkerStart)));
   const config = selectConfiguration(parsed ? parsed.configuration : start!.configuration);
   assertConfig(config);
   const connectionString = parsed ? parsed.connectionString : start!.connectionString;
-  const publicOrigin = parsed ? (parsed.publicOrigin ?? config.publicOrigin ?? 'http://127.0.0.1:4319') : start!.publicOrigin;
+  let publicOrigin = parsed ? (parsed.publicOrigin ?? config.publicOrigin ?? 'http://127.0.0.1:4319') : start!.publicOrigin;
+  if (parsed) {
+    const checked = { publicOrigin, ...(config.allowInsecurePublicOrigin === true ? { allowInsecurePublicOrigin: true } : {}) };
+    assertPublicOrigin(checked);
+    publicOrigin = checked.publicOrigin!;
+  }
   const jobOptions = parsed ? { ...(parsed.captureDirectory ? { captureDirectory: parsed.captureDirectory } : {}),
     ...(parsed.renewalEverySeconds ? { renewalEverySeconds: parsed.renewalEverySeconds } : {}) } : undefined;
   const stop = new AbortController();
@@ -482,7 +491,13 @@ async function main() {
   process.exit(0);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const canonicalEntryPath = (path: string): string => {
+  try { return realpathSync(resolve(path)); }
+  catch { return resolve(path); }
+};
+const workerModulePath = canonicalEntryPath(fileURLToPath(import.meta.url));
+
+if (process.argv[1] && canonicalEntryPath(process.argv[1]) === workerModulePath) {
   const stopped = (error: unknown) => fail(starterDiagnosticCode(error)?.split(':')[0] ?? 'starter_worker_stopped', error);
   process.on('uncaughtException', stopped);
   process.on('unhandledRejection', stopped);

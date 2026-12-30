@@ -296,3 +296,59 @@ test('guarded test webhook receiver delivers JSON payload, stores durable provid
   assert.ok(badDelivery.issue.fix.includes('OPENLUP_EMAIL_TEST_WEBHOOK_URL'));
   assert.ok(!JSON.stringify(badDelivery.issue).includes('secret-path'));
 });
+
+test('webhook credentials never bypass or leak into non-webhook transports, and conflicting configs fail closed', async () => {
+  const capture = async () => {};
+  // 1. owned.testEmailProvider without OPENLUP_EMAIL_API_KEY must still fail with missing_credential even if webhook env vars are present.
+  const { owned, sent, calls } = provider();
+  const providerWithoutKey = await deliver(owned, {
+    OPENLUP_EMAIL_API_KEY: undefined,
+    OPENLUP_EMAIL_TEST_WEBHOOK_URL: 'http://127.0.0.1:4444/hook',
+    OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN: 'webhook-only-secret',
+  });
+  assert.equal(providerWithoutKey.mode, 'unavailable');
+  assert.equal(providerWithoutKey.issue?.code, 'missing_credential');
+  assert.equal(calls.built + sent.length, 0);
+
+  // 2. Direct custom createTransport without OPENLUP_EMAIL_API_KEY must fail with missing_credential and never receive webhook token.
+  let seenCredential: string | undefined;
+  const customWithoutKey = createStoreEmailDelivery({
+    receipts,
+    env: {
+      OPENLUP_EMAIL_MODE: 'test',
+      OPENLUP_EMAIL_FROM: 'store@example.test',
+      OPENLUP_EMAIL_TEST_RECIPIENT: 'buyer@example.test',
+      OPENLUP_EMAIL_TEST_WEBHOOK_URL: 'http://127.0.0.1:4444/hook',
+      OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN: 'webhook-only-secret',
+    },
+    createTransport: policy => shipped.createOwnedTestEmailTransport(policy, {
+      providerKind: 'custom',
+      async sendTest(envelope, decision) {
+        seenCredential = decision.credential;
+        return createInMemoryEmailTransport().send(envelope);
+      },
+    }),
+  });
+  assert.equal(customWithoutKey.mode, 'unavailable');
+  assert.equal(customWithoutKey.issue?.code, 'missing_credential');
+  assert.deepEqual(await customWithoutKey.send(message, capture), { state: 'unavailable' });
+  assert.equal(seenCredential, undefined);
+
+  // 3. Conflicting OPENLUP_EMAIL_API_KEY (or owned.testEmailProvider) + OPENLUP_EMAIL_TEST_WEBHOOK_URL fails closed unambiguously.
+  const providerConflict = await deliver(owned, {
+    OPENLUP_EMAIL_TEST_WEBHOOK_URL: 'http://127.0.0.1:4444/hook',
+  });
+  assert.equal(providerConflict.mode, 'unavailable');
+  assert.equal(providerConflict.issue?.code, 'provider_settings_invalid');
+  assert.ok(providerConflict.issue.fix.includes('OPENLUP_EMAIL_API_KEY'));
+  assert.ok(providerConflict.issue.fix.includes('OPENLUP_EMAIL_TEST_WEBHOOK_URL'));
+  assert.equal(calls.built, 0);
+
+  const shippedConflict = await deliver(shipped, {
+    OPENLUP_EMAIL_TEST_WEBHOOK_URL: 'http://127.0.0.1:4444/hook',
+  });
+  assert.equal(shippedConflict.mode, 'unavailable');
+  assert.equal(shippedConflict.issue?.code, 'provider_settings_invalid');
+  assert.ok(shippedConflict.issue.fix.includes('OPENLUP_EMAIL_API_KEY'));
+  assert.ok(shippedConflict.issue.fix.includes('OPENLUP_EMAIL_TEST_WEBHOOK_URL'));
+});

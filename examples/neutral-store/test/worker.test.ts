@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -343,15 +343,23 @@ test('standalone worker option parsing resolves CLI flags over env, supports url
     [['--standalone', '--database-url', dbUrl, '--renewal-every-seconds', '90000'], {}, /starter_worker_renewal_interval_invalid/u],
     [['--standalone', '--unknown-flag', '1'], { DATABASE_URL: dbUrl }, /starter_worker_argument_unknown/u],
     [['--standalone', '--configuration'], { DATABASE_URL: dbUrl }, /starter_worker_argument_value_required/u],
+    [['--standalone', '--database-url', '   '], { DATABASE_URL: dbUrl }, /starter_worker_argument_value_required/u],
+    [['--standalone', '--configuration', '  '], { DATABASE_URL: dbUrl, OPENLUP_CONFIGURATION: 'supplements' }, /starter_worker_argument_value_required/u],
+    [['--standalone', '--public-origin', '   '], { DATABASE_URL: dbUrl, OPENLUP_PUBLIC_ORIGIN: 'https://shop.example.test' }, /starter_worker_argument_value_required/u],
+    [['--standalone', '--capture-directory', '  '], { DATABASE_URL: dbUrl, OPENLUP_CAPTURE_DIRECTORY: '/tmp/cap' }, /starter_worker_argument_value_required/u],
     [['--standalone', '--standalone'], { DATABASE_URL: dbUrl }, /starter_worker_argument_duplicate/u],
   ] as const) {
     assert.throws(() => parseStandaloneWorkerOptions(args, sourceEnv), expectedCode, JSON.stringify(args));
   }
   assert.throws(() => parseStandaloneWorkerOptions(['--standalone', '--database-url-file', '/missing'], {}, () => { throw new Error('ENOENT'); }),
     /starter_worker_database_url_unreadable/u);
+  for (const invalidInterval of [0, -1, 1.5, 86_401]) {
+    assert.throws(() => storeWorkerJobs(dbUrl, config, 'http://127.0.0.1:4319', { renewalEverySeconds: invalidInterval }),
+      /starter_worker_renewal_interval_invalid/u, String(invalidInterval));
+  }
 });
 
-test('standalone worker starts without parent IPC, refuses missing config fail-closed, and stops cleanly on SIGTERM', async () => {
+test('standalone worker starts without parent IPC, handles symlinked entrypoints, enforces origin TLS, and stops cleanly on SIGTERM', async () => {
   const workerFile = fileURLToPath(new URL('../host/worker.ts', import.meta.url));
   const noIpc = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', workerFile], { encoding: 'utf8', env: {} });
   assert.deepEqual({ status: noIpc.status, stdout: noIpc.stdout, stderr: noIpc.stderr },
@@ -360,6 +368,24 @@ test('standalone worker starts without parent IPC, refuses missing config fail-c
   const missingDb = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', workerFile, '--standalone'], { encoding: 'utf8', env: {} });
   assert.deepEqual({ status: missingDb.status, stdout: missingDb.stdout, stderr: missingDb.stderr },
     { status: 1, stderr: '', stdout: 'background work: {"state":"failed","code":"starter_worker_database_url_missing"}\n' });
+
+  // Invoking host/worker.ts through a symlink must execute main() rather than exiting 0 silently.
+  const linkDir = await mkdtemp(join(tmpdir(), 'starter-worker-link-'));
+  try {
+    const linkedWorker = join(linkDir, 'worker-link.ts');
+    await symlink(workerFile, linkedWorker);
+    const viaSymlink = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', linkedWorker, '--standalone'], { encoding: 'utf8', env: {} });
+    assert.deepEqual({ status: viaSymlink.status, stdout: viaSymlink.stdout, stderr: viaSymlink.stderr },
+      { status: 1, stderr: '', stdout: 'background work: {"state":"failed","code":"starter_worker_database_url_missing"}\n' });
+  } finally {
+    await rm(linkDir, { recursive: true, force: true });
+  }
+
+  // Non-loopback cleartext HTTP public origin is rejected unless explicitly allowed by store config.
+  const insecureOrigin = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', workerFile, '--standalone',
+    '--database-url', 'postgresql://starter_runtime@127.0.0.1:1/store', '--public-origin', 'http://shop.example.test'], { encoding: 'utf8', env: {} });
+  assert.deepEqual({ status: insecureOrigin.status, stdout: insecureOrigin.stdout, stderr: insecureOrigin.stderr },
+    { status: 1, stderr: '', stdout: 'background work: {"state":"failed","code":"starter_public_origin_tls_required"}\n' });
 
   const connRefused = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', workerFile, '--standalone',
     '--database-url', 'postgresql://secret-user:secret-pass@127.0.0.1:1/store'], { encoding: 'utf8', env: {} });

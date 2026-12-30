@@ -76,7 +76,7 @@ function forwardedClientAddress(forwarded: string | string[] | undefined, matche
 function trustedProxyRequester(matcher: TrustedProxyMatcher, warn: (line: string) => void): RequesterKey {
   let warned = false;
   return request => {
-    const peer = canonicalAddress(request.socket.remoteAddress ?? '');
+    const peer = canonicalAddress(request.socket.remoteAddress?.trim() ?? '');
     if (!peer || !matcher.matches(peer)) return requesterKeyFor(request);
     const client = forwardedClientAddress(request.headers['x-forwarded-for'], matcher);
     if (client !== undefined) return digestAddress(clientNetwork(client));
@@ -98,7 +98,7 @@ export function hostRequesterKey(proxy: string | undefined, replacement: unknown
 }
 
 /** The container entry reads the word `gateway` as the address of its own default route: a proxy on the
- * machine reaches the published loopback port from there. The host option itself takes an address only. */
+ * machine reaches the published loopback port from there. Other proxy rules pass through unchanged. */
 export function containerTrustedProxy(value: string, routes = () => readFileSync('/proc/net/route', 'utf8')): string {
   if (value !== 'gateway') return value;
   let table = '';

@@ -65,6 +65,7 @@ export interface TestWebhookEmailSenderOptions {
 const DEFAULT_WEBHOOK_TIMEOUT_MS = 10_000;
 const MAX_WEBHOOK_RESPONSE_BYTES = 16 * 1024;
 const VALID_MESSAGE_ID = /^[a-z0-9_-]{1,128}$/iu;
+const webhookFactories = new WeakSet<NonNullable<StoreEmailOptions['createTransport']>>();
 
 async function readBoundedText(response: Response, maxBytes: number): Promise<string | null> {
   const declared = Number(response.headers.get('content-length')?.trim());
@@ -156,12 +157,19 @@ export function createTestWebhookEmailSender(input: TestWebhookEmailSenderOption
 /** The chosen ready sender comes first. Its failure is reported and never replaced by the store's own factory. */
 export async function testEmailTransport(owned: OwnedTestEmail | undefined, env: EmailSettings): Promise<StoreEmailOptions['createTransport']> {
   const load = owned?.testEmailProvider;
+  const hasWebhook = Boolean(env.OPENLUP_EMAIL_TEST_WEBHOOK_URL?.trim());
   if (env.OPENLUP_EMAIL_MODE !== 'test' || load === undefined || load === null) {
     const factory = owned?.createOwnedTestEmailTransport;
-    if (env.OPENLUP_EMAIL_MODE === 'test' && factory && env.OPENLUP_EMAIL_TEST_WEBHOOK_URL?.trim()) {
-      return policy => factory(policy, createTestWebhookEmailSender({ settings: env }));
+    if (env.OPENLUP_EMAIL_MODE === 'test' && factory && hasWebhook) {
+      const webhookTransport: NonNullable<StoreEmailOptions['createTransport']> = policy =>
+        factory(policy, createTestWebhookEmailSender({ settings: env }));
+      webhookFactories.add(webhookTransport);
+      return webhookTransport;
     }
     return factory;
+  }
+  if (hasWebhook) {
+    return () => { throw new ProviderIssue('provider_settings_invalid', ['OPENLUP_EMAIL_TEST_WEBHOOK_URL']); };
   }
   let create: Awaited<ReturnType<typeof load>>['createTestEmailSender'] | undefined;
   try { create = (await load()).createTestEmailSender; } catch { /* Reported below without the loader's text. */ }
@@ -239,9 +247,10 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
   const from = env.OPENLUP_EMAIL_FROM ?? '';
   const allowedList = parseTestRecipients(env);
   const allowedSet = new Set(allowedList ?? []);
+  const isWebhookFactory = Boolean(input.createTransport && webhookFactories.has(input.createTransport));
+  const apiKey = env.OPENLUP_EMAIL_API_KEY?.trim() ?? '';
   const hasWebhookUrl = Boolean(env.OPENLUP_EMAIL_TEST_WEBHOOK_URL?.trim());
-  const credential = env.OPENLUP_EMAIL_API_KEY?.trim()
-    || (hasWebhookUrl ? (env.OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN?.trim() || 'test-webhook-no-token') : '');
+  const credential = isWebhookFactory ? 'test-webhook-managed' : apiKey;
   let transport: EmailTransport | null = null;
   let issue: EmailIssue | undefined, refused: readonly string[] = [];
   if (requested !== 'capture' && requested !== 'disabled' && requested !== 'test') issue = 'invalid_mode';
@@ -249,7 +258,10 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
     if (!mailbox(from)) issue = 'invalid_sender';
     else if (!allowedList) issue = 'invalid_recipient';
     else if (!credential) issue = 'missing_credential';
-    else if (!input.createTransport) issue = 'adapter_unavailable';
+    else if (apiKey && hasWebhookUrl) {
+      issue = 'provider_settings_invalid';
+      refused = ['OPENLUP_EMAIL_API_KEY', 'OPENLUP_EMAIL_TEST_WEBHOOK_URL'];
+    } else if (!input.createTransport) issue = 'adapter_unavailable';
     else {
       const policy: EmailEgressPolicy = recipient => allowedSet.has(recipient)
         ? { mode: 'sandbox_direct', environmentTag: 'non_production', intendedRecipient: recipient,
