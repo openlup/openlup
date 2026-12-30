@@ -61,9 +61,10 @@ export const testEmailProvider: (() => Promise<{
 }>) | null = null;
 
 /**
- * Without a ready sender, replace the null default with your test sender. Send directly to message.to
- * with the decision credential and the message idempotency key. A transport
- * with its own recipient policy could redirect an approved message.
+ * Without a ready sender, replace the null default with your test sender, or configure
+ * `OPENLUP_EMAIL_TEST_WEBHOOK_URL` in test mode so the host wires its guarded webhook sender.
+ * Send directly to message.to with the decision credential and the message idempotency key.
+ * A transport with its own recipient policy could redirect an approved message.
  */
 export function createOwnedTestEmailTransport(
   policy: EmailEgressPolicy,
