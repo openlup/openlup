@@ -22,6 +22,15 @@ describe("starter source-only tests", () => {
     for (const call of spawn.mock.calls) expect(call[2]).toMatchObject({ cwd: "/starter", env: { PATH: "/bin" }, timeout: STARTER_SOURCE_TEST_BOUND_MS });
   });
 
+  it("surfaces nested failure locations beyond the child output preview without copying assertion values", () => {
+    const stdout = "✔ passed\n".repeat(1500) + "✖ failing tests:\n\ntest at test/extract.test.ts:1792:3\n"
+      + "  AssertionError: private value\n  test at test/catalogue-products.test.ts:80:1\n";
+    const failure = Object.assign(new Error("command failed"), { stdout });
+    const spawn = () => { throw failure; };
+    expect(() => runStarterSourceTests("/starter", ["test/extract.test.ts"], {}, { spawn }))
+      .toThrow(/^Starter source test test\/extract\.test\.ts failed at extract\.test\.ts:1792:3, catalogue-products\.test\.ts:80:1$/);
+  });
+
   it("names the file and its bound when one file times out", () => {
     const starter = mkdtempSync(join(tmpdir(), "starter-source-timeout-"));
     try {
