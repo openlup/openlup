@@ -5,7 +5,7 @@ import type { CopyKey } from '../owned/copy.ts';
 import { accountPreferencePolicy } from '../owned/renewal.config.ts';
 import type { OrderStatus } from '@openlup/platform/commerce/contracts';
 import type { ReturnStatus } from '@openlup/platform/fulfillment/contracts';
-import type { SubscriptionRecordStatus } from '@openlup/core/subscription';
+import type { AccountSubscription } from '@openlup/platform/account-support/contracts';
 import { safeOrder, type OrderAmount, type SimulatedOutcome } from '../shared/checkout-flow.ts';
 import type { OperationValue } from '../shared/operation-types.ts';
 import { isRecord, purchaseLabel } from '../shared/offer.ts';
@@ -81,7 +81,7 @@ export const buyerStatuses = {
     pending_activation: { en: 'Being activated', pl: 'W trakcie aktywacji' }, active: { en: 'Active', pl: 'Aktywna' },
     paused: { en: 'Paused', pl: 'Wstrzymana' }, cancelled: { en: 'Cancelled', pl: 'Anulowana' },
     completed: { en: 'Completed', pl: 'Zakończona' }, activation_failed: { en: 'Activation failed', pl: 'Aktywacja nieudana' },
-  } satisfies Record<SubscriptionRecordStatus, Localized>,
+  } satisfies Record<AccountSubscription['status'], Localized>,
   // The invoice contract types its status as text. The database check and the order view name these.
   invoice: {
     draft: { en: 'In preparation', pl: 'W przygotowaniu' }, issue_requested: { en: 'In preparation', pl: 'W przygotowaniu' },
