@@ -2,6 +2,13 @@
 -- selection instead identifies each priced component for stock and refunds.
 CREATE FUNCTION public.commerce_checkout_gross_box_v1(p_context jsonb, p_currency text)
 RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+  WITH declared AS (
+    SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_context#>'{bundleSelection,lines}') = 'array'
+      THEN p_context#>'{bundleSelection,lines}' END)
+  ), parts AS (
+    SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_context->'bundleAllocations') = 'array'
+      THEN p_context->'bundleAllocations' END)
+  )
   SELECT COALESCE(
     p_context->>'mode' = 'one_time'
     AND p_context->'promoCodes' = '[]'::jsonb
@@ -11,13 +18,20 @@ RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = pg_cat
     AND p_context#>'{bundleSelection,schemaVersion}' = '2'::jsonb
     AND p_context#>'{bundleSelection,configuration}' = p_context#>'{purchaseSelection,configuration}'
     AND NOT (p_context->'bundleSelection' ? 'subscription' OR p_context->'purchaseSelection' ? 'subscription')
-    AND jsonb_typeof(p_context->'bundleAllocations') = 'array'
-    AND p_context#>'{bundleAllocations,0}' IS NOT NULL
-    AND (SELECT count(*) = 2 AND count(*) FILTER (WHERE l ? 'bundle') = 1
-      AND bool_and(l @> '{"mode":"one_time","quantity":1}' AND (l ? 'bundle') <> (l ? 'sku')
-        AND (jsonb_typeof(l->'bundle') = 'object' OR jsonb_typeof(l->'sku') = 'string') IS TRUE)
-      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_context#>'{bundleSelection,lines}') = 'array'
-        THEN p_context#>'{bundleSelection,lines}' END) l)
+    AND (SELECT count(*) FROM declared) = 2
+    AND EXISTS (
+      SELECT FROM declared box, declared extra
+      WHERE box.value @> '{"mode":"one_time","quantity":1}' AND NOT box.value ? 'sku'
+        AND jsonb_typeof(box.value#>'{bundle,code}') = 'string'
+        AND extra.value @> '{"mode":"one_time","quantity":1}' AND NOT extra.value ? 'bundle'
+        AND jsonb_typeof(extra.value->'sku') = 'string'
+        AND box.value->'lineKey' <> extra.value->'lineKey'
+        AND (SELECT bool_and((part->'bundleLineKey',part->'bundleCode',part->'bundleIndex')
+          IS NOT DISTINCT FROM (box.value->'lineKey',box.value#>'{bundle,code}','1'::jsonb)) FROM parts AS p(part))
+        -- The existing allocation validator checks every allocated key against
+        -- the priced selection and catalogue. Only the exact extra may remain.
+        AND (SELECT jsonb_agg(item) FROM jsonb_array_elements(p_context#>'{purchaseSelection,lines}') item
+          WHERE NOT EXISTS (SELECT FROM parts WHERE parts.value->'lineKey' = item->'lineKey')) = jsonb_build_array(extra.value))
     AND EXISTS (SELECT FROM public.payment_provider_profile(p_context->>'paymentChannel') profile
       WHERE profile.provider = p_context->>'paymentChannel' AND profile.refund_kind = 'cumulative-snapshot'
         AND profile.refund_event_money_original AND profile.requires_attempt_truth AND profile.one_time_flow = 'one_time_payment')

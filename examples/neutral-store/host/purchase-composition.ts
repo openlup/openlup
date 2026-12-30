@@ -162,6 +162,7 @@ export async function readActiveCardHandoff(
   currency: string,
   existingIntentId?: string,
   intentChannelKey?: string,
+  reviewed?: QuoteSnapshot,
 ): Promise<CardHandoff | undefined> {
   if (!paymentRail || paymentRail.adapter.capabilities.readback !== 'supported' || !paymentRail.adapter.readbackPort) {
     return undefined;
@@ -177,10 +178,13 @@ export async function readActiveCardHandoff(
     }
     if (!intentId) return undefined;
     const priorAttempt = await paymentRail.readAttempt(intentId);
+    const context = reviewed?.quote.context;
+    const expectedScope = context && 'paymentScope' in context ? context.paymentScope : undefined;
     const declined = priorAttempt?.intentStatus === 'failed' && priorAttempt.paymentAttempt.status === 'failed';
     if (
       !priorAttempt
       || priorAttempt.captureReviewRequired
+      || canonicalCatalogDraftJson(priorAttempt.requestPayload.paymentScope ?? null) !== canonicalCatalogDraftJson(expectedScope ?? null)
       || !sameUuid(priorAttempt.orderId, orderId)
       || priorAttempt.settlementStatus === 'settled' || priorAttempt.settlementStatus === 'cancelled'
       || !sameUuid(priorAttempt.requestPayload.clientId, clientId)
@@ -561,6 +565,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           priorOrder.currency_code,
           undefined,
           channelKey,
+          priorOrder.snapshot,
         );
         return {
           ...success({
@@ -858,6 +863,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             quote.currency,
             openedIntent.id,
             channelKey,
+            quoteSnapshot,
           );
         }
       } else {
@@ -969,6 +975,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         order.currency_code,
         undefined,
         channelKey,
+        order.snapshot,
       );
       return {
         ...success({

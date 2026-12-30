@@ -136,7 +136,7 @@ again when the buyer confirms.
 
 ### Test a one-time box and one extra
 
-Outside the US, a native host with tax-inclusive prices can test a V2
+Outside the US, a native host with tax-inclusive prices can test a v2
 selection of one box and one loose unit. Give each line its own key and
 set both modes to `one_time` and both quantities to `1`. The loose SKU
 may also appear in the box. Omit promotion codes.

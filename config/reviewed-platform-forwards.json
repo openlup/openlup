@@ -20021,7 +20021,7 @@
     },
     {
       "path": "db/platform/migrations/20261227140020_gross_box_payment.sql",
-      "sha256": "6ef68bf6c7d1396715f3cf9fb5084a951ad3e9742cf97a9339593ddd367442c3",
+      "sha256": "6b0fd21a4c38889fca940499b44c3487de3a99cf8f965e0ab44bfd287fe35486",
       "functions": [
         {
           "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
@@ -20041,7 +20041,7 @@
         {
           "signature": "public.commerce_checkout_gross_box_v1(jsonb,text)",
           "beforeSha256": null,
-          "afterSha256": "7dcdb8000edf98426ddcf410d18dc829fda81dcb757a16428dda2b1ccee4cde9"
+          "afterSha256": "53cf3b18bab15e63d47fd045eb5a481709fffbd570490baac420c0f67e0051ef"
         }
       ]
     }

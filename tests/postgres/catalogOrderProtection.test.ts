@@ -2329,11 +2329,11 @@ it.each([
       import assert from "node:assert/strict";
       import {composeNativeBindings} from ${JSON.stringify(new URL("native-composition.ts",host).href)};
       import {createOriginPolicy} from ${JSON.stringify(new URL("origin-policy.ts",host).href)};
-      const {url,config,cart,buyer,promoCodes,unneeded,provider,box} = JSON.parse(readFileSync(0,"utf8"));
+      const {url,config,cart,buyer,promoCodes,unneeded,provider,box,retry} = JSON.parse(readFileSync(0,"utf8"));
       const accounts = createPostgresAccountLinkStore({connectionString:url});
       const pool = box && new Pool({connectionString:url});
       const grossBoxPayment = {installationRef:"shop-fixture",accountRef:"acct_fixture"};
-      let calls = 0;
+      let calls = 0, reads = 0;
       const handoff = {kind:"client-confirmed",payload:"fixture-handoff"};
       const card = box && createPostgresProviderPaymentRail({
         executor:pool,mode:"test",truth:config.purchase.sandbox,
@@ -2342,7 +2342,7 @@ it.each([
           capabilities:{...stripePaymentCapabilities,supportedCurrencies:[config.market.currency]},
           accountScope:{mode:"test",accountRef:grossBoxPayment.accountRef},
           verifyPort:createStripeWebhookVerifyPort({webhookSigningSecrets:["fixture"],mode:"test",ownAccountRef:grossBoxPayment.accountRef}),
-          readbackPort:{readPayment:async ({expectedMoney}) => ({kind:"pending",observedMoney:expectedMoney,handoff})},
+          readbackPort:{readPayment:async ({expectedMoney}) => { reads++; return {kind:"pending",observedMoney:expectedMoney,handoff}; }},
           attemptPort:{validateInput:() => {},execute:async input => {
             calls++;
             const providerPaymentRef = "pi_"+createHash("sha256").update(input.orderRef).digest("hex").slice(0,20);
@@ -2368,47 +2368,56 @@ it.each([
           if (!result.ok) throw new Error(action+" refused: "+result.code);
           return result.value;
         };
-        const submit = {acquisitionCapability:"subscription-acquisition.v1",locale:"en",configuration:config.id,country:config.market.country,
-          termsRevision:config.legal.revision,termsAccepted:true,firstName:"Example",lastName:"Buyer",phone:"000000000",
-          line1:"1 Example Lane",city:"Example",postalCode:"00000",cart,...(promoCodes && {promoCodes})};
-        const review = await call("offer.validate",submit);
-        if (box) assert.doesNotMatch(JSON.stringify(review),/paymentScope|paymentChannel|acct_fixture|shop-fixture/);
-        const {expectedTotal,quoteAcceptance,renewalNotice} = review;
-        const commandKey = randomUUID(), request = {...submit,...renewalNotice,expectedTotal,...(quoteAcceptance && {quoteAcceptance}),...(unneeded && {quoteAcceptance:unneeded})};
-        const reopen = async binding => {
-          await bindings.close();
-          bindings = await open({paymentRail:card,grossBoxPayment:binding});
-        };
-        if (box) {
-          await reopen(undefined);
-          await assert.rejects(call("offer.validate",submit),/purchase_mode_unavailable/);
-          await reopen({...grossBoxPayment,installationRef:"other"});
-          await assert.rejects(call("checkout.create",request),/refused/);
-          await reopen(grossBoxPayment);
+        if (retry) {
+          const result = await call("checkout.create",retry.request,retry.commandKey);
+          assert.equal(result.paymentHandoff,undefined);
+          assert.equal(reads,0);
+          assert.equal(calls,0);
+          process.stdout.write(JSON.stringify({id:result.orderRef,buyer,acceptanceDigest:null}));
+        } else {
+          const submit = {acquisitionCapability:"subscription-acquisition.v1",locale:"en",configuration:config.id,country:config.market.country,
+            termsRevision:config.legal.revision,termsAccepted:true,firstName:"Example",lastName:"Buyer",phone:"000000000",
+            line1:"1 Example Lane",city:"Example",postalCode:"00000",cart,...(promoCodes && {promoCodes})};
+          const review = await call("offer.validate",submit);
+          if (box) assert.doesNotMatch(JSON.stringify(review),/paymentScope|paymentChannel|acct_fixture|shop-fixture/);
+          const {expectedTotal,quoteAcceptance,renewalNotice} = review;
+          const commandKey = randomUUID(), request = {...submit,...renewalNotice,expectedTotal,...(quoteAcceptance && {quoteAcceptance}),...(unneeded && {quoteAcceptance:unneeded})};
+          const reopen = async binding => {
+            await bindings.close();
+            bindings = await open({paymentRail:card,grossBoxPayment:binding});
+          };
+          if (box) {
+            await reopen(undefined);
+            await assert.rejects(call("offer.validate",submit),/purchase_mode_unavailable/);
+            await reopen({...grossBoxPayment,installationRef:"other"});
+            await assert.rejects(call("checkout.create",request),/refused/);
+            await reopen(grossBoxPayment);
+          }
+          const {orderRef,paymentHandoff} = await call("checkout.create",request,commandKey);
+          if (box) {
+            assert.equal(paymentHandoff?.clientSecret,handoff.payload);
+            await reopen({...grossBoxPayment,accountRef:"other"});
+            const changed = await dispatchAction(bindings,"checkout.create",request,{config,actor,commandKey});
+            assert.ok(!changed.ok || !changed.value.paymentHandoff);
+            await reopen(grossBoxPayment);
+            const again = await call("checkout.create",request,commandKey);
+            assert.equal(again.orderRef,orderRef);
+            assert.deepEqual(again.paymentHandoff,paymentHandoff);
+            assert.equal(calls,1);
+          } else if (!provider) await call("payment.simulate",{orderRef,outcome:"captured"});
+          const {quoteAcceptance:_unneeded,...without} = request;
+          for (const repeat of provider || box ? [] : unneeded ? [request,{...request,quoteAcceptance:"another"},without] : [request]) {
+            const replay = await call("checkout.create",repeat,commandKey);
+            if (replay.orderRef !== orderRef) throw new Error("checkout replay changed the order");
+          }
+          const acceptanceDigest = quoteAcceptance ? createHash("sha256").update(JSON.stringify(quoteAcceptance)).digest("hex") : null;
+          process.stdout.write(JSON.stringify({id:orderRef,acceptanceDigest,buyer:{id:client.id,principalRef},
+            ...(box && {retry:{request,commandKey}})}));
         }
-        const {orderRef,paymentHandoff} = await call("checkout.create",request,commandKey);
-        if (box) {
-          assert.equal(paymentHandoff?.clientSecret,handoff.payload);
-          await reopen({...grossBoxPayment,accountRef:"other"});
-          const changed = await dispatchAction(bindings,"checkout.create",request,{config,actor,commandKey});
-          assert.ok(!changed.ok || !changed.value.paymentHandoff);
-          await reopen(grossBoxPayment);
-          const again = await call("checkout.create",request,commandKey);
-          assert.equal(again.orderRef,orderRef);
-          assert.deepEqual(again.paymentHandoff,paymentHandoff);
-          assert.equal(calls,1);
-        } else if (!provider) await call("payment.simulate",{orderRef,outcome:"captured"});
-        const {quoteAcceptance:_unneeded,...without} = request;
-        for (const repeat of provider || box ? [] : unneeded ? [request,{...request,quoteAcceptance:"another"},without] : [request]) {
-          const replay = await call("checkout.create",repeat,commandKey);
-          if (replay.orderRef !== orderRef) throw new Error("checkout replay changed the order");
-        }
-        const acceptanceDigest = quoteAcceptance ? createHash("sha256").update(JSON.stringify(quoteAcceptance)).digest("hex") : null;
-        process.stdout.write(JSON.stringify({id:orderRef,acceptanceDigest,buyer:{id:client.id,principalRef}}));
       } finally { await bindings.close(); await accounts.close(); if (pool) await pool.end(); }
     `;
     type Buyer = { id: string; principalRef: string };
-    function purchase(cart: unknown, buyer?: Buyer, promoCodes?: string[], options: { unneeded?: string; provider?: string; box?: boolean } = {}): { id: string; acceptanceDigest: string | null; buyer: Buyer } {
+    function purchase(cart: unknown, buyer?: Buyer, promoCodes?: string[], options: { unneeded?: string; provider?: string; box?: boolean; retry?: unknown } = {}): { id: string; acceptanceDigest: string | null; buyer: Buyer; retry?: unknown } {
       return JSON.parse(execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",driver],{
         cwd:starter.consumer,input:JSON.stringify({url:starter.runtimeUrl,config,cart,buyer,promoCodes,...options}),encoding:"utf8",timeout:20_000,
       }));
@@ -2549,7 +2558,7 @@ it.each([
     const bundle = addBundle(config,emptyCart(config),card,"one_time",[])!;
     const carts = [single,editableCart(config,single),addProduct(config,bundle,product,1)];
     if (mode === "provider_box") {
-      const { id, buyer, acceptanceDigest } = purchase(carts[2],undefined,undefined,{ box: true });
+      const { id, buyer, acceptanceDigest, retry } = purchase(carts[2],undefined,undefined,{ box: true });
       expect(acceptanceDigest).toMatch(/^[0-9a-f]{64}$/u);
       expect(await storedAcceptance(id)).toBe(acceptanceDigest);
       const currency = config.market.currency;
@@ -2562,6 +2571,33 @@ it.each([
       expect(rows).toMatchObject([{ status: "pending_payment", context: { paymentScope: scope }, scope }]);
       expect(await val(starter.owner,`SELECT jsonb_agg(status) AS value FROM public.fulfillment_inventory_reservations
         WHERE purchase_order_id=$1`,[id])).toEqual(["held","held","held"]);
+      // Resubmit both sides of a consistent snapshot at the native SQL writer.
+      // An accepted box cannot be attached to a different physical extra or parent.
+      const { rows: [original] } = await starter.owner.query(`SELECT metadata->'quoteSnapshot' AS snapshot,
+        metadata->'orderDraftSnapshot' AS draft,metadata->'catalogAdmissionSubmit' AS submit FROM public.commerce_orders WHERE id=$1`,[id]);
+      for (const change of ["loose-key","box-parent","second-instance"]) await edit(async db => {
+        const { snapshot, draft, submit } = structuredClone(original);
+        const context = snapshot.quote.context;
+        if (change === "loose-key") context.bundleSelection.lines[1].lineKey = "other";
+        if (change === "box-parent") context.bundleSelection.lines[0].lineKey = "other";
+        if (change === "second-instance") for (const part of context.bundleAllocations) part.bundleIndex = 2;
+        const { purchaseSelection,bundleSelection,bundleAllocations,paymentChannel,paymentScope } = context;
+        context.selectionAcceptanceDigest = digest(canonicalCatalogDraftJson(["selection-acceptance.v1",submit,
+          { purchaseSelection,bundleSelection,bundleAllocations,paymentChannel,paymentScope }]));
+        draft.context = context;
+        await refuses(db.query("SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2,$3,$4)",
+          [randomUUID(),snapshot,draft,buyer.id]),"commerce_order_draft_invalid_purchase_selection","22023");
+      },starter.runtime);
+      // The restarted host sees the original order but the attempt now names a different installation.
+      const alter = await starter.owner.connect();
+      try {
+        await alter.query("SET session_replication_role='replica'");
+        const updateScope = async (value: string) => expect((await alter.query(`UPDATE public.payment_provider_attempts SET
+          request_payload=jsonb_set(request_payload,'{paymentScope,installationRef}',to_jsonb($1::text))`,[value])).rowCount).toBe(1);
+        await updateScope("other");
+        expect(purchase(carts[2],buyer,undefined,{ box: true,retry }).id).toBe(id);
+        await updateScope(scope.installationRef);
+      } finally { alter.release(true); }
       await onCardAttempt(starter, async ({ orderId, refunds, sends, pay, deliver }) => {
         expect(await pay(11699)).toMatchObject({ status: 200 });
         await assertReadyOrder(reader);
