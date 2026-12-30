@@ -37,7 +37,7 @@ import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery, composeSandboxDunningRetry } from './authenticated-recovery.ts';
 import pg from 'pg';
 import { storeMode, type StoreConfig } from '../shared/config.ts';
-import { completeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
+import { completeRefusal, storeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
 import { storeMailSigns } from '../shared/store-sign.ts';
 import { assertStoreDatabase, warnLegacyStore } from './demonstration-marker.ts';
 import type { StoreProviderBindings } from './store-operations.ts';
@@ -545,10 +545,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   if (localStorefrontTrial) {
     const refusal = mountedPaymentRefusal(options, Boolean(ownedRailModule?.ownedPaymentAdapters?.length), 'composeNativeBindings');
     if (refusal) throw refusal;
-    if (!localTrialDatabase(connectionString)) throw completeRefusal('starter_trial_local_database_required', 'connectionString',
-      'The trial database URL is outside the local profile.', 'This storefront trial requires a disposable local database.',
-      'Use a loopback PostgreSQL URL or the bundled Compose database without query or fragment.',
-      'Restart the local trial and repeat application.status.');
+    if (!localTrialDatabase(connectionString)) throw storeRefusal('starter_trial_local_database_required', 'connectionString',
+      'The trial database URL is outside the local profile.');
   }
   const { configuredPaymentAdapter, paymentElement } = resolveOwnedPaymentComposition(ownedRailModule, options);
   const ownedTaxAdapter = options?.taxAdapter || options?.taxLifecycle ? undefined : await loadOwnedTaxQuoteAdapter();

@@ -38,9 +38,9 @@ export function mountedRuntimeLine() {
 
 /** Trial only. A matching store marker does not establish a local destination.
  * pg also accepts connection settings in the query, including another host. */
-export function localTrialDatabase(connectionString: string): boolean {
-  if (typeof connectionString !== 'string' || /[?#\s]/u.test(connectionString)) return false;
-  const url = URL.parse(connectionString);
+export function localTrialDatabase(databaseUrl: string): boolean {
+  if (typeof databaseUrl !== 'string' || /[?#\s]/u.test(databaseUrl)) return false;
+  const url = URL.parse(databaseUrl);
   if (!url || !['postgres:', 'postgresql:'].includes(url.protocol) || url.pathname.length < 2) return false;
   if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) return true;
   url.protocol = 'postgresql:';
