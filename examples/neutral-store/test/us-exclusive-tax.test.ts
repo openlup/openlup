@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { isOfferQuoteView } from '../client/live-quote.ts';
 import { createPaidMailHost } from '../host/paid-mail.ts';
@@ -23,8 +23,9 @@ import { configurations } from '../owned/store.config.ts';
 import { resolveProp65Warning, type StoreConfig } from '../shared/config.ts';
 import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { COMMERCE_ORDER_PAID_EMAIL_EVENT_TYPE } from '@openlup/platform/commerce';
-import { planCommerceQuoteMoneyV2, type CommerceQuoteV2 } from '@openlup/platform/pricing';
-import { makeTaxQuoteRequest } from '@openlup/platform/tax';
+import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
+import { composeCommerceQuoteMoneyV2, planCommerceQuoteMoneyV2, type CommerceQuoteV2 } from '@openlup/platform/pricing';
+import { makeTaxQuoteRequest, verifyTaxQuoteResult } from '@openlup/platform/tax';
 
 function makeUsConfig(): StoreConfig {
   const base = structuredClone(Object.values(configurations)[0]!);
@@ -625,4 +626,265 @@ test('US sale authority requires a bound test profile and rechecks withdrawal an
   capable = true;
   owner.authorized = async () => { owner.revision = 'v2'; return true; };
   assert.equal(await policy.authorized(), false);
+});
+
+test('US tax-exclusive quotes honor custom and free shipping rates with and without discounts and invalidate stale quotes', async () => {
+  const base = makeUsConfig();
+  const config: StoreConfig = {
+    ...base,
+    offer: { ...base.offer, shippingMinor: 500, freeShippingFromMinor: 6000 },
+    briefProviders: { payments: 'simulator', email: 'capture', tax: 'local-test-table', shipping: 'manual' },
+  };
+  const cfg = config.purchase.taxExclusive!;
+  const price = randomUUID();
+  const list = randomUUID();
+  const sku = config.offer.products[0]!.sku;
+  const atTime = '2020-06-15T12:00:00.000Z';
+  const defaultTerms = { version: 'shipping-threshold.v1' as const, currency: 'USD', flatMinor: 500, freeThresholdMinor: 6000 };
+  const customTerms = { version: 'shipping-threshold.v1' as const, currency: 'USD', flatMinor: 900, freeThresholdMinor: 10_000 };
+  const fiveOff = { promotionId: 'five-off', appliesTo: 'order_total' as const, amountOffMinor: 500, reasonCode: 'promotion_v2:fixed_amount' };
+
+  const estimate = (
+    unitMinor: number,
+    resolvePromotions: NonNullable<Parameters<typeof executeUsExclusiveQuote>[0]['resolvePromotions']>,
+  ) => executeUsExclusiveQuote({
+    bindings: {} as never,
+    db: { async query<Row>() {
+      return { rows: [{ line_key: 'line-1', price_entry_id: price, price_list_id: list, unit_price_minor: unitMinor }] as unknown as Row[] };
+    } },
+    config,
+    cart: { schemaVersion: 1, configuration: config.id, lines: [{ sku, quantity: 1 }], mode: 'one_time', cadenceDays: null },
+    products: config.offer.products,
+    payload: {},
+    actor: { customerRef: null },
+    requestIdentity: 'a'.repeat(64),
+    atTime,
+    resolvePromotions,
+  }).then(result => result.quote);
+
+  // 1. No-discount $40 goods: $5 default vs $9 custom quoted vs $0 eligible free vs custom threshold terms.
+  const noDiscountDefault = await estimate(4000, async () => ({
+    shippingGrossMinor: 500, hasShipping: true, shippingTerms: defaultTerms,
+    discounts: [], codeRejections: [], codeRejectionDetails: [],
+  }));
+  assert.equal(noDiscountDefault.shippingGross?.amountMinor, 500);
+  assert.equal(noDiscountDefault.netTotal.amountMinor, 4500);
+  assert.deepEqual(noDiscountDefault.context.shippingTerms, defaultTerms);
+
+  const noDiscountCustom = await estimate(4000, async () => ({
+    shippingGrossMinor: 900, hasShipping: true, customShipping: true,
+    discounts: [], codeRejections: [], codeRejectionDetails: [],
+  }));
+  assert.equal(noDiscountCustom.shippingGross?.amountMinor, 900);
+  assert.equal(noDiscountCustom.netTotal.amountMinor, 4900);
+  assert.equal(noDiscountCustom.context.shippingTerms, undefined);
+
+  const noDiscountFree = await estimate(4000, async () => ({
+    shippingGrossMinor: 0, hasShipping: true, customShipping: true,
+    discounts: [], codeRejections: [], codeRejectionDetails: [],
+  }));
+  assert.equal(noDiscountFree.shippingGross, undefined);
+  assert.equal(noDiscountFree.netTotal.amountMinor, 4000);
+  assert.equal(noDiscountFree.context.shippingTerms, undefined);
+
+  const noDiscountCustomTerms = await estimate(4000, async () => ({
+    shippingGrossMinor: 900, hasShipping: true, customShipping: true, shippingTerms: customTerms,
+    discounts: [], codeRejections: [], codeRejectionDetails: [],
+  }));
+  assert.equal(noDiscountCustomTerms.shippingGross?.amountMinor, 900);
+  assert.equal(noDiscountCustomTerms.netTotal.amountMinor, 4900);
+  assert.deepEqual(noDiscountCustomTerms.context.shippingTerms, customTerms);
+
+  // 2. With-discount $40 goods + $5 off: default $5 vs custom $9 vs custom $0 free.
+  const withDiscountDefault = await estimate(4000, async () => ({
+    definitionDigest: 'b'.repeat(64), shippingGrossMinor: 500, hasShipping: true, shippingTerms: defaultTerms,
+    discounts: [fiveOff], codeRejections: [], codeRejectionDetails: [],
+  }));
+  assert.deepEqual(withDiscountDefault.discounts, [fiveOff]);
+  assert.equal(withDiscountDefault.shippingGross?.amountMinor, 500);
+  assert.equal(withDiscountDefault.netTotal.amountMinor, 4000);
+  assert.deepEqual(withDiscountDefault.context.shippingTerms, defaultTerms);
+
+  const withDiscountCustom = await estimate(4000, async () => ({
+    definitionDigest: 'b'.repeat(64), shippingGrossMinor: 900, hasShipping: true, customShipping: true,
+    discounts: [fiveOff], codeRejections: [], codeRejectionDetails: [],
+  }));
+  assert.deepEqual(withDiscountCustom.discounts, [fiveOff]);
+  assert.equal(withDiscountCustom.shippingGross?.amountMinor, 900);
+  assert.equal(withDiscountCustom.netTotal.amountMinor, 4400);
+  assert.equal(withDiscountCustom.context.shippingTerms, undefined);
+
+  const withDiscountFree = await estimate(4000, async () => ({
+    definitionDigest: 'b'.repeat(64), shippingGrossMinor: 0, hasShipping: true, customShipping: true,
+    discounts: [fiveOff], codeRejections: [], codeRejectionDetails: [],
+  }));
+  assert.deepEqual(withDiscountFree.discounts, [fiveOff]);
+  assert.equal(withDiscountFree.shippingGross, undefined);
+  assert.equal(withDiscountFree.netTotal.amountMinor, 3500);
+  assert.equal(withDiscountFree.context.shippingTerms, undefined);
+
+  // Custom shippingTerms threshold crossing with discount: $42 goods, $40 free threshold, $9 flat, $5 off -> post-discount $37 < $40 reintroduces $9 ($46 > $42), so baseline wins.
+  const crossingTerms = { version: 'shipping-threshold.v1' as const, currency: 'USD', flatMinor: 900, freeThresholdMinor: 4000 };
+  const crossing = await estimate(4200, async () => ({
+    definitionDigest: 'b'.repeat(64), shippingGrossMinor: 900, hasShipping: true, customShipping: true, shippingTerms: crossingTerms,
+    discounts: [fiveOff], codeRejections: [], codeRejectionDetails: [],
+  }));
+  assert.deepEqual(crossing.discounts, []);
+  assert.equal(crossing.shippingGross, undefined);
+  assert.equal(crossing.netTotal.amountMinor, 4200);
+  assert.deepEqual(crossing.context.shippingTerms, crossingTerms);
+
+  // Fail-closed guards: default shipping mismatch, wrong currency on shippingTerms, and never-free sentinel on custom shippingTerms.
+  await assert.rejects(estimate(4000, async () => ({
+    shippingGrossMinor: 0, hasShipping: true,
+    discounts: [], codeRejections: [], codeRejectionDetails: [],
+  })), /starter_quote_unavailable/);
+  await assert.rejects(estimate(4000, async () => ({
+    shippingGrossMinor: 900, hasShipping: true, customShipping: true,
+    shippingTerms: { ...customTerms, currency: 'EUR' },
+    discounts: [], codeRejections: [], codeRejectionDetails: [],
+  })), /starter_quote_unavailable/);
+  await assert.rejects(estimate(2_147_483_647, async () => ({
+    shippingGrossMinor: 900, hasShipping: true, customShipping: true,
+    shippingTerms: { version: 'shipping-threshold.v1', currency: 'USD', flatMinor: 900, freeThresholdMinor: 2_147_483_647 },
+    discounts: [], codeRejections: [], codeRejectionDetails: [],
+  })), /starter_quote_unavailable/);
+
+  // 3. Full NY tax projection parity across $5 default ($45), $9 custom ($49), and $0 free ($40), plus stale-quote invalidation.
+  const bridge = createUsTaxLifecycleBridge({ config, now: () => new Date(atTime) });
+  const projectWithTax = async (shippingMinor: number, shippingTerms?: typeof defaultTerms, withDiscount = false) => {
+    const threshold = shippingTerms ? { flatMinor: shippingTerms.flatMinor, freeThresholdMinor: shippingTerms.freeThresholdMinor } : undefined;
+    const priceContextDigest = createHash('sha256').update(JSON.stringify({ shippingMinor, threshold: threshold ?? null, withDiscount })).digest('hex');
+    const deliveryBucket = {
+      bucketKey: 'shipping-1', kind: 'shipping' as const, taxClassKey: cfg.shippingTaxClassKey,
+      assignmentRef: `assign:shipping:${cfg.serviceRef}`, carrierRef: cfg.carrierRef, serviceRef: cfg.serviceRef,
+      cost: { ref: `cost:${cfg.serviceRef}`, currency: 'USD', amountMinor: shippingMinor },
+      separatelyStated: true, amountMinor: shippingMinor, ...(threshold ? { threshold } : {}),
+    };
+    const planInput = {
+      currency: 'USD',
+      listBasis: 'exclusive' as const,
+      engine: 'promotion-engine.v2' as const,
+      price: { priceListRef: list, priceEvidenceRef: `price-list:${list}`, priceContextDigest, classMapRevision: cfg.classMapRevision },
+      lines: [{ lineKey: 'line-1', sourceOrdinal: 1, sku, mode: 'one_time' as const, quantity: 1, unitBasisMinor: 4000, amountKind: 'net' as const, taxClassKey: cfg.defaultTaxClassKey, assignmentRef: `assign:sku:${sku}` }],
+      baseline: {
+        amountBasis: 'exclusive' as const,
+        deliverySelectionRef: `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`,
+        feeLines: [],
+        delivery: [deliveryBucket],
+      },
+      ...(withDiscount ? {
+        selected: {
+          amountBasis: 'exclusive' as const,
+          deliverySelectionRef: `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`,
+          feeLines: [],
+          delivery: [deliveryBucket],
+          adjustments: [{
+            amountOffMinor: fiveOff.amountOffMinor, adjustmentRef: fiveOff.promotionId,
+            evidenceRef: createHash('sha256').update(canonicalCatalogDraftJson(fiveOff), 'utf8').digest('hex'),
+            appliesTo: fiveOff.appliesTo, target: { lineKeys: ['line-1'] },
+          }],
+        },
+      } : {}),
+    };
+    const planned = planCommerceQuoteMoneyV2(planInput);
+    assert.equal(planned.kind, 'planned');
+    const taxRequest = makeTaxQuoteRequest(`parity-${shippingMinor}-${withDiscount ? 'disc' : 'none'}`, {
+      scope: bridge.marketPack.scope, market: 'US', currency: 'USD', purpose: 'final', taxDate: atTime,
+      shipFromRef: cfg.shipFromRef, policyRevision: cfg.policyRevision, classMapRevision: cfg.classMapRevision,
+      money: { ...planned.moneyInput, amountBasis: 'exclusive' },
+      destination: {
+        snapshotRef: 'dst-ny', digest: 'a'.repeat(64), policyRevision: cfg.policyRevision,
+        address: { countryCode: 'US', subdivisionCode: 'NY', postalCode: '10004', city: 'New York', line1: '1 Broadway' },
+      },
+      lines: [{ lineKey: 'line-1', sku, mode: 'one_time', taxClass: cfg.defaultTaxClassKey, assignmentRef: `assign:sku:${sku}` }],
+      delivery: [{
+        bucketKey: 'shipping-1', carrierRef: cfg.carrierRef, serviceRef: cfg.serviceRef,
+        separatelyStated: true, taxClass: cfg.shippingTaxClassKey, assignmentRef: `assign:shipping:${cfg.serviceRef}`,
+        cost: { ref: `cost:${cfg.serviceRef}`, currency: 'USD', amountMinor: shippingMinor },
+      }],
+      required: [
+        { target: { kind: 'line', key: 'line-1' }, jurisdiction: 'US-NY', taxKind: 'sales_tax', level: 'state', sourcing: 'destination' },
+        { target: { kind: 'delivery', key: 'shipping-1' }, jurisdiction: 'US-NY', taxKind: 'sales_tax', level: 'state', sourcing: 'destination' },
+      ],
+      coverage: {
+        schemaVersion: 1, accountRef: cfg.accountRef, revision: 'us-local-v1',
+        declarations: [{ jurisdiction: 'US-NY', taxKind: 'sales_tax', status: 'registered', effective: { from: '2020-01-01T00:00:00.000Z' }, actorRef: 'test', recordedAt: '2020-01-01T00:00:00.000Z' }],
+      },
+    });
+    const taxResult = await bridge.taxAdapter.quote(taxRequest);
+    assert.equal(taxResult.kind, 'final');
+    assert.equal(verifyTaxQuoteResult(taxRequest, taxResult), undefined);
+    const composed = composeCommerceQuoteMoneyV2({
+      planInput,
+      facts: {
+        catalogueEvidenceRef: `starter-catalogue:${config.id}`, mode: 'one_time',
+        destination: { snapshotRef: randomUUID(), schemaVersion: 2, destinationDigest: 'a'.repeat(64), policyRevision: cfg.policyRevision },
+        paymentLimits: { profileRef: 'sandbox-profile', revision: 'v1', channelKey: cfg.channelKey, currency: 'USD', minMinor: 50, maxMinor: 99_999_999 },
+        coverageDigest: taxResult.evidence.coverage.digest,
+      },
+      allocationIds: withDiscount ? [{ ref: { kind: 'merchandise', lineKey: 'line-1', sourceOrdinal: 1 }, sequence: 1, allocationId: randomUUID() }] : [],
+      taxEvidence: { kind: 'tax_calculation', calculationId: randomUUID(), taxDate: atTime, expiresAt: '2020-06-15T12:20:00.000Z', evidenceDigest: 'd'.repeat(64) },
+      verifiedMoney: taxResult.money,
+      positions: taxResult.evidence.positions.tax.map(({ cell, ratePercent: _rate, ...meta }) => ({
+        ...meta, jurisdictionRef: cell.jurisdiction, level: cell.level, taxKind: cell.taxKind,
+      })),
+      feeLines: [],
+    });
+    assert.equal(composed.kind, 'composed');
+    return projectCommerceQuoteV2ToV0({
+      v2: {
+        contractVersion: 'commerce.v1', schemaVersion: 2, quoteId: randomUUID(), status: 'final',
+        ...composed.money, moneyDigest: composed.moneyDigest, quoteDigest: composed.moneyDigest,
+      } as unknown as CommerceQuoteV2,
+      config, products: config.offer.products, mode: 'one_time', cadenceDays: null,
+      starterRequest: 'a'.repeat(64), country: 'US', subdivisionCode: 'NY',
+      discounts: withDiscount ? [fiveOff] : [],
+      shippingTerms,
+    }).quote;
+  };
+  const taxDefault = await projectWithTax(500, defaultTerms);
+  const taxCustom = await projectWithTax(900, undefined);
+  const taxFree = await projectWithTax(0, undefined);
+
+  assert.equal(taxDefault.shippingGross?.amountMinor, 500);
+  assert.equal(taxDefault.netTotal.amountMinor, 4500);
+  assert.equal(taxDefault.taxTotal.amountMinor, 399);
+  assert.equal(taxDefault.totalGross.amountMinor, 4899);
+  assert.deepEqual(taxDefault.context.shippingTerms, defaultTerms);
+
+  assert.equal(taxCustom.shippingGross?.amountMinor, 900);
+  assert.equal(taxCustom.netTotal.amountMinor, 4900);
+  assert.equal(taxCustom.taxTotal.amountMinor, 435);
+  assert.equal(taxCustom.totalGross.amountMinor, 5335);
+  assert.equal(taxCustom.context.shippingTerms, undefined);
+
+  assert.equal(taxFree.shippingGross, undefined);
+  assert.equal(taxFree.netTotal.amountMinor, 4000);
+  assert.equal(taxFree.taxTotal.amountMinor, 355);
+  assert.equal(taxFree.totalGross.amountMinor, 4355);
+  assert.equal(taxFree.context.shippingTerms, undefined);
+
+  // Discounted NY tax parity across $5 default ($40), $9 custom ($44), and $0 free ($35).
+  const discDefault = await projectWithTax(500, defaultTerms, true);
+  const discCustom = await projectWithTax(900, undefined, true);
+  const discFree = await projectWithTax(0, undefined, true);
+  assert.equal(discDefault.netTotal.amountMinor, 4000);
+  assert.equal(discDefault.taxTotal.amountMinor, 355);
+  assert.equal(discDefault.totalGross.amountMinor, 4355);
+  assert.deepEqual(discDefault.context.shippingTerms, defaultTerms);
+  assert.equal(discCustom.netTotal.amountMinor, 4400);
+  assert.equal(discCustom.taxTotal.amountMinor, 391);
+  assert.equal(discCustom.totalGross.amountMinor, 4791);
+  assert.equal(discCustom.context.shippingTerms, undefined);
+  assert.equal(discFree.netTotal.amountMinor, 3500);
+  assert.equal(discFree.taxTotal.amountMinor, 311);
+  assert.equal(discFree.totalGross.amountMinor, 3811);
+  assert.equal(discFree.context.shippingTerms, undefined);
+
+  // Changing the shipping rate changes quoteDigest and totalGross (stale expectedTotal triggers starter_quote_price_changed).
+  assert.notEqual(taxCustom.context.quoteDigest, taxDefault.context.quoteDigest);
+  assert.notEqual(taxCustom.context.quoteDigest, taxFree.context.quoteDigest);
+  assert.notEqual(taxCustom.totalGross.amountMinor, taxDefault.totalGross.amountMinor);
+  assert.notEqual(taxCustom.totalGross.amountMinor, taxFree.totalGross.amountMinor);
 });
