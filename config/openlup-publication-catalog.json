@@ -5266,6 +5266,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/api/commerce-read-contracts.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/api/commerce-server-postgres.api.md",
       "class": "public-output"
     },
@@ -5387,6 +5391,10 @@
     },
     {
       "path": "packages/platform/api/marketing-contracts.api.md",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/api/marketing-read-contracts.api.md",
       "class": "public-output"
     },
     {
@@ -6846,6 +6854,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/commerce/orderReviewFailure.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/commerce/orderReviewPorts.ts",
       "class": "public-output"
     },
@@ -6867,6 +6879,10 @@
     },
     {
       "path": "packages/platform/src/commerce/ports.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/commerce/read-contracts/index.ts",
       "class": "public-output"
     },
     {
@@ -9379,6 +9395,10 @@
     },
     {
       "path": "packages/platform/src/marketing/prelaunchAcquisitionSchemas.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/marketing/read-contracts/index.ts",
       "class": "public-output"
     },
     {

@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { ownedClientImportGuidance, ownedClientImportRefusalCode } from '../shared/refusals.ts';
 
 // Managed modules may load these Platform entries. Owned clients keep the narrower named-export rules below.
-export const forbiddenManagedPlatformEntry = /^@openlup\/platform(?!\/(?:(?:[a-z-]+\/)*contracts|account-support\/read-contracts|pricing\/browser|commerce|marketing|operations|storefront)$)/u;
+export const forbiddenManagedPlatformEntry = /^@openlup\/platform(?!\/(?:(?:[a-z-]+\/)*contracts|(?:account-support|commerce|marketing)\/read-contracts|pricing\/browser|commerce|marketing|operations|storefront)$)/u;
 
 export const ownedClientExcludedDirectories = ['node_modules', 'dist', 'build', 'out', 'coverage'];
 

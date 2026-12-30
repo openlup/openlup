@@ -85,6 +85,7 @@
     "packages/platform/dist/commerce/orderFeedbackContracts.js",
     "packages/platform/dist/commerce/orderMoney.js",
     "packages/platform/dist/commerce/orderReviewContracts.js",
+    "packages/platform/dist/commerce/orderReviewFailure.js",
     "packages/platform/dist/commerce/outboxDispatchContracts.js",
     "packages/platform/dist/commerce/outboxEventSchemas.js",
     "packages/platform/dist/commerce/outboxOrderDraftEmailPorts.js",

@@ -217,6 +217,11 @@
       "import": "./dist/commerce/contracts/index.js",
       "default": "./dist/commerce/contracts/index.js"
     },
+    "./commerce/read-contracts": {
+      "types": "./dist/commerce/read-contracts/index.d.ts",
+      "import": "./dist/commerce/read-contracts/index.js",
+      "default": "./dist/commerce/read-contracts/index.js"
+    },
     "./commerce/server/destinations": {
       "types": "./dist/commerce/server/destinations/index.d.ts",
       "import": "./dist/commerce/server/destinations/index.js",
@@ -441,6 +446,11 @@
       "types": "./dist/marketing/contracts/index.d.ts",
       "import": "./dist/marketing/contracts/index.js",
       "default": "./dist/marketing/contracts/index.js"
+    },
+    "./marketing/read-contracts": {
+      "types": "./dist/marketing/read-contracts/index.d.ts",
+      "import": "./dist/marketing/read-contracts/index.js",
+      "default": "./dist/marketing/read-contracts/index.js"
     },
     "./marketing/server": {
       "types": "./dist/marketing/server/index.d.ts",

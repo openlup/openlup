@@ -105,8 +105,6 @@
     ["examples/neutral-store/owned/store.config.ts", "type", "@openlup/platform/lifecycle"],
     ["examples/neutral-store/shared/catalogue-products.ts", "type", "@openlup/platform/catalog"],
     ["examples/neutral-store/shared/config.ts", "runtime", "@openlup/core/subscription"],
-    ["examples/neutral-store/shared/intake-operation-schemas.ts", "runtime", "@openlup/platform/commerce"],
-    ["examples/neutral-store/shared/intake-operation-schemas.ts", "runtime", "@openlup/platform/marketing"],
     ["examples/neutral-store/shared/offer.ts", "type", "@openlup/platform/marketing"],
     ["examples/neutral-store/shared/operator-operation-schemas.ts", "runtime", "@openlup/platform/commerce"],
     ["examples/neutral-store/shared/renewal-config.ts", "type", "@openlup/platform/subscriptions"],
