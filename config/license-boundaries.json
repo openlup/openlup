@@ -65,6 +65,7 @@
     "examples/neutral-store/owned/store.config.ts": {"owner": "Neutral starter", "targetTier": "shared"},
     "examples/neutral-store/owned/subscription-editing.ts": {"owner": "Neutral starter", "targetTier": "shared"},
     "examples/neutral-store/shared": {"owner": "Neutral starter", "targetTier": "shared"},
+    "examples/neutral-store/shared/catalogue-presentation.ts": {"owner": "Neutral starter", "targetTier": "server"},
     "examples/neutral-store/shared/commerce-expectations.ts": {"owner": "Neutral starter", "targetTier": "test"},
     "examples/neutral-store/shared/fulfillment-port.ts": {"owner": "Neutral starter", "targetTier": "server"},
     "examples/neutral-store/shared/selling-conditions.ts": {"owner": "Neutral starter", "targetTier": "tooling"},

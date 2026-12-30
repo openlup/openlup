@@ -379,6 +379,7 @@ const DISTRIBUTION_ROOTS = [
   "examples/neutral-store/templates",
 ] as const;
 const SERVER_FILES = [
+  "examples/neutral-store/shared/catalogue-presentation.ts",
   "examples/neutral-store/shared/fulfillment-port.ts",
   "src/app/renderStream.ts",
   "src/public-reference/entry-server.tsx",
