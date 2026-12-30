@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { globSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { describe, test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { build as viteBuild } from 'vite';
 import { configurations } from '../owned/store.config.ts';
 import { applyChangedStore } from './fixtures/changed-store.ts';
 import { taxQuoteAdapter } from '../owned/tax-adapter.ts';
@@ -107,4 +109,67 @@ describe('concurrent changed-store proofs', { concurrency: 2 }, () => {
     assert.deepEqual(proof.routes.selectionEntry, { one_time: '/cart?mode=one_time&line=MAG-60%3A1', subscription: '/cart?mode=subscription&line=MAG-60%3A1' });
     return () => {};
   }, source => /demo-mode\.ts|storefront-proof\.json/u.test(source)));
+
+  test('scaffolded owned client and SSR shell preserve custom config.theme CSS variables', { timeout: 180_000 }, async t => {
+    const scratch = resolve(root, '.context/changed-store-theme-');
+    await mkdir(dirname(scratch), { recursive: true });
+    const target = await realpath(await mkdtemp(scratch));
+    t.after(() => rm(target, { recursive: true, force: true }));
+    const customColors = { ink: '#102030', paper: '#f4f1ea', accent: '#7a2e1d', accentInk: '#fffef9', border: '#c7b8a1' };
+    await run(process.execPath, ['extract.mjs', target], { cwd: root });
+    await writeFile(resolve(target, 'brief.json'), JSON.stringify({
+      format: 'openlup.brief/v1', store: { id: 'northleaf', mode: 'test_store' },
+      brand: { name: 'Northleaf', strapline: 'Daily supplements', description: 'A small team.', supportEmail: 'help@northleaf.example',
+        colors: customColors,
+        hero: { alt: 'Bottles', title: 'Feel steady', body: 'Pick a routine.' } },
+      market: { country: 'US', currency: 'USD', locale: 'en', timezone: 'America/New_York' },
+      products: [{ slug: 'magnesium', sku: 'MAG-60', name: 'Magnesium', description: 'Capsules.', details: 'Details.', contents: '60 capsules',
+        price: '29.00', subscribable: true, stock: 25, netWeightG: 90 }],
+      plans: { cadencesDays: [30, 60], defaultCadenceDays: 30, discountPercent: '10' },
+      shipping: { flat: '5.00', freeFrom: '50.00' }, tax: { mode: 'not_calculated_test_only' },
+      providers: { payments: 'simulator', email: 'capture', tax: 'none', shipping: 'manual' }, target: { kind: 'local' },
+    }));
+    await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e',
+      "const { prepareBrief } = await import('./installation/brief.ts'); await (await prepareBrief('.', 'brief.json')).apply();"], { cwd: target });
+    await rm(resolve(target, 'owned/storefront-proof.json'), { force: true });
+    await run(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], { cwd: target });
+
+    // Verify scaffolded owned client entry sets all 5 custom properties from config.theme.
+    const mainSource = await readFile(join(target, 'owned/client/src/main.tsx'), 'utf8');
+    for (const token of ['--ink', '--paper', '--accent', '--accent-ink', '--border']) {
+      assert.ok(mainSource.includes(token), `expected scaffolded main.tsx to apply ${token}`);
+    }
+    assert.match(mainSource, /document\.documentElement\.style\.setProperty/u);
+
+    const unitDir = join(target, 'owned/client');
+    const sharedDir = join(target, 'shared');
+    await viteBuild({ root: target, logLevel: 'silent' });
+    await viteBuild({ root: unitDir, base: '/_owned-client/', resolve: { alias: { '@starter/shared': sharedDir } }, logLevel: 'silent' });
+    await viteBuild({
+      root: unitDir,
+      resolve: { alias: { '@starter/shared': sharedDir } },
+      build: { ssr: 'src/entry-server.tsx', outDir: 'dist-server' },
+      logLevel: 'silent',
+    });
+
+    const child = spawn(process.execPath, ['host/server.ts', '--port', '0'], { cwd: target, stdio: ['ignore', 'pipe', 'pipe'] });
+    t.after(() => { child.kill('SIGTERM'); });
+    const rl = createInterface({ input: child.stdout! });
+    let origin = '';
+    for await (const line of rl) {
+      const m = /(http:\/\/127\.0\.0\.1:\d+)/u.exec(line);
+      if (m) { origin = m[1]!; break; }
+    }
+    rl.close();
+    assert.ok(origin, 'host did not print listening origin');
+    const response = await fetch(`${origin}/`);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.ok(
+      html.includes(
+        `<style data-openlup-theme>:root{--ink:${customColors.ink};--paper:${customColors.paper};--accent:${customColors.accent};--accent-ink:${customColors.accentInk};--border:${customColors.border}}</style>`,
+      ),
+      'SSR document must inject validated config.theme custom properties into head',
+    );
+  });
 });

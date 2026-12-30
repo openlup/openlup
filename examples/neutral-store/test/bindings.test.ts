@@ -17,7 +17,8 @@ import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { checkedRequesterKey, dispatchAction, customerOperations, pendingBindings, prepareActionSuccess, prepareWireRefusal, requesterKeyFor, type ActionContext } from '../host/bindings.ts';
 import { env } from 'node:process';
 import { applyFixtureLiveStock, fixtureActions } from '../host/fixture-actions.ts';
-import { createApplication } from '../host/server.ts';
+import { buildSsrThemeStyle, createApplication } from '../host/server.ts';
+import { nativeUnitPrice } from '../client/live-quote.ts';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
@@ -2559,4 +2560,66 @@ test('manual return stock defaults readCondition to commerce_return_contents and
   }
   assert.equal(idleQuery.mock.callCount(), 0);
   assert.equal(idleConnect.mock.callCount(), 0);
+});
+
+test('buildSsrThemeStyle emits validated hex custom properties and omits malformed or injected values', () => {
+  assert.equal(
+    buildSsrThemeStyle({ ink: '#102030', paper: '#F4F1EA', accent: '#7a2e1d', accentInk: '#fffef9', border: '#c7b8a1' }),
+    '<style data-openlup-theme>:root{--ink:#102030;--paper:#F4F1EA;--accent:#7a2e1d;--accent-ink:#fffef9;--border:#c7b8a1}</style>',
+  );
+  assert.equal(
+    buildSsrThemeStyle({ ink: '#112233', accent: '#445566' }),
+    '<style data-openlup-theme>:root{--ink:#112233;--accent:#445566}</style>',
+  );
+  assert.equal(
+    buildSsrThemeStyle({
+      ink: '#112233; } body { background: url(https://evil.invalid); }',
+      paper: '</style><script>alert(1)</script>',
+      accent: '#fff',
+      accentInk: 'red',
+      border: undefined as unknown as string,
+    }),
+    '',
+  );
+  assert.equal(buildSsrThemeStyle(undefined), '');
+});
+
+test('managed nativeUnitPrice exposes the unit_price semantic anchor alongside price class and live region', t => {
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  t.after(() => {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      createElement(tag: string) {
+        const attributes = new Map<string, string>();
+        return {
+          tagName: tag.toUpperCase(),
+          className: '',
+          textContent: '',
+          isConnected: false,
+          attributes,
+          setAttribute(name: string, value: string) { attributes.set(name, value); },
+          getAttribute(name: string) { return attributes.get(name) ?? null; },
+          appendChild() {},
+        };
+      },
+      createTextNode(text: string) { return { textContent: text }; },
+    },
+  });
+  const product = config.offer.products[0]!;
+  const element = nativeUnitPrice({
+    config,
+    locale: config.market.defaultLocale,
+    route: { key: 'home', locale: config.market.defaultLocale },
+    catalogueProducts: [{ ...product, minQuantity: 1 }],
+    getCart: () => ({ schemaVersion: 1, configuration: config.id, mode: product.permittedPurchaseModes[0]!, cadenceDays: null, lines: [] }),
+    money: (minor: number) => `${minor}`,
+  } as never, product) as unknown as { className: string; getAttribute(name: string): string | null; textContent: string };
+  assert.equal(element.className, 'price');
+  assert.equal(element.getAttribute('aria-live'), 'polite');
+  assert.equal(element.getAttribute('data-openlup-value'), 'unit_price');
+  assert.equal(element.textContent, `${product.unitPrice.amountMinor}`);
 });

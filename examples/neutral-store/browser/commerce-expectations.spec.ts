@@ -111,7 +111,7 @@ for (const mode of ['one_time', 'subscription'] as const) {
         await page.goto(productPath(product.slug, locale));
         const display = new Intl.NumberFormat(locale, { style: 'currency', currency: profile.currency })
           .format(row.unitMinor / 100);
-        const priceText = page.locator('.product-detail .price');
+        const priceText = page.locator('[data-openlup-value="unit_price"]');
         await expect(priceText, id + ' product_screen_price_missing').toBeVisible();
         await expect(priceText, id + ' stale_product_screen_price').toHaveText(display);
       }

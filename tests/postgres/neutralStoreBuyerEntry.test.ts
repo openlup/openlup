@@ -1,10 +1,13 @@
 /** What a buyer learns before an order exists: that a product is short, and that a US postal code is impossible.
  * The store is a real copy with its own built client. Its real host answers over HTTP on real PostgreSQL. */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createNetServer } from 'node:net';
 import { join, resolve } from 'node:path';
+import { env as processEnv } from 'node:process';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -584,5 +587,166 @@ it('enforces manual-only return stock authority, restocks once with storefront v
     expect(await bindings.readAvailability!(storeConfig, sku)).toBe(0);
   } finally {
     await bindings.close();
+  }
+}, 90_000);
+
+it('wires staff invite and revocation through host/server.ts with immediate session invalidation, self-revoke refusal, last-admin lockout and clean shutdown', async () => {
+  if (!container || !work) throw new Error('PostgreSQL fixture unavailable');
+  const runtimeUrl = new URL(container.connectionString);
+  runtimeUrl.username = 'starter_runtime';
+  runtimeUrl.password = 'synthetic-conformance';
+  const dbUrlFile = join(work, 'runtime-database-url.txt');
+  writeFileSync(dbUrlFile, `${runtimeUrl.toString()}\n`, { mode: 0o600 });
+
+  // Reserve a free loopback port (host/server.ts forbids --port 0 when a database URL is mounted).
+  const probe = createNetServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = probe.address();
+  if (!address || typeof address === 'string') throw new Error('Expected loopback TCP port');
+  const port = address.port;
+  await new Promise<void>(resolveClose => probe.close(() => resolveClose()));
+
+  const storeDir = join(work, 'created');
+  const captureDir = join(storeDir, '.context', 'captured-messages');
+  rmSync(captureDir, { recursive: true, force: true });
+
+  const child = spawn(process.execPath, [
+    '--experimental-strip-types',
+    'host/server.ts',
+    '--configuration', 'supplements',
+    '--port', String(port),
+    '--database-url-file', dbUrlFile,
+  ], {
+    cwd: storeDir,
+    env: { ...processEnv, OPENLUP_EMAIL_MODE: 'capture' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let stderr = '';
+  child.stderr?.setEncoding('utf8');
+  child.stderr?.on('data', chunk => { stderr += chunk; });
+
+  const readLatestOtp = (email: string): string => {
+    const lines = readFileSync(join(captureDir, 'identity.jsonl'), 'utf8').trim().split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const entry = JSON.parse(lines[i]!) as { kind?: string; email?: string; code?: string };
+      if (entry.kind === 'operator_otp' && entry.email?.toLowerCase() === email.toLowerCase() && entry.code) {
+        return entry.code;
+      }
+    }
+    throw new Error(`No captured OTP found for ${email} in ${captureDir}`);
+  };
+
+  try {
+    const rl = createInterface({ input: child.stdout! });
+    let origin = '';
+    for await (const line of rl) {
+      const m = /(http:\/\/127\.0\.0\.1:\d+)/u.exec(line);
+      if (m) { origin = m[1]!; break; }
+    }
+    rl.close();
+    expect(origin, stderr).toBe(`http://127.0.0.1:${port}`);
+
+    // Verify SSR first-paint theme style on the real host.
+    const homeRes = await fetch(`${origin}/`);
+    expect(homeRes.status).toBe(200);
+    const homeHtml = await homeRes.text();
+    const { ink, paper, accent, accentInk, border } = configurations.supplements!.theme;
+    expect(homeHtml).toContain(
+      `<style data-openlup-theme>:root{--ink:${ink};--paper:${paper};--accent:${accent};--accent-ink:${accentInk};--border:${border}}</style>`,
+    );
+
+    const signInOperator = async (email: string): Promise<string> => {
+      const reqRes = await fetch(`${origin}/api/auth/operator/otp/request`, {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1' },
+        body: JSON.stringify({ email }),
+      });
+      expect(reqRes.status).toBe(202);
+      const code = readLatestOtp(email);
+      const verifyRes = await fetch(`${origin}/api/auth/operator/otp/verify`, {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1' },
+        body: JSON.stringify({ email, code }),
+      });
+      expect(verifyRes.status).toBe(200);
+      const cookieHeader = verifyRes.headers.get('set-cookie');
+      expect(cookieHeader).toBeTruthy();
+      return cookieHeader!.split(';', 1)[0]!;
+    };
+
+    const callAction = async (operation: string, payload: Record<string, unknown>, cookie?: string) => {
+      const res = await fetch(`${origin}/api/actions/${operation}`, {
+        method: 'POST',
+        headers: {
+          origin,
+          'content-type': 'application/json',
+          'x-starter-request': '1',
+          'idempotency-key': `staff-${randomUUID()}`,
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      return { status: res.status, body: await res.json() as Record<string, unknown> };
+    };
+
+    // 1. Seeded primary admin signs in and sees adminInvite + adminRemove enabled in workspaceMetadata.
+    const adminCookie = await signInOperator('operator@example.test');
+    const meta = await callAction('operator.workspaceMetadata', {}, adminCookie);
+    expect(meta.status).toBe(200);
+    expect(meta.body).toMatchObject({
+      ok: true,
+      value: {
+        operator: { principalId, email: 'operator@example.test', role: 'admin' },
+        capabilities: { adminInvite: true, adminRemove: true },
+      },
+    });
+
+    // 2. Invite a second operator through the real host wiring.
+    const invitedEmail = `staff-${randomUUID().slice(0, 8)}@example.test`;
+    const invited = await callAction('operator.adminInvite', { email: invitedEmail, role: 'admin' }, adminCookie);
+    expect(invited.status).toBe(200);
+    expect(invited.body).toMatchObject({
+      ok: true,
+      value: { email: invitedEmail, role: 'admin', membershipState: 'invited' },
+    });
+    const invitedPrincipalId = (invited.body.value as { principalId: string }).principalId;
+
+    // 3. Second operator verifies via OTP, activating their invitation and gaining admin access.
+    const secondCookie = await signInOperator(invitedEmail);
+    const secondMeta = await callAction('operator.workspaceMetadata', {}, secondCookie);
+    expect(secondMeta.status).toBe(200);
+    expect(secondMeta.body).toMatchObject({
+      ok: true,
+      value: { operator: { principalId: invitedPrincipalId, email: invitedEmail, role: 'admin' } },
+    });
+
+    // 4. Self-revoke is refused.
+    const selfRevoke = await callAction('operator.adminRemove', { principalId, reason: 'Self revoke test' }, adminCookie);
+    expect(selfRevoke.body).toEqual({ ok: false, code: 'operator_self_revoke_refused' });
+
+    // 5. Primary admin revokes second operator; second operator's active session is immediately invalidated.
+    const removed = await callAction('operator.adminRemove', { principalId: invitedPrincipalId, reason: 'Offboarded' }, adminCookie);
+    expect(removed.status).toBe(200);
+    expect(removed.body).toEqual({
+      ok: true,
+      value: { principalId: invitedPrincipalId, membershipState: 'revoked', sessionsRevoked: true },
+    });
+    const afterRevoke = await callAction('operator.workspaceMetadata', {}, secondCookie);
+    expect(afterRevoke.body).toEqual({ ok: false, code: 'operator_required' });
+
+    // 6. Last-admin lockout prevents revoking/demoting the sole remaining active admin in PostgreSQL.
+    await expect(
+      owner.query("UPDATE public.platform_human_memberships SET role = 'distributor' WHERE principal_id = $1", [principalId]),
+    ).rejects.toThrow('platform_human_last_admin_lockout');
+
+    // 7. SIGTERM closes server, native bindings, directory, and invitation pools cleanly (exit code 0).
+    const exitPromise = once(child, 'exit');
+    child.kill('SIGTERM');
+    const [exitCode] = await exitPromise;
+    expect(exitCode, stderr).toBe(0);
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL');
   }
 }, 90_000);

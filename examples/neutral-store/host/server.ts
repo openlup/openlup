@@ -363,6 +363,46 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
 
 const escapeHtmlText = (v: string) => v.replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;');
 const escapeHtmlAttr = (v: string) => escapeHtmlText(v).replace(/"/gu, '&quot;');
+const validThemeHex = /^#[0-9a-fA-F]{6}$/u;
+const defaultStaffInvitationTtlSeconds = 7 * 24 * 60 * 60;
+
+/** Emit a validated CSS custom-property block for SSR first paint; non-hex tokens are omitted. */
+export function buildSsrThemeStyle(theme?: Partial<StoreConfig['theme']>): string {
+  if (!theme) return '';
+  const entries: readonly [string, unknown][] = [
+    ['--ink', theme.ink],
+    ['--paper', theme.paper],
+    ['--accent', theme.accent],
+    ['--accent-ink', theme.accentInk],
+    ['--border', theme.border],
+  ];
+  const declarations = entries
+    .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && validThemeHex.test(entry[1]))
+    .map(([name, value]) => `${name}:${value}`)
+    .join(';');
+  return declarations ? `<style data-openlup-theme>:root{${declarations}}</style>` : '';
+}
+
+async function createDefaultStaffBinding(connectionString: string, origin?: string) {
+  const { createDirectOperatorIdentityDirectory, createDirectOperatorInvitationStore } = await import('@openlup/platform/identity');
+  const directory = createDirectOperatorIdentityDirectory({ connectionString });
+  let invitations: ReturnType<typeof createDirectOperatorInvitationStore>;
+  try {
+    invitations = createDirectOperatorInvitationStore({ connectionString });
+  } catch (error) {
+    await directory.close().catch(() => undefined);
+    throw error;
+  }
+  return {
+    staff: {
+      directory,
+      invitations,
+      redirectTo: origin ? `${origin}/admin` : '/admin',
+      ttlSeconds: defaultStaffInvitationTtlSeconds,
+    },
+    close: async () => { await Promise.allSettled([directory.close(), invitations.close()]); },
+  };
+}
 const noindexPrefixes = ['/account', '/konto', '/admin', '/pl/admin', '/operator'] as const;
 const matchesSubtreePrefix = (path: string, prefix: string) => {
   const clean = path.length > 1 ? path.replace(/\/+$/u, '') : path;
@@ -465,7 +505,8 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   const offersBySku = route.key === 'home' || route.key === 'catalog' || route.key === 'product' || route.key === 'returns' || route.key === 'terms'
     ? buildSsrOffersBySku(activeConfig, origin, path, catalogueProducts, current) : {};
   const rendered = renderer({ url: `${url.pathname}${url.search}`, origin, config: activeConfig, catalogueProducts, catalogueError, offersBySku });
-  const headTags = `${rendered.canonicalUrl ? `<link rel="canonical" href="${escapeHtmlAttr(rendered.canonicalUrl)}">` : ''}${rendered.jsonLd ? `<script type="application/ld+json">${rendered.jsonLd}</script>` : ''}<script type="application/json" data-openlup-ssr>${rendered.stateJson}</script>`;
+  const themeStyle = buildSsrThemeStyle(activeConfig.theme);
+  const headTags = `${themeStyle}${rendered.canonicalUrl ? `<link rel="canonical" href="${escapeHtmlAttr(rendered.canonicalUrl)}">` : ''}${rendered.jsonLd ? `<script type="application/ld+json">${rendered.jsonLd}</script>` : ''}<script type="application/json" data-openlup-ssr>${rendered.stateJson}</script>`;
   const doc = html
     .replace(/<html\b([^>]*)>/iu, (_, attrs: string) => `<html${/\blang=/iu.test(attrs) ? attrs.replace(/\blang=(?:"[^"]*"|'[^']*'|[^\s>]+)/iu, `lang="${escapeHtmlAttr(rendered.lang)}"`) : ` lang="${escapeHtmlAttr(rendered.lang)}"${attrs}`}>`)
     .replace(/<title>[\s\S]*?<\/title>/iu, () => `<title>${escapeHtmlText(rendered.title)}</title>`)
@@ -974,9 +1015,28 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.emailTransport !== undefined) slotOptions.emailTransport = slot.emailTransport;
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
       if (slot?.decideReturnStock !== undefined) slotOptions.decideReturnStock = slot.decideReturnStock;
-      bindings = await composeNativeBindings(connectionString, originPolicy, config,
-        options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
-        publicationPassword, { readinessJobs: true, ...(requesterKey ? { requesterKey } : {}), ...slotOptions, ...resolvedTaxBindingOption });
+      let closeStaff: (() => Promise<void>) | undefined;
+      if (slotOptions.staff === undefined) {
+        const staffOrigin = origins[0]?.origin ?? (configuredPort > 0 ? `http://127.0.0.1:${configuredPort}` : undefined);
+        const created = await createDefaultStaffBinding(connectionString, staffOrigin);
+        slotOptions.staff = created.staff;
+        closeStaff = created.close;
+      }
+      try {
+        bindings = await composeNativeBindings(connectionString, originPolicy, config,
+          options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
+          publicationPassword, { readinessJobs: true, ...(requesterKey ? { requesterKey } : {}), ...slotOptions, ...resolvedTaxBindingOption });
+      } catch (error) {
+        await closeStaff?.();
+        throw error;
+      }
+      if (closeStaff) {
+        const closeBindings = bindings.close.bind(bindings);
+        const closeDefaultStaff = closeStaff;
+        bindings.close = async () => {
+          await Promise.allSettled([closeBindings(), closeDefaultStaff()]);
+        };
+      }
       bindings.requesterKey = requesterKey;
     }
     if (connectionString && options.worker) {
@@ -985,10 +1045,16 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
     mode = { dataMode: connectionString ? 'database' : 'preview', ...(cutover ? { cutover } : {}) };
   }
   const viteDevSlot: ViteDevSlot | undefined = attachViteDev ? {} : undefined;
-  const server = createApplication(bindings, undefined, undefined, mode, ownedStoreMount, viteDevSlot);
-  if (attachViteDev && viteDevSlot) {
-    const allowedHosts = origins.length ? [...new Set(origins.map(origin => origin.hostname))] : ['127.0.0.1', 'localhost'];
-    viteDevSlot.current = await attachViteDev({ server, allowedHosts, unit, applicationRoot });
+  let server: ReturnType<typeof createApplication>;
+  try {
+    server = createApplication(bindings, undefined, undefined, mode, ownedStoreMount, viteDevSlot);
+    if (attachViteDev && viteDevSlot) {
+      const allowedHosts = origins.length ? [...new Set(origins.map(origin => origin.hostname))] : ['127.0.0.1', 'localhost'];
+      viteDevSlot.current = await attachViteDev({ server, allowedHosts, unit, applicationRoot });
+    }
+  } catch (error) {
+    await bindings.close();
+    throw error;
   }
   server.requestTimeout = 25000;
   server.headersTimeout = 10000;

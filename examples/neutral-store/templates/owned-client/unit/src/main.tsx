@@ -40,7 +40,24 @@ const mountNode = document.getElementById('root')!;
 const initialSsr = readSsrState();
 const cleanPath = (path = location.pathname) => (path.length > 1 ? path.replace(/\/+$/u, '') : path);
 
+const validThemeHex = /^#[0-9a-fA-F]{6}$/u;
+
 void configuration().then(({ config, sandboxPayments, ownedClientPaths }) => {
+  const theme = config.theme;
+  if (theme) {
+    const tokens: readonly [string, unknown][] = [
+      ['--ink', theme.ink],
+      ['--paper', theme.paper],
+      ['--accent', theme.accent],
+      ['--accent-ink', theme.accentInk],
+      ['--border', theme.border],
+    ];
+    for (const [name, value] of tokens) {
+      if (typeof value === 'string' && validThemeHex.test(value)) {
+        document.documentElement.style.setProperty(name, value);
+      }
+    }
+  }
   const sandbox = sandboxPayments === true;
   // A direct cart, builder or checkout visit has no server-rendered catalogue.
   // Only an explicitly unbound store without alignment requirements uses configured products.
