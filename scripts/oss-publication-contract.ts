@@ -10,6 +10,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "examples/neutral-store/client-unit.mjs",
   "examples/neutral-store/dev.mjs",
   "examples/neutral-store/extract.mjs",
+  "examples/neutral-store/host/entrypoint.ts",
   "examples/neutral-store/host/server.ts",
   "examples/neutral-store/host/worker.ts",
   "examples/neutral-store/host/capabilities.ts",

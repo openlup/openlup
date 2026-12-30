@@ -136,10 +136,26 @@ The supplied portable composition covers the reference card provider only.
 This local recipe does not qualify a production deployment. Use the
 [supported release composition](../../.github/INSTALL_SUPPORT_POLICY.md) for installation support.
 
+## Portable container blueprints
+
+Declarative deployment blueprints for the unchanged starter container image (`OPENLUP_ROLE` entrypoint with `/healthz`, `OPENLUP_TRUSTED_PROXY=private-cidr`, persistent `OPENLUP_DATA_DIR`, and PostgreSQL 16) live under:
+
+- [Railway blueprint and guide](../railway/README.md) ([`railway.json`](../railway/railway.json))
+- [Render blueprint and guide](../render/README.md) ([`render.yaml`](../render/render.yaml))
+
+Verify the starter `Dockerfile` and portable blueprint manifests offline:
+
+```sh
+node deploy/neutral-store/prove.mjs blueprints .
+node --test deploy/neutral-store/prove.test.mjs
+```
+
 ## Current limits
 
-The starter runs on its local demonstration database only; a hosted database
-connection is not part of this release.
+The local Compose proof above exercises only the disposable demonstration
+database; external PostgreSQL 16 deployment uses the qualified-admin
+`OPENLUP_ROLE=install` path documented in the Railway and Render blueprint
+guides and does not by itself establish production qualification.
 See the [starter’s limits](../../packages/core/docs/guide/reference/limits.md).
 
 ## Executed data proof

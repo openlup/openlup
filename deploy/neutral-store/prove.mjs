@@ -32,9 +32,128 @@ export function rollbackDecision(observations) {
 export function parseArguments(args) {
   const [command, ...values] = args;
   if (command === 'digest' && values.length === 3) return { command, values };
-  if (command === 'edge' && values.length === 1) return { command, values };
+  if ((command === 'edge' || command === 'blueprints') && values.length === 1) return { command, values };
   if (['rollback', 'data-rollback'].includes(command) && values.length === 2) return { command, values };
-  throw new Error('usage: prove.mjs digest <A> <B> <restored-A> | edge <checkout> | rollback <prepared-app> <scratch-parent> | data-rollback <prepared-app> <scratch-parent>');
+  throw new Error('usage: prove.mjs digest <A> <B> <restored-A> | edge <checkout> | blueprints <checkout> | rollback <prepared-app> <scratch-parent> | data-rollback <prepared-app> <scratch-parent>');
+}
+
+const REQUIRED_SYNC_FALSE_SECRETS = ['OPENLUP_OTP_SECRET', 'OPENLUP_OAUTH_COOKIE_SECRET', 'OPENLUP_QUOTE_ACCEPTANCE_KEY'];
+const ALL_SECRET_KEYS = [...REQUIRED_SYNC_FALSE_SECRETS, 'DATABASE_URL', 'OPENLUP_INSTALL_DATABASE_URL', 'OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN'];
+const HARDCODED_SECRET_PATTERN = /(?:postgres(?:ql)?:\/\/\S+|Bearer\s+\S+|\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]+|\/Users\/|\/home\/)/u;
+
+function yamlValue(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const quote = trimmed[0];
+  if ((quote === '"' || quote === "'") && trimmed.endsWith(quote) && trimmed.length >= 2) return trimmed.slice(1, -1);
+  return trimmed.replace(/\s+#.*$/u, '').trim();
+}
+
+function parseRenderBlueprint(source) {
+  const parsed = { services: [], databases: [] };
+  let section = null, item = null, itemIndent = -1, sub = null, subIndent = -1, envItem = null, fromDbIndent = -1;
+  const kv = text => /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/u.exec(text);
+  for (const line of String(source ?? '').split(/\r?\n/u)) {
+    const text = line.trimStart();
+    if (!text || text.startsWith('#')) continue;
+    const indent = line.length - text.length;
+    if (indent === 0) {
+      section = text.startsWith('services:') ? 'services' : text.startsWith('databases:') ? 'databases' : null;
+      item = sub = envItem = null; itemIndent = subIndent = fromDbIndent = -1;
+      continue;
+    }
+    if (!section) continue;
+    if (text.startsWith('- ')) {
+      const m = kv(text.slice(2));
+      if (item === null || indent <= itemIndent) {
+        itemIndent = indent; sub = envItem = null; subIndent = fromDbIndent = -1;
+        item = section === 'services' ? { envVars: [] } : {};
+        parsed[section].push(item);
+        if (m) item[m[1]] = yamlValue(m[2]);
+      } else if (section === 'services' && sub === 'envVars') {
+        fromDbIndent = -1; envItem = {}; item.envVars.push(envItem);
+        if (m) {
+          if (m[1] === 'fromDatabase') { envItem.fromDatabase = {}; fromDbIndent = indent + 2; }
+          else envItem[m[1]] = yamlValue(m[2]);
+        }
+      }
+      continue;
+    }
+    const m = kv(text);
+    if (!m || !item) continue;
+    const [, key, raw] = m;
+    if (section === 'databases') { item[key] = yamlValue(raw); continue; }
+    if (sub && indent <= subIndent) { sub = envItem = null; subIndent = fromDbIndent = -1; }
+    if (sub === 'disk') item.disk[key] = yamlValue(raw);
+    else if (sub === 'envVars' && envItem) {
+      if (fromDbIndent >= 0 && indent > fromDbIndent) envItem.fromDatabase[key] = yamlValue(raw);
+      else {
+        fromDbIndent = -1;
+        if (key === 'fromDatabase') { envItem.fromDatabase = {}; fromDbIndent = indent; }
+        else envItem[key] = yamlValue(raw);
+      }
+    } else if (key === 'disk') { sub = 'disk'; subIndent = indent; item.disk = {}; }
+    else if (key === 'envVars') { sub = 'envVars'; subIndent = indent; }
+    else item[key] = yamlValue(raw);
+  }
+  return parsed;
+}
+
+/** Offline static validation for starter Dockerfile, Railway JSON, and Render Blueprint YAML. */
+export function validatePortableBlueprints({ dockerfile, railwayJson, renderYaml }) {
+  const findings = [];
+  const check = (file, rule, ok) => { if (!ok) findings.push({ file, rule }); };
+  const dockerLines = String(dockerfile ?? '').split(/\r?\n/u);
+  check('Dockerfile', 'base-image-line-1', dockerLines[0] === 'FROM node:24.24.0-bookworm-slim AS application');
+  check('Dockerfile', 'single-stage', (String(dockerfile ?? '').match(/^FROM /gmu)?.length ?? 0) === 1);
+  check('Dockerfile', 'entrypoint-cmd', /CMD\s+\["node",\s*"--experimental-strip-types",\s*"host\/entrypoint\.ts"\]/u.test(dockerfile));
+  check('Dockerfile', 'healthz-probe', /\/healthz\b/u.test(dockerfile));
+  check('Dockerfile', 'no-hardcoded-secrets', !HARDCODED_SECRET_PATTERN.test(dockerfile));
+
+  let railway;
+  try { railway = JSON.parse(railwayJson); } catch { railway = null; }
+  const isObj = railway !== null && typeof railway === 'object' && !Array.isArray(railway);
+  check('deploy/railway/railway.json', 'valid-json', isObj);
+  check('deploy/railway/railway.json', 'dockerfile-builder', isObj && railway.build?.builder === 'DOCKERFILE' && railway.build?.dockerfilePath === 'Dockerfile');
+  check('deploy/railway/railway.json', 'healthcheck-path', isObj && railway.deploy?.healthcheckPath === '/healthz');
+  check('deploy/railway/railway.json', 'restart-policy', isObj && typeof railway.deploy?.restartPolicyType === 'string' && railway.deploy.restartPolicyType.length > 0);
+  check('deploy/railway/railway.json', 'no-hardcoded-secrets', !HARDCODED_SECRET_PATTERN.test(railwayJson));
+
+  const render = String(renderYaml ?? '');
+  const bp = parseRenderBlueprint(render);
+  const web = bp.services.find(s => s.type === 'web'), worker = bp.services.find(s => s.type === 'worker'), db = bp.databases[0];
+  const envEntries = (svc, key) => (svc?.envVars ?? []).filter(e => e.key === key);
+  const envOf = (svc, key) => envEntries(svc, key)[0];
+  check('deploy/render/render.yaml', 'services-and-databases', Boolean(web && worker && db));
+  check('deploy/render/render.yaml', 'web-service-docker', web?.runtime === 'docker' && web?.dockerfilePath === './Dockerfile' && web?.healthCheckPath === '/healthz');
+  check('deploy/render/render.yaml', 'worker-service-docker', worker?.runtime === 'docker' && worker?.dockerfilePath === './Dockerfile');
+  check('deploy/render/render.yaml', 'web-and-worker-roles', envOf(web, 'OPENLUP_ROLE')?.value === 'web' && envOf(worker, 'OPENLUP_ROLE')?.value === 'worker');
+  check('deploy/render/render.yaml', 'trusted-proxy-private-cidr', envOf(web, 'OPENLUP_TRUSTED_PROXY')?.value === 'private-cidr');
+  const dbUrls = bp.services.flatMap(svc => envEntries(svc, 'DATABASE_URL'));
+  check('deploy/render/render.yaml', 'database-url-restricted', Boolean(envOf(web, 'DATABASE_URL') && envOf(worker, 'DATABASE_URL'))
+    && dbUrls.every(e => e.sync === 'false' && !e.fromDatabase && !Object.hasOwn(e, 'value')));
+  const roleMode = envOf(web, 'OPENLUP_INSTALL_ROLE_MODE')?.value;
+  check('deploy/render/render.yaml', 'install-role-mode', (roleMode === 'installer-managed' && envEntries(web, 'OPENLUP_OPERATOR_ROLE').length === 0)
+    || roleMode === 'operator-provisioned');
+  const webDataDir = envOf(web, 'OPENLUP_DATA_DIR')?.value;
+  check('deploy/render/render.yaml', 'data-dir-mount', web?.disk?.mountPath === '/var/data' && webDataDir === '/var/data'
+    && bp.services.every(svc => envOf(svc, 'OPENLUP_DATA_DIR')?.value !== '/var/data' || svc.disk?.mountPath === '/var/data'));
+  const preDeploy = web?.preDeployCommand ?? '';
+  const preDataDir = /\bOPENLUP_DATA_DIR=(\S+)/u.exec(preDeploy)?.[1];
+  check('deploy/render/render.yaml', 'install-predeploy', /\bOPENLUP_ROLE=install\b/u.test(preDeploy) && /host\/entrypoint\.ts\b/u.test(preDeploy)
+    && (webDataDir !== '/var/data' || (Boolean(preDataDir) && preDataDir !== '/var/data')));
+  check('deploy/render/render.yaml', 'postgres-16', db?.postgresMajorVersion === '16');
+  check('deploy/render/render.yaml', 'postgres-plan-valid', Boolean(db?.plan) && db.plan !== 'starter');
+  for (const key of ALL_SECRET_KEYS) {
+    const entries = bp.services.flatMap(svc => envEntries(svc, key));
+    const noHardcoded = entries.every(e => !Object.hasOwn(e, 'value'));
+    const webEntry = envOf(web, key);
+    const present = REQUIRED_SYNC_FALSE_SECRETS.includes(key) ? webEntry?.sync === 'false'
+      : key === 'OPENLUP_INSTALL_DATABASE_URL' ? Boolean(webEntry && (webEntry.sync === 'false' || webEntry.fromDatabase)) : true;
+    check('deploy/render/render.yaml', `secret-${key}`, noHardcoded && present);
+  }
+  check('deploy/render/render.yaml', 'no-hardcoded-secrets', !HARDCODED_SECRET_PATTERN.test(render));
+  return findings;
 }
 
 /** Conservative source-text check, not a general JavaScript security analyser. */
@@ -455,6 +574,16 @@ networks:
 export async function main(args) {
   const { command, values } = parseArguments(args);
   if (command === 'digest') return compareDigests(...values);
+  if (command === 'blueprints') {
+    const root = resolve(values[0]);
+    const findings = validatePortableBlueprints({
+      dockerfile: readFileSync(join(root, 'examples/neutral-store/Dockerfile'), 'utf8'),
+      railwayJson: readFileSync(join(root, 'deploy/railway/railway.json'), 'utf8'),
+      renderYaml: readFileSync(join(root, 'deploy/render/render.yaml'), 'utf8'),
+    });
+    if (findings.length) throw new Error('blueprint_check_failed: ' + JSON.stringify(findings));
+    return { checked: ['examples/neutral-store/Dockerfile', 'deploy/railway/railway.json', 'deploy/render/render.yaml'], findings: 0 };
+  }
   if (command === 'edge') {
     const root = resolve(values[0]);
     const files = [...sourceFiles(join(root, 'examples/neutral-store')), ...sourceFiles(recipeDirectory)];

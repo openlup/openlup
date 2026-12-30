@@ -970,6 +970,22 @@
       "class": "public-output"
     },
     {
+      "path": "deploy/railway/README.md",
+      "class": "public-output"
+    },
+    {
+      "path": "deploy/railway/railway.json",
+      "class": "public-output"
+    },
+    {
+      "path": "deploy/render/README.md",
+      "class": "public-output"
+    },
+    {
+      "path": "deploy/render/render.yaml",
+      "class": "public-output"
+    },
+    {
       "path": "docker-compose.identity-oidc.yml",
       "class": "public-output"
     },
@@ -2282,6 +2298,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/entrypoint.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/fixture-actions.ts",
       "class": "public-output"
     },
@@ -3459,6 +3479,10 @@
     },
     {
       "path": "examples/neutral-store/test/editor-mail.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/entrypoint.test.ts",
       "class": "public-output"
     },
     {

@@ -408,6 +408,9 @@ test('projectToSkeletonSnapshot upgrades _managed/ files with zero conflicts whi
     schemaVersion: 0,
   });
   assert.ok(applied.applied.includes('Dockerfile'));
+  const skeletonDockerfile = await readFile(join(target, 'Dockerfile'), 'utf8');
+  assert.match(skeletonDockerfile, /"_managed\/host\/entrypoint\.ts"/u);
+  assert.doesNotMatch(skeletonDockerfile, /"host\/entrypoint\.ts"/u);
   assert.equal((await readFile(join(target, 'owned/copy.ts'), 'utf8')), customCopy);
   const afterPkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'));
   assert.equal(afterPkg.dependencies['merchant-ui-kit'], '^1.0.0');

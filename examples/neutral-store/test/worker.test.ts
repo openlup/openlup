@@ -9,6 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { superviseWorker } from '../host/background-work.ts';
+import { resolveEntrypointInvocation } from '../host/entrypoint.ts';
 import { parseStandaloneWorkerOptions, runSandboxInvoices, runWorker, storeWorkerJobs, type WorkerJob } from '../host/worker.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
@@ -35,7 +36,11 @@ test('--worker is a host switch without a value, and every ordinary start comman
   assert.equal(parseHostArguments(['--port', '4320']).worker, undefined);
   const file = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
   assert.match(JSON.parse(file('package.json')).scripts.start, /host\/server\.ts.* --worker\b/u);
-  if (file('ownership.json').includes('Dockerfile')) assert.match(file('Dockerfile'), /"host\/server\.ts".*"--worker"/u);
+  if (file('ownership.json').includes('Dockerfile')) {
+    assert.match(file('Dockerfile'), /"host\/entrypoint\.ts"/u);
+    const defaultStart = resolveEntrypointInvocation({}, [], new URL('../host/', import.meta.url));
+    assert.ok(defaultStart.args.some(arg => arg.endsWith('host/server.ts')) && defaultStart.args.includes('--worker'));
+  }
   assert.match(file('lifecycle.mjs'), /host\/server\.ts'\), \.\.\.args,[^;]*'--worker'/u);
 });
 
