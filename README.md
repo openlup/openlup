@@ -244,16 +244,16 @@ Install every package you use at the same exact version, and upgrade them togeth
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.25.0
-([upgrade notes](packages/core/docs/guide/upgrade/v1-25-0.md),
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.26.0
+([upgrade notes](packages/core/docs/guide/upgrade/v1-26-0.md),
 [all releases](https://github.com/openlup/openlup/releases)). Earlier notes are in the
 [upgrade index](packages/core/docs/guide/upgrade/README.md).
 
-In 1.25.0, the starter worker schedules sandbox invoices when enabled.
-Stores that declare manual stock ownership can decide how to restock
-returns without a custom binding. For eligible orders, the first manual
-parcel records delivery details for replacements. US test renewal recovery
-stays manual by default.
+In 1.26.0, you can run the starter web service and worker separately
+against external PostgreSQL 16. The same image handles one-time installation.
+The [Railway](deploy/railway/README.md) and [Render](deploy/render/README.md)
+examples show how to configure the services. The starter CLI can back up and restore
+an external store.
 
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath
