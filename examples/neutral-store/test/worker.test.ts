@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -9,7 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { superviseWorker } from '../host/background-work.ts';
-import { runSandboxInvoices, runWorker, storeWorkerJobs, type WorkerJob } from '../host/worker.ts';
+import { parseStandaloneWorkerOptions, runSandboxInvoices, runWorker, storeWorkerJobs, type WorkerJob } from '../host/worker.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { starterDiagnostic } from '../shared/refusals.ts';
@@ -300,5 +300,127 @@ test('a worker that cannot go on prints one line with a code, and no address, me
   for (const raise of ["throw new Error('private-word')", "Promise.reject(new Error('private-word'))", "throw Object.assign(new Error('x'), { code: 'ORDER20260401A' })"]) {
     assert.deepEqual(realWorker('postgresql://127.0.0.1:1/store', `process.once('message', () => { setImmediate(() => { ${raise}; }); });`),
       { status: 1, stderr: '', stdout: line });
+  }
+});
+
+test('standalone worker option parsing resolves CLI flags over env, supports url files and fails closed', () => {
+  const dbUrl = 'postgresql://starter_runtime@127.0.0.1:5432/neutral_store';
+  const fromEnv = parseStandaloneWorkerOptions(['--standalone'], {
+    DATABASE_URL: dbUrl,
+    OPENLUP_CONFIGURATION: 'supplements',
+    OPENLUP_PUBLIC_ORIGIN: 'https://shop.example.test/',
+    OPENLUP_CAPTURE_DIRECTORY: '/tmp/worker-capture',
+  });
+  assert.deepEqual(fromEnv, {
+    connectionString: dbUrl,
+    configuration: 'supplements',
+    publicOrigin: 'https://shop.example.test',
+    captureDirectory: '/tmp/worker-capture',
+  });
+  const fromFlags = parseStandaloneWorkerOptions([
+    '--standalone', '--database-url-file', '/private/db.url', '--configuration', 'coffee',
+    '--public-origin', 'http://127.0.0.1:4319', '--capture-directory', '/tmp/cli-capture', '--renewal-every-seconds', '45',
+  ], { DATABASE_URL: 'postgresql://ignored@127.0.0.1:5432/other', OPENLUP_CONFIGURATION: 'supplements' },
+  path => { assert.equal(path, '/private/db.url'); return `  ${dbUrl}\n`; });
+  assert.deepEqual(fromFlags, {
+    connectionString: dbUrl,
+    configuration: 'coffee',
+    publicOrigin: 'http://127.0.0.1:4319',
+    captureDirectory: '/tmp/cli-capture',
+    renewalEverySeconds: 45,
+  });
+  const config = store(changed => { changed.purchase.taxBasis = 'tax_exclusive'; changed.renewal.cadenceSeconds = 300; });
+  assert.deepEqual(
+    storeWorkerJobs(dbUrl, config, 'http://127.0.0.1:4319', { renewalEverySeconds: 600 }).slice(0, 2).map(job => [job.name, job.everySeconds, job.stuckAfterSeconds]),
+    [['renewal', 600, 1200], ['tax', 600, 1200]],
+  );
+  for (const [args, sourceEnv, expectedCode] of [
+    [['--standalone'], {}, /starter_worker_database_url_missing/u],
+    [['--standalone', '--database-url', 'https://example.test/db'], {}, /starter_worker_database_url_invalid/u],
+    [['--standalone', '--database-url', dbUrl, '--database-url-file', '/tmp/a'], {}, /starter_worker_database_url_conflict/u],
+    [['--standalone', '--database-url', dbUrl, '--public-origin', 'https://shop.example.test/path'], {}, /starter_worker_public_origin_invalid/u],
+    [['--standalone', '--database-url', dbUrl, '--renewal-every-seconds', '0'], {}, /starter_worker_renewal_interval_invalid/u],
+    [['--standalone', '--database-url', dbUrl, '--renewal-every-seconds', '90000'], {}, /starter_worker_renewal_interval_invalid/u],
+    [['--standalone', '--unknown-flag', '1'], { DATABASE_URL: dbUrl }, /starter_worker_argument_unknown/u],
+    [['--standalone', '--configuration'], { DATABASE_URL: dbUrl }, /starter_worker_argument_value_required/u],
+    [['--standalone', '--database-url', '   '], { DATABASE_URL: dbUrl }, /starter_worker_argument_value_required/u],
+    [['--standalone', '--configuration', '  '], { DATABASE_URL: dbUrl, OPENLUP_CONFIGURATION: 'supplements' }, /starter_worker_argument_value_required/u],
+    [['--standalone', '--public-origin', '   '], { DATABASE_URL: dbUrl, OPENLUP_PUBLIC_ORIGIN: 'https://shop.example.test' }, /starter_worker_argument_value_required/u],
+    [['--standalone', '--capture-directory', '  '], { DATABASE_URL: dbUrl, OPENLUP_CAPTURE_DIRECTORY: '/tmp/cap' }, /starter_worker_argument_value_required/u],
+    [['--standalone', '--standalone'], { DATABASE_URL: dbUrl }, /starter_worker_argument_duplicate/u],
+  ] as const) {
+    assert.throws(() => parseStandaloneWorkerOptions(args, sourceEnv), expectedCode, JSON.stringify(args));
+  }
+  assert.throws(() => parseStandaloneWorkerOptions(['--standalone', '--database-url-file', '/missing'], {}, () => { throw new Error('ENOENT'); }),
+    /starter_worker_database_url_unreadable/u);
+  for (const invalidInterval of [0, -1, 1.5, 86_401]) {
+    assert.throws(() => storeWorkerJobs(dbUrl, config, 'http://127.0.0.1:4319', { renewalEverySeconds: invalidInterval }),
+      /starter_worker_renewal_interval_invalid/u, String(invalidInterval));
+  }
+});
+
+test('standalone worker starts without parent IPC, handles symlinked entrypoints, enforces origin TLS, and stops cleanly on SIGTERM', async () => {
+  const workerFile = fileURLToPath(new URL('../host/worker.ts', import.meta.url));
+  const noIpc = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', workerFile], { encoding: 'utf8', env: {} });
+  assert.deepEqual({ status: noIpc.status, stdout: noIpc.stdout, stderr: noIpc.stderr },
+    { status: 1, stderr: '', stdout: 'background work: {"state":"failed","code":"starter_worker_standalone_required"}\n' });
+
+  const missingDb = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', workerFile, '--standalone'], { encoding: 'utf8', env: {} });
+  assert.deepEqual({ status: missingDb.status, stdout: missingDb.stdout, stderr: missingDb.stderr },
+    { status: 1, stderr: '', stdout: 'background work: {"state":"failed","code":"starter_worker_database_url_missing"}\n' });
+
+  // Invoking host/worker.ts through a symlink must execute main() rather than exiting 0 silently.
+  const linkDir = await mkdtemp(join(tmpdir(), 'starter-worker-link-'));
+  try {
+    const linkedWorker = join(linkDir, 'worker-link.ts');
+    await symlink(workerFile, linkedWorker);
+    const viaSymlink = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', linkedWorker, '--standalone'], { encoding: 'utf8', env: {} });
+    assert.deepEqual({ status: viaSymlink.status, stdout: viaSymlink.stdout, stderr: viaSymlink.stderr },
+      { status: 1, stderr: '', stdout: 'background work: {"state":"failed","code":"starter_worker_database_url_missing"}\n' });
+  } finally {
+    await rm(linkDir, { recursive: true, force: true });
+  }
+
+  // Non-loopback cleartext HTTP public origin is rejected unless explicitly allowed by store config.
+  const insecureOrigin = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', workerFile, '--standalone',
+    '--database-url', 'postgresql://starter_runtime@127.0.0.1:1/store', '--public-origin', 'http://shop.example.test'], { encoding: 'utf8', env: {} });
+  assert.deepEqual({ status: insecureOrigin.status, stdout: insecureOrigin.stdout, stderr: insecureOrigin.stderr },
+    { status: 1, stderr: '', stdout: 'background work: {"state":"failed","code":"starter_public_origin_tls_required"}\n' });
+
+  const connRefused = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', workerFile, '--standalone',
+    '--database-url', 'postgresql://secret-user:secret-pass@127.0.0.1:1/store'], { encoding: 'utf8', env: {} });
+  assert.deepEqual({ status: connRefused.status, stdout: connRefused.stdout, stderr: connRefused.stderr },
+    { status: 1, stderr: '', stdout: 'background work: {"state":"failed","code":"starter_worker_stopped","cause":"ECONNREFUSED"}\n' });
+
+  // Mock pg.Client advisory lock via --import hook to prove clean non-IPC standby startup, advisory lock key, and SIGTERM exit.
+  const configId = Object.values(configurations)[0]!.id;
+  const mockLock = `import pg from ${JSON.stringify(import.meta.resolve('pg'))};
+    pg.Client.prototype.connect = async function() {};
+    pg.Client.prototype.end = async function() {};
+    pg.Client.prototype.query = async function(sql, params) {
+      if (String(sql).includes('pg_try_advisory_lock') && params?.[0] === ${JSON.stringify(`neutral-store-worker:${configId}`)}) {
+        return { rows: [{ held: false }] };
+      }
+      return { rows: [] };
+    };`;
+  const child = spawn(process.execPath, [
+    '--experimental-strip-types', '--no-warnings',
+    '--import', `data:text/javascript,${encodeURIComponent(mockLock)}`,
+    workerFile, '--standalone', '--configuration', configId, '--renewal-every-seconds', '3600',
+  ], { env: { DATABASE_URL: 'postgresql://starter_runtime@127.0.0.1:5432/neutral_store' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const readyLine = `background work: {"state":"ready","configuration":${JSON.stringify(configId)}}\n`;
+  try {
+    await until(() => stdout.includes(readyLine));
+    child.kill('SIGTERM');
+    const code = await new Promise<number | null>(done => child.once('exit', exitCode => done(exitCode)));
+    assert.equal(code, 0, stderr);
+    assert.equal(stderr, '');
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL');
   }
 });

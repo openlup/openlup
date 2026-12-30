@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import type { IncomingMessage } from 'node:http';
 import { pendingBindings, requesterKeyFor } from '../host/bindings.ts';
-import { canonicalAddress, containerTrustedProxy, hostRequesterKey } from '../host/requester.ts';
+import { canonicalAddress, containerTrustedProxy, hostRequesterKey, parseTrustedProxy, PRIVATE_CIDR_PRESET } from '../host/requester.ts';
 import { createApplication } from '../host/server.ts';
 import { parseHostArguments } from '../shared/config.ts';
 import { configurations } from '../owned/store.config.ts';
@@ -59,8 +59,9 @@ test('a proxy that names no address keeps its own shared key and says so once', 
   assert.doesNotMatch(lines[0]!, /\d+\.\d+/u);
 });
 
-test('the trusted proxy is one address, with a database and without a second rule', () => {
-  for (const wrong of ['10.0.0.0/8', '10.0.0.1,10.0.0.2', '*', 'gateway', 'proxy.example.test', '010.0.0.1'])
+test('invalid trusted proxies fail closed, and trusted proxies require a database without a second rule', () => {
+  for (const wrong of ['', '10.0.0.1,', ',10.0.0.1', '10.0.0.1,,10.0.0.2', '10.0.0.0/0', '10.0.0.0/33', '10.0.0.0/08', '10.0.0.0/-1',
+    '10.0.0.0/', '10.0.0.0/8/16', 'fd00::/0', 'fd00::/129', '::ffff:10.0.0.0/104', '::ffff:10.0.0.0/8', '*', 'gateway', 'proxy.example.test', '010.0.0.1'])
     assert.throws(() => hostRequesterKey(wrong, undefined), /^Error: starter_trusted_proxy_invalid\n[\s\S]*Fix: /u, wrong);
   assert.throws(() => hostRequesterKey(proxy, () => undefined), /^Error: starter_trusted_proxy_conflict\n[\s\S]*Fix: /u);
   assert.throws(() => hostRequesterKey(undefined, 'peer'), /OPENLUP_E_STARTER_REQUESTER_KEY_INVALID/u);
@@ -68,6 +69,35 @@ test('the trusted proxy is one address, with a database and without a second rul
   assert.equal(parseHostArguments(['--database-url-file', 'url', '--trusted-proxy', proxy]).trustedProxy, proxy);
   for (const args of [['--trusted-proxy', proxy], ['--data-mode', 'fixture', '--trusted-proxy', proxy]])
     assert.throws(() => parseHostArguments(args), /^Error: starter_trusted_proxy_invalid\n/u);
+});
+
+test('CIDR ranges, comma-separated lists and private-cidr preset match rotating proxies and walk multi-hop chains right-to-left', () => {
+  const matcher = parseTrustedProxy('private-cidr');
+  assert.equal(matcher.entries.length, PRIVATE_CIDR_PRESET.split(',').length);
+  for (const inside of ['10.0.0.1', '10.255.255.254', '::ffff:10.1.2.3', '172.16.0.1', '172.31.255.254', '192.168.1.5',
+    '100.64.0.0', '100.127.255.255', 'fc00::1', 'fd12:3456::9']) {
+    assert.equal(matcher.matches(inside), true, inside);
+  }
+  for (const outside of ['11.0.0.1', '172.15.255.255', '172.32.0.1', '192.169.0.1', '100.63.255.255', '100.128.0.0',
+    '203.0.113.7', 'fe80::1', '2001:db8::1', 'not-an-ip']) {
+    assert.equal(matcher.matches(outside), false, outside);
+  }
+  const lines: string[] = [];
+  const key = hostRequesterKey('10.0.0.0/8, 100.64.0.0/10, fd00::/8', undefined, line => { lines.push(line); })!;
+  // Multi-hop chain: spoofed leftmost IP is ignored, trusted proxy hop is skipped, rightmost untrusted buyer IP wins.
+  assert.equal(key(request('10.4.2.1', '198.51.100.9, 203.0.113.7, 100.64.1.2')), digest('203.0.113.7'));
+  assert.equal(key(request('::ffff:100.64.9.8', ['198.51.100.9', '203.0.113.7', 'fd00::1'])), digest('203.0.113.7'));
+  // IPv6 buyer behind IPv6 ULA proxy preserves /64 bucketing.
+  assert.equal(key(request('fd00::99', '2001:db8:1:2::5, fd00::10')), key(request('fd00::99', '2001:db8:1:2:ffff::9')));
+  // Untrusted peer cannot spoof X-Forwarded-For.
+  assert.equal(key(request('198.51.100.5', '203.0.113.7')), requesterKeyFor(request('198.51.100.5')));
+  // All-trusted chain or broken hop falls back to peer key and warns once.
+  assert.equal(key(request('10.4.2.1', '10.0.0.1, 100.64.1.2')), requesterKeyFor(request('10.4.2.1')));
+  assert.equal(key(request('10.4.2.1', '203.0.113.7, garbage, 10.0.0.1')), requesterKeyFor(request('10.4.2.1')));
+  assert.equal(lines.length, 1);
+  // containerTrustedProxy passes CIDR lists and private-cidr through without reading /proc/net/route.
+  assert.equal(containerTrustedProxy('private-cidr', () => { throw new Error('not read'); }), 'private-cidr');
+  assert.equal(containerTrustedProxy('10.0.0.0/8,fd00::/8', () => { throw new Error('not read'); }), '10.0.0.0/8,fd00::/8');
 });
 
 test('a container reads its own default gateway only for the word gateway', () => {

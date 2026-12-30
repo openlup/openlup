@@ -2452,3 +2452,42 @@ test('CLI readiness --json observes real application.status bindings to exit 0, 
     assert.equal(oneLine(refused.stdout).findings[0].code, 'starter_storefront_selection_unsellable');
   }
 });
+
+test('serve-demo and refusals surface OPENLUP_E_STARTER_REQUESTER_KEY_INVALID cleanly', () => {
+  const refusals = spawnSync('./lifecycle', ['refusals', '--json'], { cwd: root, encoding: 'utf8', env: { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } });
+  assert.equal(refusals.status, 0, refusals.stderr);
+  const table = oneLine(refusals.stdout);
+  assert.ok(table.OPENLUP_E_STARTER_REQUESTER_KEY_INVALID?.fix && table.OPENLUP_E_STARTER_REQUESTER_KEY_INVALID?.recheck);
+
+  const scratch = join(root, '.context');
+  mkdirSync(scratch, { recursive: true });
+  const app = mkdtempSync(join(scratch, 'requester-key-refusal-'));
+  try {
+    for (const path of ['lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs', 'host', 'shared', 'owned', 'installation'])
+      cpSync(join(root, path), join(app, path), { recursive: true });
+    writeFileSync(join(app, 'package.json'), '{"type":"module"}');
+    writeFileSync(join(app, 'installation/install.ts'), 'export async function prepareDemonstrationQuoteKey() { return "/dev/null"; }\n');
+    writeFileSync(join(app, 'host/runtime-database.ts'), `
+      export const runtimeReadFailed = 'starter_runtime_credential_read_failed';
+      export const runtimeAuthFailed = 'starter_runtime_database_auth_failed';
+      export const runtimeMounted = () => false;
+      export const runtimeConnectionString = (explicit) => explicit ?? 'postgresql://starter_runtime@database:5432/neutral_store';
+      export const connectRuntime = async () => {};
+      export const assertRuntimeIdentity = async () => {};
+      export const mountedRuntimeLine = () => '';
+      export const prepareRuntimeHandoff = () => ({ environment: {}, cleanup() {} });
+      export const runtimeUrl = () => '';
+    `);
+    writeFileSync(join(app, 'host/server.ts'), "import { checkedRequesterKey } from './bindings.ts'; checkedRequesterKey('not-a-function');\n");
+    mkdirSync(join(app, 'node_modules/pg'), { recursive: true });
+    writeFileSync(join(app, 'node_modules/pg/package.json'), '{"name":"pg","type":"module","exports":"./index.js"}');
+    writeFileSync(join(app, 'node_modules/pg/index.js'), 'export default { Client: class { async end() {} } };\n');
+    const run = spawnSync(process.execPath, ['lifecycle.mjs', 'serve-demo', '--database-url', 'postgresql://starter_runtime@database:5432/neutral_store'],
+      { cwd: app, encoding: 'utf8', timeout: 10_000 });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.ok(run.stderr.startsWith('OPENLUP_E_STARTER_REQUESTER_KEY_INVALID\nObserved: '), run.stderr);
+    assert.match(run.stderr, /\nFix: .+\nRecheck: /u);
+    assert.doesNotMatch(run.stderr, /starter_installation_failed|starter_demo_start_failed/u);
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});

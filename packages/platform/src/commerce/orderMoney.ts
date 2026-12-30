@@ -37,15 +37,18 @@ export function deriveOrderMoney(
   if (order.discount_cents < 0 || order.discount_cents > order.subtotal_cents) {
     issueCodes.add("product_discount_out_of_range");
   }
+  const taxExclusive = order.tax_included === false;
+  const preTaxTotal = order.subtotal_cents - order.discount_cents + shippingEffective;
   if (
-    order.subtotal_cents - order.discount_cents + shippingEffective
-    !== order.total_cents
+    taxExclusive
+      ? !isNonNegativeSafeInteger(order.tax_cents) || preTaxTotal + order.tax_cents !== order.total_cents
+      : preTaxTotal !== order.total_cents
   ) {
     issueCodes.add("header_equation_mismatch");
   }
 
-  const lines = items?.map((item) => mapLine(item, issueCodes)) ?? [];
-  if (items) validateLines(order, lines, issueCodes);
+  const lines = items?.map((item) => mapLine(item, issueCodes, taxExclusive)) ?? [];
+  if (items) validateLines(order, lines, issueCodes, taxExclusive);
 
   const result: CanonicalOrderMoney = {
     orderId: order.id ?? null,
@@ -90,6 +93,7 @@ export function emitOrderMoneyDiagnostic(diagnostic: OrderMoneyDiagnostic): void
 function mapLine(
   item: OrderMoneyItemRow,
   issueCodes: Set<OrderMoneyIssueCode>,
+  taxExclusive: boolean,
 ): CanonicalOrderMoneyLine {
   const trioComplete = item.discount_allocated_cents != null
     && item.effective_total_cents != null
@@ -100,7 +104,9 @@ function mapLine(
   const effectiveGross = trioComplete ? item.effective_total_cents as number : item.total_cents;
   const effectiveNet = trioComplete
     ? item.effective_net_cents as number
-    : netFromGross(item.total_cents, item.vat_rate_bps);
+    : taxExclusive
+      ? item.total_cents
+      : netFromGross(item.total_cents, item.vat_rate_bps);
 
   if (!isPositiveSafeInteger(item.quantity)) {
     issueCodes.add("item_quantity_out_of_range");
@@ -140,7 +146,10 @@ function mapLine(
   if (item.unit_price_cents * item.quantity !== item.total_cents) {
     issueCodes.add("item_catalog_equation_mismatch");
   }
-  if (effectiveNet !== netFromGross(effectiveGross, item.vat_rate_bps)) {
+  const expectedNet = taxExclusive
+    ? effectiveGross
+    : netFromGross(effectiveGross, item.vat_rate_bps);
+  if (effectiveNet !== expectedNet) {
     issueCodes.add("item_net_vat_mismatch");
   }
   return {
@@ -159,6 +168,7 @@ function validateLines(
   order: OrderMoneyHeaderRow,
   lines: readonly CanonicalOrderMoneyLine[],
   issueCodes: Set<OrderMoneyIssueCode>,
+  taxExclusive: boolean,
 ): void {
   const catalogTotal = sum(lines, (line) => line.catalogTotal);
   const allocatedDiscount = sum(lines, (line) => line.discountAllocated);
@@ -169,11 +179,23 @@ function validateLines(
   if (effectiveTotal !== order.subtotal_cents - order.discount_cents) {
     issueCodes.add("effective_subtotal_mismatch");
   }
+  const shippingEffective = order.shipping_cents - order.shipping_discount_cents;
   if (
-    effectiveTotal + order.shipping_cents - order.shipping_discount_cents
-    !== order.total_cents
+    taxExclusive
+      ? !isNonNegativeSafeInteger(order.tax_cents) || effectiveTotal + shippingEffective + order.tax_cents !== order.total_cents
+      : effectiveTotal + shippingEffective !== order.total_cents
   ) {
     issueCodes.add("total_positions_mismatch");
+  }
+
+  if (taxExclusive) {
+    if (
+      !isNonNegativeSafeInteger(order.tax_cents)
+      || order.total_cents - (sum(lines, (line) => line.effectiveNet) + shippingEffective) !== order.tax_cents
+    ) {
+      issueCodes.add("tax_total_mismatch");
+    }
+    return;
   }
 
   const rates = new Set(lines.map((line) => line.vatRateBps));

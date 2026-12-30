@@ -234,4 +234,86 @@ describe("createPostgresCommerceOmsPort read + notes + CSV export", () => {
       note: "Order missing",
     })).rejects.toMatchObject({ name: "CommerceOmsConflictError", details: { code: "order_not_found" } });
   });
+
+  it("projects pricingSummary.tax for tax-exclusive order rows and omits it for tax-inclusive rows", async () => {
+    const ORDER_2 = "11111111-1111-4111-8111-111111111112";
+    const ORDER_3 = "11111111-1111-4111-8111-111111111113";
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes("count(*)::integer AS total_count")) return { rows: [{ total_count: 3 }] };
+      if (sql.includes("FROM public.commerce_orders o")) {
+        return {
+          rows: [
+            {
+              id: ORDER_1,
+              client_id: CLIENT_1,
+              status: "paid",
+              source_kind: "web",
+              source_order_ref: null,
+              subtotal_cents: 10000,
+              discount_cents: 0,
+              shipping_cents: 500,
+              shipping_discount_cents: 0,
+              tax_minor: 888,
+              tax_included: false,
+              total_amount_minor: 11388,
+              currency_code: "USD",
+              subscription_cycle_id: null,
+              metadata: { orderNumber: "US-1001" },
+              created_at: "2035-12-01T10:00:00.000Z",
+              updated_at: "2035-12-01T10:05:00.000Z",
+              subscription_id: null,
+              cycle_status: null,
+            },
+            {
+              id: ORDER_2,
+              client_id: CLIENT_1,
+              status: "paid",
+              source_kind: "web",
+              source_order_ref: null,
+              tax_minor: 640,
+              total_amount_minor: 8640,
+              currency_code: "USD",
+              subscription_cycle_id: null,
+              metadata: {
+                orderNumber: "US-1002",
+                orderDraftSnapshot: {
+                  taxIncluded: false,
+                  totals: { subtotalGross: { amountMinor: 8000 }, taxTotal: { amountMinor: 640 } },
+                },
+              },
+              created_at: "2035-12-01T10:00:00.000Z",
+              updated_at: "2035-12-01T10:05:00.000Z",
+              subscription_id: null,
+              cycle_status: null,
+            },
+            {
+              id: ORDER_3,
+              client_id: CLIENT_1,
+              status: "paid",
+              source_kind: "web",
+              source_order_ref: null,
+              tax_minor: 956,
+              total_amount_minor: 12900,
+              currency_code: "XTS",
+              subscription_cycle_id: null,
+              metadata: { orderNumber: "EU-1003", orderDraftSnapshot: { taxIncluded: true } },
+              created_at: "2035-12-01T10:00:00.000Z",
+              updated_at: "2035-12-01T10:05:00.000Z",
+              subscription_id: null,
+              cycle_status: null,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const port = createPostgresCommerceOmsPort({ query } as unknown as PgQueryExecutor);
+    const list = await port.listOrders({ page: 1, pageSize: 25, sort: "created_desc" });
+
+    expect(list.orders[0]?.pricingSummary.tax).toEqual({ amountMinor: 888, currency: "USD" });
+    expect(list.orders[0]?.pricingSummary.finalTotal).toEqual({ amountMinor: 11388, currency: "USD" });
+    expect(list.orders[1]?.pricingSummary.tax).toEqual({ amountMinor: 640, currency: "USD" });
+    expect(list.orders[2]?.pricingSummary.tax).toBeUndefined();
+  });
 });

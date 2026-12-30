@@ -407,6 +407,7 @@ type OmsPricingSummary = {
     shipping: CommerceMoney;
     shippingDiscount: CommerceMoney;
     discountTotal: CommerceMoney;
+    tax?: undefined | CommerceMoney;
     finalTotal: CommerceMoney;
     source: "order_columns";
 };
@@ -991,6 +992,7 @@ export type OmsOrderRow = {
     shipping_cents: null | number;
     shipping_discount_cents: null | number;
     tax_cents: null | number;
+    tax_included?: undefined | boolean;
     total_cents: number;
     metadata: null | {
         [key: string]: unknown;
@@ -1663,6 +1665,7 @@ export interface OrderMoneyHeaderRow {
     shipping_discount_cents: number;
     tax_cents: number;
     total_cents: number;
+    tax_included?: boolean;
 }
 export interface OrderMoneyItemRow {
     id?: string;
