@@ -267,22 +267,21 @@ async function withTemporaryRoleGrants(db, dbInfo, facts, roles, pg, work, grant
       'The migration login temporarily inherited reserved owner roles during dump or restore.', `Revoke ${granted.join(', ')} from ${facts.login_role} manually and verify role memberships.`, 'Inspect pg_auth_members before continuing.');
   }
 }
-async function inspectAndStageInnerTar(archiveFile, member, stagingDir, childOpts, invalid) {
-  const listTar = flag => {
-    const src = spawn('tar', ['-xOf', archiveFile, '--', member], { stdio: ['ignore', 'pipe', 'pipe'] }), ls = spawn('tar', [flag, '-'], { ...childOpts, stdio: ['pipe', 'pipe', 'pipe'] });
-    let out = ''; ls.stdout.setEncoding('utf8').on('data', chunk => { out += chunk; });
-    return Promise.allSettled([finished(ls, 'tar'), finished(src, 'tar'), pipeline(src.stdout, ls.stdin)]).then(results => {
-      const broken = results.find(r => r.status === 'rejected'); if (broken) throw broken.reason; return out.split('\n').filter(Boolean);
-    });
+async function inspectAndStageInnerTar(archiveFile, member, workDir, stagingDir, childOpts, invalid) {
+  const inner = resolve(workDir, member), listTar = flag => {
+    const res = spawnSync('tar', [flag, inner], { ...childOpts, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    if (res.status !== 0) throw new Error(res.stderr || 'tar list failed');
+    return res.stdout.split('\n').filter(Boolean);
   };
+  await toFile(inner, 'tar', ['-xOf', archiveFile, '--', member], childOpts); await mkdir(stagingDir, { mode: 0o700 });
   let verbose, names;
-  try { [verbose, names] = await Promise.all([listTar('-tvf'), listTar('-tf')]); } catch { throw invalid(`The ${member} entry could not be listed.`); }
+  try { [verbose, names] = [listTar('-tvf'), listTar('-tf')]; } catch { throw invalid(`The ${member} entry could not be listed.`); }
   if (verbose.some(line => (line[0] !== '-' && line[0] !== 'd') || line.includes(' -> ') || line.includes(' link to '))) throw invalid(`The ${member} entry contains a disallowed non-regular entry.`);
   for (const raw of names) {
     const norm = raw.replace(/^\.\//u, '').replace(/\/+$/u, '');
     if (raw.startsWith('/') || raw.startsWith('\\') || raw.includes('\0') || norm.split('/').includes('..') || (norm && excludedInnerPath.test(norm))) throw invalid(`The ${member} entry contains a disallowed path.`);
   }
-  await fromMember(archiveFile, member, 'tar', ['-xf', '-', '-C', stagingDir], childOpts);
+  await finished(spawn('tar', ['-xf', inner, '-C', stagingDir], { ...childOpts, stdio: ['ignore', 'ignore', 'pipe'] }), 'tar');
 }
 async function swapDirectories(parent, entries) {
   const completed = [], tag = stamp(new Date());
@@ -350,9 +349,10 @@ async function writeExternalBackup(options, tools) {
       const pending = resolve(work, 'backup.tar');
       await step('The backup file could not be written.', () => toFile(pending, 'tar', ['-cf', '-', '-C', work, '--', 'manifest.json', ...archiveMembers], childOpts));
       await step('The backup file did not pass the read-back check.', async () => {
-        const kept = readManifest(pending); if (!kept) throw new Error('manifest differs');
+        const kept = readManifest(pending), readback = resolve(work, 'readback.dump'); if (!kept) throw new Error('manifest differs');
         await verifyMembers(pending, kept);
-        await fromMember(pending, 'database.dump', 'pg_restore', ['-f', '/dev/null'], childOpts);
+        await toFile(readback, 'tar', ['-xOf', pending, '--', 'database.dump'], childOpts);
+        await finished(spawn('pg_restore', ['-f', '/dev/null', readback], { ...childOpts, stdio: ['ignore', 'ignore', 'pipe'] }), 'pg_restore');
       });
       await safePoint(failed); await rename(pending, target);
       const parent = await open(directory); try { await parent.sync(); } finally { await parent.close(); }
@@ -526,13 +526,12 @@ async function* filterRestoreSql(source) {
   const tail = carry + decoder.end();
   if (tail) { const out = processLine(tail); if (out !== undefined) yield out; }
 }
-async function restoreExternalDump(file, dbInfo, targetIsEmpty, tools) {
+async function restoreExternalDump(dumpFile, dbInfo, targetIsEmpty, tools) {
   const opts = { cwd: tools.root, env: dbInfo.pgEnv };
-  const source = spawn('tar', ['-xOf', file, '--', 'database.dump'], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const restore = spawn('pg_restore', [...(targetIsEmpty ? [] : ['--clean', '--if-exists']), '-f', '-'], { ...opts, stdio: ['pipe', 'pipe', 'pipe'] });
+  const restore = spawn('pg_restore', [...(targetIsEmpty ? [] : ['--clean', '--if-exists']), '-f', '-', dumpFile], { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
   const psql = spawn('psql', ['-X', '-q', '--single-transaction', '-v', 'ON_ERROR_STOP=1', `--dbname=${dbInfo.safeUrl}`], { ...opts, stdio: ['pipe', 'ignore', 'pipe'] });
-  const broken = (await Promise.allSettled([finished(psql, 'psql'), finished(restore, 'pg_restore'), finished(source, 'tar'),
-    pipeline(source.stdout, restore.stdin), pipeline(restore.stdout, filterRestoreSql, psql.stdin)])).find(result => result.status === 'rejected');
+  const broken = (await Promise.allSettled([finished(psql, 'psql'), finished(restore, 'pg_restore'),
+    pipeline(restore.stdout, filterRestoreSql, psql.stdin)])).find(result => result.status === 'rejected');
   if (broken) throw broken.reason;
 }
 async function loadExternalBackup(options, tools) {
@@ -566,13 +565,15 @@ async function loadExternalBackup(options, tools) {
     const otherStore = !targetIsEmpty ? await otherInstalledStore(db, configuration) : undefined;
     if (otherStore) throw refusal('starter_restore_other_store', 'database', `The target database belongs to store \`${otherStore}\`, not \`${configuration.id}\`.`, 'A restore replaces the orders and products of the target database. Nothing was changed.', otherDbFix, again);
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
-    const stagedBuilds = await mkdtemp(resolve(dataDir, '.restore-builds-')), stagedMedia = Object.hasOwn(manifest.files, 'media-data.tar') ? await mkdtemp(resolve(dataDir, '.restore-media-')) : undefined;
+    const workDir = await mkdtemp(resolve(dataDir, '.restore-work-')), stagedBuilds = resolve(workDir, 'builds'), dumpFile = resolve(workDir, 'database.dump');
+    const stagedMedia = Object.hasOwn(manifest.files, 'media-data.tar') ? resolve(workDir, 'media') : undefined;
     try {
-      await inspectAndStageInnerTar(file, 'catalogue-builds.tar', stagedBuilds, childOpts, invalid);
-      if (stagedMedia) await inspectAndStageInnerTar(file, 'media-data.tar', stagedMedia, childOpts, invalid);
+      await inspectAndStageInnerTar(file, 'catalogue-builds.tar', workDir, stagedBuilds, childOpts, invalid);
+      if (stagedMedia) await inspectAndStageInnerTar(file, 'media-data.tar', workDir, stagedMedia, childOpts, invalid);
+      await toFile(dumpFile, 'tar', ['-xOf', file, '--', 'database.dump'], childOpts);
       await safePoint(untouched); committed = true;
       await withTemporaryRoleGrants(db, dbInfo, facts, ['platform_acquisition_owner', 'openlup_retained_import_owner'], pg, async () => {
-        try { await restoreExternalDump(file, dbInfo, targetIsEmpty, tools); } catch (error) { if (error.tail) tools.composeOutput(error.tail); throw untouched('PostgreSQL could not load the backup.'); }
+        try { await restoreExternalDump(dumpFile, dbInfo, targetIsEmpty, tools); } catch (error) { if (error.tail) tools.composeOutput(error.tail); throw untouched('PostgreSQL could not load the backup.'); }
       }, true);
       dbRestored = true;
       await holdStoreJobs(db, configuration, { reason: 'transfer', backupAt: manifest.createdAt, fenceWebhooks: true });
@@ -582,7 +583,7 @@ async function loadExternalBackup(options, tools) {
       if (stagedMedia) for (const entry of await readdir(stagedMedia)) if (!ignoredDataEntries.test(entry)) swaps.push({ name: entry, staged: resolve(stagedMedia, entry) });
       await swapDirectories(dataDir, swaps);
       say(`Restored ${basename(file)} into database ${databaseName}. Recurring jobs and provider webhooks are held until released with \`./lifecycle jobs release\`.`);
-    } finally { await rm(stagedBuilds, { recursive: true, force: true }).catch(() => {}); if (stagedMedia) await rm(stagedMedia, { recursive: true, force: true }).catch(() => {}); }
+    } finally { await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
   });
 }
 
