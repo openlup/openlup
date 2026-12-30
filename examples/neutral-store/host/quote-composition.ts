@@ -683,7 +683,7 @@ function exclusiveReview({ quote }: CreateExclusiveQuoteResponse, key: string, e
       const { atTime: _observedAt, ...facts } = catalogFacts;
       return { ...line, catalogFacts: facts };
     });
-    const terms = [until, quote.context.exclusiveOffer, quote.context.purchaseSelection, quote.context.shippingTerms,
+    const terms = [until, quote.context.exclusiveOffer, quote.context.purchaseSelection, quote.context.shippingTerms ?? null,
       lines, quote.shippingGross ?? null, quote.taxTotal, quote.totalGross, ...(quote.context.paymentScope ? [quote.context.paymentScope] : []),
       ...(quote.context.renewalGroups ? [quote.context.renewalGroups] : [])];
     return `us-mixed-v1.${until}.` + createHmac('sha256', key).update(canonicalCatalogDraftJson(terms)).digest('hex');

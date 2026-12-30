@@ -83,7 +83,7 @@ import {
 } from '@openlup/platform/tax/contracts';
 import type { StarterExclusiveTaxConfig, StoreConfig } from '../shared/config.ts';
 import type { Cart, PurchaseSelection } from '../shared/offer.ts';
-import { reachesNeverFree } from '../shared/offer-estimate.ts';
+import { neverFreeFromMinor, reachesNeverFree } from '../shared/offer-estimate.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 
 export const SUBDIVISION_CODE_PATTERN = /^[A-Z0-9-]{1,16}$/;
@@ -1387,6 +1387,15 @@ export async function executeUsExclusiveQuote(input: {
     || !resolved?.definitionDigest || candidate.appliesTo !== 'order_total' || candidate.reasonCode !== 'promotion_v2:fixed_amount' || candidate.code))) {
     throw new Error('purchase_mode_unavailable');
   }
+  if (resolved) {
+    if (typeof resolved.hasShipping !== 'boolean'
+      || !Number.isSafeInteger(resolved.shippingGrossMinor)
+      || resolved.shippingGrossMinor < 0
+      || resolved.shippingGrossMinor > neverFreeFromMinor
+      || (!resolved.hasShipping && (resolved.shippingGrossMinor !== 0 || resolved.shippingTerms !== undefined))) {
+      throw new Error('starter_quote_unavailable');
+    }
+  }
   let resolvedShippingTerms: ShippingTerms | undefined;
   if (resolved?.shippingTerms !== undefined) {
     try {
@@ -1398,9 +1407,12 @@ export async function executeUsExclusiveQuote(input: {
       throw new Error('starter_quote_unavailable');
     }
   }
+  const preEffectiveDefault = Boolean(resolved && !resolved.customShipping && !resolvedShippingTerms
+    && Number.isFinite(Date.parse(atTime)) && Number.isFinite(Date.parse(config.quote.policy.effectiveFrom))
+    && Date.parse(atTime) < Date.parse(config.quote.policy.effectiveFrom));
   const threshold = resolvedShippingTerms
     ? { flatMinor: resolvedShippingTerms.flatMinor, freeThresholdMinor: resolvedShippingTerms.freeThresholdMinor }
-    : resolved?.customShipping
+    : resolved?.customShipping || resolved?.hasShipping === false || preEffectiveDefault
       ? undefined
       : defaultThreshold;
   if (reachesNeverFree(threshold, subtotalMinor)) throw new Error('starter_quote_unavailable');
@@ -1413,6 +1425,9 @@ export async function executeUsExclusiveQuote(input: {
     : threshold && candidate
       ? thresholdShipping(subtotalMinor)
       : resolved.shippingGrossMinor;
+  if (!Number.isSafeInteger(baselineMinor) || baselineMinor < 0 || baselineMinor > neverFreeFromMinor) {
+    throw new Error('starter_quote_unavailable');
+  }
   const deliverySelectionRef = `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`;
   const priceContextDigest = sha256({
     ...bundleContext, priceListId, threshold: threshold ?? null, shippingMinor: baselineMinor,
@@ -1520,6 +1535,9 @@ export async function executeUsExclusiveQuote(input: {
       };
     });
     const netTotalMinor = subtotalMinor - discountMinor + shippingMinor;
+    if (!Number.isSafeInteger(subtotalMinor) || !Number.isSafeInteger(netTotalMinor) || netTotalMinor < 0) {
+      throw new Error('starter_quote_unavailable');
+    }
     return {
       contractVersion: COMMERCE_CONTRACT_VERSION,
       quote: {

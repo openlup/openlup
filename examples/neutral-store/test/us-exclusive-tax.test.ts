@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { isOfferQuoteView } from '../client/live-quote.ts';
 import { createPaidMailHost } from '../host/paid-mail.ts';
 import type { CaptureValue, PrivateCapture } from '../host/private-capture.ts';
+import { createNativeQuoteService, projectQuote } from '../host/quote-composition.ts';
 import type { SqlExecutor } from '@openlup/core/readiness';
 import {
   buildUsTaxMarketPack,
@@ -887,4 +888,135 @@ test('US tax-exclusive quotes honor custom and free shipping rates with and with
   assert.notEqual(taxCustom.context.quoteDigest, taxFree.context.quoteDigest);
   assert.notEqual(taxCustom.totalGross.amountMinor, taxDefault.totalGross.amountMinor);
   assert.notEqual(taxCustom.totalGross.amountMinor, taxFree.totalGross.amountMinor);
+
+  // 4. hasShipping: false rejects non-zero amounts or shippingTerms, and omits shipping when zero.
+  await assert.rejects(estimate(4000, async () => ({
+    shippingGrossMinor: 900, hasShipping: false, customShipping: true,
+    discounts: [], codeRejections: [], codeRejectionDetails: [],
+  })), /starter_quote_unavailable/);
+  await assert.rejects(estimate(4000, async () => ({
+    shippingGrossMinor: 0, hasShipping: false, customShipping: true, shippingTerms: customTerms,
+    discounts: [], codeRejections: [], codeRejectionDetails: [],
+  })), /starter_quote_unavailable/);
+  const noShipping = await estimate(4000, async () => ({
+    shippingGrossMinor: 0, hasShipping: false, customShipping: true,
+    discounts: [], codeRejections: [], codeRejectionDetails: [],
+  }));
+  assert.equal(noShipping.shippingGross, undefined);
+  assert.equal(noShipping.netTotal.amountMinor, 4000);
+  assert.equal(noShipping.context.shippingTerms, undefined);
+
+  // 5. Out-of-bounds shippingGrossMinor (negative, NaN, float, > MAX_INT32, MAX_SAFE_INTEGER) fails closed.
+  for (const invalidShipping of [-1, Number.NaN, 12.5, 2_147_483_648, Number.MAX_SAFE_INTEGER]) {
+    await assert.rejects(estimate(4000, async () => ({
+      shippingGrossMinor: invalidShipping, hasShipping: true, customShipping: true,
+      discounts: [], codeRejections: [], codeRejectionDetails: [],
+    })), /starter_quote_unavailable/, `shippingGrossMinor=${String(invalidShipping)}`);
+  }
+
+  // 6. Pre-effectiveFrom default shipping omits shippingTerms and honors $0 shipping consistently.
+  const futurePolicyConfig: StoreConfig = {
+    ...config,
+    quote: { ...config.quote, policy: { ...config.quote.policy, effectiveFrom: '2026-01-01T00:00:00.000Z' } },
+  };
+  const preEffective = (await executeUsExclusiveQuote({
+    bindings: {} as never,
+    db: { async query<Row>() {
+      return { rows: [{ line_key: 'line-1', price_entry_id: price, price_list_id: list, unit_price_minor: 4000 }] as unknown as Row[] };
+    } },
+    config: futurePolicyConfig,
+    cart: { schemaVersion: 1, configuration: futurePolicyConfig.id, lines: [{ sku, quantity: 1 }], mode: 'one_time', cadenceDays: null },
+    products: futurePolicyConfig.offer.products,
+    payload: {},
+    actor: { customerRef: null },
+    requestIdentity: 'a'.repeat(64),
+    atTime,
+    resolvePromotions: async () => ({
+      shippingGrossMinor: 0, hasShipping: true, discounts: [], codeRejections: [], codeRejectionDetails: [],
+    }),
+  })).quote;
+  assert.equal(preEffective.shippingGross, undefined);
+  assert.equal(preEffective.netTotal.amountMinor, 4000);
+  assert.equal(preEffective.context.shippingTerms, undefined);
+
+  // 7. Subscription mode with custom $9 and free $0 shipping propagates into renewalSchedule without fabricating terms.
+  const subConfig: StoreConfig = {
+    ...config,
+    quote: { ...config.quote, acquisition: { ...config.quote.acquisition, enabled: false } },
+  };
+  const subscriptionQuote = (shippingGrossMinor: number) => executeUsExclusiveQuote({
+    bindings: {} as never,
+    db: { async query<Row>() {
+      return { rows: [{
+        line_key: 'line-1', sku_id: randomUUID(), document_revision_id: randomUUID(), document_digest: 'e'.repeat(64),
+        price_list_id: list, base_price_entry_id: price, base_unit_minor: 4400,
+        policy_revision_id: randomUUID(), policy_digest: 'f'.repeat(64), unit_price_minor: 4000,
+      }] as unknown as Row[] };
+    } },
+    config: subConfig,
+    cart: { schemaVersion: 1, configuration: subConfig.id, lines: [{ sku, quantity: 1 }], mode: 'subscription', cadenceDays: 28 },
+    products: subConfig.offer.products,
+    payload: {},
+    actor: { customerRef: null },
+    requestIdentity: 'a'.repeat(64),
+    atTime,
+    resolvePromotions: async () => ({
+      shippingGrossMinor, hasShipping: true, customShipping: true,
+      discounts: [], codeRejections: [], codeRejectionDetails: [],
+    }),
+  });
+  const subCustom = await subscriptionQuote(900);
+  assert.equal(subCustom.quote.shippingGross?.amountMinor, 900);
+  assert.equal(subCustom.quote.context.shippingTerms, undefined);
+  assert.deepEqual(projectQuote(subCustom, 1).renewalSchedule, {
+    ...projectQuote(subCustom, 1).renewalSchedule,
+    nextShippingMinor: 900, regularShippingMinor: 900, nextTotalMinor: 4900, regularTotalMinor: 4900,
+  });
+  const subFree = await subscriptionQuote(0);
+  assert.equal(subFree.quote.shippingGross, undefined);
+  assert.equal(subFree.quote.context.shippingTerms, undefined);
+  assert.deepEqual(projectQuote(subFree, 1).renewalSchedule, {
+    ...projectQuote(subFree, 1).renewalSchedule,
+    nextShippingMinor: 0, regularShippingMinor: 0, nextTotalMinor: 4000, regularTotalMinor: 4000,
+  });
+
+  // 8. US tax_exclusive purchaseSelection exclusiveReview signs and verifies cleanly when shippingTerms is omitted.
+  const keyring = { current: 'k'.repeat(48) };
+  const purchaseSelection = {
+    schemaVersion: 2 as const,
+    configuration: config.id,
+    lines: [{ lineKey: 'line-1', sku, quantity: 1, mode: 'one_time' as const }],
+  };
+  const reviewExpiresAt = '2020-06-15T12:20:00.000Z';
+  const until = String(Date.parse(reviewExpiresAt));
+  const exclusiveOffer = 'e'.repeat(64);
+  const mixedSnapshot = {
+    contractVersion: 'commerce.v1' as const,
+    quote: {
+      ...taxCustom,
+      context: {
+        ...taxCustom.context,
+        exclusiveOffer,
+        purchaseSelection,
+        reviewExpiresAt,
+      },
+    },
+  };
+  assert.equal('shippingTerms' in mixedSnapshot.quote.context, false);
+  const expectedToken = `us-mixed-v1.${until}.` + createHmac('sha256', keyring.current).update(canonicalCatalogDraftJson([
+    until, exclusiveOffer, purchaseSelection, null,
+    mixedSnapshot.quote.lines, mixedSnapshot.quote.shippingGross ?? null, mixedSnapshot.quote.taxTotal, mixedSnapshot.quote.totalGross,
+  ])).digest('hex');
+  const quoteService = createNativeQuoteService({} as never, {} as never, keyring);
+  const observedMixed = {
+    atTime,
+    hostTime: Date.parse(atTime),
+    request: { purchaseSelection },
+    snapshot: mixedSnapshot,
+  } as unknown as Parameters<typeof quoteService.verify>[0];
+  assert.equal(quoteService.verify(observedMixed, { quoteAcceptance: expectedToken }), true);
+  assert.throws(
+    () => quoteService.verify(observedMixed, { quoteAcceptance: `us-mixed-v1.${until}.${'0'.repeat(64)}` }),
+    /starter_quote_refresh_required/,
+  );
 });
