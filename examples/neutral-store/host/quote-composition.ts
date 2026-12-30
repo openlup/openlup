@@ -1,6 +1,7 @@
 import { createPostgresStockAvailability } from '@openlup/platform/inventory';
 import { supportsDiscountCode } from '../shared/cart-draft.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
+import type { PaymentAttemptPort } from '@openlup/platform/payments/contracts';
 import type { PurchaseMode, StoreConfig } from '../shared/config.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
@@ -21,7 +22,7 @@ import { verifyProductDocument, type MixedProductRead } from './editor-catalogue
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import * as quoteShippingComposition from '../owned/quote-shipping.ts';
 import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
-import { bundleContents, checkoutOfferContext, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, productCarts, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
+import { bundleContents, checkoutOfferContext, grossBoxAndExtra, isPurchaseSelection, isStoredPurchaseSelection, isRecord, parseCheckoutCart, starterQuoteCatalogMaxItems, productCarts, validateCart, validateCheckoutCart, type OfferQuote, type PurchaseSelection, type RenewalGroupPrice } from '../shared/offer.ts';
 import { neverFreeFromMinor, reachesNeverFree } from '../shared/offer-estimate.ts';
 import type { ActionContext } from './bindings.ts';
 import { buildRoscaDisclosure } from '../shared/rosca-disclosure.ts';
@@ -224,7 +225,8 @@ function introductoryFreshness(terms: ResolvedAcquisitionTerms, { atTime, hostTi
     validUntil: new Date(hostTime + Date.parse(judged.validUntil) - Date.parse(judged.observedAt)).toISOString() };
 }
 
-export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings) {
+export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings,
+  grossBoxScope?: (config: StoreConfig) => Parameters<PaymentAttemptPort['execute']>[0]['paymentScope']) {
   async function quote(payload: Record<string, unknown>, context: ActionContext & {
     bundleEdit?: { action: 'edit_checkout_bundle'; subscriptionId: string; expectedTemplateVersion: number; bundleLineKey: string; nextCycleAt: string | null };
   }, replay?: QuoteSnapshot, explicitTime?: string,
@@ -285,9 +287,12 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     const current = selected.selection?.lines.some(line => line.bundle) ? await resolveBundleCards(db, config, atTime) : config;
     const admitted = validateCheckoutCart(current, payload.cart, context.quoteProducts, context.bundleEdit ? 'bundle_only' : 'checkout');
     if (!admitted.ok) throw new Error(admitted.issues[0]!.code, { cause: admitted.issues[0] });
+    const card = admitted.selection && grossBoxAndExtra(config, admitted.selection) ? grossBoxScope?.(config) : undefined;
     if (admitted.selection && config.purchase.taxBasis !== 'tax_exclusive') {
       // Existing installations may still have the v1 writer, which prices the entire cart in one mode.
-      const supported = await db.query("SELECT to_regprocedure('public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)') IS NOT NULL AS installed");
+      const supported = await db.query(card
+        ? "SELECT to_regprocedure('public.commerce_checkout_gross_box_v1(jsonb,text)') IS NOT NULL AS installed"
+        : "SELECT to_regprocedure('public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)') IS NOT NULL AS installed");
       if (supported.rows[0]?.installed !== true) throw new Error('purchase_mode_unavailable');
     }
     if (selected.cart.mode === 'subscription') await assertNoAcquisitionCampaign(db, config);
@@ -491,6 +496,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         ...(recurringReview ? { recurringReview, recurringBindings: digest([pins, recurringReview]) } : {}),
         ...(bundleSelection && expansion ? {
           bundleSelection, bundleAllocations: expansion.bundleAllocations,
+          ...(card ? { paymentChannel: card.channelKey, paymentScope: card } : {}),
           purchaseSelection: { ...bundleSelection, lines: expansion.lines },
         } : input.purchaseSelection ? { purchaseSelection: input.purchaseSelection } : {}),
         ...(input.acquisitionCapability ? { acquisitionCapability: input.acquisitionCapability } : {}) }),
@@ -616,6 +622,8 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         delete nextContext.promotionDigest;
         delete nextContext.recurringBindings;
         delete nextContext.recurringReview;
+        delete nextContext.paymentChannel;
+        delete nextContext.paymentScope;
         delete nextContext.bundleAllocations;
         delete nextContext.taxPostingSnapshot;
         inclusive.quote.context = nextContext as unknown as typeof inclusive.quote.context;
@@ -653,12 +661,13 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
 
 /** The request an acceptance signs: the quote request plus the retained renewal and price-policy facts. */
 function acceptedRequest(request: Request, snapshot: QuoteSnapshot): Request {
+  const card = isInclusiveQuoteSnapshot(snapshot) && (snapshot.quote.context as { paymentScope?: unknown } | undefined)?.paymentScope;
   const promotionDigest = (snapshot.quote.context as { promotionDigest?: string } | undefined)?.promotionDigest;
   const retained = (snapshot.quote.context as { starterRenewalTerms?: RenewalRetainedTerms } | undefined)?.starterRenewalTerms;
   const allocations = (snapshot.quote.context as Partial<BundleContext> | undefined)?.bundleAllocations;
   const groups = (snapshot.quote.context as { renewalGroups?: RenewalGroupPrice[] } | undefined)?.renewalGroups;
   const recurringBindings = (snapshot.quote.context as { recurringBindings?: string } | undefined)?.recurringBindings;
-  return { ...request, checkout: { ...request.checkout, ...(promotionDigest ? { promotionDigest } : {}),
+  return { ...request, checkout: { ...request.checkout, ...(card ? { paymentScope: card } : {}), ...(promotionDigest ? { promotionDigest } : {}),
     ...(recurringBindings ? { recurringBindings } : {}) },
     ...(groups ? { renewalGroups: groups } : {}), ...(allocations ? { bundleEvidence: allocations } : {}), ...(retained ? { renewalPolicy: { minimumPayableMinor: retained.minimumPayableMinor,
     normalCadenceDays: retained.normalCadenceDays, starterIntervalDays: retained.starterPack!.starterIntervalDays,
