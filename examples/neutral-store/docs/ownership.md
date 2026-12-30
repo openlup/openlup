@@ -977,7 +977,8 @@ the native order UUID for the opaque checkout journey.
 
 ### Local storefront HTTP trial
 
-For a disposable US test store only, the local harness can pass
+Use a disposable US test store with the `one_time_with_subscriptions`
+commercial profile, USD and locale `en`. The local harness can pass
 `localStorefrontTrial: true` to `composeNativeBindings`. The first database query checks the
 store marker against the selected configuration. Use the database installed
 for this brief, the local test tax table, simulated payments, manual shipping
@@ -994,7 +995,10 @@ Restart the same local trial harness and repeat discovery.
 This is an experimental interface with no release or Live support.
 
 Call `storefrontV1Path('application.status')` first. Use the same-origin
-action POST, cookies, starter request header and a UUIDv4 command key.
+JSON POST with cookies, `Content-Type: application/json` and `X-Starter-Request: 1`.
+For a new command, send a UUIDv4 in `Idempotency-Key`. Reuse the original
+key for the same intent. Stop if the original key is missing after an
+uncertain result. Never switch to the unversioned route for recovery.
 Require `openlup.storefront/v1`, the expected configuration and database
 Sandbox mode. Stop on a redirect, mismatch or missing version.
 The existing unversioned paths remain available to existing clients.
@@ -1008,11 +1012,11 @@ for the same scope and version. A legacy check cannot supply it.
 Treat `unknown` as missing evidence.
 
 Use `storefront.catalogue` and `offer.validate` with checkout scope requested
-on the quote. If `taxIncluded` is false and `taxMinor` is absent, the amount
+on the quote (`checkoutScope: true`). If `taxIncluded` is false and `taxMinor` is absent, the amount
 is an estimate even when the response includes `expectedTotal` and a scope.
 Supply the full address and request a new quote. Show the final total and
 renewal terms before acceptance.
-For `checkout.create`, send that scope in the checkout scope header. Keep the
+For `checkout.create`, send that scope in the `x-starter-checkout-scope` header. Keep the
 original command key and scope through uncertain results. Let the existing
 continuation controller own replay. `checkout.continuation` accepts only
 resume with the original scope, command key and discovered locale (`en`).

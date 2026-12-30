@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { storefrontV1Root } from '../shared/action-path.ts';
-import { actionBound, trialAction, trialAvailable, inputs, values, trialStatus, discovery, checkoutScope as trialScope } from './storefront-v1.ts';
+import { actionBound, trialAction, trialAvailable, trialGuide, inputFix, inputs, values, trialStatus, discovery, checkoutScope as trialScope } from './storefront-v1.ts';
 import { addFixtureBanner } from '../shared/fixture-banner.ts';
 import { addStoreSign, storeSign } from '../shared/store-sign.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -624,7 +624,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   const admission = admitRequest(activeOriginPolicy, request.method ?? '', request.rawHeaders);
   if (!admission.ok) {
-    sendJson(response, 403, admission);
+    sendJson(response, 403, parsedUrl.pathname.startsWith(storefrontV1Root) ? { ...admission, docs: trialGuide,
+      fix: 'Use a same-origin JSON POST with cookies, Content-Type application/json and X-Starter-Request: 1.' } : admission);
     return;
   }
   const origin = admission.origin;
@@ -673,12 +674,16 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     if ((versioned && (!selected || !trialSelected || mode.dataMode !== 'database' || !testStore || !trialAvailable(bindings, activeConfig)))
       || !isOperation(operation) || (isStoreOperation(operation) && !storeOperations.has(operation))) {
       sendJson(response, 404, { ok: false, code: 'starter_operation_unknown',
-        fix: 'Choose a supported action name from the installed starter’s operation list.', docs: actionAdmissionDocs });
+        fix: versioned ? 'Check v1 application.status on the local trial host. Stop if the version or operation is unavailable.'
+          : 'Choose a supported action name from the installed starter’s operation list.',
+        docs: versioned ? trialGuide : actionAdmissionDocs });
       return;
     }
     const commandKey = request.headers['idempotency-key'];
     if (selected && !z.uuidv4().safeParse(commandKey).success) {
-      sendJson(response, 400, { ok: false, code: 'starter_command_identity_required' });
+      sendJson(response, 400, { ok: false, code: 'starter_command_identity_required',
+        fix: 'Supply an Idempotency-Key in UUIDv4 format. Reuse the original key for the same intent. Stop if it is lost.',
+        docs: trialGuide });
       return;
     }
     if (typeof commandKey !== 'string' || !/^[a-zA-Z0-9-]{16,100}$/.test(commandKey)) {
@@ -698,12 +703,18 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     if (!isRecord(input)) {
       sendJson(response, 400, { ok: false, code: 'starter_input_invalid',
-        fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
-        docs: actionAdmissionDocs }); return;
+        fix: selected ? 'Send a JSON object matching the v1 operation input.'
+          : 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
+        docs: selected ? trialGuide : actionAdmissionDocs }); return;
     }
-    if (selected && (!inputs[selected].safeParse(input).success
-      || (selected === 'checkout.create' && !trialScope.safeParse(request.headers[checkoutScopeHeader]).success))) {
-      sendJson(response, 400, { ok: false, code: 'starter_input_invalid' });
+    if (selected && !inputs[selected].safeParse(input).success) {
+      sendJson(response, 400, { ok: false, code: 'starter_input_invalid', fix: inputFix[selected], docs: trialGuide });
+      return;
+    }
+    if (selected === 'checkout.create' && !trialScope.safeParse(request.headers[checkoutScopeHeader]).success) {
+      sendJson(response, 400, { ok: false, code: 'starter_input_invalid',
+        fix: `Send the accepted quote’s original checkoutScope in the ${checkoutScopeHeader} header. Keep the original key.`,
+        docs: trialGuide });
       return;
     }
     const ownedInput = mode.dataMode === 'fixture' && isStoreOperation(operation) ? storeOperations.parseSchemaInput(operation, input) : undefined;

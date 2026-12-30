@@ -849,10 +849,15 @@ test('storefront v1 shares provider facts and rejects out-of-profile actions bef
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   let origin = `http://127.0.0.1:${address.port}`;
-  async function post(path: string, input: unknown = {}, headers: Record<string, string> = {}, target = origin) {
-    const response = await fetch(target + path, { method: 'POST', body: JSON.stringify(input), redirect: 'error',
-      headers: { origin: target, 'content-type': 'application/json', 'x-starter-request': '1',
-        'idempotency-key': randomUUID(), ...headers } });
+  async function post(path: string, input: unknown = {}, headers: Record<string, string | undefined> = {}, target = origin) {
+    const requestHeaders = new Headers({ origin: target, 'content-type': 'application/json', 'x-starter-request': '1',
+      'idempotency-key': randomUUID() });
+    for (const [name, value] of Object.entries(headers)) {
+      if (value === undefined) requestHeaders.delete(name);
+      else requestHeaders.set(name, value);
+    }
+    const response = await fetch(target + path, { method: 'POST', redirect: 'error', headers: requestHeaders,
+      body: typeof input === 'string' ? input : JSON.stringify(input) });
     assert.equal(response.headers.get('cache-control'), 'no-store');
     return { status: response.status, body: await response.json() };
   }
@@ -886,6 +891,43 @@ test('storefront v1 shares provider facts and rejects out-of-profile actions bef
   const active = enabled.address();
   assert.ok(active && typeof active !== 'string');
   origin = 'http://127.0.0.1:' + active.port;
+  const path = storefrontV1Path('application.status');
+  const old = actionPath('application.status');
+  const legacyKey = { 'idempotency-key': 'legacy-command-key' };
+  const missing = { 'idempotency-key': undefined };
+  assert.equal((await post(old, {}, legacyKey)).status, 200);
+  const oldRefusal = await post(old, {}, missing);
+  assert.match(oldRefusal.body.fix, /16–100/u);
+  assert.match(oldRefusal.body.docs, /own-the-client\.md$/u);
+  const guide = /ownership\.md#local-storefront-http-trial$/u;
+  const uuid = randomUUID();
+  const otherVersion = uuid.slice(0, 14) + '5' + uuid.slice(15);
+  for (const headers of [legacyKey, missing, { 'idempotency-key': otherVersion }]) {
+    const answer = await post(path, 'malformed', headers);
+    assert.equal(answer.status, 400);
+    assert.equal(answer.body.code, 'starter_command_identity_required');
+    assert.match(answer.body.fix, /Idempotency-Key.*UUIDv4.*original/iu);
+    assert.match(answer.body.docs, guide);
+  }
+  for (const input of ['malformed', [], { extra: 1 }]) {
+    const answer = await post(path, input);
+    assert.equal(answer.status, 400);
+    assert.equal(answer.body.code, 'starter_input_invalid');
+    assert.match(answer.body.fix, /JSON object/u);
+    assert.match(answer.body.docs, guide);
+  }
+  const unknown = await post(storefrontV1Path('payment.simulate'), {}, legacyKey);
+  assert.equal(unknown.status, 404);
+  assert.match(unknown.body.fix, /application\.status/u);
+  assert.match(unknown.body.docs, guide);
+  assert.equal((await post(path.replace('/v1/', '/v2/'))).status, 404);
+  for (const headers of [{ origin: 'https://other.example.test' }, { 'x-starter-request': undefined }, { 'content-type': 'text/plain' }]) {
+    const answer = await post(path, {}, { ...headers, ...legacyKey });
+    assert.equal(answer.status, 403);
+    assert.match(answer.body.fix, /same.origin.*X-Starter-Request/iu);
+    assert.match(answer.body.docs, guide);
+    assert.match((await post(old, {}, headers)).body.fix, /shared\/transport\.ts/u);
+  }
   const first = await status();
   assert.equal(first.status, 200);
   assert.equal(first.body.value.contractVersion, 'openlup.storefront/v1');
@@ -914,7 +956,9 @@ test('storefront v1 shares provider facts and rejects out-of-profile actions bef
     ['checkout.payment', { action: 'inspect', ...target }],
   ] as const) {
     assert.ok(managedOperations[operation].input.safeParse(input).success);
-    assert.equal((await post(storefrontV1Path(operation), input)).status, 400, operation);
+    const answer = await post(storefrontV1Path(operation), input);
+    assert.equal(answer.status, 400, operation);
+    assert.match(answer.body.fix, operation === 'checkout.payment' ? /inspect/u : /resume.*checkoutScope.*en/u);
     assert.equal(calls, 0);
   }
   for (const [operation, input, expected] of [
@@ -924,15 +968,11 @@ test('storefront v1 shares provider facts and rejects out-of-profile actions bef
   ] as const) {
     assert.equal((await post(storefrontV1Path(operation), input)).status, expected, operation);
   }
-  const path = storefrontV1Path('application.status');
-  assert.equal((await post(path, {}, { 'idempotency-key': 'legacy-command-key' })).status, 400);
-  assert.equal((await post(path.replace('/v1/', '/v2/'))).status, 404);
-  assert.equal((await post(path, {}, { origin: 'https://other.example.test' })).status, 403);
   bindings.actions['checkout.create'] = async () => { calls++; return { ok: false, code: 'starter_input_invalid' }; };
   assert.equal(await legacyBound(), true);
   assert.equal((await status()).body.value.operations['checkout.create'].bound, true);
   bindings.sandboxPayments = false;
-  assert.equal((await status()).status, 404);
+  assert.deepEqual(await status(), unknown);
   assert.equal((await post(storefrontV1Path('checkout.create'))).status, 404);
   assert.equal(calls, 0);
 });

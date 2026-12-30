@@ -18,6 +18,18 @@ export function trialAction(name: string): name is TrialAction {
   return names.some(operation => operation === name);
 }
 
+export const trialGuide = 'https://github.com/openlup/openlup/blob/main/examples/neutral-store/docs/ownership.md#local-storefront-http-trial';
+export const inputFix = {
+  'application.status': 'Send an empty JSON object {}.',
+  'account.read': 'Send an empty JSON object {} for the signed-in buyer.',
+  'storefront.catalogue': 'Send a JSON object {} for the default catalogue.',
+  'offer.validate': 'Send the v1 quote input with checkoutScope set to true.',
+  'checkout.create': 'Check the v1 create input against the accepted review. Keep the original command and scope after an uncertain result.',
+  'checkout.read': 'Check the order reference and buyer authorization against the v1 read input.',
+  'checkout.continuation': 'Use resume with the original checkoutScope and command key, and locale en.',
+  'checkout.payment': 'Use inspect with orderRef and no simulation fields.',
+} satisfies Record<TrialAction, string>;
+
 // The marker is supplied only by the explicitly selected disposable native composition.
 export function trialAvailable(bindings: ApplicationBindings, config: StoreConfig) {
   const providers = config.briefProviders;

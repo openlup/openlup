@@ -440,8 +440,10 @@ it('shares a subscription receipt across legacy and v1 HTTP and reads the buyer 
         headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': key,
           ...(scope ? { [checkoutScopeHeader]: scope } : {}), ...(cookie ? { cookie } : {}) } });
       expect(response.headers.get('cache-control')).toBe('no-store');
-      const body = await response.json() as { ok: boolean; value: Record<string, unknown>; code?: string; replayed?: boolean };
-      if (!response.ok || !body.ok) throw new Error(path + ' refused ' + (body.code ?? String(response.status)));
+      const body = await response.json() as { ok: boolean; value: Record<string, unknown>; code?: string; replayed?: boolean; fix?: string; docs?: string };
+      if (!response.ok || !body.ok) {
+        throw Object.assign(new Error(path + ' refused ' + (body.code ?? String(response.status))), { fix: body.fix, docs: body.docs });
+      }
       cookie = response.headers.get('set-cookie')?.split(';')[0] ?? cookie;
       return body;
     }
@@ -460,7 +462,12 @@ it('shares a subscription receipt across legacy and v1 HTTP and reads the buyer 
     const otherScope = (quote.checkoutScope.startsWith('0') ? '1' : '0') + quote.checkoutScope.slice(1);
     const orders = async () => (await db.owner.query('SELECT count(*) FROM public.commerce_orders')).rows[0].count;
     const before = await orders();
-    await expect(post(storefrontV1Path('checkout.create'), body, key)).rejects.toThrow('starter_input_invalid');
+    for (const scope of [undefined, 'invalid']) {
+      await expect(post(storefrontV1Path('checkout.create'), body, key, scope)).rejects.toMatchObject({
+        message: expect.stringContaining('starter_input_invalid'), fix: expect.stringContaining(checkoutScopeHeader),
+        docs: expect.stringMatching(/ownership\.md#local-storefront-http-trial$/u),
+      });
+    }
     await expect(post(storefrontV1Path('checkout.create'), body, key, otherScope)).rejects.toThrow('starter_checkout_review_session_changed');
     expect(await orders()).toBe(before);
     const { value: created } = await post(actionPath('checkout.create'), body, key, quote.checkoutScope);
