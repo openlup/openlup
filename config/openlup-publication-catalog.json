@@ -9358,6 +9358,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/marketing/contracts/offer.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/marketing/contracts/partnerAcquisition.ts",
       "class": "public-output"
     },
