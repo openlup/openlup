@@ -3090,6 +3090,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/checkout-continuation.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/checkout-credentials.ts",
       "class": "public-output"
     },
