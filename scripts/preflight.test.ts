@@ -1332,6 +1332,12 @@ describe("shift-left preflight guards and --affected discovery", () => {
     ]) {
       expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(true);
     }
+    for (const path of ["examples/storefront-fixture-ui/exclusive-fixture-host.js",
+      "examples/storefront-fixture-ui/blocks/src/entry-server.tsx",
+      "examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx"]) {
+      expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(false);
+      expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path + ".tsx"), path).toBe(true);
+    }
     for (const path of ["packages/core/src/index.ts", "docs/platform/README.md", "examples/neutral-store/host/server.ts",
       "examples/neutral-store/owned/email-transport.ts", "examples/neutral-store/owned/invoice-provider.ts"]) {
       expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(false);

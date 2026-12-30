@@ -5,7 +5,8 @@ import { join, posix, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { z } from "zod";
-import { CLIENT_HTML_ENTRIES, DECLARATION_INPUTS, OWNED_FILES } from "./ci-test-scope.mjs";
+import { projectToSkeletonSnapshot } from "../examples/neutral-store/skeleton-extract.mjs";
+import { CLIENT_HTML_ENTRIES, DECLARATION_INPUTS, EXAMPLE_SERVER_FILES, OWNED_FILES } from "./ci-test-scope.mjs";
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"]);
 const SERVER_SECRET_IDENTIFIER = /\b(?!VITE_SUPABASE_ANON_KEY\b)(?!VITE_SUPABASE_PUBLISHABLE_KEY\b)(?!VITE_STRIPE_PUBLISHABLE_KEY\b)[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|SERVICE_ROLE|API_KEY)[A-Z0-9_]*\b/;
@@ -381,9 +382,7 @@ const SERVER_FILES = [
   "examples/neutral-store/shared/fulfillment-port.ts",
   "src/app/renderStream.ts",
   "src/public-reference/entry-server.tsx",
-  "examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx",
-  "examples/storefront-fixture-ui/blocks/src/entry-server.tsx",
-  "examples/storefront-fixture-ui/exclusive-fixture-host.js",
+  ...EXAMPLE_SERVER_FILES,
 ] as const;
 const TOOL_FILES = [
   "examples/neutral-store/templates/owned-client/manifest.json",
@@ -438,6 +437,8 @@ function moduleStem(file: string): string {
 const nonClientModules = new Set([...SERVER_FILES, ...TOOL_FILES].map(moduleStem));
 const ownedModules = new Set(OWNED_FILES.map(moduleStem));
 const clientUnits = ["examples/neutral-store/templates/owned-client/unit", "examples/storefront-fixture-ui/blocks"];
+const starter = "examples/neutral-store/";
+const managed = starter + "_managed/";
 
 function restrictedPath(path: string): boolean {
   const stem = moduleStem(path);
@@ -494,6 +495,11 @@ function restrictedImport(root: string, file: string, raw: string, entries: Read
   if (name.startsWith("@/")) return restrictedPath(posix.join("src", name.slice(2)));
   if (name.startsWith("@starter/")) return restrictedPath(posix.join("examples/neutral-store", name.slice("@starter/".length)));
   const unit = clientUnits.find(dir => file.startsWith(dir + "/"));
+  if (file.startsWith(managed) && (name.startsWith("/") || name.startsWith("."))) {
+    // Resolve in the installed layout first. A shim may cross back into root owned/.
+    const target = posix.join(name.startsWith("/") ? managed : posix.dirname(file), name);
+    return restrictedPath(target.startsWith(managed) ? starter + target.slice(managed.length) : target);
+  }
   if (name.startsWith("/")) {
     const base = ["examples/neutral-store", "examples/storefront-fixture-ui"].find(dir => file.startsWith(dir + "/")) ?? ".";
     return restrictedPath(posix.join(base, name)) || !!unit && restrictedPath(posix.join(unit, name));
@@ -546,14 +552,31 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   const stale = new Set(allowed);
   const files = DISTRIBUTION_ROOTS.flatMap(dir => listFiles(join(root, dir)));
   for (const path of [...OWNED_FILES, ...DECLARATION_INPUTS]) if (existsSync(join(root, path))) files.push(join(root, path));
+  const originals: Record<string, string> = {};
   for (const file of files) {
     const rel = relative(root, file).split(sep).join("/");
-    const entries = rel.startsWith("src/") ? reference : browser;
     // Both client declaration builds consume all of shared, including non-browser targets.
     if (!rel.startsWith("examples/neutral-store/shared/") && (isTestPath(rel)
       || TEST_ROOTS.some(path => rel === path || rel.startsWith(path + "/"))
       || [...SERVER_FILES, ...TOOL_FILES].some(path => rel === path))) continue;
-    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, scriptKindForPath(file));
+    const text = readFileSync(file, "utf8");
+    if (/^examples\/neutral-store\/(client|fixture-browser|shared)\//u.test(rel)) originals[rel.slice(starter.length)] = text;
+    scan(rel, text);
+  }
+  // Extraction and upgrades replace the operator entry and emit owned shims.
+  // Keep the emitted path as the caller so an exception cannot cross layouts.
+  if (Object.hasOwn(originals, "client/main.ts")) {
+    const projected = projectToSkeletonSnapshot({ files: originals }).files as Record<string, string>;
+    for (const [path, text] of Object.entries(projected)) {
+      if (!path.startsWith("_managed/") || !isSourceFile(path)) continue;
+      const local = path.slice("_managed/".length);
+      if (text !== originals[local] && (/^(client|fixture-browser|shared)\//u.test(local)
+        || ownedModules.has(moduleStem(starter + local)))) scan(starter + path, text);
+    }
+  }
+  function scan(rel: string, text: string) {
+    const entries = rel.startsWith("src/") ? reference : browser;
+    const source = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindForPath(rel));
     function check(specifier: string, erased: boolean, pos: number) {
       if (!restrictedImport(root, rel, specifier, entries)) return;
       const edge = JSON.stringify([rel, erased ? "type" : "runtime", specifier]);

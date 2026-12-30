@@ -2,7 +2,8 @@ import { existsSync, readdirSync, readFileSync, realpathSync, mkdirSync, mkdtemp
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import ts from "typescript";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as skeletonProjection from "../examples/neutral-store/skeleton-extract.mjs";
 import { checkClientDistributionBoundary, checkClientSecretBoundary } from "./check-client-secret-boundary.js";
 
 const PROC_ENV = ["process", "env"].join(".");
@@ -243,6 +244,43 @@ describe("direct client distribution imports", () => {
     inventory(root);
     for (const file of files) writeSource(root, file, 'export type { X } from "@openlup/core/subscription";');
     expect(checkClientDistributionBoundary(root).map(f => f.file).sort()).toEqual(files.sort());
+  });
+
+  it("checks the projected operator, fragments and owned shims at their actual locations", () => {
+    const root = makeTempRoot();
+    const prefix = "examples/neutral-store/";
+    const dest = prefix + "_managed/";
+    inventory(root);
+    writeSource(root, prefix + "client/main.ts", 'import "../shared/offer.ts";');
+    const actual = skeletonProjection.projectToSkeletonSnapshot;
+    const spy = vi.spyOn(skeletonProjection, "projectToSkeletonSnapshot");
+    try {
+      expect(checkClientDistributionBoundary(root)).toEqual([]);
+      const additions: Record<string, string> = {
+        "_managed/client/main.ts": [
+          'import "../shared/commerce-expectations.ts";',
+          'import "@openlup/core/subscription";',
+          'import "../shared/payment-element.ts";',
+          'import "../owned/email-transport.ts";',
+        ].join("\n"),
+        "_managed/owned/fragments.ts": 'export type { X } from "@openlup/core/subscription";',
+        "_managed/owned/copy.ts": 'export * from "../../owned/host-mount.ts";',
+        "_managed/shared/new.ts": 'import "node:fs";',
+        "_managed/fixture-browser/example.ts": 'import "../host/server.ts";',
+      };
+      spy.mockImplementation(snapshot => {
+        const projected = actual(snapshot);
+        for (const [file, code] of Object.entries(additions)) {
+          projected.files[file] = code + "\n" + (projected.files[file] ?? "");
+        }
+        return projected;
+      });
+      const main = dest + "client/main.ts";
+      expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line]).sort()).toEqual([
+        [main, 1], [main, 2], [main, 4], [dest + "owned/fragments.ts", 1], [dest + "owned/copy.ts", 1],
+        [dest + "shared/new.ts", 1], [dest + "fixture-browser/example.ts", 1],
+      ].sort());
+    } finally { spy.mockRestore(); }
   });
 
   it("checks external module targets and refuses inline imports in every shipped HTML entry", () => {

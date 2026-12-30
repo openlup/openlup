@@ -334,6 +334,12 @@ export const CLIENT_HTML_ENTRIES = {
   'examples/storefront-fixture-ui/index.html': '/main.jsx',
   'examples/storefront-fixture-ui/blocks/index.html': '/src/main.tsx',
 };
+// These example servers retain the installed-browser lanes without a reference build.
+export const EXAMPLE_SERVER_FILES = /** @type {const} */ ([
+  'examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx',
+  'examples/storefront-fixture-ui/blocks/src/entry-server.tsx',
+  'examples/storefront-fixture-ui/exclusive-fixture-host.js',
+]);
 export const CLIENT_DECLARATION_INPUTS = [
   ...Object.keys(CLIENT_HTML_ENTRIES),
   'examples/neutral-store/browser/card-payment-element.ts',
@@ -443,7 +449,8 @@ export function workflowScopeFromPaths(changedPaths, { hasDeletion = false } = {
   const touched = inputs => changedPaths.some(path => inputs.some(input => coversInput(input, path)));
   const run_pgtap = touched(WORKFLOW_PGTAP_INPUTS);
   const run_managed_services = touched(WORKFLOW_MANAGED_SERVICES_INPUTS);
-  const run_reference_build = touched(WORKFLOW_REFERENCE_BUILD_INPUTS);
+  const run_reference_build = changedPaths.some(path => !EXAMPLE_SERVER_FILES.includes(path)
+    && WORKFLOW_REFERENCE_BUILD_INPUTS.some(input => coversInput(input, path)));
   // Deleting or renaming any tracked file (reported as D under --no-renames) can
   // break repository-link existence checks in packages/core docs:check.
   const run_package_gates = hasDeletion || touched(WORKFLOW_PACKAGE_GATES_INPUTS);

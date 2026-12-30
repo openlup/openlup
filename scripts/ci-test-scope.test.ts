@@ -1332,6 +1332,17 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_install_browser: true,
       run_install_pack: true,
     });
+    for (const host of ['examples/storefront-fixture-ui/exclusive-fixture-host.js',
+      'examples/storefront-fixture-ui/blocks/src/entry-server.tsx',
+      'examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx']) {
+      expect(workflowScopeFromPaths([host]), host).toMatchObject({
+        run_reference_build: false, run_install_browser: true, run_install_pack: true,
+      });
+      for (const paths of [[host, 'examples/storefront-fixture-ui/main.jsx'], ['examples/storefront-fixture-ui/main.jsx', host]]) {
+        expect(workflowScopeFromPaths(paths).run_reference_build).toBe(true);
+      }
+      expect(workflowScopeFromPaths([host + '.tsx']).run_reference_build).toBe(true);
+    }
     for (const path of ['examples/storefront-fixture-ui/main.jsx', 'examples/storefront-fixture-ui/storefront.spec.js']) {
       expect(workflowScopeFromPaths([path]), path).toEqual({
         ...allFalse, run_reference_build: true, run_install_browser: true, run_install_pack: true,

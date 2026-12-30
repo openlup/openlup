@@ -167,6 +167,10 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   modules from the client. The commerce proof, manual fulfillment constant
   and selling conditions belong to tests, installation or tooling. The
   inventory records the tool's existing dynamic import by its exact expression.
+  The guard also checks the operator entry, fragments and browser shims
+  generated during skeleton extraction and upgrades. Review exceptions at
+  the emitted path. Changing only an example server or its server rendering
+  entry keeps the existing installation checks without a reference build.
   [CLIENT_SECRET_BOUNDARY_TRIGGER](../../../scripts/preflight/checks.ts) covers
   the reference app, server, API, UI, storefront, starter clients and shared files,
   fixtures, templates, package import maps, registries and the guard itself.

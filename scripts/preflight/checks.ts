@@ -6,7 +6,7 @@ import { env as processEnvironment } from "node:process";
 
 import { SYNTAX_CACHE_LOCATION, TYPE_AWARE_LINT_TARGETS } from "../run-eslint.mjs";
 import { findAffectedTests } from "../affected-tests.mjs";
-import { CLIENT_DECLARATION_INPUTS, TOOLING_INPUTS, excludedToolingTests } from "../ci-test-scope.mjs";
+import { CLIENT_DECLARATION_INPUTS, EXAMPLE_SERVER_FILES, TOOLING_INPUTS, excludedToolingTests } from "../ci-test-scope.mjs";
 import { runPublicTypecheckProjects } from "../oss-public-typecheck.ts";
 import { SCRIPT, isTestEntry, sqlTreeChanges } from "./diff-checks.ts";
 import { executeAsync, git } from "./exec.ts";
@@ -17,8 +17,10 @@ export const CORE_SMOKE_TSCONFIG = "packages/core/tsconfig.smoke.json";
 export const GUIDE_TRIGGER = /^(?:AGENTS\.md$|CONTRIBUTING\.md$|packages\/[^/]+\/(?:api\/|src\/|sql\/.*\.sql$|(?:AGENTS|README)\.md$|(?:package|release-gates)\.json$)|packages\/core\/(?:docs\/guide\/|scripts\/(?:documentation[^/]*|public-api-config)\.ts$)|packages\/platform\/(?:jobs-catalog|settings-refusals)\.json$|packages\/ui\/smoke\/neutrality\.ts$|config\/(?:environment-variables|documentation-guide-allowlist)\.json$)/u;
 export const PACKAGE_MANIFEST_TRIGGER = /^(?:packages\/[^/]+\/package\.json|config\/openlup-packages\.json)$/u;
 const clientSource = /^(?:src\/|server\/|api\/|(?:(?:packages\/(?:ui|platform)|examples\/(?:neutral-store|storefront-fixture-ui))\/)?package\.json$|packages\/(?:ui\/src|platform\/src\/storefront)\/|examples\/(?:neutral-store\/(?:client|fixture-browser|shared|templates)|storefront-fixture-ui)\/|config\/(?:environment-variables|license-boundaries)\.json$|scripts\/check-client-secret-boundary\.ts$)/u;
-const declarationFiles = CLIENT_DECLARATION_INPUTS.map(path => path.replaceAll(".", "\\.")).join("|");
-export const CLIENT_SECRET_BOUNDARY_TRIGGER = new RegExp(clientSource.source + "|^(?:" + declarationFiles + ")$", "u");
+const exactFiles = (paths: readonly string[]) => paths.map(path => path.replaceAll(".", "\\.")).join("|");
+export const CLIENT_SECRET_BOUNDARY_TRIGGER = new RegExp(
+  "^(?!(?:" + exactFiles(EXAMPLE_SERVER_FILES) + ")$)(?:" + clientSource.source + "|(?:" + exactFiles(CLIENT_DECLARATION_INPUTS) + ")$)", "u",
+);
 export const SITE_ROUTES_TRIGGER = /^(?:config\/site-routes\.json$|config\/public-reference-site-routes\.json$|scripts\/site-routes)/u;
 
 export const ROOT_TYPECHECK_PROJECTS = [
