@@ -309,6 +309,31 @@ describe("accounting HTTP client transport hardening", () => {
     expect(JSON.stringify(error)).toBe("{}");
   });
 
+  it("blocks an incomplete legacy lookup only after finding a credit", async () => {
+    const row = { id: 1, oid: "short", kind: "correction", invoice_id: "parent" };
+    const legacy = { ...row, oid: "original" };
+    const fetchImpl = vi.fn<typeof fetch>();
+    const provider = createFakturowniaAccountingDocumentProvider(createAccountingHttpClient(config, fetchImpl));
+    const recover = (first: unknown[], second: Response) => {
+      fetchImpl.mockClear().mockResolvedValueOnce(Response.json(first)).mockResolvedValueOnce(second);
+      return provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
+        correctionReason: "full", correctedProviderInvoiceId: "parent", correctionRef: "original",
+        correctionOid: "short", recoveryLookupRequired: true,
+      }).finally(() => {
+        expect(fetchImpl.mock.calls.map(([, request]) => request?.method)).toEqual(["GET", "GET"]);
+      });
+    };
+    const lost = await recover([], new Response(null, { status: 503 })).catch(error => error);
+    expect(lost.message).toContain("503");
+    expect(lost.kind).toBeUndefined();
+    await expect(recover([row], Response.json([legacy]))).resolves.toMatchObject({ providerInvoiceId: "1" });
+    await expect(recover([row], Response.json([{ ...legacy, invoice_id: "other" }]))).rejects
+      .toMatchObject({ kind: "blocked", message: "accounting_correction_parent_mismatch" });
+    for (const response of [new Response(null, { status: 503 }), new Response("{"), Response.json([{ ...legacy, id: null }])]) {
+      await expect(recover([row], response)).rejects.toMatchObject({ kind: "blocked", message: "accounting_correction_recovery_incomplete" });
+    }
+  });
+
   it("holds multiple exact matches without a second lookup or create", async () => {
     const row = { id: 1, oid: "short", kind: "correction", invoice_id: "parent" };
     const fetchImpl = vi.fn(async () => Response.json([row, { ...row, id: 2 }]));

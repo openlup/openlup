@@ -2627,7 +2627,13 @@ the delivery outbox. `correctionOutboxId` is written only on successful finaliza
 Blocked, unsupported or explicitly non-retryable `p_error` values retain
 `failed` with `next_attempt_at=infinity`. The reference worker marks an
 inconsistent line total or contradictory provider evidence as `blocked`.
-A timeout or empty lookup keeps its retry delay. Retry uses lookup only.
+A timeout before finding a credit or a search with no results keeps its
+retry delay. Retry uses lookup only. If the short reference identifies a
+credit and the legacy lookup fails, the worker reports
+`accounting_correction_recovery_incomplete` or the specific conflict.
+Once the blocked failure commits, the job stays parked. Give finance both
+references to check against the provider and original invoice. The failure
+record alone cannot identify the credit.
 
 **Managed full corrections.** The original M09 prefix allowed more than one
 full correction when cancellation and refund arrived separately. Apply
@@ -2715,8 +2721,9 @@ a credit. For a disputed response, retain both references, each supplied
 parent ID, the currency and the signed gross. A partial credit cannot settle
 the full invoice, even if a later lookup omits the amount. The worker parks
 a contradictory receipt even when the response lacks a credit ID. A missing
-ID alone still allows lookup. A refused direct callback leaves the lease
-unchanged. Send conflicting evidence to finance before retrying. Check
+ID alone still allows lookup before a credit is found. A refused direct
+callback leaves the lease unchanged. Send conflicting evidence to finance
+before retrying. Check
 stored issue and synchronization receipts during upgrade too. When supplied,
 the signed credit must exactly reverse the original gross without rounding.
 
