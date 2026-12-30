@@ -1,7 +1,7 @@
 -- pgTAP: real payment-control writer accepts cumulative cumulative provider snapshots once.
 -- Refused evidence is retained without changing canonical state or projections.
 BEGIN;
-SELECT plan(23);
+SELECT plan(51);
 -- Bind the cumulative provider branch of the exact F17 applicator installed by this test profile.
 CREATE TEMP TABLE refund_settings AS SELECT
  (regexp_match(pg_get_functiondef('public.commerce_payment_control_apply_before_sub_lock(text,uuid,uuid,text,timestamptz,text,text)'::regprocedure),
@@ -12,14 +12,14 @@ INSERT INTO public.communication_contacts(id,normalized_email,display_email)
 VALUES('9f110000-0000-4000-8000-000000000002','refund-snapshot@example.invalid','refund-snapshot@example.invalid');
 INSERT INTO public.communication_contact_links(contact_id,source_table,source_id)
 VALUES('9f110000-0000-4000-8000-000000000002','clients','9f110000-0000-4000-8000-000000000001');
-CREATE FUNCTION pg_temp.seed_refund(p_label text) RETURNS void LANGUAGE plpgsql AS $$
+CREATE FUNCTION pg_temp.seed_refund(p_label text,p_total integer DEFAULT 10000) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE o uuid:=gen_random_uuid(); i jsonb;
 BEGIN
  INSERT INTO public.commerce_orders(id,client_id,status,mode,currency,total_cents,subtotal_cents)
- VALUES(o,'9f110000-0000-4000-8000-000000000001','draft','one_time','XTS',10000,10000);
+ VALUES(o,'9f110000-0000-4000-8000-000000000001','draft','one_time','XTS',p_total,p_total);
  INSERT INTO public.commerce_order_items(order_id,quantity,unit_price_cents,total_cents,discount_allocated_cents,effective_total_cents,effective_net_cents,vat_rate_bps,product_snapshot)
- VALUES(o,1,10000,10000,0,10000,round(10000::numeric*10000/(10000+800))::integer,800,'{"title":"Refund proof","vatRate":"8"}');
- i:=public.commerce_payment_control_create_intent('refund-snapshot:'||p_label||':intent','one_time_order',o,NULL,NULL,10000,'XTS','{}');
+ VALUES(o,1,p_total,p_total,0,p_total,round(p_total::numeric*10000/(10000+800))::integer,800,'{"title":"Refund proof","vatRate":"8"}');
+ i:=public.commerce_payment_control_create_intent('refund-snapshot:'||p_label||':intent','one_time_order',o,NULL,NULL,p_total,'XTS','{}');
  INSERT INTO refund_fixtures VALUES(p_label,o,(i#>>'{paymentIntent,id}')::uuid,(i#>>'{paymentIntent,paymentId}')::uuid);
  PERFORM public.commerce_payment_control_record_attempt('refund-snapshot:'||p_label||':attempt',(i#>>'{paymentIntent,id}')::uuid,
  (SELECT provider FROM refund_settings),'pi_snapshot_'||p_label,NULL,'processing',NULL,'{}','{}');
@@ -88,5 +88,80 @@ SELECT is((SELECT count(*)::int FROM public.inbound_provider_events WHERE provid
 SELECT is(pg_temp.refund_truth('full_first'),'{"order":"refunded","intent":"refunded","payment":"refunded","notices":1,"amount":10000}'::jsonb,'all refusals preserve canonical states and exact money/effect readback');
 SELECT ok(NOT has_function_privilege('anon','public.commerce_order_provider_refund_evidence(uuid)','EXECUTE'),'anonymous callers cannot read financial evidence');
 SELECT ok(NOT has_function_privilege('authenticated','public.commerce_order_provider_refund_evidence(uuid)','EXECUTE'),'browser callers cannot read financial evidence');
+
+-- One payment per ordering. The second provider snapshot is cumulative.
+CREATE FUNCTION pg_temp.prove_correction(first_minor integer) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE
+  tag text := 'split-' || first_minor;
+  f refund_fixtures%ROWTYPE;
+  parent_id uuid;
+  job_id uuid;
+  refund_ids uuid[];
+  claim jsonb;
+  receipt jsonb;
+BEGIN
+  PERFORM pg_temp.seed_refund(tag,7593);
+  SELECT * INTO STRICT f FROM refund_fixtures WHERE label=tag;
+  INSERT INTO public.accounting_invoices(order_id,order_ref,invoice_ref,status,currency,buyer_snapshot,
+    order_snapshot,tax_snapshot,lines_snapshot,total_net_cents,total_gross_cents,provider_kind,
+    provider_invoice_id,document_kind,ksef_required,ksef_status,email_status,correction_status)
+  VALUES(f.order_id,tag,tag,'issued','XTS','{}','{}','{}',
+    '[{"name":"Item","quantity":1,"totalGrossMinor":7593,"vatRate":"8"}]',7031,7593,
+    'test_provider','parent-'||tag,'b2c_named',false,'not_required','sent','none') RETURNING id INTO parent_id;
+
+  PERFORM pg_temp.refund_event(tag,tag||'-part',to_jsonb(first_minor),'XTS',7593);
+  PERFORM pg_temp.apply_refund(tag,tag||'-part','partially_refunded');
+  RETURN NEXT is(pg_temp.refund_truth(tag),
+    '{"order":"paid","intent":"partially_refunded","payment":"partially_refunded","notices":0,"amount":null}'::jsonb,
+    tag||': partial snapshot keeps the order paid');
+  RETURN NEXT throws_ok(format(
+    'SELECT public.accounting_invoice_request_reversal_from_order_status(%L,%L,%L,%L,%L)',
+    tag||'-early',f.order_id,'order_refunded','{}','test_provider'),
+    '22023','accounting_correction_requires_finance_review',tag||': cannot correct before full proof');
+  RETURN NEXT is((SELECT count(*) FROM public.accounting_invoice_correction_outbox WHERE invoice_id=parent_id),
+    0::bigint,tag||': no premature correction');
+
+  PERFORM pg_temp.refund_event(tag,tag||'-full','7593','XTS',7593);
+  PERFORM pg_temp.apply_refund(tag,tag||'-full','refunded');
+  PERFORM public.accounting_invoice_request_reversal_from_order_status(tag,f.order_id,'order_refunded','{}','test_provider');
+  PERFORM pg_temp.refund_event(tag,tag||'-repeat','7593','XTS',7593);
+  PERFORM pg_temp.apply_refund(tag,tag||'-repeat','refunded');
+  PERFORM public.accounting_invoice_request_reversal_from_order_status(tag,f.order_id,'order_refunded','{}','test_provider');
+  SELECT id INTO STRICT job_id FROM public.accounting_invoice_correction_outbox WHERE invoice_id=parent_id;
+  claim := public.accounting_invoice_correction_outbox_claim(10,300,'accounting.correction.v2');
+  RETURN NEXT ok(claim @> jsonb_build_array(jsonb_build_object('outboxId',job_id,'attemptCount',1)),
+    tag||': first claim belongs to the single correction');
+  receipt := public.accounting_invoice_correction_outbox_succeed(job_id,'credit-'||tag,NULL,'{"price_gross":"-75.93"}',1);
+  RETURN NEXT ok(receipt @> '{"ok":true,"replayed":false}',tag||': full credit accepted');
+  receipt := public.accounting_invoice_correction_outbox_succeed(job_id,'credit-'||tag,NULL,'{"price_gross":"-75.93"}',1);
+  RETURN NEXT ok(receipt @> '{"ok":true,"replayed":true}',tag||': same receipt replays');
+  RETURN NEXT is(pg_temp.refund_truth(tag),
+    '{"order":"refunded","intent":"refunded","payment":"refunded","notices":1,"amount":7593}'::jsonb,
+    tag||': one notice for the full charge');
+
+  SELECT array_agg(id ORDER BY id) INTO refund_ids FROM public.commerce_payment_state_transitions
+    WHERE payment_intent_id=f.intent_id AND transition_kind='refund';
+  PERFORM public.commerce_payment_control_ingest_event((SELECT provider FROM refund_settings),
+    tag||'-dispute','payment.disputed','pi_snapshot_'||tag,f.intent_id,NULL,7593,'XTS',true,'{}');
+  RETURN NEXT is(pg_temp.apply_refund(tag,tag||'-dispute','disputed')#>>'{paymentResult,replayed}',
+    'false',tag||': dispute applies');
+  RETURN NEXT is(pg_temp.apply_refund(tag,tag||'-dispute','disputed')#>>'{paymentResult,replayed}',
+    'true',tag||': dispute replays');
+  RETURN NEXT is(pg_temp.refund_truth(tag),
+    '{"order":"refunded","intent":"disputed","payment":"disputed","notices":1,"amount":7593}'::jsonb,
+    tag||': dispute preserves the refund');
+  RETURN NEXT is((SELECT count(*) FROM public.commerce_payment_state_transitions
+    WHERE payment_intent_id=f.intent_id AND transition_kind='dispute'),1::bigint,tag||': one dispute');
+  RETURN NEXT ok(refund_ids IS NOT NULL AND refund_ids=(SELECT array_agg(id ORDER BY id)
+    FROM public.commerce_payment_state_transitions WHERE payment_intent_id=f.intent_id AND transition_kind='refund'),
+    tag||': refund transition identities unchanged');
+  RETURN NEXT is((SELECT array_agg(id) FROM public.accounting_invoice_correction_outbox WHERE invoice_id=parent_id),
+    ARRAY[job_id],tag||': same correction duty only');
+  RETURN NEXT is((SELECT count(*) FROM public.accounting_invoice_operations
+    WHERE invoice_id=parent_id AND operation='correction_issued'),1::bigint,tag||': one issued credit');
+END $$;
+SELECT * FROM pg_temp.prove_correction(3796);
+SELECT * FROM pg_temp.prove_correction(3797);
+
 SELECT * FROM finish();
 ROLLBACK;
