@@ -5,10 +5,27 @@ deriveOrderMoney,
 type CanonicalOrderMoney,
 } from "../orderMoney.js";
 
+function orderTaxIncluded(order: OmsOrderRow): boolean | undefined {
+  if (typeof order.tax_included === "boolean") return order.tax_included;
+  const meta = order.metadata;
+  if (!meta || typeof meta !== "object") return undefined;
+  const draft = (meta as Record<string, unknown>).orderDraftSnapshot;
+  if (draft && typeof draft === "object" && typeof (draft as Record<string, unknown>).taxIncluded === "boolean") {
+    return (draft as Record<string, unknown>).taxIncluded as boolean;
+  }
+  const quoteSnap = (meta as Record<string, unknown>).quoteSnapshot;
+  const quote = quoteSnap && typeof quoteSnap === "object" ? (quoteSnap as Record<string, unknown>).quote : undefined;
+  if (quote && typeof quote === "object" && typeof (quote as Record<string, unknown>).taxIncluded === "boolean") {
+    return (quote as Record<string, unknown>).taxIncluded as boolean;
+  }
+  return undefined;
+}
+
 export function deriveOmsOrderMoney(
   order: OmsOrderRow,
   items?: readonly OmsOrderItemRow[],
 ): CanonicalOrderMoney {
+  const taxIncluded = orderTaxIncluded(order);
   return deriveOrderMoney(
     {
       id: order.id,
@@ -19,6 +36,7 @@ export function deriveOmsOrderMoney(
       shipping_discount_cents: order.shipping_discount_cents ?? 0,
       tax_cents: order.tax_cents ?? 0,
       total_cents: order.total_cents,
+      ...(taxIncluded !== undefined ? { tax_included: taxIncluded } : {}),
     },
     items?.map((item) => ({
       id: item.id,
@@ -48,7 +66,7 @@ export function pricingSummaryForOrder(
       orderMoney.productDiscount + orderMoney.shippingDiscount,
       order.currency,
     ),
-    ...(orderMoney.tax > 0 ? { tax: money(orderMoney.tax, order.currency) } : {}),
+    ...(orderTaxIncluded(order) === false && orderMoney.tax > 0 ? { tax: money(orderMoney.tax, order.currency) } : {}),
     finalTotal: money(orderMoney.total, order.currency),
     source: "order_columns",
   };

@@ -2567,11 +2567,13 @@ test('manual return stock defaults readCondition to commerce_return_contents and
   assert.equal(idleConnect.mock.callCount(), 0);
 });
 
-test('account.deliveryAlignmentConfirm includes an actionable delivery mode hint on delivery_alignment_case_not_found', async t => {
+test('account.deliveryAlignmentConfirm returns a customer-safe hint on delivery_alignment_case_not_found without querying inside the transaction', async t => {
   let alignmentMode = 'off';
+  let controlQueriesOnTx = 0;
+  let controlQueriesOnPool = 0;
   const settings = { inventory_renewal_protection: config.inventory.renewalProtection,
     checkout_recovery_reminders: config.checkoutRecoveryReminders };
-  async function query(sql: string, values?: unknown[]) {
+  async function baseQuery(sql: string, values?: unknown[]) {
     if (sql.includes('AS as_of')) return { rows: [{ as_of: new Date().toISOString() }] };
     if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
     if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
@@ -2580,15 +2582,24 @@ test('account.deliveryAlignmentConfirm includes an actionable delivery mode hint
     if (sql.includes('pg_has_role')) return { rows: [{ allowed: true }] };
     if (sql.includes('subscription_cancel_feedback') && sql.includes('AS ready')) return { rows: [{ ready: true }] };
     if (sql.includes('FROM public.fulfillment_shipments fs JOIN chain')) {
-      return { rows: [{ status: 'delivered', delivered_at: '2026-10-10T00:00:00Z', replaces_shipment_id: reference, superseded: false, outstanding: false, case_id: null }] };
+      return { rows: [{ status: 'delivered', delivered_at: '2035-10-10T00:00:00Z', replaces_shipment_id: reference, superseded: false, outstanding: false, case_id: null }] };
     }
     if (sql.includes('FROM public.subscription_delivery_alignment_control WHERE singleton')) {
       return { rows: [{ mode: alignmentMode }] };
     }
     return { rows: [] };
   }
-  t.mock.method(pg.Pool.prototype, 'query', query);
-  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  t.mock.method(pg.Pool.prototype, 'query', async (sql: string, values?: unknown[]) => {
+    if (sql.includes('subscription_delivery_alignment_control')) controlQueriesOnPool += 1;
+    return baseQuery(sql, values);
+  });
+  t.mock.method(pg.Pool.prototype, 'connect', async () => ({
+    query: async (sql: string, values?: unknown[]) => {
+      if (sql.includes('subscription_delivery_alignment_control')) controlQueriesOnTx += 1;
+      return baseQuery(sql, values);
+    },
+    release() {},
+  }));
   const bindings = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null }, config);
   try {
     const customer = { ...context, actor: { principalRef: reference, customerRef: reference, operatorRef: null } };
@@ -2598,9 +2609,8 @@ test('account.deliveryAlignmentConfirm includes an actionable delivery mode hint
     const whenOff = await dispatchAction(bindings, 'account.deliveryAlignmentConfirm', input, customer);
     assert.equal(whenOff.ok, false);
     assert.equal(whenOff.code, 'delivery_alignment_case_not_found');
-    assert.match(whenOff.message ?? '', /mode is "off" rather than "auto_align"/u);
-    assert.ok(whenOff.fix?.includes(`./lifecycle delivery preview auto_align --configuration ${config.id}`));
-    assert.ok(whenOff.fix?.includes(`./lifecycle delivery apply auto_align <revision> --configuration ${config.id}`));
+    assert.match(whenOff.message ?? '', /delivery alignment is not enabled/iu);
+    assert.ok(whenOff.fix && !whenOff.fix.includes('./lifecycle') && !whenOff.fix.includes(config.id));
     assert.equal(prepareWireRefusal('account.deliveryAlignmentConfirm', whenOff).ok, true);
 
     alignmentMode = 'auto_align';
@@ -2608,7 +2618,10 @@ test('account.deliveryAlignmentConfirm includes an actionable delivery mode hint
     assert.equal(whenAuto.ok, false);
     assert.equal(whenAuto.code, 'delivery_alignment_case_not_found');
     assert.equal(whenAuto.message, undefined);
-    assert.ok(whenAuto.fix?.includes(`./lifecycle delivery preview auto_align --configuration ${config.id}`));
+    assert.ok(whenAuto.fix && !whenAuto.fix.includes('./lifecycle') && !whenAuto.fix.includes(config.id));
     assert.equal(prepareWireRefusal('account.deliveryAlignmentConfirm', whenAuto).ok, true);
+
+    assert.equal(controlQueriesOnTx, 0);
+    assert.equal(controlQueriesOnPool, 2);
   } finally { await bindings.close(); }
 });

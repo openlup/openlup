@@ -12,4 +12,4 @@ export const omsFirstSubscriptionPricePresentationSchema = z.object({
   total: commerceMoneySchema,
   discountPercent: z.literal(50),
 }).strict();
-export const omsPricingSummarySchema = neutralPricing.extend({ subtotal: commerceMoneySchema, productDiscount: commerceMoneySchema, shipping: commerceMoneySchema, shippingDiscount: commerceMoneySchema, discountTotal: commerceMoneySchema, finalTotal: commerceMoneySchema });
+export const omsPricingSummarySchema = neutralPricing.extend({ subtotal: commerceMoneySchema, productDiscount: commerceMoneySchema, shipping: commerceMoneySchema, shippingDiscount: commerceMoneySchema, discountTotal: commerceMoneySchema, tax: commerceMoneySchema.optional(), finalTotal: commerceMoneySchema });

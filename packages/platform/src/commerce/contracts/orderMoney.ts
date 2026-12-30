@@ -27,6 +27,7 @@ export interface OrderMoneyHeaderRow {
   shipping_discount_cents: number;
   tax_cents: number;
   total_cents: number;
+  tax_included?: boolean;
 }
 
 export interface OrderMoneyItemRow {

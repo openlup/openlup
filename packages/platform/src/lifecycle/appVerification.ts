@@ -145,7 +145,9 @@ function evaluateProofSummary(input: ReadinessInput, storefront: StorefrontVerif
   const proof: ReadinessProofSummary = { buildDigest: observed?.buildDigest ?? null, configDigest: observed?.configDigest ?? null, origin: observed?.origin ?? null, mode: observed?.mode ?? null, version: observed?.version ?? null, time: observed?.time ?? null, scope: observed?.scope ?? null, matched };
   const first = flows.flatMap(f => f.proven.findings)[0], base = { id: "proof:storefront", kind: "proof" as const, label: "Storefront proof", supported: flows.every(f => f.supported.state === "met"), bound: flows.every(f => f.bound.state === "met"), proof };
   const mismatchTier = observed?.scope?.split(":")[0];
-  const mismatchRecheck = (mismatchTier && sf.recheckByTier && Object.hasOwn(sf.recheckByTier, mismatchTier) ? sf.recheckByTier[mismatchTier] : undefined) ?? first?.recheck ?? sf.recheck;
+  const mismatchRecheck = mismatchTier && sf.recheckByTier && Object.hasOwn(sf.recheckByTier, mismatchTier)
+    ? sf.recheckByTier[mismatchTier]
+    : sf.recheck;
   const proofItem: ReadinessChecklistItem = sf.proofFileRefusal
     ? { ...base, passed: false, code: "OPENLUP_E_PROOF_FAILED", observed: sf.proofFileRefusal.observed, cause: sf.proofFileRefusal.cause, fix: sf.proofFileRefusal.fix, recheck: concreteProofCommand(sf.proofFileRefusal.recheck) }
     : mismatches.length > 0 ? { ...base, passed: null, code: "OPENLUP_E_PROOF_MISMATCH", observed: `Retained proof does not match the current store (${mismatches.join(", ")}).`, cause: `Proof evidence is bound to ${mismatches.join(", ")}; mismatched proof cannot satisfy readiness.`, fix: "Rerun storefront proof against the current build, configuration, origin, mode and version.", recheck: concreteProofCommand(mismatchRecheck) }

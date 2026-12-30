@@ -75,6 +75,11 @@ function mapOrderRow(row: RawRow, fallbackShippingAddressId?: string | null): Om
   const pricing = object(meta.orderDraftSnapshot);
   const quote = object(object(meta.quoteSnapshot).quote);
   const totals = object(Object.keys(object(pricing.totals)).length ? pricing.totals : quote);
+  const taxIncluded = typeof pricing.taxIncluded === "boolean"
+    ? pricing.taxIncluded
+    : typeof quote.taxIncluded === "boolean"
+      ? quote.taxIncluded
+      : undefined;
   const taxMinor = intOrNull(row.tax_minor) ?? intOrNull(totals.taxTotal && object(totals.taxTotal).amountMinor) ?? 0;
   const totalMinor = intOrZero(row.total_amount_minor ?? row.total_cents);
   const shippingId = nullableString(row.shipping_address_id) ?? nullableString(meta.shippingAddressId) ?? fallbackShippingAddressId ?? null;
@@ -95,6 +100,7 @@ function mapOrderRow(row: RawRow, fallbackShippingAddressId?: string | null): Om
     shipping_cents: shippingMinor,
     shipping_discount_cents: shippingDiscountMinor,
     tax_cents: taxMinor,
+    ...(taxIncluded !== undefined ? { tax_included: taxIncluded } : {}),
     total_cents: totalMinor,
     metadata: Object.keys(meta).length ? meta : null,
     created_at: date(row.created_at),

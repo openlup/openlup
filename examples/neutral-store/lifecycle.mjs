@@ -663,7 +663,7 @@ if (command === 'refusals') {
     const code = (runtimeMounted() ? runtimeFinding(error) : undefined) ?? diagnostic?.code ?? error?.code ?? structuredCode ??
       (error instanceof Error && starterGuidance(error.message) ? error.message : 'starter_demo_start_failed');
     const finding = physicalFinding(error);
-    const fullRefusal = error instanceof Error && (Boolean(starterGuidance(code)) || structuredCode === code) && error.message.startsWith(`${code}\nObserved: `);
+    const fullRefusal = error instanceof Error && Boolean(starterGuidance(code)) && error.message.startsWith(`${code}\nObserved: `);
     if (!finding && diagnostic?.guidance?.fix) process.stderr.write(guidedReport(diagnostic));
     else process.stderr.write(finding ? physicalReport(finding) : fullRefusal ? `${error.message}\n` : `${code}\n`);
     process.exitCode = 2;

@@ -959,6 +959,25 @@ describe("truthful readiness JSON contract", () => {
       code: "OPENLUP_E_PROOF_MISMATCH", command: "npm run proof:postgres", recheck: "npm run proof:postgres",
     });
 
+    const missingPgTierInput = readyStoreInput({
+      recheckByTier: { fixture_preview: "npm run proof:fixture -- --scenario {scenario} --width {width}" },
+      recheck: "npm run proof:postgres -- --scenario {scenario}",
+      readinessMeta: {
+        proofExpected: tierExpected,
+        proofObserved: { ...tierExpected, configDigest: "sha256:stale", time: "2030-01-15T12:00:00.000Z", scope: "postgres_sandbox:demo" },
+      },
+    });
+    const firstFixtureVerdict = (missingPgTierInput.storefront!.judgedVerdicts as StorefrontVerdict[]).find(v => v.tier === "fixture_preview")!;
+    firstFixtureVerdict.build.clients[0]!.digest = `sha256:${"ee".repeat(32)}`;
+    const missingPgTierMismatch = await runVerifyInProcess(missingPgTierInput);
+    expect(missingPgTierMismatch.body.storefront?.flows.flatMap(f => f.proven.findings)[0]?.recheck).toContain("proof:fixture");
+    expect(missingPgTierMismatch.body.items).toContainEqual(expect.objectContaining({
+      id: "proof:storefront", passed: null, code: "OPENLUP_E_PROOF_MISMATCH", recheck: "npm run proof:postgres",
+    }));
+    expect(missingPgTierMismatch.body.nextAction).toMatchObject({
+      code: "OPENLUP_E_PROOF_MISMATCH", command: "npm run proof:postgres", recheck: "npm run proof:postgres",
+    });
+
     const failedInput = readyStoreInput();
     (failedInput.storefront!.judgedVerdicts as StorefrontVerdict[])[0]!.result = "failed";
     const witnessed = await runVerifyInProcess(failedInput);

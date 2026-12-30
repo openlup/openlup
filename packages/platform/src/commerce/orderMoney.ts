@@ -39,8 +39,9 @@ export function deriveOrderMoney(
   }
   const preTaxTotal = order.subtotal_cents - order.discount_cents + shippingEffective;
   if (
-    preTaxTotal !== order.total_cents
-    && !(order.tax_cents > 0 && preTaxTotal + order.tax_cents === order.total_cents)
+    order.tax_included === false
+      ? !isNonNegativeSafeInteger(order.tax_cents) || preTaxTotal + order.tax_cents !== order.total_cents
+      : preTaxTotal !== order.total_cents
   ) {
     issueCodes.add("header_equation_mismatch");
   }
@@ -170,9 +171,11 @@ function validateLines(
   if (effectiveTotal !== order.subtotal_cents - order.discount_cents) {
     issueCodes.add("effective_subtotal_mismatch");
   }
+  const shippingEffective = order.shipping_cents - order.shipping_discount_cents;
   if (
-    effectiveTotal + order.shipping_cents - order.shipping_discount_cents
-    !== order.total_cents
+    order.tax_included === false
+      ? !isNonNegativeSafeInteger(order.tax_cents) || effectiveTotal + shippingEffective + order.tax_cents !== order.total_cents
+      : effectiveTotal + shippingEffective !== order.total_cents
   ) {
     issueCodes.add("total_positions_mismatch");
   }

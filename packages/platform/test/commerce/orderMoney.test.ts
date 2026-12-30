@@ -267,8 +267,8 @@ describe("deriveOrderMoney", () => {
     );
   });
 
-  it("reconciles tax-exclusive header totals without flagging header_equation_mismatch", () => {
-    const exclusive = deriveOrderMoney({
+  it("reconciles tax-exclusive totals only when tax_included is false and keeps tax-inclusive headers fail-closed", () => {
+    const exclusiveHeader: OrderMoneyHeaderRow = {
       id: "order-us-exclusive",
       currency: "USD",
       subtotal_cents: 10_000,
@@ -277,23 +277,57 @@ describe("deriveOrderMoney", () => {
       shipping_discount_cents: 0,
       tax_cents: 888,
       total_cents: 10_388,
-    }, undefined, () => {});
-    expect(exclusive.reconciled).toBe(true);
-    expect(exclusive.issueCodes).toEqual([]);
-    expect(exclusive.tax).toBe(888);
+      tax_included: false,
+    };
+    const exclusiveItems: OrderMoneyItemRow[] = [
+      {
+        id: "line-us-1",
+        quantity: 2,
+        unit_price_cents: 5_000,
+        total_cents: 10_000,
+        discount_allocated_cents: 1_000,
+        effective_total_cents: 9_000,
+        effective_net_cents: 9_000,
+        vat_rate_bps: 0,
+      },
+    ];
+    const exclusiveHeaderOnly = deriveOrderMoney(exclusiveHeader, undefined, () => {});
+    expect(exclusiveHeaderOnly.reconciled).toBe(true);
+    expect(exclusiveHeaderOnly.issueCodes).toEqual([]);
+    expect(exclusiveHeaderOnly.tax).toBe(888);
 
-    const mismatched = deriveOrderMoney({
-      id: "order-us-exclusive-bad",
-      currency: "USD",
-      subtotal_cents: 10_000,
-      discount_cents: 1_000,
-      shipping_cents: 500,
-      shipping_discount_cents: 0,
-      tax_cents: 888,
-      total_cents: 10_389,
-    }, undefined, () => {});
-    expect(mismatched.reconciled).toBe(false);
-    expect(mismatched.issueCodes).toEqual(["header_equation_mismatch"]);
+    const exclusiveFull = deriveOrderMoney(exclusiveHeader, exclusiveItems, () => {});
+    expect(exclusiveFull.reconciled).toBe(true);
+    expect(exclusiveFull.issueCodes).toEqual([]);
+
+    const mismatchedHeaderOnly = deriveOrderMoney({ ...exclusiveHeader, total_cents: 10_389 }, undefined, () => {});
+    expect(mismatchedHeaderOnly.reconciled).toBe(false);
+    expect(mismatchedHeaderOnly.issueCodes).toEqual(["header_equation_mismatch"]);
+
+    const mismatchedFull = deriveOrderMoney({ ...exclusiveHeader, total_cents: 10_389 }, exclusiveItems, () => {});
+    expect(mismatchedFull.reconciled).toBe(false);
+    expect(mismatchedFull.issueCodes).toEqual(expect.arrayContaining([
+      "header_equation_mismatch",
+      "total_positions_mismatch",
+      "tax_total_mismatch",
+    ]));
+
+    // Default (omitted) and explicit tax_included: true must fail closed on double-taxed headers.
+    for (const taxIncluded of [undefined, true] as const) {
+      const doubleTaxed = deriveOrderMoney({
+        id: "order-inclusive-double-taxed",
+        currency: "XTS",
+        subtotal_cents: 10_000,
+        discount_cents: 0,
+        shipping_cents: 0,
+        shipping_discount_cents: 0,
+        tax_cents: 1_870,
+        total_cents: 11_870,
+        ...(taxIncluded !== undefined ? { tax_included: taxIncluded } : {}),
+      }, undefined, () => {});
+      expect(doubleTaxed.reconciled).toBe(false);
+      expect(doubleTaxed.issueCodes).toEqual(["header_equation_mismatch"]);
+    }
 
     const negativeTax = deriveOrderMoney({
       id: "order-negative-tax",
@@ -304,6 +338,7 @@ describe("deriveOrderMoney", () => {
       shipping_discount_cents: 0,
       tax_cents: -100,
       total_cents: 9_900,
+      tax_included: false,
     }, undefined, () => {});
     expect(negativeTax.reconciled).toBe(false);
     expect(negativeTax.issueCodes).toEqual(["header_equation_mismatch"]);
