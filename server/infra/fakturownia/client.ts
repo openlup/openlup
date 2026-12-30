@@ -1,3 +1,4 @@
+import { exactJsonNumber } from "../../shared/exactJsonNumber.js";
 import {
   readFakturowniaActivationGate,
   readFakturowniaReadinessConfig,
@@ -15,7 +16,7 @@ const MAX_BINARY_RESPONSE_BYTES = 5 * 1024 * 1024;
 
 export interface FakturowniaClient {
   createInvoice(payload: Record<string, unknown>): Promise<FakturowniaInvoiceResult>;
-  findInvoiceByOid(oid: string): Promise<FakturowniaInvoiceResult | null>;
+  findInvoiceByOid(oid: string, purpose?: "correction"): Promise<FakturowniaInvoiceResult | null>;
   createCorrection(payload: Record<string, unknown>): Promise<FakturowniaInvoiceResult>;
   sendInvoiceEmail(invoiceId: string): Promise<FakturowniaEmailResult>;
   downloadInvoicePdf(invoiceId: string): Promise<FakturowniaPdfResult>;
@@ -75,12 +76,13 @@ export function createFakturowniaClient(
       return mapInvoiceResult(body);
     },
 
-    async findInvoiceByOid(oid) {
+    async findInvoiceByOid(oid, purpose) {
       const body = await requestJson(
         fetchImpl,
         config,
         `/invoices.json?oid=${encodeURIComponent(oid)}&period=all&per_page=2`,
         { method: "GET" },
+        { correction: purpose === "correction" },
       );
       if (!Array.isArray(body)) throw new Error("fakturownia_invoice_lookup_response_invalid");
       if (body.length === 0) return null;
@@ -89,15 +91,15 @@ export function createFakturowniaClient(
       ));
       if (matches.length === 0) throw Object.assign(new Error("fakturownia_invoice_lookup_oid_mismatch"), { kind: "blocked" });
       if (matches.length > 1) throw Object.assign(new Error("fakturownia_invoice_lookup_ambiguous"), { kind: "blocked" });
-      return mapInvoiceResult(matches[0]);
+      return mapInvoiceResult(matches[0], purpose);
     },
 
     async createCorrection(payload) {
       const body = await requestJson(fetchImpl, config, "/invoices.json", {
         method: "POST",
         body: JSON.stringify(withApiToken(payload, config.apiToken)),
-      });
-      return mapInvoiceResult(body);
+      }, { correction: true });
+      return mapInvoiceResult(body, "correction");
     },
 
     // Delivers to the document's own buyer_email; a 2xx does not prove the
@@ -205,12 +207,19 @@ async function requestBinary(
   });
 }
 
+// Keep a conflicting gross present, even on a receipt without an ID. The
+// adapter rejects null on the selected row after checking identity and currency.
+function correctionField(key: string, value: unknown, context?: { source?: string }): unknown {
+  if (key === "price_gross" && typeof value === "number" && !exactJsonNumber(value, context?.source)) return null;
+  return value;
+}
+
 async function requestJson(
   fetchImpl: typeof fetch,
   config: FakturowniaClientConfig,
   path: string,
   init: RequestInit,
-  options: { apiTokenInQuery?: boolean } = {},
+  options: { apiTokenInQuery?: boolean; correction?: boolean } = {},
 ): Promise<unknown> {
   const url = resolveFakturowniaUrl(config.baseUrl, path);
   if ((init.method ?? "GET").toUpperCase() === "GET" || options.apiTokenInQuery) {
@@ -250,8 +259,13 @@ async function requestJson(
     }
     if (!text) return {};
     try {
-      return JSON.parse(text);
+      return JSON.parse(text, options.correction ? correctionField : undefined);
     } catch (error) {
+      // A valid but excessively nested reply can exhaust the reviver stack.
+      // Do not retry a credit whose numeric evidence could not be checked.
+      if (options.correction && !(error instanceof SyntaxError)) {
+        throw Object.assign(new Error("accounting_correction_amount_mismatch"), { kind: "blocked" });
+      }
       throw sanitizeTransportError("json", error, config.apiToken, isTimeout());
     }
   });
@@ -429,8 +443,11 @@ export class MissingInvoiceIdError extends Error {
   }
 }
 
-function mapInvoiceResult(body: unknown): FakturowniaInvoiceResult {
+function mapInvoiceResult(body: unknown, purpose?: "correction"): FakturowniaInvoiceResult {
   const invoice = body && typeof body === "object" ? body as Record<string, unknown> : {};
+  // An object ID can throw during coercion. Pass the receipt to the same
+  // correction checks as a missing ID before deciding whether lookup is safe.
+  if (purpose === "correction" && typeof invoice.id === "object") throw new MissingInvoiceIdError(invoice);
   const id = String(invoice.id ?? "");
   if (!id) throw new MissingInvoiceIdError(invoice);
   return {

@@ -212,8 +212,8 @@ describe("accounting document provider adapter", () => {
       correctionOid,
       recoveryLookupRequired: true,
     })).resolves.toEqual(recoveredFullRef);
-    expect(findInvoiceByOid).toHaveBeenNthCalledWith(1, correctionOid);
-    expect(findInvoiceByOid).toHaveBeenNthCalledWith(2, correctionRef);
+    expect(findInvoiceByOid).toHaveBeenNthCalledWith(1, correctionOid, "correction");
+    expect(findInvoiceByOid).toHaveBeenNthCalledWith(2, correctionRef, "correction");
     expect(createCorrection).not.toHaveBeenCalled();
 
     const recover = () => provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
@@ -292,6 +292,36 @@ describe("accounting HTTP client transport hardening", () => {
     });
     await expect(send(recoveryLookupRequired)).rejects.toMatchObject({ kind: "blocked", message: "accounting_correction_amount_mismatch" });
     expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("checks the selected credit against the original JSON number before rounding", async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const client = createAccountingHttpClient(config, fetchImpl);
+    const provider = createFakturowniaAccountingDocumentProvider(client);
+    const mismatch = { kind: "blocked", message: "accounting_correction_amount_mismatch" };
+    // Response.json would round these literals before the HTTP client could see them.
+    const row = (gross: string, id = true) =>
+      `{"oid":"original","kind":"correction","invoice_id":"fv-1",${id ? '"id":42,' : ''}"price_gross":${gross}}`;
+    const send = (body: string, lookup: boolean) => {
+      fetchImpl.mockReset();
+      if (lookup) fetchImpl.mockResolvedValueOnce(Response.json([]));
+      fetchImpl.mockResolvedValueOnce(new Response(lookup ? `[${body},{"oid":"other","price_gross":-10.80}]` : body));
+      return provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
+        correctionReason: "full", correctedProviderInvoiceId: "fv-1", correctionRef: "original",
+        correctionOid: lookup ? "short" : "original", recoveryLookupRequired: lookup,
+      }).finally(() => {
+        expect(fetchImpl.mock.calls.map(([, request]) => request?.method)).toEqual(lookup ? ["GET", "GET"] : ["POST"]);
+      });
+    };
+    for (const lookup of [false, true]) {
+      await expect(send(row("-10.7999999999999999"), lookup)).rejects.toMatchObject(mismatch);
+      await expect(send(row("-10.8000000000000001", false), lookup)).rejects.toMatchObject(mismatch);
+      const invalidId = row("-10.7999999999999999").replace('"id":42', '"id":{"toString":1}');
+      await expect(send(invalidId, lookup)).rejects.toMatchObject({ kind: "blocked", message: "accounting_correction_recovery_unknown" });
+      await expect(send(row("-10800e-3"), lookup)).resolves.toMatchObject({ raw: { price_gross: -10.8 } });
+    }
+    fetchImpl.mockResolvedValueOnce(new Response(`[${row("-10.7999999999999999")}]`));
+    await expect(client.findInvoiceByOid("original")).resolves.toMatchObject({ raw: { price_gross: -10.8 } });
   });
 
   it("distinguishes a missing ID alone from conflicting facts without leaking the receipt", async () => {

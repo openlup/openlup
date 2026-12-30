@@ -34,7 +34,7 @@ export function createFakturowniaAccountingDocumentProvider(client: FakturowniaC
             let existing: FakturowniaInvoiceResult | null;
             try {
               existing = await checkedCorrection(
-                client.findInvoiceByOid(oid), snapshot, options.correctedProviderInvoiceId, oid, true,
+                client.findInvoiceByOid(oid, "correction"), snapshot, options.correctedProviderInvoiceId, oid, true,
               );
             } catch (error) {
               // A retry has no record of the first credit and could accept a different one.
@@ -177,7 +177,8 @@ function checkCorrectionReceipt(
     || parents.some(key => !matchesId(raw[key], parent))) {
     correctionConflict("accounting_correction_parent_mismatch");
   }
-  if ((providerInvoiceId !== undefined && (!providerInvoiceId.trim() || providerInvoiceId === parent
+  if ((raw.id != null && typeof raw.id === "object")
+    || (providerInvoiceId !== undefined && (!providerInvoiceId.trim() || providerInvoiceId === parent
     || ("id" in raw && !matchesId(raw.id, providerInvoiceId))))
     || (oid !== undefined && (recovery || "oid" in raw) && raw.oid !== oid)) {
     correctionConflict("accounting_correction_recovery_unknown");

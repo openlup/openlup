@@ -1,3 +1,4 @@
+import { exactJsonNumber } from "../../shared/exactJsonNumber.js";
 import { PostgresTransferError, type TransferObjectInventory } from "@openlup/platform/portability";
 import type { createS3TransferObjectSource, S3SourceReferenceSnapshot, S3TransferObjectCensus } from "../s3/transferObjectSource.js";
 
@@ -153,18 +154,9 @@ export function fail(code: ConstructorParameters<typeof PostgresTransferError>[0
 export const quoted = (value: string): string => value.length <= 63 && !value.includes("\0")
   ? `"${value.replaceAll('"', '""')}"` : fail("invalid_input");
 
-// The exact decimal a JSON number's text denotes, so a rounded number cannot compare equal.
-const decimal = (text: string): string => {
-  const [mantissa = "", exponent = "0"] = text.toLowerCase().split("e");
-  const [whole = "", fraction = ""] = mantissa.replace("-", "").split(".");
-  const digits = (whole + fraction).replace(/^0+/, ""), kept = digits.replace(/0+$/, "");
-  if (!kept) return "0";
-  return `${text.startsWith("-") ? "-" : ""}${kept}e${Number(exponent) - fraction.length + digits.length - kept.length}`;
-};
-
 // A number a double cannot hold would reach the target rounded, and restore's census sees only the rounded value.
 export const exactNumbers = (relation: string) => (_key: string, value: unknown, context?: { source?: string }): unknown => {
-  if (typeof value === "number" && (!context?.source || decimal(context.source) !== decimal(String(value))))
+  if (typeof value === "number" && !exactJsonNumber(value, context?.source))
     fail("invalid_input", relation);
   return value;
 };
