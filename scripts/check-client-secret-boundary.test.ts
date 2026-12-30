@@ -481,6 +481,10 @@ describe("direct client distribution imports", () => {
       "storefront-adapter.test.js", "storefront.spec.js"];
     expect(readdirSync(dir).filter(path => /\.[cm]?[jt]sx?$/u.test(path)).sort()).toEqual([...browser, ...other].sort());
     const blocked = [...other, "blocks/../storefront-adapter.js", "storefront-proof.json", "package.template.json", "blocks/tsconfig.json"];
+    // A case-insensitive installation resolves these spellings to the same files.
+    blocked.push("Storefront-adapter.js", "Storefront-proof.json", "STOREfront-proof", "STOREfront-adapter.JS",
+      "EXCLUSIVE-fixture-host.js", "Playwright.config.js", "blocks/TSCONFIG.JSON", "storefront.SPEC.js",
+      "Node_Modules/vendor/main.js", "Tests/reader.ts", "Package.json");
     writeSource(root, dir + "/main.jsx", [...blocked, "checkout.js", "blocks/src/main.tsx"]
       .map(path => 'export * from "./' + path + '";').join("\n"));
     expect(checkClientDistributionBoundary(root).map(f => f.line)).toEqual(blocked.map((_, i) => i + 1));

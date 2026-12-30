@@ -434,21 +434,22 @@ function moduleStem(file: string): string {
   return file.replace(/\.(?:json|(?:d\.)?[cm]?[jt]sx?)$/u, "");
 }
 
-const nonClientModules = new Set([...SERVER_FILES, ...TOOL_FILES].map(moduleStem));
+// Case-insensitive checkouts resolve alternate spellings to the same module.
+const nonClientModules = new Set([...SERVER_FILES, ...TOOL_FILES, ...TEST_ROOTS].map(file => moduleStem(file.toLowerCase())));
 const ownedModules = new Set(OWNED_FILES.map(moduleStem));
 const clientUnits = ["examples/neutral-store/templates/owned-client/unit", "examples/storefront-fixture-ui/blocks"];
 const starter = "examples/neutral-store/";
 const managed = starter + "_managed/";
 
 function restrictedPath(path: string): boolean {
-  const stem = moduleStem(path);
+  const target = path.toLowerCase();
+  const stem = moduleStem(target);
   return nonClientModules.has(stem) || testStem.test(stem)
-    || TEST_ROOTS.some(item => stem === moduleStem(item))
-    || /(?:^|\/)(?:\.[^/]+|node_modules|dist|build|out|coverage|artifacts)(?:\/|$)/u.test(path)
+    || /(?:^|\/)(?:\.[^/]+|node_modules|dist|build|out|coverage|artifacts)(?:\/|$)/u.test(target)
     || /(?:^|\/)package(?:-lock)?$/u.test(stem)
-    || /(?:^|\/)(?:server|host|scripts|testing|tests?|testSupport|__tests__)(?:\/|$)/u.test(path)
+    || /(?:^|\/)(?:server|host|scripts|testing|tests?|testsupport|__tests__)(?:\/|$)/u.test(target)
     || /(?:\.server|\/(?:vite|playwright(?:\.database)?)\.config)$/u.test(stem)
-    || !(DISTRIBUTION_ROOTS.some(dir => path.startsWith(dir + "/")) || ownedModules.has(stem));
+    || !(DISTRIBUTION_ROOTS.some(dir => path.startsWith(dir + "/")) || ownedModules.has(moduleStem(path)));
 }
 
 function restrictedAlias(root: string, file: string, name: string): boolean {
