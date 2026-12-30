@@ -1,3 +1,4 @@
+import { CUSTOMER_FULFILLMENT_STEPS } from "../src/commerce-status/index.js";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { FULFILLMENT_STATUS_MAP, FULFILLMENT_STATUS_EFFECTS, CANONICAL_LOCAL_FULFILLMENT_STATUSES, CUSTOMER_STEP_SEQUENCE, canonicalStatusToken, customerStepFromSignals, phaseIndexForStep, stepForToken, stepLabelKey, timelineLabelForStep, trackingPhaseKeyForStep, stepUsesTruckIcon } from "../src/fulfillment/index.js";
@@ -5,6 +6,7 @@ import { FULFILLMENT_STATUS_MAP, FULFILLMENT_STATUS_EFFECTS, CANONICAL_LOCAL_FUL
 describe("contributed status canon (W1)", () => {
   it("preserves the donor canonical projection bytes after removing private trace columns", () => {
     const projection = FULFILLMENT_STATUS_MAP.stages.map(({ customerStep, rank, phaseIndex, onTrack, localStatus, omsFulfillmentStatus, orderStatus, aliasTokens, effects }) => ({ customerStep, rank, phaseIndex, onTrack, localStatus, omsFulfillmentStatus, orderStatus, aliasTokens, effects }));
+    expect(CUSTOMER_FULFILLMENT_STEPS).toEqual(projection.map(stage => stage.customerStep));
     expect(createHash("sha256").update(JSON.stringify(projection)).digest("hex")).toBe("93ec11a68d386d2a742a2925154482766cd30380382b5836903b8039fe602023");
     expect(CANONICAL_LOCAL_FULFILLMENT_STATUSES).toEqual(["provider_received", "picking", "packed", "in_transit", "delivered", "exception", "cancelled"]);
   });

@@ -123,6 +123,7 @@ Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript sour
 | --- | --- | --- | --- |
 | `./bundle` | kernel | stable | `smoke/subscriptionBundleStandalone.test.ts` |
 | `./catalog` | kernel | stable | `smoke/catalogStandalone.test.ts` |
+| `./commerce-status` | kernel | stable | `smoke/paymentStandalone.test.ts` |
 | `./company-identity` | kernel | experimental | `smoke/companyIdentityStandalone.test.ts` |
 | `./fulfillment` | kernel | stable | `smoke/fulfillmentStandalone.test.ts`<br>`test/fulfillmentStatusMap.test.ts`<br>`test/fulfillmentTrackingProgress.test.ts`<br>`test/fulfillmentCurrentParcel.test.ts`<br>`test/fulfillmentNormalizedFacts.test.ts` |
 | `./inventory` | kernel | stable | `smoke/inventoryStandalone.test.ts` |

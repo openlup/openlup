@@ -1,4 +1,4 @@
-import type { PaymentIntentStatus } from "@openlup/core/payment";
+import type { PaymentIntentStatus } from "@openlup/core/commerce-status";
 import type { OmsPaymentStatus } from "./state.js";
 import type { OrderMoneyIssueCode, OrderMoneyHeaderRow, OrderMoneyItemRow, CanonicalOrderMoneyLine, CanonicalOrderMoney, OrderMoneyDiagnostic } from "./orderMoney.js";
 export type { OrderMoneyIssueCode, OrderMoneyHeaderRow, OrderMoneyItemRow, CanonicalOrderMoneyLine, CanonicalOrderMoney, OrderMoneyDiagnostic } from "./orderMoney.js";

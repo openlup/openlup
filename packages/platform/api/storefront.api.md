@@ -186,7 +186,7 @@ export type StorefrontValueName = keyof typeof storefrontAnchor.value;
 ## dist/storefront/bindings.d.ts
 
 ```ts
-import type { PaymentAttemptStatus } from "@openlup/core/payment";
+import type { PaymentAttemptStatus } from "@openlup/core/commerce-status";
 import type { AttemptNumber, CommandKey, ContinuationId } from "./identity.js";
 /**
  * What a store's client keeps for one purchase so that it survives a lost
