@@ -1309,7 +1309,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     if (!parsed.success) return refused('starter_input_invalid');
     const { subscriptionRef, shipmentRef } = parsed.data;
     const clientId = context.actor.customerRef;
-    return careTransaction(pool)(async db => {
+    const outcome = await careTransaction(pool)(async db => {
       // Serialize with the native replacement command. Re-read after the lock
       // in READ COMMITTED so a replacement created while waiting is visible.
       const args = [shipmentRef, subscriptionRef, clientId];
@@ -1351,6 +1351,24 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       if (!isRecord(result) || result.state !== 'aligned') throw new Error('delivery_alignment_confirmation_failed');
       return success({ outcome: 'aligned', state: 'aligned', nextCycleAt: result.nextCycleAt });
     });
+    if (!outcome.ok && outcome.code === 'delivery_alignment_case_not_found') {
+      const { rows: [control] } = await pool.query(
+        'SELECT mode FROM public.subscription_delivery_alignment_control WHERE singleton',
+      ).catch(() => ({ rows: [] as { mode?: unknown }[] }));
+      const mode = typeof control?.mode === 'string' ? control.mode : null;
+      return {
+        ...outcome,
+        ...(mode === 'off' || mode === 'shadow'
+          ? {
+            message: 'Automatic delivery alignment is not enabled for this store, so there is no open delivery-alignment case to confirm.',
+            fix: 'Contact store support if your next renewal date needs adjustment.',
+          }
+          : {
+            fix: 'Refresh your subscription details to check whether delivery alignment was already settled, or contact store support.',
+          }),
+      };
+    }
+    return outcome;
   };
   actions['account.consent'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');

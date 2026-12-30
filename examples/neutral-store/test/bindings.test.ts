@@ -15,6 +15,7 @@ import * as intakeSchemas from '../shared/intake-operation-schemas.ts';
 import * as catalogueSchemas from '../shared/operator-catalogue-operation-schemas.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { checkedRequesterKey, dispatchAction, customerOperations, pendingBindings, prepareActionSuccess, prepareWireRefusal, requesterKeyFor, type ActionContext } from '../host/bindings.ts';
+import { readStarterDiagnostic } from '../shared/refusals.ts';
 import { env } from 'node:process';
 import { applyFixtureLiveStock, fixtureActions } from '../host/fixture-actions.ts';
 import { createApplication } from '../host/server.ts';
@@ -635,7 +636,12 @@ test('the requester key is the socket peer digest unless replaced', () => {
 
 test('a requester key replacement that is not a function refuses at composition with a fix', async () => {
   await assert.rejects(composeNativeBindings('postgresql://unused.invalid/none', {} as never, context.config, undefined, undefined,
-    { requesterKey: 'peer' as never }), /OPENLUP_E_STARTER_REQUESTER_KEY_INVALID[\s\S]*Fix: /);
+    { requesterKey: 'peer' as never }), error => {
+    assert.match(error instanceof Error ? error.message : '', /OPENLUP_E_STARTER_REQUESTER_KEY_INVALID[\s\S]*Fix: /u);
+    assert.equal((error as { code?: unknown }).code, 'OPENLUP_E_STARTER_REQUESTER_KEY_INVALID');
+    assert.equal(readStarterDiagnostic(error)?.code, 'OPENLUP_E_STARTER_REQUESTER_KEY_INVALID');
+    return true;
+  });
 });
 
 test('an unexpected failure names its operation and code in the log, without the text that can quote a buyer', async t => {
@@ -2559,4 +2565,71 @@ test('manual return stock defaults readCondition to commerce_return_contents and
   }
   assert.equal(idleQuery.mock.callCount(), 0);
   assert.equal(idleConnect.mock.callCount(), 0);
+});
+
+test('account.deliveryAlignmentConfirm returns a customer-safe hint on delivery_alignment_case_not_found without querying inside the transaction', async t => {
+  let alignmentMode = 'off';
+  let controlQueriesOnTx = 0;
+  let controlQueriesOnPool = 0;
+  const settings = { inventory_renewal_protection: config.inventory.renewalProtection,
+    checkout_recovery_reminders: config.checkoutRecoveryReminders };
+  async function baseQuery(sql: string, values?: unknown[]) {
+    if (sql.includes('AS as_of')) return { rows: [{ as_of: new Date().toISOString() }] };
+    if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
+    if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
+    if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };
+    if (sql.includes('invoicing_capture_duty_with_buyer')) return { rows: [{ ready: true }] };
+    if (sql.includes('pg_has_role')) return { rows: [{ allowed: true }] };
+    if (sql.includes('subscription_cancel_feedback') && sql.includes('AS ready')) return { rows: [{ ready: true }] };
+    if (sql.includes('FROM public.fulfillment_shipments fs JOIN chain')) {
+      return { rows: [{ status: 'delivered', delivered_at: '2035-10-10T00:00:00Z', replaces_shipment_id: reference, superseded: false, outstanding: false, case_id: null }] };
+    }
+    if (sql.includes('FROM public.subscription_delivery_alignment_control WHERE singleton')) {
+      return { rows: [{ mode: alignmentMode }] };
+    }
+    return { rows: [] };
+  }
+  t.mock.method(pg.Pool.prototype, 'query', async (sql: string, values?: unknown[]) => {
+    if (sql.includes('subscription_delivery_alignment_control')) controlQueriesOnPool += 1;
+    return baseQuery(sql, values);
+  });
+  t.mock.method(pg.Pool.prototype, 'connect', async () => ({
+    query: async (sql: string, values?: unknown[]) => {
+      if (sql.includes('subscription_delivery_alignment_control')) controlQueriesOnTx += 1;
+      return baseQuery(sql, values);
+    },
+    release() {},
+  }));
+  const bindings = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null }, config);
+  try {
+    const customer = { ...context, actor: { principalRef: reference, customerRef: reference, operatorRef: null } };
+    const input = { subscriptionRef: reference, shipmentRef: reference, deliveredConfirmed: true as const };
+
+    alignmentMode = 'off';
+    const whenOff = await dispatchAction(bindings, 'account.deliveryAlignmentConfirm', input, customer);
+    assert.equal(whenOff.ok, false);
+    assert.equal(whenOff.code, 'delivery_alignment_case_not_found');
+    assert.match(whenOff.message ?? '', /delivery alignment is not enabled/iu);
+    assert.ok(whenOff.fix && !whenOff.fix.includes('./lifecycle') && !whenOff.fix.includes(config.id));
+    assert.equal(prepareWireRefusal('account.deliveryAlignmentConfirm', whenOff).ok, true);
+
+    alignmentMode = 'protect';
+    const whenProtect = await dispatchAction(bindings, 'account.deliveryAlignmentConfirm', input, customer);
+    assert.equal(whenProtect.ok, false);
+    assert.equal(whenProtect.code, 'delivery_alignment_case_not_found');
+    assert.equal(whenProtect.message, undefined);
+    assert.ok(whenProtect.fix && !whenProtect.fix.includes('./lifecycle') && !whenProtect.fix.includes(config.id));
+    assert.equal(prepareWireRefusal('account.deliveryAlignmentConfirm', whenProtect).ok, true);
+
+    alignmentMode = 'auto_align';
+    const whenAuto = await dispatchAction(bindings, 'account.deliveryAlignmentConfirm', input, customer);
+    assert.equal(whenAuto.ok, false);
+    assert.equal(whenAuto.code, 'delivery_alignment_case_not_found');
+    assert.equal(whenAuto.message, undefined);
+    assert.ok(whenAuto.fix && !whenAuto.fix.includes('./lifecycle') && !whenAuto.fix.includes(config.id));
+    assert.equal(prepareWireRefusal('account.deliveryAlignmentConfirm', whenAuto).ok, true);
+
+    assert.equal(controlQueriesOnTx, 0);
+    assert.equal(controlQueriesOnPool, 3);
+  } finally { await bindings.close(); }
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildOmsOrderRowCore } from "../../src/commerce/model/omsReadModelRowCore.js";
-import { deriveOmsOrderMoney } from "../../src/commerce/model/omsReadModelPricing.js";
+import { deriveOmsOrderMoney, pricingSummaryForOrder } from "../../src/commerce/model/omsReadModelPricing.js";
 import { mapCustomer } from "../../src/commerce/model/omsReadModelHelpers.js";
 import type {
   OmsAccountingInvoiceRow,
@@ -171,5 +171,37 @@ describe("OMS order row core", () => {
 
     expect(with_.row).toEqual(without.row);
     expect(with_.fulfillment.providerEvidence.length).toBe(without.fulfillment.providerEvidence.length + 1);
+  });
+
+  it("populates optional tax in pricingSummaryForOrder only for tax-exclusive orders with positive tax", () => {
+    const exclusiveOrder: OmsOrderRow = {
+      ...order,
+      currency: "USD",
+      subtotal_cents: 10000,
+      discount_cents: 0,
+      shipping_cents: 500,
+      shipping_discount_cents: 0,
+      tax_cents: 888,
+      tax_included: false,
+      total_cents: 11388,
+    };
+    const exclusiveSummary = pricingSummaryForOrder(exclusiveOrder);
+    expect(exclusiveSummary.tax).toEqual({ amountMinor: 888, currency: "USD" });
+    expect(exclusiveSummary.finalTotal).toEqual({ amountMinor: 11388, currency: "USD" });
+    expect(deriveOmsOrderMoney(exclusiveOrder).reconciled).toBe(true);
+
+    const metadataExclusive: OmsOrderRow = {
+      ...exclusiveOrder,
+      tax_included: undefined,
+      metadata: { orderDraftSnapshot: { taxIncluded: false } },
+    };
+    expect(pricingSummaryForOrder(metadataExclusive).tax).toEqual({ amountMinor: 888, currency: "USD" });
+    expect(deriveOmsOrderMoney(metadataExclusive).reconciled).toBe(true);
+
+    // Tax-inclusive orders (explicit or omitted) and zero-tax exclusive orders omit pricingSummary.tax.
+    expect(pricingSummaryForOrder(order).tax).toBeUndefined();
+    expect(pricingSummaryForOrder({ ...order, tax_included: true }).tax).toBeUndefined();
+    expect(pricingSummaryForOrder({ ...exclusiveOrder, tax_cents: 0, total_cents: 10500 }).tax).toBeUndefined();
+    expect(pricingSummaryForOrder({ ...exclusiveOrder, tax_cents: null, total_cents: 10500 }).tax).toBeUndefined();
   });
 });
