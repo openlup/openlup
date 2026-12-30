@@ -233,6 +233,8 @@ describe("build-packages-incremental", () => {
     declare("outbox", { name: "@openlup/other" });
     expect(() => run()).toThrow(/identity/);
     declare("outbox", {});
+    declare("contracts", { private: true });
+    expect(() => run(["packages/platform"])).toThrow(/private.*contracts/);
     declare("contracts", { optionalDependencies: { "@openlup/platform": "1.0.0" } });
     expect(() => run()).toThrow(/dependency cycle/);
     const path = join(root, "config/openlup-packages.json");

@@ -12,7 +12,7 @@ import { git as ordinaryGit } from './agent-review-session.mjs';
 import { PG_SUITE_CLOSURES_PATH, REGISTRY_PATHS, SHARD_WEIGHTS_PATH, registryUnion } from './agent-review-registry.mjs';
 import { INVENTORY_PATH, MIGRATION_REGISTRIES, inventoryEnvelope, migrationRegistryUnion } from './agent-review-derived.mjs';
 import * as carrierGenerators from './agent-review-generators.mjs';
-import { incrementalBuildPlan, TSBUILDINFO_FILENAME } from './build-packages-incremental.mjs';
+import { BUILD_FINGERPRINT_FILENAME, BUILD_STAT_FILENAME, incrementalBuildPlan, TSBUILDINFO_FILENAME } from './build-packages-incremental.mjs';
 import { isMigrationSlotAfter, isUtcMigrationSlot, MIGRATION_RAILS, migrationIdentity, migrationSlotFloor, nextFreeMigrationSlot, planMigrationSlots } from './migration-slots.mjs';
 export { nextFreeMigrationSlot };
 import { resolveResourceGateInvocation } from './resource-gate.mjs';
@@ -339,8 +339,9 @@ function runLandingCli() {
 }
 
 export async function assertCarrierBuildOutputs(cwd, directories, incremental = false) {
-  const paths = directories.flatMap(directory => incremental
-    ? [`${directory}/dist`, `${directory}/${TSBUILDINFO_FILENAME}`] : [`${directory}/dist`]);
+  if (!directories.length) return;
+  const outputs = incremental ? ['dist', TSBUILDINFO_FILENAME, BUILD_FINGERPRINT_FILENAME, BUILD_STAT_FILENAME] : ['dist'];
+  const paths = directories.flatMap(directory => outputs.map(output => `${directory}/${output}`));
   const [tracked] = pathsFrom(await git(cwd, '--literal-pathspecs', 'ls-files', '-z', '--', ...paths));
   if (tracked) throw new Error(`carrier build would overwrite or remove tracked path ${tracked}; remove it from the index with git rm --cached -- <path>`);
 }
@@ -686,7 +687,7 @@ async function runLanding(cwd, runCommand, diagnostics, reSlot, verify = false, 
   const carrierEnv = { ...processEnvironment, ...carrierLocale };
   const run = runCommand ?? ((command, args, options) => execFileSync(command, args, { cwd, stdio: ['ignore', 'inherit', 'inherit'], timeout: 900000, ...options }));
   checkLandingToolchain(run, carrierEnv);
-  const landed = await mergeWithRollback(cwd, { head, main, base, run, carrierEnv, diagnostics, slotChanges, mainMigrations, ...mergeState });
+  const landed = await mergeWithRollback(cwd, { head, main, base, run, carrierEnv, diagnostics, slotChanges, mainMigrations, verify, ...mergeState });
   if (!verify) return landed;
   verifyMergedLanding(cwd, run, carrierEnv, landed.head);
   return { ...landed, verified: true };
@@ -712,7 +713,7 @@ async function reconcileReslotMirror(cwd, { mirror, targetMirror, head, main, co
   else if (existsSync(resolve(cwd, mirror))) unlinkSync(resolve(cwd, mirror));
 }
 
-async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diagnostics, writes, slotChanges, mainMigrations, finalization }) {
+async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diagnostics, writes, slotChanges, mainMigrations, finalization, verify }) {
   if ((!finalization || base !== main) && (await git(cwd, 'rev-parse', '--verify', 'MERGE_HEAD')).trim() !== main) throw new Error('landing: exact main merge required');
   await finalization?.checkpoint();
   const guarded = (changes, action) => finalization ? finalization.guard(changes, action) : action();
@@ -809,7 +810,7 @@ async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diag
   if (needsInventoryRefresh && !envelopes.every(value => value.before === envelopes[0].before && value.after === envelopes[0].after)) throw new Error('landing: historical inventory conflict');
   // Main can change the requirements after the initial checkout passes validation.
   await guarded({}, () => checkMergedLandingToolchain(cwd, head, run, carrierEnv, diagnostics, owners));
-  if (needsInventoryRefresh) await assertCarrierBuildOutputs(cwd, owners.map(({ directory }) => directory), true);
+  if (needsInventoryRefresh || verify) await assertCarrierBuildOutputs(cwd, owners.map(({ directory }) => directory), true);
   const preliminary = carrierPlan(owners, inputs);
   if (preliminary.builds.length) {
     await assertCarrierBuildOutputs(cwd, preliminary.builds.map(({ directory }) => directory));

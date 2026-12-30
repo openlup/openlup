@@ -4,7 +4,7 @@ import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { type PackageEntry } from "./package-manifest-policy.ts";
 
-type Manifest = { name?: string; files?: string[]; scripts?: Record<string, string>; dependencies?: Record<string, string>; peerDependencies?: Record<string, string>; optionalDependencies?: Record<string, string> };
+type Manifest = { name?: string; private?: boolean; files?: string[]; scripts?: Record<string, string>; dependencies?: Record<string, string>; peerDependencies?: Record<string, string>; optionalDependencies?: Record<string, string> };
 const fields = ["dependencies", "peerDependencies", "optionalDependencies"] as const;
 const git = (root: string, args: string[]): string => execFileSync("git", args, { cwd: root, encoding: "utf8" });
 
@@ -16,10 +16,12 @@ export function packageBuildPlan(root: string, selected: readonly PackageEntry[]
   const visit = (entry: PackageEntry): void => {
     if (visiting.has(entry.name)) throw new Error(`package-build: internal dependency cycle at ${entry.name}`);
     if (upstream.has(entry.name)) return;
-    if (manifests.get(entry.name)?.name !== entry.name) throw new Error(`package-build: identity mismatch in ${entry.directory}`);
+    const manifest = manifests.get(entry.name);
+    if (manifest?.name !== entry.name) throw new Error(`package-build: identity mismatch in ${entry.directory}`);
+    if (entry.publish && manifest.private !== undefined && manifest.private !== false) throw new Error(`package-build: private manifest for publishable package ${entry.name}`);
     const directories = new Set<string>();
     visiting.add(entry.name);
-    for (const field of fields) for (const name of Object.keys(manifests.get(entry.name)![field] ?? {})) {
+    for (const field of fields) for (const name of Object.keys(manifest[field] ?? {})) {
       if (!name.startsWith("@openlup/")) continue;
       const dependency = entries.get(name);
       if (!dependency || (entry.publish && !dependency.publish)) throw new Error(`package-build: ${entry.name} requires unavailable publishable prerequisite ${name}`);
