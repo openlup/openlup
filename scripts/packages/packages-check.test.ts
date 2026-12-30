@@ -42,7 +42,10 @@ function fixture(extra: Record<string, string> = {}): string {
   write(".gitignore", "dist/\nout/\n");
   for (const name of ["demo", "pub", "kit"]) if (!extra[`packages/${name}/release-gates.json`]) write(`packages/${name}/release-gates.json`, JSON.stringify({ pack: { code: { maxPackedBytes: 1000000, maxFiles: 1000 }, docs: { maxPackedBytes: 1000000, maxFiles: 1000 }, maxPackedBytes: 2000000, maxUnpackedBytes: 4000000, maxFiles: 2000, baseline: { version: "0.3.0", packedBytes: 1000000 }, browserEntries: {} } }));
   for (const [path, contents] of Object.entries(extra)) write(path, contents);
-  const inventory = (JSON.parse(readFileSync(join(root, "config/openlup-packages.json"), "utf8")).packages as Array<{ directory: string }>).filter(({ directory }) => existsSync(join(root, directory, "package.json")));
+  const inventory = (JSON.parse(readFileSync(join(root, "config/openlup-packages.json"), "utf8")).packages as Array<{ directory: string; publish: boolean }>).filter(({ directory }) => existsSync(join(root, directory, "package.json")));
+  for (const { directory, publish } of inventory) {
+    if (publish && !(`${directory}/LICENSE` in extra)) write(`${directory}/LICENSE`, "Fixture licence\n");
+  }
   if (!extra["package.json"]) write("package.json", JSON.stringify({ private: true, workspaces: inventory.map(({ directory }) => directory) }));
   if (!extra["package-lock.json"]) write("package-lock.json", JSON.stringify({ lockfileVersion: 3, packages: Object.fromEntries(inventory.map(({ directory }) => [directory, JSON.parse(readFileSync(join(root, directory, "package.json"), "utf8"))])) }));
   if (!extra["packages/core/release-gates.json"]) write("packages/core/release-gates.json", JSON.stringify({ audit: { maximumVulnerabilities: { critical: 0, high: 0, moderate: 0, low: 0, info: 0 } } }));

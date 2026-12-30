@@ -145,7 +145,7 @@ describe("package artifact limits", () => {
   it.each(["src/x.test.ts", "src/x.spec.ts", "src/__tests__/x.ts", "src/fixtures/x.ts", "src/x.testFixtures.ts", "dist/x.js.map", ".env.local", ".vscode/settings.json", ".idea/x.js", "src/x.swp", ".DS_Store", "dist/x.tsbuildinfo", "x.tgz", "coverage/x.js", "stray.json", "script.sh"])("refuses packed %s even when tracked", (path) => {
     const bytes = Buffer.from("// fixture\n");
     const validReadme = Buffer.from(`# ${entry.name}\n\n${"Package documentation fixture line. ".repeat(6)}\n`);
-    const findings = checkTarballEntries(entry, [{ path: "package.json", bytes: Buffer.from("{}") }, { path: "README.md", bytes: validReadme }, { path, bytes }], (file) => file.endsWith("package.json") ? Buffer.from("{}") : file.endsWith("README.md") ? validReadme : bytes);
+    const findings = checkTarballEntries(entry, [{ path: "package.json", bytes: Buffer.from("{}") }, { path: "README.md", bytes: validReadme }, { path: "LICENSE", bytes }, { path, bytes }], (file) => file.endsWith("package.json") ? Buffer.from("{}") : file.endsWith("README.md") ? validReadme : bytes);
     expect(findings).toContainEqual({ subject: `${entry.name}:${path}`, rule: path.endsWith(".map") ? "sourcemap" : "package-content-allowlist", detail: expect.any(String) });
   });
   it("measures a real browser bundle and refuses planted retained growth", () => {

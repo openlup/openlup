@@ -38,6 +38,10 @@ export function checkTarballEntries(entry: PackageEntry, entries: readonly Tarba
   const referencedMaps = new Set<string>();
   if (!packedPaths.has("package.json")) finding("package.json", "manifest", "the tarball has no package.json");
   if (entry.publish) {
+    const license = entries.find(({ path }) => path === "LICENSE");
+    if (!license || !new TextDecoder().decode(license.bytes).trim()) {
+      finding("LICENSE", "license", "a publishable tarball must pack a nonblank LICENSE at the package root");
+    }
     const readmeEntry = entries.find(({ path }) => path === "README.md");
     if (!readmeEntry) {
       finding("README.md", "readme", "a publishable tarball must pack README.md at the package root");
