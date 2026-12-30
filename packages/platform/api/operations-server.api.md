@@ -1015,8 +1015,8 @@ export {};
 
 ```ts
 import { z, type ZodType } from "zod";
-/** Project a tool contract as inline Draft 7 JSON Schema. */
-export declare function toolInputSchema(schema: ZodType, io?: "input" | "output"): Record<string, unknown>;
+import { toolInputSchema } from "../validation.js";
+export { toolInputSchema };
 export declare const settingDescriptorSummary: z.ZodObject<{
     key: z.ZodString;
     goal: z.ZodString;
@@ -1165,4 +1165,12 @@ export declare function createBatchedWatchdogAlertUpsert<Input, Channel extends 
     /** Apply the existing store transition and return one outcome per input. */
     persist(inputs: readonly Input[]): Promise<readonly WatchdogAlertBatchOutcome[]>;
 }): AlertLedgerPort<Channel>["upsertOpenAlert"];
+```
+## dist/operations/validation.d.ts
+
+```ts
+import { z, type ZodType } from "zod";
+export { z };
+/** Project a tool contract as inline Draft 7 JSON Schema. */
+export declare function toolInputSchema(schema: ZodType, io?: "input" | "output"): Record<string, unknown>;
 ```

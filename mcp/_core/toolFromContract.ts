@@ -1,5 +1,5 @@
 import type { ZodType } from "zod";
-import { toolInputSchema } from "@openlup/platform/operations/server";
+import { toolInputSchema } from "@openlup/platform/operations";
 import type { BffClient } from "./bffClient.js";
 
 export { toolInputSchema };
@@ -27,7 +27,7 @@ export interface McpToolDefinition {
   readonly httpMethod?: "GET" | "POST";
   /** The contract the tool input is validated against AND derived from. */
   readonly requestSchema: ZodType;
-  /** Derived JSON Schema — `zodToJsonSchema(requestSchema)`, inlined ($refStrategy:none). */
+  /** Inline Draft 7 JSON Schema from `toolInputSchema(requestSchema)`. */
   readonly inputSchema: Record<string, unknown>;
   /** MCP safety hints; hosted read-only tools set these explicitly. */
   readonly annotations?: Readonly<Record<string, boolean | string>>;

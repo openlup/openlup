@@ -1,10 +1,8 @@
 import { z, type ZodType } from "zod";
 import type { SettingDescriptor } from "../contracts/settings.js";
+import { toolInputSchema } from "../validation.js";
 
-/** Project a tool contract as inline Draft 7 JSON Schema. */
-export function toolInputSchema(schema: ZodType, io: "input" | "output" = "input"): Record<string, unknown> {
-  return z.toJSONSchema(schema, { target: "draft-07", io, reused: "inline" });
-}
+export { toolInputSchema };
 
 const schemaObject = () => z.record(z.string(), z.json()).nullable().optional();
 export const settingDescriptorSummary = z.strictObject({

@@ -1,3 +1,4 @@
+import { build } from "vite";
 import { z } from "zod";
 import { describe, expect, it, vi } from "vitest";
 
@@ -8,7 +9,34 @@ import {
   createBffClient,
 } from "./bffClient.js";
 import { createToolRegistry } from "./registry.js";
-import type { McpToolDefinition } from "./toolFromContract.js";
+import { toolInputSchema, type McpToolDefinition } from "./toolFromContract.js";
+
+it("projects inline Draft 7 inputs without loading the settings server", async () => {
+  const loaded: string[] = [];
+  await build({
+    configFile: false, publicDir: false, envFile: false, logLevel: "silent",
+    build: { write: false, lib: { entry: "mcp/_core/toolFromContract.ts", formats: ["es"] } },
+    plugins: [{ name: "observe-tool-schema", moduleParsed({ id }) { loaded.push(id); } }],
+  });
+  expect(loaded.some(id => id.endsWith("/mcp/_core/toolFromContract.ts"))).toBe(true);
+  expect(loaded.filter(id => id.includes("/operations/server/"))).toEqual([]);
+  const shared = z.string().default("draft");
+  const contract = z.strictObject({ first: shared, second: shared });
+  const expected = {
+    $schema: "http://json-schema.org/draft-07/schema#",
+    type: "object",
+    properties: {
+      first: { type: "string", default: "draft" },
+      second: { type: "string", default: "draft" },
+    },
+    additionalProperties: false,
+  };
+  expect(toolInputSchema(contract)).toEqual(expected);
+  expect(toolInputSchema(contract, "output")).toEqual({ ...expected, required: ["first", "second"] });
+  const transformed = z.string().transform(Number);
+  expect(toolInputSchema(transformed)).toMatchObject({ type: "string" });
+  expect(() => toolInputSchema(transformed, "output")).toThrow(/transform/i);
+});
 
 const schema = z.object({ mode: z.enum(["commit", "dry_run"]).default("commit"), name: z.string() }).strict();
 

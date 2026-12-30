@@ -3876,7 +3876,12 @@ is absent or disagrees with the case. Check the operation binding for that case.
 
 The `./operations` entry contains browser-safe operational schemas,
 alert projections and `createOperationsClients`, which binds an existing BFF
-requester. `./operations/contracts` contains DTOs and narrow ports only.
+requester. Use `toolInputSchema(schema)` from `@openlup/platform/operations`
+to project a Zod contract as Draft 7 JSON Schema with repeated fields inline.
+The default describes input before parsing. Pass `"output"` for the parsed
+shape when it can be represented as JSON Schema. The existing server export
+points to the same function.
+`./operations/contracts` contains DTOs and narrow ports only.
 `./operations/server` contains settings read/update, pipeline read, alert overview,
 control-plane handlers and the existing watchdog delivery mechanism. Authorization,
 SQL execution, evidence evaluation and alert transport are supplied by the host;

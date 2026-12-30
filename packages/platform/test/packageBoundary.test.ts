@@ -684,6 +684,9 @@ describe("package source boundary", () => {
 
 it("keeps the settings tool registry private and serves MCP through the command with an input stream", async () => {
   const operations = await import("@openlup/platform/operations/server");
+  const portable = await import("@openlup/platform/operations");
+  expect(portable.toolInputSchema).toBe(operations.toolInputSchema);
+  expect(portable).not.toHaveProperty("runSettingsCommand");
   for (const name of ["settingsReadTools", "listSettings", "showSetting", "explainSetting", "previewSetting",
     "invalidSettingsCommand", "refuseSettingsPreview", "settingsMcpTools", "callSettingsTool", "runSettingsMcp", "settingsMcpContext"]) {
     expect(operations).not.toHaveProperty(name);
@@ -705,7 +708,10 @@ it("keeps the settings tool registry private and serves MCP through the command 
   const invalidUsage = output.join("");
   expect(JSON.parse(invalidUsage)).toMatchObject({ refusal: { code: "commerce_setting_read_input_invalid" } });
   output.length = 0;
-  const input = (async function* () { yield Buffer.from('{"jsonrpc":"2.0","id":1,"method":"ping"}\n'); })();
+  const input = (async function* () {
+    yield Buffer.from('{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+    yield Buffer.from('{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n');
+  })();
   expect(await operations.runSettingsCommand(["mcp", "--json"], { ...io, input })).toBe(64);
   expect(output.join("")).toBe(invalidUsage);
   output.length = 0;
@@ -713,5 +719,10 @@ it("keeps the settings tool registry private and serves MCP through the command 
   expect(output.join("")).toBe(invalidUsage);
   output.length = 0;
   expect(await operations.runSettingsCommand(["mcp"], { ...io, input }, host)).toBe(0);
-  expect(output.map(line => JSON.parse(line))).toEqual([{ jsonrpc: "2.0", id: 1, result: {} }]);
+  const schema = { type: "object", $schema: "http://json-schema.org/draft-07/schema#" };
+  const tools = ["settings_list", "settings_show", "settings_explain", "settings_check", "settings_preview"];
+  expect(output.map(line => JSON.parse(line))).toMatchObject([
+    { jsonrpc: "2.0", id: 1, result: {} },
+    { jsonrpc: "2.0", id: 2, result: { tools: tools.map(name => ({ name, inputSchema: schema, outputSchema: schema })) } },
+  ]);
 });
