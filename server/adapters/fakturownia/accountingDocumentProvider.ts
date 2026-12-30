@@ -34,7 +34,7 @@ export function createFakturowniaAccountingDocumentProvider(client: FakturowniaC
             let existing: FakturowniaInvoiceResult | null;
             try {
               existing = await checkedCorrection(
-                client.findInvoiceByOid(oid), snapshot, options.correctedProviderInvoiceId, oid, true,
+                client.findInvoiceByOid(oid, "correction"), snapshot, options.correctedProviderInvoiceId, oid, true,
               );
             } catch (error) {
               // A retry has no record of the first credit and could accept a different one.

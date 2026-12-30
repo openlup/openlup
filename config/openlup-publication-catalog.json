@@ -25178,6 +25178,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/shared/exactJsonNumber.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/shared/finalizeDeclinedAttempt.test.ts",
       "class": "public-output"
     },
