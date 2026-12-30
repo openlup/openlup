@@ -177,7 +177,10 @@ export async function fixtureQuote(config: StoreConfig, cart: unknown, clock: nu
   const discountMinor = acquisitionAdjustment?.amountOffMinor ?? bundleAdjustment?.amount_off_minor ?? 0;
   const adjustmentRef = acquisitionAdjustment?.promotionId ?? bundleAdjustment?.promotion_id;
   const productPayableMinor = subtotalMinor - discountMinor;
-  const { freeShippingFromMinor, shippingMinor: flatShippingMinor } = config.offer;
+  const { shippingMinor: flatShippingMinor, fixtureSubscriptionFreeShippingFromMinor } = config.offer;
+  const freeShippingFromMinor = !exclusive && !purchaseSelection && mode === 'subscription'
+    ? fixtureSubscriptionFreeShippingFromMinor ?? config.offer.freeShippingFromMinor
+    : config.offer.freeShippingFromMinor;
   const shipping = clock < Date.parse(config.quote.policy.effectiveFrom) ? undefined : {
     version: 'shipping-threshold.v1' as const, currency, flatMinor: flatShippingMinor, freeThresholdMinor: freeShippingFromMinor,
   };

@@ -885,7 +885,8 @@ test('a refused configuration names the rejected field and keeps its code', () =
     ['theme.accent', ['#ABCDEF'], ['a#abcdef', '#abcdef0']],
     ['offer.minUnits', [1, 100], [0, 1.5, 101], ['offer.maxUnits', 100]],
     ['offer.maxUnits', [1, 100], [1.5, 101]],
-    ...['offer.shippingMinor', 'offer.freeShippingFromMinor'].map((path): typeof edges[number] => [path, [0, int32], [-1, 1.5, int32 + 1]]),
+    ...['offer.shippingMinor', 'offer.freeShippingFromMinor', 'offer.fixtureSubscriptionFreeShippingFromMinor']
+      .map((path): typeof edges[number] => [path, [0, int32], [-1, 1.5, int32 + 1]]),
     ['offer.subscriptionDiscountBps', [0], [1.5]],
     ['offer.subscriptionRoundingQuantumMinor', [1], [0, 1.5]],
     ['offer.savedCartDays', [undefined, 0, 365], [-1, 1.5, 366]],

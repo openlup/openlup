@@ -897,6 +897,7 @@ test('demo journey: exclusive CLI seals the discounted net merchandise and deliv
     owned.offer.subscriptionDiscountBps = 500;
     owned.offer.subscriptionRoundingQuantumMinor = 10;
     owned.offer.freeShippingFromMinor = 12000;
+    owned.offer.fixtureSubscriptionFreeShippingFromMinor = 0;
     owned.offer.shippingMinor = 7;
   });
   const { cookie } = await host.open('/');
@@ -1488,6 +1489,7 @@ test('fixture v2 prices each line and retains only recurring items for the next 
     subscription: { offerVersion: 'classic', cadenceDays: owned.offer.defaultCadenceDays } };
   owned.offer.purchaseSelectionVersion = 2;
   owned.offer.freeShippingFromMinor = 6000;
+  owned.offer.fixtureSubscriptionFreeShippingFromMinor = 2_147_483_647;
   owned.quote.acquisition.enabled = true;
   assert.deepEqual(await fixtureQuote(owned, cart, clock), { ok: false, code: 'purchase_mode_unavailable' });
   owned.quote.acquisition.enabled = false;
@@ -1563,6 +1565,21 @@ test('fixture renewal quotes keep the second charge, shipping threshold and regu
   assert.equal(schedule.nextShippingMinor, 640);
   assert.equal(schedule.regularTotalMinor, 7970);
   assert.equal(schedule.regularShippingMinor, 0);
+
+  // Custom shipping charges subscriptions even when a one-time order ships free.
+  owned.offer.fixtureSubscriptionFreeShippingFromMinor = 2_147_483_647;
+  const paid = await fixtureQuote(owned, cart, clock);
+  assert.ok(paid.ok && paid.value.renewalSchedule);
+  assert.equal(paid.value.renewalSchedule.regularTotalMinor, 7970 + 640);
+  const once = await fixtureQuote(owned, { ...cart, mode: 'one_time', cadenceDays: null }, clock);
+  assert.ok(once.ok);
+  assert.equal(once.value.shippingMinor, 0);
+  owned.offer.fixtureSubscriptionFreeShippingFromMinor = 0;
+  const free = await fixtureQuote(owned, cart, clock);
+  assert.ok(free.ok && free.value.renewalSchedule);
+  assert.equal(free.value.totalMinor, 6384);
+  assert.equal(free.value.renewalSchedule.nextTotalMinor, 7392);
+  delete owned.offer.fixtureSubscriptionFreeShippingFromMinor;
 
   owned.quote.acquisition.enabled = false;
   const regular = await fixtureQuote(owned, cart, clock);
