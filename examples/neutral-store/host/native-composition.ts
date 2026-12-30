@@ -1358,7 +1358,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       const mode = typeof control?.mode === 'string' ? control.mode : null;
       return {
         ...outcome,
-        ...(mode && mode !== 'auto_align'
+        ...(mode === 'off' || mode === 'shadow'
           ? {
             message: 'Automatic delivery alignment is not enabled for this store, so there is no open delivery-alignment case to confirm.',
             fix: 'Contact store support if your next renewal date needs adjustment.',

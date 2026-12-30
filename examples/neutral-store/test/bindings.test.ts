@@ -2613,6 +2613,14 @@ test('account.deliveryAlignmentConfirm returns a customer-safe hint on delivery_
     assert.ok(whenOff.fix && !whenOff.fix.includes('./lifecycle') && !whenOff.fix.includes(config.id));
     assert.equal(prepareWireRefusal('account.deliveryAlignmentConfirm', whenOff).ok, true);
 
+    alignmentMode = 'protect';
+    const whenProtect = await dispatchAction(bindings, 'account.deliveryAlignmentConfirm', input, customer);
+    assert.equal(whenProtect.ok, false);
+    assert.equal(whenProtect.code, 'delivery_alignment_case_not_found');
+    assert.equal(whenProtect.message, undefined);
+    assert.ok(whenProtect.fix && !whenProtect.fix.includes('./lifecycle') && !whenProtect.fix.includes(config.id));
+    assert.equal(prepareWireRefusal('account.deliveryAlignmentConfirm', whenProtect).ok, true);
+
     alignmentMode = 'auto_align';
     const whenAuto = await dispatchAction(bindings, 'account.deliveryAlignmentConfirm', input, customer);
     assert.equal(whenAuto.ok, false);
@@ -2622,6 +2630,6 @@ test('account.deliveryAlignmentConfirm returns a customer-safe hint on delivery_
     assert.equal(prepareWireRefusal('account.deliveryAlignmentConfirm', whenAuto).ok, true);
 
     assert.equal(controlQueriesOnTx, 0);
-    assert.equal(controlQueriesOnPool, 2);
+    assert.equal(controlQueriesOnPool, 3);
   } finally { await bindings.close(); }
 });
