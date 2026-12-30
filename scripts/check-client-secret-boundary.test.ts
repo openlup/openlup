@@ -223,6 +223,14 @@ describe("direct client distribution imports", () => {
     }
   });
 
+  async function bundleFixture(root: string, dir: string) {
+    const { build } = await import("vite");
+    const result = await build({ root: realpathSync(join(root, dir)), configFile: false, envFile: false, publicDir: false,
+      logLevel: "silent", build: { write: false, minify: false } });
+    return [result].flat().flatMap(bundle => "output" in bundle ? bundle.output.flatMap(item =>
+      item.type === "chunk" ? Object.keys(item.modules).map(path => path.split("/").at(-1)) : []) : []);
+  }
+
   it("blocks the proof dependencies Vite includes through HTML and extensionless JS imports", async () => {
     const root = makeTempRoot();
     inventory(root);
@@ -231,7 +239,7 @@ describe("direct client distribution imports", () => {
     const entry = readFileSync(html, "utf8");
     writeSource(root, html, entry.replace("</body>",
       '<script type="module">import {keyHeader} from "./storefront-adapter.js"; console.log(keyHeader)</script></body>'));
-    writeSource(root, dir + "/storefront-adapter.js", 'export const keyHeader = "fixture-header";');
+    writeSource(root, dir + "/storefront-adapter.js", 'export const keyHeader = () => "fixture-header";');
     for (const name of ["storefront-proof.json", "package.template.json"]) {
       writeSource(root, dir + "/" + name, readFileSync(dir + "/" + name, "utf8"));
     }
@@ -240,15 +248,69 @@ describe("direct client distribution imports", () => {
       'import configuration from "./package.template";',
       'console.log(proof, configuration);',
     ].join("\n"));
-    const { build } = await import("vite");
-    const result = await build({ root: realpathSync(join(root, dir)), configFile: false, envFile: false, publicDir: false,
-      logLevel: "silent", build: { write: false, minify: false } });
-    const files = [result].flat().flatMap(bundle => "output" in bundle ? bundle.output.flatMap(item =>
-      item.type === "chunk" ? Object.keys(item.modules).map(path => path.split("/").at(-1)) : []) : []);
+    const files = await bundleFixture(root, dir);
     expect(files).toEqual(expect.arrayContaining(["storefront-adapter.js", "storefront-proof.json", "package.template.json"]));
     const findings = checkClientDistributionBoundary(root);
     expect(findings.map(f => f.file).sort()).toEqual([html, main, main]);
     expect(findings.filter(f => f.file === main).map(f => f.line)).toEqual([1, 2]);
+  });
+
+  it("compares installed Vite inputs with direct sources before loader expansion", async () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const dir = "examples/storefront-fixture-ui";
+    const html = dir + "/index.html", main = dir + "/main.jsx";
+    const entry = readFileSync(html, "utf8");
+    const installed = "node_modules/@openlup/core/dist/subscription/index.js";
+    writeSource(root, html, entry);
+    writeSource(root, dir + "/checkout.js", "export function order() { return 1; }");
+    writeSource(root, main, 'import {order} from "./checkout.js"; console.log(order);');
+    writeSource(root, dir + "/package.json", readFileSync(dir + "/package.template.json", "utf8"));
+    writeSource(root, dir + "/" + installed, 'export function planSubscriptionCycle() { return "engine"; }');
+    writeSource(root, dir + "/storefront-adapter.js", 'export const keyHeader = () => "fixture-header";');
+    writeSource(root, dir + "/storefront-proof.json", readFileSync(dir + "/storefront-proof.json", "utf8"));
+    const clean = await bundleFixture(root, dir);
+    expect(clean).toContain("checkout.js");
+    for (const name of ["package.json", "storefront-adapter.js", "index.js", "storefront-proof.json"]) {
+      expect(clean).not.toContain(name);
+    }
+    expect(checkClientDistributionBoundary(root)).toEqual([]);
+    const nested = [];
+    for (const tag of ["template", "noscript"]) {
+      writeSource(root, html, entry.replace("</body>", "<" + tag + '><script type="module">import {keyHeader} from "./storefront-adapter.js"; console.log(keyHeader)</script></' + tag + ">"));
+      expect(await bundleFixture(root, dir), tag).toContain("storefront-adapter.js");
+      nested.push(checkClientDistributionBoundary(root).map(f => f.file));
+    }
+    writeSource(root, html, entry);
+    writeSource(root, main, [
+      'import {planSubscriptionCycle} from "./foo/../' + installed + '";',
+      'import pkg from "./package";',
+      'console.log(planSubscriptionCycle, pkg);',
+      'console.log(import.meta.glob("./storefront-adapter.js", { eager: true }));',
+      'console.log(import.meta.glob("./storefront-proof.json", { eager: true }));',
+    ].join("\n"));
+    expect(await bundleFixture(root, dir)).toEqual(expect.arrayContaining(["index.js", "package.json", "storefront-adapter.js", "storefront-proof.json"]));
+    expect(nested).toEqual([[html], [html]]);
+    expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line])).toEqual([[main, 1], [main, 2], [main, 4], [main, 5]]);
+  });
+
+  it("preserves cast-wrapped environment reads and rejects generated loaders and install tree targets", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const main = "examples/storefront-fixture-ui/main.jsx";
+    const invalid = [
+      'import.meta.glob("./*.js")', 'import.meta["glob"]("./*.js")', 'const {glob} = import.meta',
+      'import "/storefront-adapter.js"', 'import "./package.json"', 'import "./package-lock"',
+      'import "./node_modules/@openlup/core/index.js"', 'import "./blocks/dist/browser.js"',
+      'import "./.vite/deps/browser.js"', 'import "@/nested/node_modules/tool/index.js"',
+      'import "@starter/shared/out/engine.js"', 'import "./coverage/index.js"',
+    ];
+    writeSource(root, main, [...invalid, 'import "/checkout.js"', 'import "./styles.css"', 'import "./blocks/src/main.tsx"'].join(";\n"));
+    writeSource(root, "src/view.ts", [
+      'const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};',
+      'console.log(' + META_ENV + ', import.meta.hot, import.meta.url);',
+    ].join("\n"));
+    expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line])).toEqual(invalid.map((_, i) => [main, i + 1]));
   });
 
   it("uses the fixture's real browser and proof inputs as separate targets", () => {

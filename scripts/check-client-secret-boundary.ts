@@ -440,6 +440,8 @@ function restrictedPath(path: string): boolean {
   const stem = moduleStem(path);
   return nonClientModules.has(stem)
     || TEST_ROOTS.some(item => stem === moduleStem(item))
+    || /(?:^|\/)(?:\.[^/]+|node_modules|dist|build|out|coverage|artifacts)(?:\/|$)/u.test(path)
+    || /(?:^|\/)package(?:-lock)?$/u.test(stem)
     || /(?:^|\/)(?:server|host|scripts|testing|tests?|testSupport|__tests__)(?:\/|$)/u.test(path)
     || /(?:\.test|\.spec|\.server|\/(?:vite|playwright(?:\.database)?)\.config)$/u.test(stem)
     || !(DISTRIBUTION_ROOTS.some(dir => path.startsWith(dir + "/")) || ownedModules.has(stem));
@@ -484,7 +486,7 @@ function referenceEntries(root: string, browser: ReadonlySet<string>): ReadonlyS
 function restrictedImport(root: string, file: string, raw: string, entries: ReadonlySet<string>): boolean {
   if (raw.startsWith("#")) return restrictedAlias(root, file, raw);
   const name = raw.split(/[?#]/u, 1)[0]!;
-  if (isBuiltin(name) || /^(?:node:|file:|react-dom\/server(?:\.|$))/u.test(name)) return true;
+  if (name.startsWith("/@") || isBuiltin(name) || /^(?:node:|file:|react-dom\/server(?:\.|$))/u.test(name)) return true;
   if (name.startsWith("@openlup/")) {
     return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|platform\/(?:storefront|[a-z-]+\/(?:contracts|read-contracts)|pricing\/browser))$/u.test(name);
   }
@@ -492,7 +494,7 @@ function restrictedImport(root: string, file: string, raw: string, entries: Read
   if (name.startsWith("@starter/")) return restrictedPath(posix.join("examples/neutral-store", name.slice("@starter/".length)));
   const unit = clientUnits.find(dir => file.startsWith(dir + "/"));
   if (name.startsWith("/")) {
-    const base = unit ?? (file.startsWith("examples/neutral-store/") ? "examples/neutral-store" : ".");
+    const base = unit ?? ["examples/neutral-store", "examples/storefront-fixture-ui"].find(dir => file.startsWith(dir + "/")) ?? ".";
     return restrictedPath(posix.join(base, name));
   }
   // Bare imports are exact browser entry points. A framework client does
@@ -514,12 +516,12 @@ function checkHtmlEntries(root: string, findings: BoundaryFinding[]): void {
     const path = join(root, file);
     if (!existsSync(path)) continue;
     const { JSDOM } = createRequire(import.meta.url)("jsdom");
-    const page = JSDOM.fragment(readFileSync(path, "utf8"));
-    const scripts: ArrayLike<{ getAttribute(name: string): string | null }> = page.querySelectorAll("script");
-    const executable = Array.from(scripts).filter(tag =>
-      !/^application\/(?:ld\+)?json$/iu.test(tag.getAttribute("type")?.trim() ?? ""));
-    if (page.querySelector("base") || executable.length !== 1 || executable[0]?.getAttribute("type") !== "module"
-      || executable[0]?.getAttribute("src") !== entry) {
+    const html = readFileSync(path, "utf8");
+    // Vite can promote scripts inside template and noscript that the DOM omits.
+    const page = JSDOM.fragment(html);
+    const script = page.querySelector("script");
+    if (html.match(/<script\b/giu)?.length !== 1 || page.querySelector("base")
+      || script?.getAttribute("type") !== "module" || script.getAttribute("src") !== entry || script.textContent.trim()) {
       findings.push({ file, line: 1, message: "Keep one external module at " + entry + " without a base override. Move inline code to the checked client." });
     }
   }
@@ -562,6 +564,13 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
       check(ref.fileName.startsWith("/") ? ref.fileName : "./" + ref.fileName, true, ref.pos);
     }
     function visit(node: ts.Node): void {
+      if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {
+        let access = node.parent;
+        while (ts.isExpression(access) && unwrapParensAndAssertions(access) === node) access = access.parent;
+        if (!ts.isPropertyAccessExpression(access) || !["env", "hot", "url"].includes(access.name.text)) {
+          findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use explicit browser imports instead of generated module loaders." });
+        }
+      }
       const specifier = extractModuleSpecifier(node);
       if (specifier === null && ts.isCallExpression(node) && isModuleCall(node)) {
         findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a literal client import or move module loading to the host." });
