@@ -39,7 +39,7 @@ export async function refreshLiveQuote(context: PageContext, cart: Cart, target:
   render(result.quote);
 }
 export function nativeUnitPrice(context: PageContext, product: Product): HTMLElement {
-  const target = el('div', { class: 'price', 'aria-live': 'polite' });
+  const target = el('div', { class: 'price', 'aria-live': 'polite', 'data-openlup-value': 'unit_price' });
   const published = context.catalogueProducts.find(item => item.sku === product.sku && item.minQuantity !== undefined);
   const saved = context.getCart();
   const cartMode = saved.schemaVersion === 2 ? 'one_time' : saved.mode;

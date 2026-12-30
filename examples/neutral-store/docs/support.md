@@ -75,11 +75,14 @@ privacy services. Reconcile those outcomes in the authoritative service.
 
 ## Enable staff access
 
-In trusted server code pass the optional staff argument in the options to
-`composeNativeBindings`. Use the installed identity directory and invitation
-store, an approved redirect destination and the host invitation lifetime in
-seconds. Keep the directory and owner-authority pool on the server. Close
-them when the host stops. Without this binding the native controls are disabled.
+When a PostgreSQL connection is configured, `host/server.ts` wires the direct
+operator identity directory and invitation store into `composeNativeBindings` by
+default (using `<origin>/admin` and a 7-day invitation lifetime) and closes both
+pools on startup failure or shutdown. Custom hosts calling `composeNativeBindings`
+directly can pass the optional `staff` binding with their own identity directory,
+invitation store, approved redirect destination and host invitation lifetime in
+seconds, closing those pools when the host stops; without a staff binding the
+native controls remain disabled.
 
 Invite a human admin from Staff. Verify the invitation through the trusted
 operator OTP flow. Pending invitations confer no access. Check that the new
