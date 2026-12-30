@@ -144,6 +144,14 @@ export * from "./subscriptionEngineUtils.js";
 /** @beta */
 export * from "./types.js";
 ```
+## dist/subscription/limits/index.d.ts
+
+```ts
+/** Maximum whole-day subscription cadence for finite date arithmetic; adopters choose their offered cadences.
+ * @beta
+ */
+export declare const MAX_CADENCE_DAYS = 3660;
+```
 ## dist/subscription/subscriptionEngineCore.d.ts
 
 ```ts
@@ -474,10 +482,7 @@ export declare function statusPatch(status: SubscriptionStatus): Partial<EngineS
 ## dist/subscription/types.d.ts
 
 ```ts
-/** Maximum whole-day subscription cadence for finite date arithmetic; adopters choose their offered cadences.
- * @beta
- */
-export declare const MAX_CADENCE_DAYS = 3660;
+export { MAX_CADENCE_DAYS } from "./limits/index.js";
 /** @beta */
 export declare const SUBSCRIPTION_STATUSES: readonly ["active", "paused", "cancelled", "completed"];
 /** @beta */

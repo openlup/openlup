@@ -29,8 +29,10 @@ for the installation boundary.
 ## Subscription cadence representation
 
 Fresh platform quotes, order drafts and editor results accept **1 through 3660
-whole days** (ten years). `MAX_CADENCE_DAYS` is exported from
-`@openlup/core/subscription`. This admission limit avoids timestamp and settlement
+whole days** (ten years). Import `MAX_CADENCE_DAYS` from
+`@openlup/core/subscription/limits` to validate a form without loading the
+subscription engine. The original `@openlup/core/subscription` export remains
+available. This admission limit avoids timestamp and settlement
 integer overflows, with room for lateness. Applications choose offered cadences
 in owned configuration.
 

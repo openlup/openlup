@@ -135,6 +135,7 @@ Declaration maps connect `dist/` declarations to shipped `src/`; JavaScript sour
 | `./risk` | kernel | stable | `smoke/riskStandalone.test.ts` |
 | `./shipping` | kernel | stable | `smoke/shippingStandalone.test.ts` |
 | `./subscription` | kernel | stable | `smoke/subscriptionBundleStandalone.test.ts` |
+| `./subscription/limits` | kernel | stable | `smoke/subscriptionBundleStandalone.test.ts` |
 | `./outbox` | kernel | stable | `smoke/outboxStandalone.test.ts` |
 | `./readiness` | kernel | stable | `smoke/readinessStandalone.test.ts` |
 | `./standard-schema` | kernel | experimental | `smoke/standardSchemaStandalone.test.ts` |

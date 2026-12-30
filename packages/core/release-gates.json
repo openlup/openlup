@@ -41,6 +41,16 @@
       "entrypoint": "dist/subscription/index.d.ts",
       "snapshot": "api/subscription.api.md"
     },
+    "./subscription/limits": {
+      "role": "kernel",
+      "maturity": "stable",
+      "compatibilityPolicy": "stable",
+      "packageSmokeEvidence": [
+        "smoke/subscriptionBundleStandalone.test.ts"
+      ],
+      "entrypoint": "dist/subscription/limits/index.d.ts",
+      "snapshot": "api/subscription-limits.api.md"
+    },
     "./bundle": {
       "role": "kernel",
       "maturity": "stable",

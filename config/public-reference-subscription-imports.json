@@ -24,6 +24,7 @@
     "packages/core/dist/subscription/cadenceChoice.js",
     "packages/core/dist/subscription/cycleHardening.js",
     "packages/core/dist/subscription/index.js",
+    "packages/core/dist/subscription/limits/index.js",
     "packages/core/dist/subscription/subscriptionEngineCore.js",
     "packages/core/dist/subscription/subscriptionEngineLifecycle.js",
     "packages/core/dist/subscription/subscriptionEnginePayment.js",
