@@ -390,6 +390,9 @@ test('tax transaction lifecycle: pending -> idempotent commit -> partial refund 
 
   const mockDb = {
     async query(sql: string, params?: unknown[]) {
+      if (sql === "SELECT to_regprocedure('public.renewal_sale_capture(uuid)') IS NOT NULL AS installed") {
+        return { rows: [{ installed: false }] };
+      }
       if (sql.includes('tax_transaction_record_pending')) {
         const oid = String(params?.[0]);
         const calcId = params?.[1] ? String(params[1]) : null;
@@ -810,8 +813,16 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   const txRows = new Map<string, TaxTransactionRecord>();
   const salePositions = new Map<string, { originalPositionRef: string; postedPositionRef: string }[]>();
 
+  const captureChecks: unknown[] = [];
   const mockDb = {
     async query(sql: string, params?: unknown[]) {
+      if (sql === "SELECT to_regprocedure('public.renewal_sale_capture(uuid)') IS NOT NULL AS installed") {
+        return { rows: [{ installed: true }] };
+      }
+      if (sql === 'SELECT public.renewal_sale_capture($1::uuid) AS sale') {
+        captureChecks.push(params?.[0]);
+        return { rows: [{ sale: null }] };
+      }
       if (sql.includes('tax_transaction_record_pending')) {
         const oid = String(params?.[0]);
         const calcId = params?.[1] ? String(params[1]) : null;
@@ -931,6 +942,8 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   const renewalCommitted = await renewalProcessor.onPaymentSucceeded({
     orderId: renewalOrderId, captureEvidenceRef: 'capture:renewal_1', occurredAt: fixedNow.toISOString(),
   });
+  // The initial read and the last refund check must resolve the same order.
+  assert.deepEqual(captureChecks, [renewalOrderId, renewalOrderId]);
   assert.equal(renewalCommitted.action, 'committed');
   assert.equal(txRows.get(renewalOrderId)?.status, 'committed');
   assert.equal(renewalCommitBridge.stats().commits, 1);

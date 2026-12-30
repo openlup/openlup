@@ -1015,9 +1015,17 @@ describe("neutrality scan reuse", () => {
 
 it("limits mixed checkout vocabulary to the published adapter imports in their owners", () => {
   const vendor = documentedAdapterPairs.find(([family]) => family === "tax")![1];
+  const taxImport = (symbols: string) => `import { ${symbols} } from '@openlup/platform/tax/${vendor}';`;
+  const transaction = "examples/neutral-store/host/tax-transactions.ts";
+  const legacy = taxImport("makeStripeTaxRequestDigest");
+  const current = taxImport("makeStripeTaxRequestDigest, verifyRenewalTaxProbe");
+  expect(allowedPaymentAdapterWords(transaction, [legacy, current].join("\n"))).toBe(1);
+  expect(allowedPaymentAdapterWords(transaction, taxImport("verifyRenewalTaxProbe"))).toBe(0);
+  expect(allowedPaymentAdapterWords(transaction, taxImport("makeStripeTaxRequestDigest, verifyRenewalTaxProbe, other"))).toBe(0);
   for (const [file, line] of [
     ["examples/neutral-store/host/us-exclusive-tax.ts", `import { stripePaymentCapabilities } from '@openlup/platform/payments/${vendor}';`],
-    ["examples/neutral-store/host/tax-transactions.ts", `import { makeStripeTaxRequestDigest } from '@openlup/platform/tax/${vendor}';`],
+    [transaction, legacy],
+    [transaction, current],
     ["tests/postgres/checkoutUsMixedFixture.ts", `import { createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/${vendor}";`],
   ] as const) {
     expect(allowedPaymentAdapterWords(file, [line, line, vendor].join("\n"))).toBe(1);

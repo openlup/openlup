@@ -89,7 +89,7 @@ const PLAN_STEP = "Decide each package's release from its tag, release and npm s
 /** Until its gate passes a job runs in main's checkout only; then it checks the target out into target/. */
 const GATE_FIRST = {
   preflight: ["Validate dispatch coordinates before checkout", MAIN_CHECKOUT.split("\n")[0]!, SETUP_NODE.split("\n")[0]!, MAIN_ASSERT_STEP, "Refuse while any package release or publication is in flight", "Check main ancestry and required contexts before running target code", SEED_STEP, TARGET_CHECKOUT.split("\n")[0]!, TARGET_ASSERT_STEP, "run: npm ci --ignore-scripts --no-audit --fund=false"],
-  release: ["Validate dispatch coordinates before checkout", MAIN_CHECKOUT.split("\n")[0]!, SETUP_NODE.split("\n")[0]!, MAIN_ASSERT_STEP, "The target commit is on main and passed the required contexts", TARGET_CHECKOUT.split("\n")[0]!, TARGET_ASSERT_STEP, "Repeat the manifest, version, tag and npm refusals and prepare the note"],
+  release: ["Validate dispatch coordinates before checkout", MAIN_CHECKOUT.split("\n")[0]!, SETUP_NODE.split("\n")[0]!, MAIN_ASSERT_STEP, "The target commit is on main and passed the required contexts", SEED_STEP, TARGET_CHECKOUT.split("\n")[0]!, TARGET_ASSERT_STEP, "Repeat the manifest, version, tag and npm refusals and prepare the note"],
 } as const;
 /** The steps that read the target or run its code: each runs in target/. */
 const IN_TARGET = {
@@ -162,9 +162,9 @@ const CONTROLS: Record<string, (workflows: Workflows) => boolean> = {
   "no target file is read or run before main's gate passes": ({ dispatch }) => (["preflight", "release"] as const).every((name) => {
     const text = job(dispatch, name), names = stepList(text), texts = stepTexts(text), gate = names.indexOf(GATE_STEPS[name]);
     return JSON.stringify(names.slice(0, GATE_FIRST[name].length)) === JSON.stringify(GATE_FIRST[name])
-      && texts[1] === MAIN_CHECKOUT && texts[2] === SETUP_NODE && texts[gate + (name === "preflight" ? 2 : 1)] === TARGET_CHECKOUT
-      && (name !== "preflight" || stepBody(text, SEED_STEP) === SEED_RUN)
-      && stepBody(text, MAIN_ASSERT_STEP) === MAIN_ASSERT && stepBody(text, TARGET_ASSERT_STEP) === (name === "preflight" ? PREFLIGHT_ASSERT : TARGET_ASSERT)
+      && texts[1] === MAIN_CHECKOUT && texts[2] === SETUP_NODE && texts[gate + 2] === TARGET_CHECKOUT
+      && stepBody(text, SEED_STEP) === SEED_RUN
+      && stepBody(text, MAIN_ASSERT_STEP) === MAIN_ASSERT && stepBody(text, TARGET_ASSERT_STEP) === PREFLIGHT_ASSERT
       && texts.slice(0, gate + 1).every((step) => !step.includes("working-directory") && !step.includes("inputs.target_commit"))
       && IN_TARGET[name].every((step) => texts[names.indexOf(step)]?.includes("        working-directory: target\n") === true);
   }) && count(dispatch, "actions/checkout@") === 4 && count(dispatch, "ref: ${{ inputs.target_commit }}") === 2 && count(dispatch, "actions/setup-node@") === 2
@@ -249,6 +249,8 @@ type Defect = { control: string; plant: string; in: keyof Workflows; from: strin
 /** One or more planted defects per control. Each replaces committed text, so a stale anchor fails too. */
 const DEFECTS: Defect[] = [
   { control: "no target file is read or run before main's gate passes", plant: "seed with hardlinks", in: "dispatch", from: " --no-hardlinks", to: "" },
+  { control: "no target file is read or run before main's gate passes", plant: "release leg seed with hardlinks", in: "dispatch", from: `${RELEASE_GATE_COMMENT}      - name: ${GATE_STEPS.release}\n${gateStep(`${DISPATCH_GATE} commit "$TARGET_COMMIT"`)}      - name: ${SEED_STEP}\n${SEED_RUN}`, to: `${RELEASE_GATE_COMMENT}      - name: ${GATE_STEPS.release}\n${gateStep(`${DISPATCH_GATE} commit "$TARGET_COMMIT"`)}      - name: ${SEED_STEP}\n${SEED_RUN.replace(" --no-hardlinks", "")}` },
+  { control: "no target file is read or run before main's gate passes", plant: "release leg seed before gate admission", in: "dispatch", from: `${RELEASE_GATE_COMMENT}      - name: ${GATE_STEPS.release}\n`, to: `      - name: ${SEED_STEP}\n${SEED_RUN}${RELEASE_GATE_COMMENT}      - name: ${GATE_STEPS.release}\n` },
   { control: "no target file is read or run before main's gate passes", plant: "seed before admission", in: "dispatch", from: PREFLIGHT_IN_FLIGHT, to: `      - name: ${SEED_STEP}\n${SEED_RUN}${PREFLIGHT_IN_FLIGHT}` },
   { control: "the adjacent candidate proof blocks set releases before planning", plant: "scan after upgrade", in: "dispatch", from: `      - name: ${SCAN_STEP}\n${SCAN_RUN}      - name: ${ADJACENT_STEP}\n${ADJACENT_RUN}`, to: `      - name: ${ADJACENT_STEP}\n${ADJACENT_RUN}      - name: ${SCAN_STEP}\n${SCAN_RUN}` },
   { control: "the adjacent candidate proof blocks set releases before planning", plant: "omit post-upgrade fingerprint", in: "dispatch", from: RECHECK_RUN, to: "        run: true\n" },

@@ -15,6 +15,7 @@ import { needsStarterCareUpgrade, previousPublishedSet, proveDistributionCliCons
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from './pack-manifest-input.ts';
 import { parsePackagesConfig } from './package-manifest-policy.ts';
 import { generateExactSetReleaseBom } from './generate-release-bom.ts';
+import { loadApplicationPg, runReleasedPair } from './released-pair-schema-upgrade.mjs';
 import { snapshotBytesDifference, STARTER_CARRIER_ROOT } from './starter-carrier.ts';
 import { encodeStarterSnapshot, readStarterCarrierSnapshot } from './starter-snapshot.ts';
 import { runStarterSourceTests, starterPartSourceTests } from './starter-source-tests.mjs';
@@ -231,10 +232,16 @@ function runStarterConsumer(checkout, input, packInstalled, part, pendingTests, 
       proveSettingsMcp(extracted, environment);
       installFixtureRecipes(checkout, extracted, run);
     }
-    const finish = () => {
-      for (const args of [["run", "typecheck"], ["run", "build"]]) run("npm", args);
-      if (released?.devLoop === false) console.log("Neutral starter dev-loop proof SKIP: this published release can miss file edits on macOS");
-      else run(process.execPath, ["--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]);
+    const finish = ({ skipTypecheckAndDevLoop = false } = {}) => {
+      if (!skipTypecheckAndDevLoop) run("npm", ["run", "typecheck"]);
+      run("npm", ["run", "build"]);
+      if (skipTypecheckAndDevLoop) {
+        console.log("Neutral starter dev-loop proof SKIP using the identical published installation proof");
+      } else if (released?.devLoop === false) {
+        console.log("Neutral starter dev-loop proof SKIP: this published release can miss file edits on macOS");
+      } else {
+        run(process.execPath, ["--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]);
+      }
       if (released) assert.equal(lockHash(), released.lockfileSha256, "starter proof changed committed lock");
       console.log((released ? "Neutral starter " + (released.mode === "candidate" ? "candidate, local digest-verified" : "released") + " consumer PASS: " : "Neutral starter required cold-consumer addition PASS: ") + ((performance.now() - started) / 1000).toFixed(3) + " seconds");
     };
@@ -245,9 +252,11 @@ function runStarterConsumer(checkout, input, packInstalled, part, pendingTests, 
       return;
     }
     const test = () => run("npm", ["test"]);
-    if (targetTest) targetTest(test);
-    else test();
-    finish();
+    if (targetTest) targetTest({ test, finish });
+    else {
+      test();
+      finish();
+    }
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
@@ -537,18 +546,35 @@ function localPostgresImages() {
 export function publishedTargetTests(postgresImages = localPostgresImages) {
   let passed;
   return {
-    published(receipt, application, environment, test) {
+    published(receipt, application, environment, actions) {
       passed = undefined;
       const identity = targetIdentity(receipt, application, environment, postgresImages);
-      test();
+      if (typeof actions === 'function') actions();
+      else {
+        actions.test();
+        actions.finish();
+      }
       passed = identity;
     },
-    fresh(receipt, application, environment, test) {
+    fresh(receipt, application, environment, actions) {
       const expected = passed;
       passed = undefined;
-      if (!expected || expected !== targetIdentity(receipt, application, environment, postgresImages)) return test();
+      const reused = Boolean(expected && expected === targetIdentity(receipt, application, environment, postgresImages));
+      if (typeof actions === 'function') {
+        if (!reused) return actions();
+        receipt.npmTestSource = 'published';
+        console.log('Fresh target npm test PASS using the identical published installation proof');
+        return;
+      }
+      if (!reused) {
+        actions.test();
+        actions.finish();
+        return;
+      }
+      actions.finish({ skipTypecheckAndDevLoop: true });
       receipt.npmTestSource = 'published';
-      console.log('Fresh target npm test PASS using the identical published installation proof');
+      receipt.reusedPublishedChecks = ['test', 'typecheck', 'dev-loop'];
+      console.log('Fresh target npm test, typecheck, and dev-loop PASS using the identical published installation proof');
     }
   };
 }
@@ -563,7 +589,7 @@ function proveReleasedStarter(receipt, input, run, environment, pendingTests = u
       const audit = auditInstalledRelease(application, run);
       receipt.packages = verifiedReleasePackages(audit, packages, receipt.setVersion, receipt.tagCommit);
     }
-  }, undefined, undefined, pendingTests, proof && (test => proof(receipt, application, environment, test)));
+  }, undefined, undefined, pendingTests, proof && (actions => proof(receipt, application, environment, actions)));
 }
 
 export function proveInstalledCareUpgrade(run, application, previous, customized) {
@@ -700,17 +726,15 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
       try {
         assert(env.OPENLUP_QUALIFICATION_DATABASE_URL, 'qualification PostgreSQL connection required');
         assertQualificationToolchain();
-        execFileSync('npm', ['ci', '--prefer-offline', '--no-audit', '--fund=false'], { cwd: root, stdio: 'inherit' });
-        execFileSync('npm', ['run', 'pretest'], { cwd: root, stdio: 'inherit' });
-        const { default: pg } = await import('pg'), { tsImport } = await import('tsx/esm/api');
-        const { runReleasedSchemaUpgradeProof } = await tsImport('../../tests/postgres/m14ReleasedSchemaUpgrade.proof.ts', import.meta.url);
+        const toApplication = join(applicationsPath, '1/application');
+        const pg = loadApplicationPg(toApplication);
         admin = new pg.Pool({ connectionString: env.OPENLUP_QUALIFICATION_DATABASE_URL });
         assert.equal(Math.floor(Number((await admin.query('SHOW server_version_num')).rows[0].server_version_num) / 10000), 16);
         await admin.query(`CREATE DATABASE ${database}`);
         const url = new URL(env.OPENLUP_QUALIFICATION_DATABASE_URL); url.pathname = '/' + database;
-        const proof = await runReleasedSchemaUpgradeProof({ mode: 'released-pair',
+        const proof = await runReleasedPair({ mode: 'released-pair',
           from: { application: join(applicationsPath, 'previous'), identity: receipt.upgrade.from },
-          to: { application: join(applicationsPath, '1/application'), identity: receipt.upgrade.to },
+          to: { application: toApplication, identity: receipt.upgrade.to },
           database: { connectionString: url.toString() } });
         Object.assign(receipt.schemaUpgrade, proof);
         assert.equal(proof.result, 'PASS', 'released-pair schema compatibility failed');
@@ -765,7 +789,7 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
     if (upgrade && candidateManifest) {
       // The committed snapshot is compared with a candidate extraction without provider qualification, before any upgrade proof.
       const directory = join(temporary, 'snapshot'); mkdirSync(directory);
-      const target = prepareReleasedStarter(qualificationReceipt(tag, expectedCommit), directory, run, candidateManifest, false);
+      const target = prepareCandidateStarterSnapshot(qualificationReceipt(tag, expectedCommit), directory, run, candidateManifest);
       assertCandidateStarterSnapshot(target.source, target.application, receipt.setVersion, resolve(receiptPath + '.snapshot.json'));
       rmSync(directory, { recursive: true, force: true });
     }
@@ -896,6 +920,31 @@ function validateCandidateLockfile(lock) {
 
 // A candidate keeps only its application, so its source needs no more than extraction reads.
 const candidateSourcePaths = ['config/openlup-packages.json', 'packages/*/package.json', 'examples/neutral-store'];
+
+/** Materialize only the files needed for candidate snapshot comparison, without npm lockfile generation. */
+export function prepareCandidateStarterSnapshot(receipt, temporary, run, candidateManifest) {
+  const { tagCommit: expectedCommit } = receipt;
+  const resolvedRevision = run('git', ['rev-parse', `${expectedCommit}^{commit}`]).trim();
+  assert.equal(resolvedRevision, expectedCommit, 'source commit mismatch');
+  const archive = join(temporary, 'source.tar'), source = join(temporary, 'source');
+  mkdirSync(source);
+  run('git', ['archive', '--format=tar', `--output=${archive}`, expectedCommit, ...candidateSourcePaths]);
+  run('tar', ['-xf', archive, '-C', source]);
+  const starter = join(source, 'examples/neutral-store');
+  const config = parsePackagesConfig(readFileSync(join(source, 'config/openlup-packages.json'), 'utf8'));
+  for (const { name, directory } of config.packages.filter(entry => entry.publish)) {
+    const metadata = JSON.parse(readFileSync(join(source, directory, 'package.json'), 'utf8'));
+    assert.equal(metadata.name, name, 'source package name mismatch');
+    assert.equal(metadata.version, receipt.setVersion, `${name}: source version mismatch`);
+  }
+  readCurrentPackManifest(source, candidateManifest, expectedCommit);
+  const extracted = join(temporary, 'application');
+  run(process.execPath, [join(root, 'examples/neutral-store/extract.mjs'), extracted, '--source', starter,
+    '--mode', 'snapshot', '--set-version', receipt.setVersion, '--source-revision', expectedCommit,
+    '--manifest', resolve(candidateManifest)]);
+  receipt.extraction = JSON.parse(readFileSync(join(extracted, '.starter-origin.json'), 'utf8'));
+  return { application: extracted, source };
+}
 
 export function prepareStarterCandidate(commit, manifest, scratch, run = runCandidate, role) {
   const labels = role === undefined ? [] : [role];

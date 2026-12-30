@@ -555,6 +555,13 @@ test('providerBindings.decideReturnStock validates manual and custom owner shape
     config,
     0,
     { dataMode: 'preview' },
+    { storeOperations: [], providerBindings: { decideReturnStock: { mode: 'manual' } } },
+  ));
+  assert.doesNotThrow(() => createApplication(
+    pendingBindings(),
+    config,
+    0,
+    { dataMode: 'preview' },
     { storeOperations: [], providerBindings: { decideReturnStock: { mode: 'manual', readCondition: async () => 'intact' } } },
   ));
   assert.doesNotThrow(() => createApplication(
@@ -564,7 +571,7 @@ test('providerBindings.decideReturnStock validates manual and custom owner shape
     { dataMode: 'preview' },
     { storeOperations: [], providerBindings: { decideReturnStock: { readCondition: async () => 'intact', decide: async () => ({ ok: true, replayed: false }) } } },
   ));
-  for (const bad of [{}, { mode: 'manual' }, { mode: 'other', readCondition: async () => null }, { readCondition: async () => null }]) {
+  for (const bad of [{}, { mode: 'manual', readCondition: 'bad' }, { mode: 'other', readCondition: async () => null }, { readCondition: async () => null }]) {
     assert.throws(() => createApplication(
       pendingBindings(),
       config,

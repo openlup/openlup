@@ -21,6 +21,7 @@ import { promisify } from 'node:util';
 import ts from 'typescript';
 import { proveStarterCatalogueWrappers, starterOptionalOwnedFiles, starterUpgradeSnapshot } from '../../../scripts/packages/distribution-cli-proof.ts';
 import { readCurrentPackManifest } from '../../../scripts/packages/pack-manifest-input.ts';
+import { encodeStarterSnapshot, readStarterCarrierSnapshot } from '../../../scripts/packages/starter-snapshot.ts';
 import { resolveNpmCli } from '../../../scripts/local-toolchain.mjs';
 // eslint-disable-next-line no-restricted-imports -- the source-only extraction witness checks the candidate upgrade engine before it is packed
 import { applyAppUpgrade, planAppUpgrade } from '../../../packages/platform/src/lifecycle/appUpgrade.ts';
@@ -211,6 +212,7 @@ const starterSettingLocations = [
   ['offer.savedCartDays', 'owned/store.config.ts', 'offer.savedCartDays'],
   ['renewal.retryBackoffHours', 'owned/renewal.config.ts', 'retryBackoffHours'],
   ['renewal.retryMaxAgeHours', 'owned/renewal.config.ts', 'retryMaxAgeHours'],
+  ['renewal.usSaleRetry', 'owned/renewal.config.ts', 'usSaleRetry'],
   ['offer.shippingMinor', 'owned/store.config.ts', 'offer.shippingMinor'],
   ['purchase.tax.vatRateBps', 'owned/store.config.ts', 'purchase.tax.vatRateBps'],
   ['offer.minUnits', 'owned/store.config.ts', 'offer.minUnits'],
@@ -2147,5 +2149,60 @@ test('settings check accepts custom snake_case returns.reasons and rejects malfo
     }
   } finally {
     delete configurations[configuration];
+  }
+});
+
+test('snapshot mode produces byte-identical managed snapshot without lockfile or git init and refuses invalid combinations', async () => {
+  const f = await releasedFixture();
+  try {
+    await f.put('config/openlup-packages.json', {
+      schemaVersion: 2,
+      packages: f.names.map(name => ({ name, directory: `packages/${name.slice(9)}`, publish: true })),
+      unreleased: [],
+    });
+    await f.put('examples/neutral-store/ownership.json', { ...f.ownership, generated: [] });
+    await mkdir(resolve(f.directory, 'packs'), { recursive: true });
+    for (const pkg of f.manifest.packages) {
+      await writeFile(resolve(f.directory, 'packs', pkg.filename), pkg.name);
+    }
+    const candidateManifestPath = resolve(f.directory, 'packs/packages-manifest.json');
+    await writeFile(candidateManifestPath, JSON.stringify(f.manifest, null, 2) + '\n');
+    const candidateLock = structuredClone(f.lock);
+    for (const pkg of f.manifest.packages) {
+      candidateLock.packages[`node_modules/${pkg.name}`] = {
+        version: f.version,
+        integrity: pkg.integrity,
+        resolved: `file:${resolve(f.directory, 'packs', pkg.filename)}`,
+      };
+    }
+    await writeFile(resolve(f.directory, 'candidate-lock.json'), JSON.stringify(candidateLock, null, 2) + '\n');
+
+    const candidateDir = f.run('candidate-app', [
+      '--mode', 'candidate', '--set-version', f.version, '--source-revision', f.revision,
+      '--manifest', candidateManifestPath, '--lockfile', resolve(f.directory, 'candidate-lock.json'), '--source', f.source,
+    ]);
+    const snapshotDir = f.run('snapshot-app', [
+      '--mode', 'snapshot', '--set-version', f.version, '--source-revision', f.revision,
+      '--manifest', candidateManifestPath, '--source', f.source,
+    ]);
+
+    assert.equal(
+      encodeStarterSnapshot(readStarterCarrierSnapshot(snapshotDir, f.version)),
+      encodeStarterSnapshot(readStarterCarrierSnapshot(candidateDir, f.version)),
+    );
+    await assert.rejects(() => access(resolve(snapshotDir, 'package-lock.json')));
+    await assert.rejects(() => access(resolve(snapshotDir, '.git')));
+    assert.equal(JSON.parse(await readFile(resolve(snapshotDir, '.starter-origin.json'), 'utf8')).mode, 'snapshot');
+
+    const badCases: string[][] = [
+      ['--mode', 'snapshot', '--set-version', f.version, '--source-revision', f.revision, '--source', f.source],
+      ['--mode', 'snapshot', '--set-version', f.version, '--source-revision', f.revision, '--manifest', candidateManifestPath, '--provider-qualification', 'enabled', '--source', f.source],
+      ['--skeleton', '--mode', 'snapshot'],
+    ];
+    for (const flags of badCases) {
+      assert.throws(() => f.run('bad-snapshot', flags), Error);
+    }
+  } finally {
+    await rm(f.directory, { recursive: true, force: true });
   }
 });

@@ -86,7 +86,7 @@ import { createCheckoutRecoveryDelivery } from './checkout-recovery.ts';
 import { composePurchaseCapabilities } from './purchase-composition.ts';
 import { staffBindings, type TrustedStaff } from './staff.ts';
 import { composeAdminPortalActions, type StockCountAuthority } from './admin-composition.ts';
-import { createManualReturnStockBinding, type StoreReturnStockBinding } from './return-stock.ts';
+import { createManualReturnStockBinding, type ManualReturnStockMount, type StoreReturnStockBinding } from './return-stock.ts';
 import { accountPolicyForMarket, portalResponder, composePortalCapabilities, composeE4Capabilities } from './e4-composition.ts';
 import { composeExistingCapabilities } from './e-composition.ts';
 import { composeSubscriptionEditors, readEditorSubscriptions } from './subscription-editors.ts';
@@ -944,19 +944,22 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring, privateCapture));
+  const manualReturnStock = (mount?: Omit<ManualReturnStockMount, 'mode'>) => createManualReturnStockBinding({
+    pool,
+    sourceKey: `starter-demo:${config.id}`,
+    providerRef: config.purchase.stock.providerRef,
+    staleAfter: config.purchase.stock.staleAfter,
+    stockCountAuthority,
+    ...(mount?.readCondition ? { readCondition: mount.readCondition } : {}),
+    ...(mount?.now ? { now: mount.now } : {}),
+  });
   const decideReturnStock = options?.decideReturnStock
     ? options.decideReturnStock.mode === 'manual'
-      ? createManualReturnStockBinding({
-        pool,
-        sourceKey: `starter-demo:${config.id}`,
-        providerRef: config.purchase.stock.providerRef,
-        staleAfter: config.purchase.stock.staleAfter,
-        stockCountAuthority,
-        readCondition: options.decideReturnStock.readCondition,
-        ...(options.decideReturnStock.now ? { now: options.decideReturnStock.now } : {}),
-      })
+      ? manualReturnStock(options.decideReturnStock)
       : options.decideReturnStock
-    : undefined;
+    : stockCountAuthority.kind === 'manual'
+      ? manualReturnStock()
+      : undefined;
   Object.assign(actions, composeAdminPortalActions({
     mail: { delivery, capture: privateCapture ?? createPrivateCapture() },
     ...(sandboxWrites && config.renewal.enabled ? { sandboxRetriesOnly: true, retryDunning: composeSandboxDunningRetry(pool, config) } : {}),
@@ -1074,7 +1077,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     }));
     // Release the actor transaction before the projection borrows this pool.
     const renewal = actor && await readAccountRenewal(pool, { principalId: actor.actorId, clientId: actor.clientId,
-      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled, retryMaxAgeHours: retryMaxAgeHours(config.renewal) });
+      sandboxRetriesOnly: sandboxWrites && config.renewal.enabled, retryMaxAgeHours: retryMaxAgeHours(config.renewal),
+      usSaleRetry: config.renewal.enabled && config.renewal.usSaleRetry === true });
     const ids = renewal ? renewal.subscriptions.map(row => String(row.subscriptionId)) : [];
     const cards = actor && await readCardBindings(pool, { principalId: actor.actorId, clientId: actor.clientId }, ids, cardSetup?.provider);
     const offers = actor && await offerAcceptor(pool, context.config.renewal.subscriptionCare).readPresentations({
@@ -1131,7 +1135,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             CROSS JOIN LATERAL (SELECT (coalesce(i.source_line_ordinal,i.line_ordinal)-1)::text AS idx,
               'return-item-'||i.id::text AS key) s
             WHERE i.order_id=o.id AND o.status IN ('paid','fulfilled') ORDER BY i.line_ordinal,i.id) AS items,
-          ARRAY(SELECT public.commerce_return_contents(r.id)||jsonb_build_object('returnRequestId',r.id,'status',r.status,'reasonCode',r.reason_code)
+          ARRAY(SELECT (public.commerce_return_contents(r.id) - 'receivedCondition')||jsonb_build_object('returnRequestId',r.id,'status',r.status,'reasonCode',r.reason_code)
             FROM public.commerce_return_requests r WHERE r.order_id=o.id AND r.requested_by=c.id
             ORDER BY r.requested_at,r.id) AS returns
           FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id

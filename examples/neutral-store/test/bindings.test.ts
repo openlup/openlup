@@ -2508,3 +2508,55 @@ test('manual-only decideReturnStock requires explicitly declared manual stock ow
   assert.equal(query.mock.callCount(), 0);
   assert.equal(connect.mock.callCount(), 0);
 });
+
+test('manual return stock defaults readCondition to commerce_return_contents and non-manual authority returns 4-part refusal without binding', async t => {
+  const pool = new pg.Pool();
+  const responses: unknown[] = ['intact', 'opened', 'damaged', null, 'unexpected'];
+  let index = 0;
+  const query = t.mock.method(pool, 'query', async (sql: string, params: unknown[]) => {
+    assert.match(sql, /public\.commerce_return_contents\(\$1::uuid\)->>'receivedCondition'/u);
+    assert.deepEqual(params, [reference]);
+    return { rows: [{ condition: responses[index++] }] };
+  });
+  const manualBinding = createManualReturnStockBinding({
+    pool,
+    sourceKey: `starter-demo:${config.id}`,
+    providerRef: config.purchase.stock.providerRef,
+    staleAfter: config.purchase.stock.staleAfter,
+    stockCountAuthority: { kind: 'manual' },
+  });
+  assert.equal(await manualBinding.readCondition(reference), 'intact');
+  assert.equal(await manualBinding.readCondition(reference), 'opened');
+  assert.equal(await manualBinding.readCondition(reference), 'damaged');
+  assert.equal(await manualBinding.readCondition(reference), null);
+  assert.equal(await manualBinding.readCondition(reference), null);
+  assert.equal(query.mock.callCount(), 5);
+
+  const idlePool = new pg.Pool();
+  const idleQuery = t.mock.method(idlePool, 'query', async () => { throw new Error('unexpected query'); });
+  const idleConnect = t.mock.method(idlePool, 'connect', async () => { throw new Error('unexpected connect'); });
+  const operator = { ...context, actor: { customerRef: null, operatorRef: reference } };
+  const input = { returnRef: reference, orderItemId: reference, disposition: 'restock' as const };
+  for (const [authority, expectedReason] of [
+    [{ kind: 'unavailable' as const }, 'fulfillment_adapter_unavailable'],
+    [{ kind: 'unmarked' as const }, 'stock_owner_unmarked'],
+    [{ kind: 'provider_owned' as const }, 'provider_owned_stock'],
+  ] as const) {
+    const actions = composeAdminPortalActions({
+      pool: idlePool,
+      sessions: createSessions(false),
+      authorizeOperator: async () => true,
+      stockCountAuthority: authority,
+    });
+    const result = await actions['operator.returnDecideStock']!(input, operator);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'return_stock_owner_required');
+    assert.equal(result.reason, expectedReason);
+    assert.equal(result.path, 'owned/fulfillment-adapter.ts');
+    assert.ok(result.fix && result.fix.length > 0);
+    assert.match(result.message ?? '', /Observed:[\s\S]*Cause:[\s\S]*Fix:[\s\S]*Recheck:/u);
+    assert.equal(prepareWireRefusal('operator.returnDecideStock', result).ok, true);
+  }
+  assert.equal(idleQuery.mock.callCount(), 0);
+  assert.equal(idleConnect.mock.callCount(), 0);
+});

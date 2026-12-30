@@ -22,7 +22,7 @@ const qualification = options.has('--provider-qualification');
 if (qualification && (mode !== 'candidate' || options.get('--provider-qualification') !== 'enabled')) {
   throw new Error('starter_provider_qualification_requires_candidate: Use --mode candidate --provider-qualification enabled.');
 }
-if (!directory || (extra.length && !['released', 'reconstructed', 'candidate'].includes(mode))) throw new Error('starter_extract_requires_empty_directory');
+if (!directory || (extra.length && !['released', 'reconstructed', 'candidate', 'snapshot'].includes(mode))) throw new Error('starter_extract_requires_empty_directory');
 const source = options.has('--source') ? resolve(options.get('--source')) : dirname(fileURLToPath(import.meta.url));
 const target = resolve(directory);
 if (target === source) throw new Error('starter_extract_independent_directory_required');
@@ -150,7 +150,7 @@ if (mode) {
   const version = options.get('--set-version'), revision = options.get('--source-revision');
   if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) refuse('set_version_required');
   if (!/^[a-f0-9]{40}$/.test(revision ?? '')) refuse('source_revision_required');
-  if (!options.has('--manifest') || !options.has('--lockfile')) refuse('inputs_required');
+  if (!options.has('--manifest') || (mode !== 'snapshot' && !options.has('--lockfile'))) refuse('inputs_required');
   if (mode === 'reconstructed' && !options.get('--reason')?.trim()) refuse('reconstruction_reason_required');
   if (mode === 'released' && !(await readFile(resolve(source, 'extract.mjs'), 'utf8'))
     .includes(`const releasedExtractionSchemaVersion = ${releasedExtractionSchemaVersion};`)) refuse('reconstruction_required');
@@ -167,7 +167,7 @@ if (mode) {
     expected.set(pkg.name, null);
   }
   if (!expected.size) refuse('source_package_set_empty');
-  const packs = mode === 'candidate' && readCurrentPackManifest(tree, options.get('--manifest'), revision);
+  const packs = (mode === 'candidate' || mode === 'snapshot') && readCurrentPackManifest(tree, options.get('--manifest'), revision);
   const manifest = await json(resolve(options.get('--manifest')));
   if (manifest.schemaVersion !== 2 || manifest.commit !== revision || !Array.isArray(manifest.packages)) refuse('manifest_identity_mismatch');
   const seen = new Set();
@@ -186,54 +186,57 @@ if (mode) {
       application[section][name] = version;
     }
   }
-  lockBytes = await readFile(resolve(options.get('--lockfile')));
-  const lock = JSON.parse(lockBytes);
-  // npm 11 writes lockfileVersion 3 by default; older formats are not accepted.
-  if (lock.lockfileVersion !== 3 || !lock.packages || typeof lock.packages !== 'object' || Array.isArray(lock.packages)) refuse('lock_format_invalid');
-  seen.clear();
-  for (const path of Object.keys(lock.packages)) {
-    if (path && (!validPath(path) || path.includes('%')
-      || !/^(?:node_modules\/(?:@[^/@]+\/)?[^/@]+)(?:\/node_modules\/(?:@[^/@]+\/)?[^/@]+)*$/.test(path))) refuse('lock_path_invalid', path);
-    if (seen.has(path.toLowerCase())) refuse('lock_path_duplicate', path);
-    seen.add(path.toLowerCase());
-  }
-  if (!lock.packages['']) refuse('lock_root_mismatch', 'root');
-  for (const key of ['name', 'version', ...sections]) {
-    const canonical = value => JSON.stringify(value && typeof value === 'object' ? Object.entries(value).sort() : value);
-    if (canonical(lock.packages[''][key]) !== canonical(application[key])) refuse('lock_root_mismatch', key);
-  }
-  if (qualification) {
-    const [[name, version]] = Object.entries(profile.dependencies);
-    const path = `node_modules/${name}`;
-    const pinned = (await json(resolve(tree, 'package-lock.json'))).packages?.[path];
-    const installed = lock.packages[path];
-    if (!pinned || !installed || pinned.version !== version || installed.version !== version
-      || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(pinned.integrity ?? '')
-      || installed.resolved !== pinned.resolved || installed.integrity !== pinned.integrity || installed.link) {
-      refuse('provider_qualification_lock_mismatch', 'Use the SDK locked by this source revision');
+  if (mode !== 'snapshot') {
+    lockBytes = await readFile(resolve(options.get('--lockfile')));
+    const lock = JSON.parse(lockBytes);
+    // npm 11 writes lockfileVersion 3 by default; older formats are not accepted.
+    if (lock.lockfileVersion !== 3 || !lock.packages || typeof lock.packages !== 'object' || Array.isArray(lock.packages)) refuse('lock_format_invalid');
+    seen.clear();
+    for (const path of Object.keys(lock.packages)) {
+      if (path && (!validPath(path) || path.includes('%')
+        || !/^(?:node_modules\/(?:@[^/@]+\/)?[^/@]+)(?:\/node_modules\/(?:@[^/@]+\/)?[^/@]+)*$/.test(path))) refuse('lock_path_invalid', path);
+      if (seen.has(path.toLowerCase())) refuse('lock_path_duplicate', path);
+      seen.add(path.toLowerCase());
     }
-  }
-  const allowed = new Set();
-  for (const [name, integrity] of expected) {
-    const path = `node_modules/${name}`, pkg = lock.packages[path];
-    if (!pkg) refuse('lock_package_missing', name);
-    if (pkg.version !== version || pkg.integrity !== integrity) refuse('lock_package_mismatch', name);
-    if (pkg.resolved !== (packs ? `file:${packs.get(name).path}` : `https://registry.npmjs.org/${name}/-/${name.slice(9)}-${version}.tgz`)) refuse('lock_non_registry', name);
-    allowed.add(path);
-  }
-  for (const [path, pkg] of Object.entries(lock.packages)) {
-    if (!path) continue;
-    if (packs && allowed.has(path) && !pkg.link) continue;
-    let url, decoded;
-    try { url = new URL(pkg.resolved); decoded = decodeURIComponent(pkg.resolved); } catch { refuse('lock_non_registry', path); }
-    if (pkg.link || url.origin !== 'https://registry.npmjs.org' || url.username || url.password || url.search || url.hash) refuse('lock_non_registry', path);
-    if (!allowed.has(path) && [path, pkg.name, pkg.resolved, decoded,
-      ...sections.flatMap(section => Object.entries(pkg[section] ?? {}).flat())]
-      .some(value => typeof value === 'string' && /@openlup\/|%40openlup/i.test(value))) refuse('lock_package_extra', path);
+    if (!lock.packages['']) refuse('lock_root_mismatch', 'root');
+    for (const key of ['name', 'version', ...sections]) {
+      const canonical = value => JSON.stringify(value && typeof value === 'object' ? Object.entries(value).sort() : value);
+      if (canonical(lock.packages[''][key]) !== canonical(application[key])) refuse('lock_root_mismatch', key);
+    }
+    if (qualification) {
+      const [[name, version]] = Object.entries(profile.dependencies);
+      const path = `node_modules/${name}`;
+      const pinned = (await json(resolve(tree, 'package-lock.json'))).packages?.[path];
+      const installed = lock.packages[path];
+      if (!pinned || !installed || pinned.version !== version || installed.version !== version
+        || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(pinned.integrity ?? '')
+        || installed.resolved !== pinned.resolved || installed.integrity !== pinned.integrity || installed.link) {
+        refuse('provider_qualification_lock_mismatch', 'Use the SDK locked by this source revision');
+      }
+    }
+    const allowed = new Set();
+    for (const [name, integrity] of expected) {
+      const path = `node_modules/${name}`, pkg = lock.packages[path];
+      if (!pkg) refuse('lock_package_missing', name);
+      if (pkg.version !== version || pkg.integrity !== integrity) refuse('lock_package_mismatch', name);
+      if (pkg.resolved !== (packs ? `file:${packs.get(name).path}` : `https://registry.npmjs.org/${name}/-/${name.slice(9)}-${version}.tgz`)) refuse('lock_non_registry', name);
+      allowed.add(path);
+    }
+    for (const [path, pkg] of Object.entries(lock.packages)) {
+      if (!path) continue;
+      if (packs && allowed.has(path) && !pkg.link) continue;
+      let url, decoded;
+      try { url = new URL(pkg.resolved); decoded = decodeURIComponent(pkg.resolved); } catch { refuse('lock_non_registry', path); }
+      if (pkg.link || url.origin !== 'https://registry.npmjs.org' || url.username || url.password || url.search || url.hash) refuse('lock_non_registry', path);
+      if (!allowed.has(path) && [path, pkg.name, pkg.resolved, decoded,
+        ...sections.flatMap(section => Object.entries(pkg[section] ?? {}).flat())]
+        .some(value => typeof value === 'string' && /@openlup\/|%40openlup/i.test(value))) refuse('lock_package_extra', path);
+    }
   }
   identity = { schemaVersion: releasedExtractionSchemaVersion, mode, setVersion: version, sourceRevision: revision, sourceRevisionVerification: verification,
     ...(packs ? { verificationSource: 'candidate, local digest-verified' } : {}),
-    ...(mode === 'reconstructed' ? { reason: options.get('--reason') } : {}), lockfileSha256: hash(lockBytes) };
+    ...(mode === 'reconstructed' ? { reason: options.get('--reason') } : {}),
+    ...(lockBytes ? { lockfileSha256: hash(lockBytes) } : {}) };
 }
 for (const path of files) {
   const sourcePath = ownership.sourceMappings?.[path] ?? path;
@@ -260,12 +263,12 @@ for (const path of files) {
   await chmod(destination, info.mode & 0o777);
 }
 // This is an independent application repository, not a worktree of the archive.
-execFileSync('git', ['init', '--initial-branch=main'], { cwd: target, stdio: 'ignore' });
+if (mode !== 'snapshot') execFileSync('git', ['init', '--initial-branch=main'], { cwd: target, stdio: 'ignore' });
 if (mode) {
   await writeFile(resolve(target, 'package.json'), JSON.stringify(application, null, 2) + '\n');
   await writeFile(resolve(target, '.gitignore'), (await readFile(resolve(target, '.gitignore'), 'utf8')).replace(/^\/?package-lock\.json\r?\n/gm, ''));
   // Both are generated identities, excluded from upgrade snapshots; retain them in Git.
-  await writeFile(resolve(target, 'package-lock.json'), lockBytes);
+  if (mode !== 'snapshot') await writeFile(resolve(target, 'package-lock.json'), lockBytes);
   const content = [];
   for (const path of [...files].sort()) if (!['package-lock.json', '.starter-origin.json'].includes(path)) content.push([path, hash(await readFile(resolve(target, path)))]);
   identity.contentSha256 = hash(JSON.stringify(content));
@@ -274,7 +277,7 @@ await writeFile(resolve(target, '.starter-origin.json'), JSON.stringify(identity
   schemaVersion: 1, kind: provenance.kind, setVersion: provenance.setVersion,
   sourceRevision: provenance.sourceRevision,
 }, null, 2) + '\n');
-if (mode) {
+if (mode && mode !== 'snapshot') {
   execFileSync('git', ['add', '.'], { cwd: target, stdio: 'pipe' });
   execFileSync('git', ['add', '--force', 'package-lock.json', '.starter-origin.json'], { cwd: target, stdio: 'pipe' });
   execFileSync('git', ['-c', 'user.name=Starter extraction', '-c', 'user.email=starter@localhost', '-c', 'commit.gpgsign=false',

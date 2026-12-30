@@ -274,6 +274,7 @@ export function allowedPaymentAdapterWords(path, contents, category = "ui-13") {
       ],
       "examples/neutral-store/host/tax-transactions.ts": [
         `import { makeStripeTaxRequestDigest } from '@openlup/platform/tax/${name}';`,
+        `import { makeStripeTaxRequestDigest, verifyRenewalTaxProbe } from '@openlup/platform/tax/${name}';`,
       ],
       "tests/postgres/checkoutUsMixedFixture.ts": [
         `import { createStripeWebhookVerifyPort, stripePaymentCapabilities } from "@openlup/platform/payments/${name}";`,
@@ -300,7 +301,10 @@ export function allowedPaymentAdapterWords(path, contents, category = "ui-13") {
         if (parsedPkg?.providerQualification?.dependencies?.[name] !== "22.5.0") return 0;
       }
       const lines = targetContents.split("\n");
-      return starterWords[targetPath].filter(line => lines.includes(line)).length;
+      // A release snapshot can contain the earlier import. Both versions
+      // share the single existing tax import in the same transaction owner.
+      const count = starterWords[targetPath].filter(line => lines.includes(line)).length;
+      return targetPath === "examples/neutral-store/host/tax-transactions.ts" ? Math.min(1, count) : count;
     };
     if (Object.hasOwn(starterWords, path)) return countStarterWords(path, contents);
     if (/^examples\/neutral-store\/release-inputs\/openlup-core-v\d+\.\d+\.\d+\/snapshot\.json$/.test(path)) {

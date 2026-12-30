@@ -119,6 +119,8 @@
     "host/provider-retry.ts",
     "host/renewal-job.ts",
     "host/renewal-review.ts",
+    "host/renewal-sale-policy.ts",
+    "host/renewal-sale-retry.ts",
     "host/renewal-sandbox.ts",
     "host/return-stock.ts",
     "host/scheduled-renewal.ts",
@@ -618,6 +620,9 @@
     "release-inputs/openlup-core-v1.23.0/snapshot.json",
     "release-inputs/openlup-core-v1.24.0/manifest.json",
     "release-inputs/openlup-core-v1.24.0/package-lock.json",
-    "release-inputs/openlup-core-v1.24.0/snapshot.json"
+    "release-inputs/openlup-core-v1.24.0/snapshot.json",
+    "release-inputs/openlup-core-v1.25.0/manifest.json",
+    "release-inputs/openlup-core-v1.25.0/package-lock.json",
+    "release-inputs/openlup-core-v1.25.0/snapshot.json"
   ]
 }

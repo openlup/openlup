@@ -13,7 +13,7 @@ import { parseStorefrontVerdict } from "@openlup/platform/lifecycle";
 import { serializeStorefrontVerdict } from "@openlup/platform/storefront/testing";
 import { encodeStarterSnapshot, readStarterCarrierSnapshot } from "./starter-snapshot.ts";
 import { qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
-import { migrateStarterOwned, reconcileClientBoundaryCustomization, starterFixtureCheckoutFiles, starterFixtureQuoteFiles, targetRenewalEnablementEntry } from "./distribution-cli-proof/starter-reconcile.ts";
+import { migrateStarterOwned, reconcileClientBoundaryCustomization, starterFixtureCheckoutFiles, starterFixtureQuoteFiles, reconcileRenewalEnablement, targetRenewalEnablementEntry } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
   reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
@@ -470,7 +470,6 @@ it("moves qualification, schema upgrade, package SBOM and release BOM together o
   write("bin/npm", `#!/bin/sh
 case "$1" in
   --version) printf '%s\n' '${updatedNpm}' ;;
-  ci) printf '%s\n' 'schema install reached' >&2; exit 42 ;;
   sbom) printf '%s\n' '{}' ;;
   *) exit 2 ;;
 esac
@@ -517,7 +516,7 @@ esac
   // Each deliberately incomplete input reaches the next check only after the version passes.
   // The candidate snapshot check runs first and needs the fixture's missing Git revision.
   expectRefusal(qualify(), `Command failed: git rev-parse ${commit}^{commit}`);
-  expectRefusal(schema(), "schema install reached");
+  expectRefusal(schema(), "receipt.json.applications");
   expectRefusal(sbom(), "sbom_image_digest_mismatch");
   expect(readFileSync(receipt + ".packages.cdx.json", "utf8")).toBe("{}\n");
   expectRefusal(bom(), "set_identity_mismatch");
@@ -2015,4 +2014,17 @@ it("uses pinned 1.6.0 native pause schemas when candidate is omitted", () => {
   expect(managedPauseSettingsTarget(managedPauseHost)).toBe(nativePauseHost);
   expect(managedPauseSettingsTarget(nativePauseHost)).toBeUndefined();
   expect(managedPauseSettingsTarget(pauseTestLineEndings(publishedPauseHost, "CRLF"))).toBe(pauseTestLineEndings(nativePauseHost, "CRLF"));
+});
+
+it("adds just the optional US test retry setting to pristine and customized starter hosts", () => {
+  const candidate = readFileSync(resolve("examples/neutral-store", starterSettingsHost), "utf8");
+  const entry = targetRenewalEnablementEntry(candidate, "renewal.usSaleRetry", "usSaleRetry")!;
+  expect(entry).toContain("usSaleRetry");
+  const prior = candidate.replace(entry, "");
+  expect(reconcileRenewalEnablement(prior, entry)).toBe(candidate);
+  const local = prior + "// keep local rules\n";
+  const updated = reconcileRenewalEnablement(local, entry);
+  expect(updated.replace(entry, "")).toBe(local);
+  expect(reconcileRenewalEnablement(updated, entry)).toBe(updated);
+  expect(() => targetRenewalEnablementEntry(prior, "renewal.usSaleRetry", "usSaleRetry")).toThrow("does not register it");
 });

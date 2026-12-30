@@ -4,9 +4,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { assertQualifiedImageBase, assertReleaseProvenance, assertSbomPackages, auditInstalledRelease, buildQualifiedImage, prepareReleasedStarter, prepareStarterCandidate, proveNeutralStarterConsumer, qualificationReceipt, qualifyReleasedSet, verifiedReleasePackages } from "./exact-set-qualification.mjs";
+import { waitForPublishedSet } from "./wait-npm-release-set.mjs";
 import { parsePackagesConfig } from "./package-manifest-policy.ts";
 import * as browserRunner from "../starter-browser-ci.mjs";
 
@@ -25,6 +26,7 @@ const SETUP_NODE = "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0
 // Only this repository's successful release runs, with this repository as the head repository.
 // A release has no pull-request context; checkout keeps the trusted default branch.
 const REGISTRY_GATE = "if: ${{ github.repository == 'openlup/openlup' && ((github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'workflow_run' && github.event.workflow_run.repository.full_name == 'openlup/openlup' && github.event.workflow_run.head_repository.full_name == 'openlup/openlup' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release' && startsWith(github.event.workflow_run.head_branch, 'openlup-core-v'))) }}";
+const readiness = "for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -U postgres -t 1 && exit 0; sleep 1; done; exit 1";
 const REGISTRY_READY = "        if: steps.registry.outputs.ready == 'true'";
 const REGISTRY_CLEANUP = "        if: always() && steps.postgres.outcome != 'skipped'";
 const REGISTRY_STEP = "Guide tutorial against the npm registry";
@@ -50,7 +52,6 @@ describe("starter inputs after qualification", () => {
 
 describe("the blocking registry tutorial after publication", () => {
   const tutorial = job(workflow, "registry-tutorial");
-  const wait = script(step(tutorial, REGISTRY_WAIT));
 
   it("runs separately after successful core release publication with only read access and a trusted default-branch checkout", () => {
     const publisher = readFileSync(join(ROOT, ".github/workflows/publish-packages.yml"), "utf8");
@@ -165,7 +166,6 @@ describe("the blocking registry tutorial after publication", () => {
     expect(start).toContain('pullWithRetry(readCiImage("install-proof-postgres"))');
     // The database lifecycle is the candidate's, with public pull fallback because this job has no credentials.
     for (const line of script(step(candidateWorkflow, startName)).split("\n").filter(line => /^(?:container=|echo )/u.test(line))) expect(start).toContain(line);
-    const readiness = "for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -U postgres -t 1 && exit 0; sleep 1; done; exit 1";
     expect(readFileSync(join(ROOT, "scripts/packages/platform-cold-consumer.ts"), "utf8")).toContain(readiness);
     expect(start).toContain(`docker exec "$container" sh -c '${readiness}'`);
     expect(step(tutorial, "Remove the package-proof PostgreSQL service").trimEnd()).toBe(`${REGISTRY_CLEANUP}\n        run: docker rm -f install-proof-postgres`);
@@ -183,77 +183,160 @@ describe("the blocking registry tutorial after publication", () => {
   });
 
   const tarball = "https://registry.example.test/package.tgz";
-  const available = [{ value: "0.13.1" }, { value: tarball }, { value: "200" }];
   const count = JSON.parse(readFileSync(join(ROOT, "config/openlup-packages.json"), "utf8")).packages.filter((entry: { publish: boolean }) => entry.publish).length;
-  function registryWait(answers: Array<{ value?: string; fail?: boolean }>, expire = false, event = "workflow_run") {
+  const packages = JSON.parse(readFileSync(join(ROOT, "config/openlup-packages.json"), "utf8")).packages
+    .filter((entry: { publish: boolean }) => entry.publish)
+    .map((entry: { name: string }) => entry.name);
+
+  it("retries registry errors, stale versions, non-HTTPS redirects and unavailable tarballs via Node fetch before reporting readiness", async () => {
+    const waitStep = step(tutorial, REGISTRY_WAIT);
+    expect(waitStep).toContain("RELEASE_TAG: ${{ inputs.release_tag || github.event.workflow_run.head_branch }}");
+    expect(waitStep).toContain("EVENT_NAME: ${{ github.event_name }}");
+    expect(waitStep).toContain("        timeout-minutes: 31\n");
+    expect(waitStep).toContain("        run: node scripts/packages/wait-npm-release-set.mjs\n");
+
     const directory = mkdtempSync(join(tmpdir(), "openlup-registry-wait-"));
     try {
-      const bin = join(directory, "bin"), log = join(directory, "requests"), output = join(directory, "output"), summary = join(directory, "summary");
-      mkdirSync(bin);
-      // The real node command still reads the repository's package inventory. Only network and time are fixtures.
-      writeFileSync(log, ""); writeFileSync(output, ""); writeFileSync(summary, "");
-      for (const name of ["npm", "curl"]) writeFileSync(join(bin, name), `#!${process.execPath}
-const { appendFileSync, readFileSync } = require("node:fs");
-const log = ${JSON.stringify(log)}, answers = ${JSON.stringify(answers)};
-const index = readFileSync(log, "utf8").split("\\n").filter(Boolean).length;
-appendFileSync(log, JSON.stringify(Reflect.get(process, "argv").slice(2)) + "\\n");
-const answer = answers[index] ?? { fail: true };
-if (answer.fail) process.exit(1);
-console.log(answer.value ?? "");
-`);
-      writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n");
-      writeFileSync(join(bin, "timeout"), '#!/bin/sh\nshift\nexec "$@"\n');
-      for (const name of ["npm", "curl", "sleep", "timeout"]) chmodSync(join(bin, name), 0o755);
-      const inherited = Reflect.get(process, "env") as NodeJS.ProcessEnv;
-      const source = expire
-        ? 'clock=0\n' + wait.replaceAll("SECONDS", "clock").replace('  if [ "$ready" = true ]', '  clock=$deadline\n  if [ "$ready" = true ]') : wait;
-      const result = spawnSync("bash", ["--noprofile", "--norc", "-euo", "pipefail", "-c", source], {
-        cwd: ROOT, env: { ...inherited, PATH: `${bin}:${inherited.PATH}`, RELEASE_TAG: "openlup-core-v0.13.1", GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, EVENT_NAME: event }, encoding: "utf8", timeout: 5000,
+      const output = join(directory, "output"), summary = join(directory, "summary");
+      writeFileSync(output, ""); writeFileSync(summary, "");
+      const requests: Array<{ url: string; method: string }> = [];
+      const sleeps: number[] = [];
+      let clock = 1_000_000;
+      let attempt = 0;
+
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        requests.push({ url, method });
+        if (url === "https://registry.npmjs.org/%40openlup%2Fcore") {
+          attempt++;
+          if (attempt === 1) throw new Error("transient network error");
+          if (attempt === 2) return new Response("unavailable", { status: 503 });
+          if (attempt === 3) {
+            return Response.json({ "dist-tags": { latest: "0.12.0" }, versions: { "0.12.0": { version: "0.12.0", dist: { tarball } } } });
+          }
+          const latest = attempt <= 6 ? "0.12.0" : "0.13.1";
+          return Response.json({ "dist-tags": { latest }, versions: { "0.13.1": { version: "0.13.1", dist: { tarball } } } });
+        }
+        if (url.startsWith("https://registry.npmjs.org/")) {
+          return Response.json({ "dist-tags": { latest: "0.13.1" }, versions: { "0.13.1": { version: "0.13.1", dist: { tarball } } } });
+        }
+        if (url === tarball) {
+          if (attempt === 4) return new Response(null, { status: 302, headers: { location: "http://insecure.example.test/pkg.tgz" } });
+          if (attempt === 5) return new Response(null, { status: 302, headers: { location: "https://cdn.example.test/pkg.tgz" } });
+          return new Response(null, { status: 302, headers: { location: "https://cdn.example.test/ok.tgz" } });
+        }
+        if (url === "https://cdn.example.test/pkg.tgz") return new Response(null, { status: 404 });
+        if (url === "https://cdn.example.test/ok.tgz") return new Response(null, { status: 200 });
+        throw new Error(`unexpected fetch url: ${url}`);
+      };
+
+      const result = await waitForPublishedSet({
+        releaseTag: "openlup-core-v0.13.1",
+        eventName: "workflow_run",
+        packages,
+        githubOutput: output,
+        githubStepSummary: summary,
+        fetchImpl,
+        sleep: async (ms) => { sleeps.push(ms); clock += ms; },
+        now: () => clock,
       });
-      return { ...result, output: readFileSync(output, "utf8"), summary: readFileSync(summary, "utf8"), requests: readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as string[]) };
+      expect(result).toEqual({ ready: true, version: "0.13.1" });
+      expect(readFileSync(output, "utf8")).toBe("ready=true\n");
+      expect(readFileSync(summary, "utf8")).toBe("");
+      expect(sleeps).toEqual([5000, 10000, 15000, 20000, 25000, 30000]);
+      expect(requests.some((r) => r.method === "HEAD" && r.url === "https://cdn.example.test/ok.tgz")).toBe(true);
     } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it("qualifies historical dispatch versions without waiting for latest", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "openlup-registry-dispatch-"));
+    try {
+      const output = join(directory, "output"), summary = join(directory, "summary");
+      writeFileSync(output, ""); writeFileSync(summary, "");
+      const result = await waitForPublishedSet({
+        releaseTag: "openlup-core-v0.13.1",
+        eventName: "workflow_dispatch",
+        packages,
+        githubOutput: output,
+        githubStepSummary: summary,
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url.startsWith("https://registry.npmjs.org/")) {
+            return Response.json({ "dist-tags": { latest: "0.99.0" }, versions: { "0.13.1": { version: "0.13.1", dist: { tarball } } } });
+          }
+          return new Response(null, { status: 200 });
+        },
+        now: () => 1_000,
+      });
+      expect(result).toEqual({ ready: true, version: "0.13.1" });
+      expect(readFileSync(output, "utf8")).toBe("ready=true\n");
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it("warns and defers when the final successful probe reaches the deadline exactly", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "openlup-registry-expire-"));
+    try {
+      const output = join(directory, "output"), summary = join(directory, "summary");
+      writeFileSync(output, ""); writeFileSync(summary, "");
+      const warnings: string[] = [];
+      let clock = 0;
+      let calls = 0;
+      const result = await waitForPublishedSet({
+        releaseTag: "openlup-core-v0.13.1",
+        eventName: "workflow_dispatch",
+        packages,
+        visibilitySeconds: 1800,
+        githubOutput: output,
+        githubStepSummary: summary,
+        fetchImpl: async (input) => {
+          calls++;
+          if (calls >= count * 2) clock = 1800 * 1000;
+          const url = String(input);
+          if (url.startsWith("https://registry.npmjs.org/")) {
+            return Response.json({ versions: { "0.13.1": { version: "0.13.1", dist: { tarball } } } });
+          }
+          return new Response(null, { status: 200 });
+        },
+        now: () => clock,
+        log: (line) => { warnings.push(line); },
+      });
+      expect(result).toEqual({ ready: false, version: "0.13.1" });
+      expect(readFileSync(output, "utf8")).toBe("");
+      expect(warnings.join("\n")).toContain("::warning title=Guide tutorial::");
+      const summaryText = readFileSync(summary, "utf8");
+      expect(summaryText).toContain("Guide tutorial: deferred");
+      expect(summaryText).not.toContain("(advisory)");
+      expect(summaryText).toContain("0.13.1 was not visible on npm within 30 minutes.");
+      expect(step(tutorial, "Start the pinned package-proof PostgreSQL service")).toContain(REGISTRY_READY);
+      expect(step(tutorial, REGISTRY_STEP)).toContain(REGISTRY_READY);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it("reads default inventory and env variables when invoked as a standalone CLI script", () => {
+    const directory = mkdtempSync(join(tmpdir(), "openlup-registry-cli-"));
+    try {
+      const output = join(directory, "output"), summary = join(directory, "summary"), stub = join(directory, "fetch-stub.mjs");
+      writeFileSync(output, ""); writeFileSync(summary, "");
+      writeFileSync(stub, `const tarball = ${JSON.stringify(tarball)};
+globalThis.fetch = async (input) => {
+  const url = String(input);
+  if (url.startsWith("https://registry.npmjs.org/")) {
+    return Response.json({ "dist-tags": { latest: "0.13.1" }, versions: { "0.13.1": { version: "0.13.1", dist: { tarball } } } });
   }
-
-  it("retries registry errors, stale versions and unavailable exact tarballs before reporting readiness", () => {
-    expect(step(tutorial, REGISTRY_WAIT)).toContain("RELEASE_TAG: ${{ inputs.release_tag || github.event.workflow_run.head_branch }}");
-    expect(wait).toContain('version="${RELEASE_TAG##*-v}"');
-    expect(wait).toContain("visibility_seconds=1800\ndeadline=$((SECONDS + visibility_seconds))");
-    expect(step(tutorial, REGISTRY_WAIT)).toContain("        timeout-minutes: 31\n");
-    expect(wait).toContain('timeout "$remaining" npm view "$spec" version');
-    expect(wait).toContain("  done\n  if [ \"$ready\" = true ] && (( SECONDS < deadline )); then\n    echo 'ready=true'");
-    expect(wait).toContain("if (( delay < 30 )); then delay=$((delay + 5)); fi");
-    const packages = JSON.parse(readFileSync(join(ROOT, "config/openlup-packages.json"), "utf8")).packages.filter((entry: { publish: boolean }) => entry.publish).map((entry: { name: string }) => `${entry.name}@0.13.1`);
-    const green = packages.flatMap(() => available);
-    const unavailable = (value: string) => [...available.slice(0, 2), { value }];
-    const result = registryWait([{ fail: true }, { value: "0.12.0" }, ...unavailable("302"), ...unavailable("404"), ...green, { value: "0.12.0" }, ...green, { value: "0.13.1" }]);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.output).toBe("ready=true\n");
-    expect(result.summary).toBe("");
-    const flags = ["--registry=https://registry.npmjs.org", "--fetch-retries=0", "--fetch-timeout=10000"];
-    const version = (spec: string) => ["view", spec, "version", ...flags];
-    const probe = (spec: string) => [version(spec), ["view", spec, "dist.tarball", ...flags], ["-sSIL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}", "--", tarball]];
-    const set = packages.flatMap(probe), latest = version("@openlup/core");
-    expect(result.requests).toEqual([version(packages[0]), version(packages[0]), ...probe(packages[0]), ...probe(packages[0]), ...set, latest, ...set, latest]);
-  });
-
-  it("qualifies historical dispatch versions without waiting for latest", () => {
-    const result = registryWait(Array.from({ length: count }, () => available).flat(), false, "workflow_dispatch");
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.output).toBe("ready=true\n");
-    expect(result.requests).toHaveLength(3 * count);
-  });
-
-  it("warns and defers when the final successful probe reaches the deadline exactly", () => {
-    const result = registryWait(Array.from({ length: count }, () => available).flat(), true, "workflow_dispatch");
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.output).toBe("");
-    expect(result.stdout).toContain("::warning title=Guide tutorial::");
-    expect(result.summary).toContain("Guide tutorial: deferred");
-    expect(result.summary).not.toContain("(advisory)");
-    expect(result.summary).toContain("0.13.1 was not visible on npm within 30 minutes.");
-    expect(result.requests).toHaveLength(3 * count);
-    expect(step(tutorial, "Start the pinned package-proof PostgreSQL service")).toContain(REGISTRY_READY);
-    expect(step(tutorial, REGISTRY_STEP)).toContain(REGISTRY_READY);
+  return new Response(null, { status: 200 });
+};
+`);
+      const inherited = Reflect.get(process, "env") as NodeJS.ProcessEnv;
+      const result = spawnSync(process.execPath, ["--import", pathToFileURL(stub).href, join(ROOT, "scripts/packages/wait-npm-release-set.mjs")], {
+        cwd: ROOT,
+        env: { ...inherited, RELEASE_TAG: "openlup-core-v0.13.1", EVENT_NAME: "workflow_run", GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toBe("ready=true\n");
+    } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 });
 
@@ -343,7 +426,11 @@ describe("exact published-set qualification", () => {
     expect(qualification).toContain('retention-days: 90');
     expect(step(qualification, "Qualify the exact published set")).toContain("timeout-minutes: 38\n");
     expect(step(qualification, "Qualify the exact published set")).toContain('"$RUNNER_TEMP/exact-set-qualification.json" --published-upgrade');
-    expect(qualification).not.toMatch(/secrets\.|continue-on-error|sleep|while|npm publish|release upload/);
+    const schema = step(qualification, "Qualify released-pair schema compatibility and code rollback");
+    const probe = `          docker exec "$container" sh -c '${readiness}'\n`;
+    expect(schema).toContain(probe);
+    // Only the pinned schema readiness probe may wait. No retries of qualification itself.
+    expect(qualification.replace(probe, "")).not.toMatch(/secrets\.|continue-on-error|sleep|while|npm publish|release upload/);
     expect(step(qualification, "Retain the qualification receipt")).toContain('if: always()');
     const cleanup = step(qualification, 'Remove qualification PostgreSQL');
     expect(cleanup).toContain('if: always()\n');
@@ -381,6 +468,48 @@ describe("exact published-set qualification", () => {
       if (qualificationReceipt(${JSON.stringify(tag)}, ${JSON.stringify(commit)}).result !== 'FAIL') throw Error('receipt missing');
     `], { cwd: ROOT, encoding: 'utf8' });
     expect(initialization.status, initialization.stderr).toBe(0);
+  });
+
+  it.each([1, 3, 31])("waits for schema PostgreSQL before proof, ready on probe %i", readyOn => {
+    const directory = mkdtempSync(join(tmpdir(), "schema-ready-"));
+    const path = join(directory, "exact-set-qualification.json");
+    const schema = step(qualification, "Qualify released-pair schema compatibility and code rollback");
+    const setup = script(schema).replace(/^image=.*$/mu, "image=fixture");
+    const commands = `
+      docker() {
+        case "$1" in
+          run) echo fixture ;;
+          port) echo 127.0.0.1:5432 ;;
+          exec)
+            [[ "$2 $3 $4" == "fixture sh -c" ]] || return 2
+            sh -c 'n=0
+              pg_isready() {
+                echo probe
+                n=$((n+1))
+                [ "$*" = "-h 127.0.0.1 -U postgres -t 1" ] && [ "$n" -ge ${readyOn} ]
+              }
+              sleep() { :; }
+            '"$5" ;;
+          rm) [[ "$2 $3" == "-fv fixture" ]] && echo cleanup ;;
+          *) return 2 ;;
+        esac
+      }
+      node() {
+        if [[ "$*" == *--schema-upgrade ]]; then echo proof; else command node "$@"; fi
+      }
+    `;
+    try {
+      writeFileSync(path, JSON.stringify({ result: "PASS" }));
+      const run = spawnSync("bash", ["-e", "-c", commands + setup], {
+        env: { ...Reflect.get(process, "env"), RUNNER_TEMP: directory }, encoding: "utf8", timeout: 5000,
+      });
+      const ready = readyOn <= 30;
+      expect(run.status, run.stderr).toBe(ready ? 0 : 1);
+      expect(run.stdout.trim().split("\n")).toEqual([
+        ...Array(Math.min(readyOn, 30)).fill("probe"), ...(ready ? ["proof"] : []), "cleanup",
+      ]);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ result: "FAIL", schemaUpgrade: { result: "FAIL" } });
+    } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
   it.each([

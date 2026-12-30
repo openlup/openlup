@@ -17,13 +17,13 @@ refusals while running it.
 The opt-in subscription reference does not demonstrate automatic renewals,
 fulfillment, failed-renewal recovery or the complete late-delivery journey.
 A renewal date is a planned charge date, not a delivery promise. Follow its
-[local evaluation recipe](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/docs/platform/SUBSCRIPTION_REFERENCE.md)
+[local evaluation recipe](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/docs/platform/SUBSCRIPTION_REFERENCE.md)
 for setup and buyer/account verification.
 
 To evaluate a source reference, choose an immutable release tag and follow that
 revision's README and release notes, including its toolchain and test
 prerequisites. A source build does not start a complete commerce application.
-See the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/.github/INSTALL_SUPPORT_POLICY.md)
+See the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/.github/INSTALL_SUPPORT_POLICY.md)
 for the installation boundary.
 
 ## Subscription cadence representation
@@ -174,7 +174,7 @@ shadow, review or enforcement policy; a result alone authorizes no order or paym
 Starting the starter host without a runtime database connection leaves its
 native actions unbound. Its lifecycle supplies that connection for the local
 demonstration database; configuration health alone does not establish live
-operations. The [local image quickstart](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/deploy/neutral-store/README.md)
+operations. The [local image quickstart](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/deploy/neutral-store/README.md)
 does not establish rollback after a schema or package upgrade. Follow the
 [database upgrade procedure](../upgrade/database-migrations.md) for that boundary.
 
@@ -194,7 +194,7 @@ paid orders awaiting subscription activation.
 ## Starter refusal responses
 
 The app’s `/limits` and `/ograniczenia` pages and unavailable-action buttons use the
-[canonical limits table](https://github.com/openlup/openlup/blob/openlup-core-v1.24.0/examples/neutral-store/shared/limits.ts).
+[canonical limits table](https://github.com/openlup/openlup/blob/openlup-core-v1.25.0/examples/neutral-store/shared/limits.ts).
 A visible refusal button displays the code and explanation locally; it does not submit an operation.
 API refusals return an object such as `{"ok":false,"code":"host_binding_required"}`.
 Unknown operations return HTTP 404; other action refusals normally return HTTP 409 unless the handler supplies another status.
@@ -433,7 +433,7 @@ the renewal under **Exceptions**.
 
 | Situation | What happens |
 | --- | --- |
-| No event came, the run stopped, or the store lost the payment's reference | The store finds the payment in the provider's list of the customer's payments by its own payment ID, and records it as paid or refused. A refusal has the effects of a refusal by event, with one message. Only a temporary refusal gets a retry date. After any other one, also one without a stated cause, only the customer's confirmation charges again. A refusal code that the starter does not know is no answer of the provider: the renewal waits for the signed event, or for a person who cancels the payment at the provider. If the complete list has no such payment, nothing was taken, and the next retry charges. |
+| No event came, the run stopped, or the store lost the payment's reference | The store finds the payment in the provider's list of the customer's payments by its own payment ID, and records it as paid or refused. A refusal has the effects of a refusal by event, with one message. Only a temporary refusal gets a retry date. After any other one, also one without a stated cause, only the customer's confirmation charges again. A refusal code that the starter does not know is no answer of the provider: the renewal waits for the signed event, or for a person who cancels the payment at the provider. For ordinary retries a complete list can establish absence. For an [enrolled US test renewal](#check-a-declined-us-renewal), absence never authorizes collection. Reconcile the original attempt and do not send it again. |
 | The provider reports a payment as paid up to 30 days after the store recorded a refusal | The renewal is paid. The waiting retry and the open payment links end. |
 | The provider collected two payments for one renewal, or one for a renewal that ended unpaid | At most one payment is booked. The other goes back to the customer once. If that refund fails, the store sends it again, once a day for 30 days. The panel shows it as **Renewal payment to be returned** until the money is back. With an adapter that can refund, the signed refund event alone never closes this entry. So after a refund made by hand, the entry can stay although the money is back: while the store cannot read the payment or the provider's record does not match the renewal, after a partial refund, or after the store's own refunds failed for 30 days. It stays for good when the adapter cannot read the payment at all, or does not say `alreadyRefunded` for a refused refund. A refund or dispute of this payment changes nothing about the paid order. |
 | The provider reports another collected payment for a paid renewal, and nothing proves that it is a second one | It can be the booked payment under another name, so the store never returns it. The panel shows it as **Renewal payment to be checked**, and an operator checks at the provider whether the customer paid twice. A proof is the provider's list with both payments, or its replies to two charges that named both. The entry closes when the provider reports that the money went back. If it was the same payment, the entry stays. The store does not reopen an entry when a refund made at the provider fails after that report, so check such a refund there. A refund or dispute event of this payment does not change the order, and the panel can show it as a refund discrepancy. |
@@ -446,7 +446,7 @@ the renewal under **Exceptions**.
 | --- | --- | --- |
 | Collect retention consent in the portal | No retention-consent capture is provided. Newsletter preferences do not grant retention consent; scheduled winback uses the native retention gate. | —; no consent capture control |
 | Use signed unsubscribe or a legacy participant unsubscribe source | Signed unsubscribe is unbound. The legacy action has no participant source and refuses locally. | `host_binding_required` for signed unsubscribe; `native_legacy_tester_source_unavailable` for the legacy action |
-| Retry a declined renewal with tax added on top | A store with a payment provider sends the customer one notice and does not try the payment again. The notice and the account name what helps: after a temporary refusal a pause, otherwise cancelling and a new order with another card. The operator panel lists the renewal under **Exceptions** and **Dunning & Failed Renewals**, but cannot charge, pause or cancel it. If earlier payment evidence is incomplete, no notice goes out. If the saved card expired before the renewal, the store does not ask the provider and sends no such notice, and the account sends the customer to the store. If staff cancel the unpaid order after a temporary refusal that the provider reported only later, by an event, the account names a new order with another card instead of the pause. Both still work. | `subscription_lifecycle_payment_blocked` |
+| Retry a declined renewal with tax added on top | Only the [enrolled US test path](#check-a-declined-us-renewal) can verify a temporary decline for another attempt. By default a store with a payment provider sends the customer one notice and does not try the payment again. The notice and the account name what helps: after a temporary refusal a pause, otherwise cancelling and a new order with another card. The operator panel lists the renewal under **Exceptions** and **Dunning & Failed Renewals**, but cannot charge, pause or cancel it. If earlier payment evidence is incomplete, no notice goes out. If the saved card expired before the renewal, the store does not ask the provider and sends no such notice, and the account sends the customer to the store. If staff cancel the unpaid order after a temporary refusal that the provider reported only later, by an event, the account names a new order with another card instead of the pause. Both still work. | `subscription_lifecycle_payment_blocked` |
 
 The starter requests a current price with `requireUpcomingCharge` on
 `createPostgresLifecycleMessages`. Other hosts retain the original payload
@@ -507,6 +507,13 @@ through the native routine, while the portal supplies no consent-capture control
 
 ## Failed renewals with a payment provider
 
+US subscriptions with tax added at renewal stay under manual review by
+default. The starter can test a retry on the same saved card on a separately
+bound installation. It requires a verified temporary decline, closure of every
+earlier payment with nothing collected, the original terms and a fresh tax
+calculation with unchanged fiscal evidence. It does not cover Live payments.
+See [Check a declined US renewal](#check-a-declined-us-renewal).
+
 The renewal job of the starter retries a declined renewal at the dates of the
 retry schedule. Before each new payment it cancels every earlier payment of that
 renewal at the provider and reads it back. It sends the new payment only if each
@@ -527,7 +534,73 @@ shows the reason and the next step with `--diagnostics`.
 | A retry is more than 72 hours late | It is not sent. The payment link in the customer's message has ended too, or it cannot start the retry any more. An operator sends a new payment link. The customer's confirmation starts the retry again, unless the next row applies. Change the limit with the setting `renewal.retryMaxAgeHours`. |
 | A card event of the provider started a retry early. That retry was declined for a temporary reason again, or it was not sent. Then the customer confirms a payment link | The page shows the confirmation and then refuses it. A new link from an operator does not help. After a temporary decline the automatic retries go on at their dates, and after the last one a confirmation works again. If the waiting retry is more than 72 hours late, the store sends it only after you raise `renewal.retryMaxAgeHours`. All other late retries then go out too, so lower the value again afterwards. The customer can also cancel the subscription and place a new order. The events are `payment_method.attached` and `payment_method.automatically_updated`. Do not switch them off at the provider for this reason: without them a store can keep the old expiry date of a card that the bank renewed, and then it stops charging that card. |
 | A newer payment link is sent | It ends the older link and a confirmation through it that was not used yet. The older page says so. |
-| A renewal with separate sales tax is declined | It has no automatic retry. |
+| A renewal with separate sales tax is declined | Manual by default. Only an enrolled test renewal can enter the checks below. |
+
+### Check a declined US renewal
+
+This check needs the starter change after 1.24.0. Look for the test renewal
+instructions in your starter README. If absent, keep manual handling.
+
+Keep `renewal.usSaleRetry` false in `owned/renewal.config.ts` unless testing
+the path below. The setting is optional. Leaving it out keeps manual handling.
+The basic check uses the Apache-2.0 platform, the installed database and the
+existing scheduled renewal job. It needs no hosted service from OpenLup.
+
+1. Upgrade the database through the renewal dispatch and capture migration.
+   Install the matching starter and platform package set. Upgrade the payment
+   adapter, event handler, tax posting worker and renewal job together.
+   A returned cancellation must agree with the renewal. The starter checks
+   the local payment ID, order, request fingerprint and operation scope.
+   Missing or conflicting evidence requires reconciliation, even when a
+   later read looks clear. Keep the existing retry schedule, issuer delay and age limit.
+   Disable any competing collector for these renewals.
+   On upgrade from 1.23.0, follow the owned-file migration in the release
+   notes. Keep customized schedules and settings. Copy only missing entries
+   for `renewal.enabled` and `renewal.usSaleRetry` from the target
+   starter’s settings host. Leave `usSaleRetry` absent or false in
+   `owned/renewal.config.ts`. Before restart, run
+   `./lifecycle settings check --configuration <id>`.
+2. In your server composition, pass `saleOwner` to `runScheduledRenewal`
+   alongside the test payment adapter and tax lifecycle. Implement
+   the starter’s `RenewalSaleOwner` contract against your trusted
+   server policy. Bind one installation, US dollars, one test card account
+   and one test tax account. Use the same installation reference in
+   `composeProviderTaxClient` or `composeProviderTax` for retries, posting
+   and reversals. The provider uses this reference to find earlier requests
+   after a lost reply. A missing or changed reference requires review.
+   Supply a revision, positive capture and posting
+   margins in milliseconds and a probe limit from one to three. Check the
+   current revision and exclusive permission on every `authorized` call.
+   Revoke the old revision permanently when you withdraw permission.
+3. Require complete payment enumeration, verified closure and signed capture
+   time. After checking signed events, have the migration owner qualify the
+   test account for capture time. Follow “Let an order from a test account
+   pass the price check” in the starter customization guide. Repeat this
+   check after restoring a store. Backups omit the qualification record.
+   Connect the tax adapter to the accepted quote, posting reservations,
+   transaction lookup and full and line reversals. In `attest`, independently
+   verify current rules, registrations, products and delivery for the exact
+   calculation and return its proven validity interval. Never invent an end
+   time from a calculation expiry. An equal total or local rate table is
+   insufficient. Leave the switch off if any proof is missing.
+4. Only new renewals can enroll. Check the original order in the account or
+   operator renewal list. The same read-only `sale` facts appear in the
+   authenticated account and `operator.dunningList` responses and in
+   `saleReviews` from `./lifecycle order-evidence` on the original purchase. Inspect the
+   reason, actor, action and decision revision. A verification slot never
+   authorizes a person or agent to collect money.
+5. On a missing or unconfirmed payment, reconcile the original account and
+   attempt. After a restart run the same job. Never create a new payment
+   key or retry a marked attempt. If payment succeeded and posting needs
+   review, keep the payment and check the matching tax transaction before
+   any replay. A signed success without a matching payment finalization
+   preserves the payment but requires tax review. Never reverse a provider
+   posting with the offline tax table. Reverse only against its recorded
+   positions.
+
+To stop, revoke the revision and turn off the setting. Keep compatible
+readback, webhook and reporting workers running until all in-flight work
+has settled. Do not remove the migration or backfill eligibility.
 
 ## Account and operator bindings
 

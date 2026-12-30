@@ -1,3 +1,4 @@
+import { evidenceRecord } from "./paymentFailureEvidence.js";
 import { stripeFailureEvidence, uncollectedInvalidRequest } from "./stripeFailureEvidence.js";
 import { stripePaymentProviderProfile } from "./providerProfile.js";
 import { createHash } from "node:crypto";
@@ -388,13 +389,22 @@ function renewalClosure(config: StripePaymentAdapterConfig, account: string | un
     // A canceled response may have lost the decline fields during mapping.
     // Accept a cleared error only. A retained error needs reconciliation.
     const clear = (intent: StripeIntentLike) => intent.last_payment_error == null && intent.diagnosticFailureEvidence === undefined;
+    const matches = (facts: Record<string, unknown>, localId: unknown) =>
+      localId === intentRef && facts.orderRef === orderRef && facts.providerRequestFingerprint === fingerprint
+      && facts.source === "openlup.payment-control" && facts.mode === "subscription_cycle"
+      && facts.providerFlow === "off_session_payment";
+    // Older clients return only the flat intent. Never discard contrary
+    // identity evidence when a client supplies the provider metadata.
+    const consistent = (intent: StripeIntentLike) => {
+      if (!("metadata" in intent)) return true;
+      const metadata = evidenceRecord(intent.metadata);
+      return matches(metadata, metadata.paymentIntentId);
+    };
     const inspect = async (id: string) => {
       const { intent, localIntentId, renewal } = await recover(id);
       const charge = renewal?.charge;
-      if (!renewal || !charge || intent.id !== id || localIntentId !== intentRef
-        || renewal.livemode !== false || renewal.source !== "openlup.payment-control"
-        || renewal.mode !== "subscription_cycle" || renewal.providerFlow !== "off_session_payment"
-        || renewal.orderRef !== orderRef || renewal.providerRequestFingerprint !== fingerprint
+      if (!renewal || !charge || intent.id !== id || !consistent(intent)
+        || renewal.livemode !== false || !matches(renewal, localIntentId)
         || intent.amount !== amountMinor || intent.currency !== "usd" || intent.customer !== customerRef
         || intent.amount_received !== 0 || renewal.amountCapturable !== 0 || intent.next_action !== null
         || (intent.payment_method !== null && intent.payment_method !== methodRef)
@@ -427,9 +437,10 @@ function renewalClosure(config: StripePaymentAdapterConfig, account: string | un
       if (before.canceled) return "closed_zero";
       if (await stillAuthorized() !== true) return "unknown";
       // The reply can be lost. Only a fresh read can prove closure.
-      const reply = await cancel(remote).catch(() => undefined);
+      const lost = Symbol();
+      const reply = await cancel(remote).catch<typeof lost>(() => lost);
       const after = await inspect(remote);
-      if (reply !== undefined && (!clear(reply) || reply.id !== remote || reply.status !== "canceled" || reply.amount_received !== 0
+      if (reply !== lost && (!reply || !consistent(reply) || !clear(reply) || reply.id !== remote || reply.status !== "canceled" || reply.amount_received !== 0
         || reply.amount !== amountMinor || reply.currency !== "usd" || reply.customer !== customerRef
         || reply.next_action !== null || reply.latest_charge !== before.charge || (reply.payment_method !== null && reply.payment_method !== methodRef))) return "unknown";
       return after?.canceled && after.charge === before.charge ? "closed_zero" : "unknown";

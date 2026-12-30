@@ -27,6 +27,8 @@ import type { StoreConfig } from '../shared/config.ts';
 import { starterDiagnosticCode, unboundProviderRefusal } from '../shared/refusals.ts';
 import { assertRenewalConfig, assertSubscriptionCare, retryMaxAgeHours } from '../shared/renewal-config.ts';
 import { ensureStarterRenewalEvidence } from './acquisition-predecessors.ts';
+import { renewalSalePolicy, type RenewalSaleOwner } from './renewal-sale-policy.ts';
+import { createSaleRetry } from './renewal-sale-retry.ts';
 import { createProviderRetry } from './provider-retry.ts';
 import { createRenewalJob, renewalLedgerReady, summarizeRenewalRun } from './renewal-job.ts';
 import { retryHours } from './renewal-review.ts';
@@ -73,6 +75,7 @@ export interface ScheduledRenewalOptions {
   searchPaymentIntentsByMetadata?: (input: { key: string; value: string; limit: number }) => Promise<{ ids: string[] }>;
   dynamicTax?: RenewalDynamicTaxPort;
   taxLifecycle?: UsTaxLifecycleBridge;
+  saleOwner?: RenewalSaleOwner;
   diagnostics?: boolean;
   now?: () => string;
   capture?: PrivateCapture;
@@ -347,6 +350,9 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
     let providerRetry: ReturnType<typeof createProviderRetry> | undefined;
     if (!providerRail && configuredPaymentAdapter) {
       const mode = options.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
+      let sale: Awaited<ReturnType<typeof createSaleRetry>>;
+      const optedIn = !held && config.renewal.usSaleRetry === true && options.saleOwner && effectiveTaxLifecycle
+        && mode === 'test' && configuredPaymentAdapter.capabilities.providerKind === referenceCardProvider;
       const composed = composePortablePaymentRail({
         enabled: true,
         executor: pool,
@@ -354,10 +360,12 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         adapter: configuredPaymentAdapter,
         mode,
         ...(configuredPaymentAdapter.capabilities.providerKind === referenceCardProvider ? {
-          async renewalCardScope(intent: string) {
+          ...(optedIn ? { saleRetryLease: async (intent: string, generation: string) => sale?.lease(intent, generation) ?? null } : {}),
+          async renewalCardScope(intent: string, attempt: string) {
             const original = await mixedOperation(intent);
             if (!original) return undefined;
             if (original.reason || !original.scope) throw new Error('starter_subscription_settlement_mismatch');
+            if (sale && !attempt.startsWith('sale-retry:')) await sale.enroll(intent);
             return original.scope;
           },
         } : {}),
@@ -379,7 +387,11 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         && composed.paymentRail.adapter === options.paymentAdapter && composed.paymentRail.provider === 'card_gateway'
         && configuredPaymentAdapter.capabilities.unattended === 'supported' && configuredPaymentAdapter.capabilities.readback === 'supported';
       if (mode === 'test' && composed.paymentRail.provider === referenceCardProvider) stripeAdapter = composed.paymentRail.adapter;
-      providerRetry = createProviderRetry({ executor: pool, rail: composed.paymentRail, payments: composed.subscriptionPorts.retry.payments,
+      if (optedIn) {
+        const policy = renewalSalePolicy(pool, config, effectiveTaxLifecycle!, options.saleOwner!);
+        if (policy) sale = await createSaleRetry(pool, composed.paymentRail, policy, other);
+      }
+      providerRetry = createProviderRetry({ sale, executor: pool, rail: composed.paymentRail, payments: composed.subscriptionPorts.retry.payments,
         failures: composed.subscriptionPorts.providerLifecycle.failureHandoff, simulator: sandbox.retry, charge: providerCharge, skipSubscription: other, maxAgeHours: retryMaxAgeHours(config.renewal), limit: config.renewal.batchLimit,
         leaseSeconds: config.renewal.leaseSeconds, now });
       providerRail = {

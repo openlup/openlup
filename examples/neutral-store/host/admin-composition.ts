@@ -6,7 +6,7 @@ import { mailHistory, sendCopy, type MailTools } from './mail-history.ts';
 import { assignException } from './support-assignments.ts';
 import { readExceptions } from './support-exceptions.ts';
 import type { OrderRefunds } from './order-refund.ts';
-import { readRecoveryCase, readRecoveryPage, renewalReview, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
+import { readRecoveryCase, readRecoveryPage, renewalReview, saleReviewAvailable, reviewFor, retryHours, type RecoveryReporting } from './renewal-review.ts';
 import { operatorSupport } from './support.ts';
 import type { OperatorInvitationStore } from '@openlup/platform/identity';
 import type { Pool } from 'pg';
@@ -548,13 +548,14 @@ export function composeAdminPortalActions(input: {
       const result = supportFor
         ? await readRecoveryCase(pool, actor, supportFor, input.sandboxRetriesOnly, retryMaxAgeHours(context.config.renewal))
           .then(row => ({ rows: row ? [row] : [] })).catch(() => null)
-        : await pool.query(
-        `${renewalReview(input.sandboxRetriesOnly, retryMaxAgeHours(context.config.renewal))}
+        : await saleReviewAvailable(pool).then(installed => pool.query(
+        `${renewalReview(input.sandboxRetriesOnly, retryMaxAgeHours(context.config.renewal), installed,
+          context.config.renewal.enabled && context.config.renewal.usSaleRetry === true)}
          SELECT page.*, page.state = 'retry_scheduled' AND page.eligible_at <= now() AS retry_eligible, totals.total_count FROM (SELECT count(*)::int AS total_count FROM cases) totals
          LEFT JOIN (SELECT * FROM cases ORDER BY updated_at DESC, id LIMIT $1 OFFSET $2) page ON true
          ORDER BY page.updated_at DESC, page.id`,
         [pageSize, (page - 1) * pageSize],
-      ).catch(() => null);
+      )).catch(() => null);
       const hours = await retryHours(pool, context.config).catch(() => null);
       if (!result || !hours) return refused('operator_dunning_unavailable');
       return success({
@@ -716,7 +717,8 @@ export function composeAdminPortalActions(input: {
       ]);
       return success({
         returns: rowsRes.rows.map(r => ({
-          ...r.contents,
+          lines: r.contents.lines,
+          receivedAt: r.contents.receivedAt,
           returnRequestId: String(r.id),
           orderId: String(r.order_id),
           status: String(r.status),
@@ -756,7 +758,8 @@ export function composeAdminPortalActions(input: {
           ...await inspectReceipt(input.decideReturnStock, row.id, row.contents, row.positions, includeReceiptAndHandoff),
           decision, finance, refunds: row.refunds ?? [], balance: row.balance ?? null,
         },
-        ...row.contents,
+        lines: row.contents.lines,
+        receivedAt: row.contents.receivedAt,
         returnRequestId: String(row.id),
         orderId: String(row.order_id),
         status: String(row.status),
@@ -800,7 +803,10 @@ export function composeAdminPortalActions(input: {
       if (!actor) return refused('operator_required');
       const parsed = operatorSchemas.returnDecideStockInput.safeParse(payload);
       if (!parsed.success) return refused('starter_input_invalid');
-      if (!input.decideReturnStock) return refused('return_stock_owner_required');
+      if (!input.decideReturnStock) {
+        return (input.stockCountAuthority && returnStockOwnerRefusal(input.stockCountAuthority))
+          ?? refused('return_stock_owner_required');
+      }
       if (input.decideReturnStock.manualOnly) {
         const authorityRefusal = returnStockOwnerRefusal(stockCountAuthority);
         if (authorityRefusal) return authorityRefusal;

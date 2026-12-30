@@ -23,6 +23,8 @@ export interface RenewalConfig {
   retryBackoffHours: number[];
   /** Hours after its planned date in which a retry may still be charged by a payment provider. The default is 72. */
   retryMaxAgeHours?: number;
+  /** True only with an independently authorized, exclusive test payment and tax owner. */
+  usSaleRetry?: boolean;
   population: string;
   cadenceSeconds: number;
   batchLimit: number;

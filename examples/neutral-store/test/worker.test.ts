@@ -9,7 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { superviseWorker } from '../host/background-work.ts';
-import { runWorker, storeWorkerJobs, type WorkerJob } from '../host/worker.ts';
+import { runSandboxInvoices, runWorker, storeWorkerJobs, type WorkerJob } from '../host/worker.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { starterDiagnostic } from '../shared/refusals.ts';
@@ -42,13 +42,28 @@ test('--worker is a host switch without a value, and every ordinary start comman
 test('care and checkout recovery run every 300 seconds, renewal at the configured cadence, and a pass is stuck after 15 minutes or two intervals', () => {
   for (const [cadence, stuck] of [[77, 900], [1000, 2000]] as const) {
     const config = store(changed => { changed.renewal.cadenceSeconds = cadence; });
-    // Only a store that adds sales tax has sales to post. That job never waits for the renewal pass, nor the pass for it.
+    // Only a store that adds sales tax has sales to post, and only an enabled sandbox issues local captured documents.
     for (const [taxBasis, tax] of [['tax_inclusive', []], ['tax_exclusive', [['tax', cadence, stuck]]]] as const) {
-      config.purchase.taxBasis = taxBasis;
-      assert.deepEqual(storeWorkerJobs(start.connectionString, config, start.publicOrigin).map(job => [job.name, job.everySeconds, job.stuckAfterSeconds]),
-        [['renewal', cadence, stuck], ...tax, ['care', 300, 900], ['checkout-recovery', 300, 900]]);
+      for (const [sandboxEnabled, invoices] of [[false, []], [true, [['invoices', 15, 900]]]] as const) {
+        config.purchase.taxBasis = taxBasis;
+        config.documents.sandbox.enabled = sandboxEnabled;
+        assert.deepEqual(storeWorkerJobs(start.connectionString, config, start.publicOrigin).map(job => [job.name, job.everySeconds, job.stuckAfterSeconds]),
+          [['renewal', cadence, stuck], ...tax, ...invoices, ['care', 300, 900], ['checkout-recovery', 300, 900]]);
+      }
     }
   }
+});
+
+test('sandbox invoice issuance skips without database I/O when sandbox is disabled or an external provider is mounted', async t => {
+  const poolSpy = t.mock.method(pg, 'Pool', () => { throw new Error('sandbox_invoice_pool_should_not_open'); });
+  const disabled = store(changed => { changed.documents.sandbox.enabled = false; });
+  assert.deepEqual(await runSandboxInvoices(start.connectionString, disabled), { kind: 'skipped', reason: 'sandbox_disabled' });
+  const enabled = store(changed => { changed.documents.sandbox.enabled = true; });
+  assert.deepEqual(
+    await runSandboxInvoices(start.connectionString, enabled, { hasExternalProvider: async () => true }),
+    { kind: 'skipped', reason: 'external_provider_mounted' },
+  );
+  assert.equal(poolSpy.mock.callCount(), 0);
 });
 
 test('a worker that ends starts again and gets the address over its private channel', async () => {

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { env } from "node:process";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { publishedTargetTests, assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION, supportsPairedTests, testStarterPair } from "./exact-set-qualification.mjs";
+import { prepareCandidateStarterSnapshot, publishedTargetTests, assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION, supportsPairedTests, testStarterPair } from "./exact-set-qualification.mjs";
 import { readCatalogues, verifyEnumeratedCatalogue } from "./fresh-store-proof.ts";
 import { encodeStarterSnapshot } from "./starter-snapshot.ts";
 
@@ -338,5 +338,161 @@ describe("published target test reuse", () => {
     proof.fresh(receipt, app, profile, () => { ran = true; });
     expect(ran).toBe(true);
     expect(receipt).not.toHaveProperty("npmTestSource");
+  });
+
+  it("reuses published test, typecheck, and dev-loop while keeping fresh build and lock verification", () => {
+    const a = target(), b = target(), proof = publishedTargetTests(() => []);
+    const calls: string[] = [];
+    const actions = (label: string) => ({
+      test: () => { calls.push(`${label}:test`); },
+      finish: ({ skipTypecheckAndDevLoop = false } = {}) => {
+        if (!skipTypecheckAndDevLoop) calls.push(`${label}:typecheck`);
+        calls.push(`${label}:build`);
+        if (!skipTypecheckAndDevLoop) calls.push(`${label}:dev-loop`);
+        calls.push(`${label}:lock`);
+      },
+    });
+    proof.published(a.receipt, a.app, a.profile, actions("published"));
+    proof.fresh(b.receipt, b.app, b.profile, actions("fresh"));
+    expect(calls).toEqual([
+      "published:test", "published:typecheck", "published:build", "published:dev-loop", "published:lock",
+      "fresh:build", "fresh:lock",
+    ]);
+    expect(b.receipt).toHaveProperty("npmTestSource", "published");
+    expect(b.receipt).toHaveProperty("reusedPublishedChecks", ["test", "typecheck", "dev-loop"]);
+  });
+
+  it.each(["test", "typecheck", "build", "dev-loop"])("runs full fresh checks when published fails during %s", (failingStep) => {
+    const a = target(), b = target(), proof = publishedTargetTests(() => []);
+    const calls: string[] = [];
+    expect(() => proof.published(a.receipt, a.app, a.profile, {
+      test: () => { if (failingStep === "test") throw new Error("test failed"); },
+      finish: () => {
+        if (failingStep === "typecheck") throw new Error("typecheck failed");
+        if (failingStep === "build") throw new Error("build failed");
+        if (failingStep === "dev-loop") throw new Error("dev-loop failed");
+      },
+    })).toThrow(`${failingStep} failed`);
+    proof.fresh(b.receipt, b.app, b.profile, {
+      test: () => { calls.push("fresh:test"); },
+      finish: ({ skipTypecheckAndDevLoop = false } = {}) => {
+        expect(skipTypecheckAndDevLoop).toBe(false);
+        calls.push("fresh:finish");
+      },
+    });
+    expect(calls).toEqual(["fresh:test", "fresh:finish"]);
+    expect(b.receipt).not.toHaveProperty("npmTestSource");
+    expect(b.receipt).not.toHaveProperty("reusedPublishedChecks");
+  });
+
+  it("loads schema and image canary runners without checkout dependencies", () => {
+    const result = execFileSync(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `
+      import { registerHooks } from "node:module";
+      registerHooks({
+        resolve(specifier, context, next) {
+          if (!["node:", "file:", ".", "/"].some((prefix) => specifier.startsWith(prefix))) {
+            throw new Error("unexpected bare dependency: " + specifier);
+          }
+          return next(specifier, context);
+        },
+      });
+      const { default: assert } = await import("node:assert/strict");
+      const { runStarterImageCanary } = await import("./scripts/starter-browser-ci.mjs");
+      const calls = [];
+      await assert.rejects(runStarterImageCanary("app", "archive", "wrong-digest", {}, {
+        command(file, args) { calls.push([file, ...args]); return "{}"; },
+      }), { message: "starter_canary_archive_mismatch" });
+      assert.deepEqual(calls, [["skopeo", "inspect", "--raw", "oci-archive:archive"]]);
+      const { runReleasedPair } = await import("./scripts/packages/released-pair-schema-upgrade.mjs");
+      let message = "";
+      try {
+        await runReleasedPair({ mode: "released-pair", from: {}, to: {}, database: {} });
+      } catch (error) {
+        message = error.message;
+      }
+      if (message !== "released_pair_requires_both_applications_and_identities") {
+        throw new Error("unexpected refusal: " + message);
+      }
+      `,
+    ], { encoding: "utf8" });
+    expect(result).toBe("");
+  });
+});
+
+describe("lockfile-free candidate snapshot preparation", () => {
+  it("extracts via --mode snapshot with candidateSourcePaths and invokes zero npm commands", () => {
+    const dir = mkdtempSync(join(tmpdir(), "candidate-snapshot-helper-"));
+    directories.push(dir);
+    const scratch = join(dir, "scratch"), manifestDir = join(dir, "packs"), manifestPath = join(manifestDir, "packages-manifest.json");
+    mkdirSync(scratch, { recursive: true });
+    mkdirSync(manifestDir, { recursive: true });
+    const configText = readFileSync("config/openlup-packages.json", "utf8");
+    const pkgConfig = JSON.parse(configText) as { packages: Array<{ name: string; directory: string; publish: boolean }> };
+    const publishable = pkgConfig.packages.filter((p) => p.publish);
+    const packages = publishable.map(({ name, directory }) => {
+      const pkgJson = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as { version: string };
+      const filename = `${name.slice(1).replace("/", "-")}.tgz`;
+      const bytes = Buffer.from(name);
+      writeFileSync(join(manifestDir, filename), bytes);
+      return {
+        name,
+        version: pkgJson.version,
+        filename,
+        sha256: sha256(bytes),
+        integrity: "sha512-" + createHash("sha512").update(bytes).digest("base64"),
+      };
+    });
+    const setVersion = packages[0]!.version;
+    const expectedCommit = "e".repeat(40);
+    writeFileSync(manifestPath, JSON.stringify({ schemaVersion: 2, commit: expectedCommit, packages }));
+
+    const invocations: string[] = [];
+    const run = (command: string, args: string[]) => {
+      invocations.push(command);
+      expect(command).not.toBe("npm");
+      if (command === "git" && args[0] === "rev-parse") return expectedCommit;
+      if (command === "git" && args[0] === "archive") {
+        expect(args.slice(-3)).toEqual(["config/openlup-packages.json", "packages/*/package.json", "examples/neutral-store"]);
+        return "";
+      }
+      if (command === "tar") {
+        const sourceDir = args.at(-1)!;
+        write(sourceDir, "config/openlup-packages.json", configText);
+        for (const entry of publishable) {
+          write(sourceDir, `${entry.directory}/package.json`, JSON.stringify({ name: entry.name, version: setVersion }));
+        }
+        write(sourceDir, "examples/neutral-store/package.json", JSON.stringify({ name: "starter", version: "0.0.0", private: true, dependencies: { "@openlup/core": "0.0.0" } }));
+        const parsedOwnership = JSON.parse(ownership) as { owned: string[]; managed: string[]; generated: string[] };
+        write(sourceDir, "examples/neutral-store/ownership.json", JSON.stringify({
+          ...parsedOwnership,
+          managed: [...parsedOwnership.managed, ".gitignore"],
+          sourceOnly: [],
+        }));
+        write(sourceDir, "examples/neutral-store/starter-release.json", JSON.stringify({ kind: "local", setVersion, sourceRevision: expectedCommit }));
+        write(sourceDir, "examples/neutral-store/.gitignore", "node_modules/\npackage-lock.json\n");
+        write(sourceDir, "examples/neutral-store/owned/store.config.ts", "export default {};\n");
+        write(sourceDir, "examples/neutral-store/lifecycle.mjs", "// existing\n");
+        write(sourceDir, "examples/neutral-store/server/app.ts", "export const app = 1;\n");
+        write(sourceDir, "examples/neutral-store/server/generated.ts", "// generated\n");
+        return "";
+      }
+      if (command === process.execPath) {
+        expect(args).toContain("--mode");
+        expect(args[args.indexOf("--mode") + 1]).toBe("snapshot");
+        expect(args).not.toContain("--lockfile");
+        return execFileSync(command, args, { encoding: "utf8" });
+      }
+      throw new Error(`unexpected command: ${command}`);
+    };
+
+    const receipt = qualificationReceipt(`openlup-core-v${setVersion}`, expectedCommit);
+    const prepared = prepareCandidateStarterSnapshot(receipt, scratch, run, manifestPath);
+    expect(invocations).toEqual(["git", "git", "tar", process.execPath]);
+    expect(existsSync(join(prepared.application, "package-lock.json"))).toBe(false);
+    expect(readFileSync(join(prepared.application, ".gitignore"), "utf8")).not.toContain("package-lock.json");
+    expect(receipt.extraction).toMatchObject({ mode: "snapshot", setVersion, sourceRevision: expectedCommit });
   });
 });

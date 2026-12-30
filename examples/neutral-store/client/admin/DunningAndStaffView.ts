@@ -118,12 +118,22 @@ export function DunningView({
     review_required: pl ? 'Wymaga weryfikacji' : 'Review required',
   };
   function guidance(item: DunningItem) {
+    if (item.sale?.collection === 'received') return pl ? 'Płatność przyjęta. Sprawdź księgowanie podatku. Nie ponawiaj płatności.'
+      : 'Payment received, tax review pending. Check the tax posting. Do not retry payment.';
     if (item.escalation || item.failureCode === 'prepared_timeout_escalated') {
       return pl
         ? 'Automatyczne sprawdzanie zatrzymane po przekroczeniu limitu czasu. Sprawdź płatność u dostawcy i nie ponawiaj.'
         : 'Automatic polling stopped after timeout. Reconcile the payment at the provider and do not retry.';
     }
+    if (item.sale?.action === 'reconcile') return pl
+      ? 'Sprawdź tę próbę na pierwotnym koncie dostawcy. Nie ponawiaj płatności.'
+      : 'Reconcile this attempt on the original provider account. Do not retry payment.';
+    if (item.sale?.action === 'verify') return pl ? 'Przed ewentualną próbą system sprawdzi płatność i podatek. Nie pobieraj płatności ręcznie.'
+      : 'The job must verify payment and tax before any attempt. Do not collect manually.';
     if (item.issue === 'unresolved') return pl ? 'Sklep sam pyta dostawcę płatności o wynik. Nie ponawiaj.' : 'The store asks the payment provider for the result. Do not retry.';
+    if (item.sale && ['verification_failed', 'evidence_unverified'].includes(item.sale.reason)) return pl
+      ? 'Sprawdź płatność i dowody podatkowe. Nie pobieraj płatności ręcznie.'
+      : 'Check payment and tax evidence. Do not collect manually.';
     if (item.netFixed) return pl ? 'Ręcznie sprawdź zamówienie, podatek i płatność. Bez automatycznej próby.' : 'Manually review the order, tax and payment. Automatic retry excluded.';
     if (item.nextRetryAt) return (pl ? 'Najbliższa możliwa próba' : 'Next eligible attempt') + ' ' + new Date(item.nextRetryAt).toLocaleString(locale, { timeZoneName: 'short' });
     return {
@@ -166,6 +176,13 @@ export function DunningView({
         item.automaticRetryLimit && !item.netFixed && item.attemptCount
           ? h('p', null, pl ? `Limit automatycznych ponowień: ${item.automaticRetryLimit}.` : `Automatic retry limit: ${item.automaticRetryLimit}.`) : null,
         h('p', null, guidance(item)),
+        item.sale ? h('details', null,
+          h('summary', null, pl ? 'Szczegóły decyzji' : 'Decision details'),
+          h('p', null, pl ? 'Powód' : 'Reason', ' · ', h('code', null, item.sale.reason)),
+          h('p', null, pl ? 'Kto i co robi' : 'Actor and action', ' · ', h('code', null, item.sale.actor), ' · ', h('code', null, item.sale.action)),
+          h('p', null, pl ? 'Płatność i podatek' : 'Payment and tax', ' · ', h('code', null, item.sale.collection), ' · ', h('code', null, item.sale.tax)),
+          h('p', null, pl ? 'Zobowiązanie' : 'Obligation', ' · ', h('code', null, item.sale.obligationId)),
+          h('p', null, pl ? 'Wersja decyzji' : 'Decision revision', ' · ', h('code', { style: { overflowWrap: 'anywhere' } }, item.sale.revision))) : null,
         item.escalation ? h('p', null,
           `${pl ? 'Eskalowano' : 'Escalated'} ${new Date(item.escalation.escalatedAt).toLocaleString(locale, { timeZoneName: 'short' })} · ${item.escalation.reason}`) : null,
         !supportFor && item.originalPayment && item.attemptCount && !item.netFixed

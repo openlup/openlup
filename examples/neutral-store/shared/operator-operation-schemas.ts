@@ -336,6 +336,16 @@ export const adminSubscriptionMutationResult = z.strictObject({
 });
 
 export const renewalReview = z.strictObject({
+  sale: z.strictObject({
+    obligationId: uuid, amountMinor: minor, currency: z.literal('USD'), observedAt: date,
+    revision: text.regex(/^[0-9a-f]{64}$/u),
+    collection: z.enum(['unpaid', 'unconfirmed', 'received']),
+    tax: z.enum(['unverified', 'verified', 'review']),
+    reason: z.enum(['unsupported', 'missing_binding', 'withdrawn', 'evidence_unverified', 'verification_failed',
+      'verification_pending', 'payment_unconfirmed', 'posting_pending']),
+    nextEligibleAt: date.nullable(),
+    actor: z.enum(['operator', 'worker']), action: z.enum(['inspect', 'verify', 'reconcile', 'review_tax']),
+  }).optional(),
   operationId: uuid,
   issue: z.enum(['stock','delivery','tax','confirmation','method','final','transient','unresolved','unclassified']),
   netFixed: z.boolean(),

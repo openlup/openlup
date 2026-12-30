@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { Pool, type PoolClient } from 'pg';
 import { postgresBackendPid, waitForPostgresBlocker } from './postgresLockWitness.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import type * as Migrations from '@openlup/platform/migrations';
 import type { TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
@@ -30,6 +31,8 @@ import {
   setSkuOneTimePrice,
   webhookSecret,
 } from '../helpers/neutralStoreOwnedAdaptersHarness.js';
+
+type SaleInterruption = 'uncertain' | 'takeover' | 'pagination' | 'conflict' | 'cancel' | 'identity';
 
 const fixture = createOwnedAdaptersFixture('starter-owned-card-groups');
 let bootstrap: Pool | undefined;
@@ -90,20 +93,40 @@ describe.sequential('binds a mixed test card capture to its original card and re
         WHERE state IS NOT NULL AND state <> 'idle' AND pid<>pg_backend_pid()`);
       console.warn('Renewal race sessions', waits.rows);
     });
-    await bootstrap!.query('CREATE DATABASE retry TEMPLATE recovery OWNER starter_install');
-    const store = connectCopy(runtimeUrl, 'retry');
+    await isolatedSale('retry');
+  }, 120_000);
+  it('runs a scoped test sale retry through the installed job', () => isolatedSale('job'), 120_000);
+
+  it('reconciles an unconfirmed renewal after withdrawal', () => isolatedSale('job', 'uncertain'), 120_000);
+
+  it.each(['pagination', 'conflict'] as const)('holds incomplete renewal evidence before cancellation: %s',
+    reason => isolatedSale('job', reason), 120_000);
+
+  it('reconciles a conflicting cancellation reply despite clean reads', () => isolatedSale('job', 'cancel'), 120_000);
+
+  it('holds a cancellation with a conflicting order even when both reads match', () => isolatedSale('job', 'identity'), 120_000);
+
+  it('only reconciles a sale after another worker takes over readback', () => isolatedSale('job', 'takeover'), 120_000);
+
+  async function isolatedSale(scenario: 'retry' | 'job', interruption?: SaleInterruption) {
+    const database = interruption ?? scenario;
+    await bootstrap!.query(`CREATE DATABASE ${database} TEMPLATE recovery OWNER starter_install`);
+    const store = connectCopy(runtimeUrl, database);
     try {
       const seed = await import(/* @vite-ignore */ pathToFileURL(join(app, 'installation/install.ts')).href);
       const config = buildUsConfiguration();
       config.subscriptionOffers.classic.checkoutDays = config.subscriptionOffers.classic.days;
-      await store.owner.query("COMMENT ON DATABASE retry IS 'openlup-neutral-store-demo-v1'");
+      await store.owner.query(`COMMENT ON DATABASE ${database} IS 'openlup-neutral-store-demo-v1'`);
       await seed.applyDemoSeed(config, { connection: store.owner, installRole: 'starter_install', runtimeRole: 'starter_runtime' });
       await store.owner.query('INSERT INTO public.payment_capture_time_test_qualification VALUES (true, now(), $1, $2, $3)',
         [providerKind, 'signed_webhook', ownAccountRef]);
       await installLimits(store.owner);
-      await exerciseCard('retry', undefined, undefined, { ...store, installer: store.owner });
-    } finally { await Promise.all([store.owner.end(), store.runtime.end()]); }
-  }, 120_000);
+      await exerciseCard(scenario, undefined, undefined, { ...store, installer: store.owner }, interruption);
+    } finally {
+      await Promise.all([store.owner.end(), store.runtime.end()]);
+      await bootstrap!.query(`DROP DATABASE ${database}`);
+    }
+  }
 
   for (const reversal of ['refund', 'dispute', 'partial-dispute'] as const) {
     it.each(['read', 'event'] as const)('renews then checks ' + reversal + ' when %s arrives before the other capture evidence',
@@ -132,8 +155,8 @@ function connectCopy(source: string, name: string) {
   return { owner, runtime, runtimeUrl };
 }
 
-async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 'retry', first?: 'read' | 'event',
-  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict', store = { installer, runtime, runtimeUrl }) {
+async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 'retry' | 'job', first?: 'read' | 'event',
+  reversal?: 'refund' | 'dispute' | 'partial-dispute' | 'conflict', store = { installer, runtime, runtimeUrl }, interruption?: SaleInterruption) {
   const { installer, runtime, runtimeUrl } = store;
   const setPrice = (sku: string, price: number) => setSkuOneTimePrice(installer!, sku, price);
   const installed = (file: string) => import(/* @vite-ignore */ pathToFileURL(join(app, file)).href);
@@ -156,7 +179,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
   connection.searchParams.set('options', '-c lock_timeout=500ms');
   const sku = config.offer.products[0]!.sku;
   // The mixed case links its guest to a principal. Keep the next guest's payment identity distinct.
-  let cardBuyer = first ? first + '_' + reversal : (scenario === 'boxes' || scenario === 'retry' ? scenario : 'mixed');
+  let cardBuyer = first ? first + '_' + reversal : (scenario === 'boxes' || scenario === 'retry' || scenario === 'job' ? scenario : 'mixed');
   const input = {
     configuration: config.id, locale: 'en', acquisitionCapability: ACQUISITION_TERMS_CAPABILITY,
     country: 'US', subdivisionCode: 'CA', email: `card-${cardBuyer}@example.test`, phone: '4155550123',
@@ -171,6 +194,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
   const reads: string[] = [];
   let beforeLostReply: (() => Promise<void>) | undefined;
   const cardFailure = { code: 'card_declined', decline_code: 'insufficient_funds' };
+  const cancelled = new Set<string>();
   let decline = false, checkoutDeclined = false;
   let createResponse: 'lost' | Partial<Pick<Intent, 'amount' | 'currency'>> = {};
   const adapter = (account: string, currency = 'USD') => createStripePaymentAdapter({
@@ -180,7 +204,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       card: {
         async customer() { return { id: 'cus_test_' + cardBuyer }; },
         async create(request: Intent, options: { idempotencyKey: string }) {
-          const id = 'pi_' + (scenario === 'retry' ? randomUUID().replaceAll('-', '') : randomUUID());
+          const id = 'pi_' + (scenario === 'retry' || scenario === 'job' ? randomUUID().replaceAll('-', '') : randomUUID());
           attempts.push({ ...request, id, key: options.idempotencyKey });
           if (beforeLostReply) {
             const overlap = beforeLostReply;
@@ -197,15 +221,36 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
             currency: request.currency, customer: request.customer, payment_method: request.payment_method,
             client_secret: request.off_session ? null : 'synthetic_handoff', ...createResponse };
         },
+        async cancel(id: string) {
+          expect(cancelled.has(id)).toBe(false);
+          cancelled.add(id);
+          const result = await this.retrieve(id);
+          if (interruption === 'identity') return { ...result, latest_charge: 'ch_test',
+            metadata: { ...result.metadata, orderRef: 'different-order' } };
+          return interruption === 'cancel' ? { ...result, payment_method: {
+            id: attempts.find(row => row.id === id)!.payment_method, type: 'us_bank_account', livemode: false } } : result;
+        },
         async retrieve(id: string) {
           reads.push(id);
           const request = attempts.find(row => row.id === id)!;
+          if (scenario === 'job' && request.declined) {
+            const charge = { id: 'ch_test', amount: request.amount, currency: request.currency, livemode: false,
+              status: 'failed', customer: request.customer, payment_intent: id, payment_method: request.payment_method,
+              payment_method_details: { type: 'card' }, amount_captured: 0, amount_refunded: 0, paid: false, captured: false, refunded: false };
+            return { id, amount: request.amount, currency: request.currency, customer: request.customer,
+              payment_method: interruption === 'conflict' ? { id: request.payment_method, type: 'us_bank_account' } : null,
+              next_action: null, amount_capturable: 0, amount_received: 0, capture_method: 'automatic', livemode: false,
+              metadata: request.metadata, latest_charge: charge, status: cancelled.has(id) ? 'canceled' : 'requires_payment_method',
+              last_payment_error: cancelled.has(id) ? null : { ...cardFailure, type: 'card_error', charge: charge.id,
+                payment_method: { id: request.payment_method, type: 'card', livemode: false, customer: request.customer } } };
+          }
           return { id, status: request.off_session && !request.declined ? 'processing' : 'requires_payment_method', amount: request.amount,
             currency: request.currency, client_secret: request.off_session ? null : 'synthetic_handoff', metadata: request.metadata,
             ...(checkoutDeclined || request.declined ? { amount_received: 0, latest_charge: { id: 'ch_test' }, last_payment_error: scenario === 'retry' ? { ...cardFailure, type: 'card_error' } : cardFailure } : {}) };
         },
         async intents({ customer }: { customer: string }) {
-          return { data: attempts.filter(row => row.customer === customer).map(({ id, metadata }) => ({ id, metadata })), has_more: false };
+          return { data: attempts.filter(row => row.customer === customer).map(({ id, metadata }) => ({ id, metadata })),
+            ...(interruption === 'pagination' ? {} : { has_more: false }) };
         },
       },
     }),
@@ -312,8 +357,7 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       expect(await read()).toEqual(before);
       return before;
     }
-    // No retry and no operator action can settle such a delivery, so one mail has to name a way out that works.
-    async function verifyDeclineNotices(sub: string) {
+    async function verifyDeclineNotices(sub: string, enrolledOperation?: string) {
       const { runScheduledCare } = await installed('host/scheduled-renewal.ts');
       const { careAvailability } = await installed('shared/renewal-config.ts');
       const { renewalFacts } = await installed('shared/account-client.ts');
@@ -332,6 +376,20 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
             aborted: false, egressMode: decision.mode, egressReason: decision.reason }, providerResponse: null };
         } }) } })).messages;
       const mails = () => inbox.filter(message => message.subject === 'Your renewal payment did not go through').map(message => message.text);
+      if (enrolledOperation) {
+        // Count actual sends. A capture store can hide duplicate writes to the same key.
+        await expect(care()).resolves.toMatchObject({ failed: 0 });
+        expect(mails()).toHaveLength(1);
+        expect(inbox.find(message => message.text === mails()[0])?.to).toBe(input.email);
+        for (const text of ['The store is checking payment and tax. Do not pay again.',
+          `Renewal reference: ${enrolledOperation}`, `sub=${sub}`]) expect(mails()[0]).toContain(text);
+        expect(mails()[0]).not.toMatch(/no automatic retry|new order|another card/i);
+        await expect(care()).resolves.toMatchObject({ failed: 0 });
+        expect(mails()).toHaveLength(1);
+        return;
+      }
+
+      // Without enrollment the buyer needs a way out that works for a manual decline.
       const buyer = (await installer!.query('SELECT c.id,c.principal_id FROM public.clients c JOIN public.subscriptions s ON s.client_id=c.id WHERE s.id=$1', [sub])).rows[0];
       const own = () => ({ config, actor: { ...actor, principalRef: buyer.principal_id, customerRef: buyer.id }, commandKey: randomUUID() });
       const account = async () => {
@@ -716,6 +774,320 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
     await installer!.query("UPDATE public.subscription_cycles SET scheduled_at=now()-interval '29 days' WHERE subscription_id=$1", [sub]);
     const makeDue = (minutes: number) => installer!.query(
       "UPDATE public.subscriptions SET next_cycle_at=now()-$2::int*interval '1 minute' WHERE id=$1", [sub, minutes]);
+    if (scenario === 'job') {
+      const us = await installed('host/us-exclusive-tax.ts');
+      const { composeProviderTaxClient, makeReportingDigest } = await installed('host/provider-transport.ts');
+      const taxClient = us.createDeterministicUsTaxClient({ accountRef: ownAccountRef, mode: 'test' });
+      const pack = us.buildUsTaxMarketPack(config);
+      const boot = (installationRef = cfg.installationRef) => {
+        const reservations = new Map<string, unknown>();
+        const bridge = createUsTaxLifecycleBridge({ config, adapter: composeProviderTaxClient({
+          installationRef, marketPack: pack, now: () => new Date(), client: taxClient,
+          effects: { accepted: (ref: { evidenceDigest: string }) => bridge.getAcceptedByEvidenceDigest(ref.evidenceDigest),
+            commit: (ref: string) => reservations.get(ref), reverse: (ref: string) => reservations.get(ref),
+            findTransactionIdByReference: taxClient.findTransactionIdByReference },
+        }) });
+        const taxLifecycle = { ...bridge, reserveCommit(request: { transactionRef: string }, capture: unknown, before: string) {
+          reservations.set(request.transactionRef, { capture, send: { kind: 'ready', before },
+            requestDigest: makeReportingDigest({ operation: 'commit', request, capture }) });
+        }, reserveReverse(request: TaxReverseRequestV1, original: unknown, before: string) {
+          const { refundEvidenceRef } = request;
+          reservations.set(request.reversalRef, { original, refundEvidenceRef, send: { kind: 'ready', before },
+            requestDigest: makeReportingDigest({ operation: 'reverse', request, original, refundEvidenceRef }) });
+        } };
+        return taxLifecycle;
+      };
+      let taxLifecycle = boot();
+      config.renewal.usSaleRetry = true;
+      const saleOwner = { revision: 'local-1', captureMs: 2000, postingMs: 4000, probeLimit: 2,
+        paymentScope: us.mixedPaymentScope(config), taxScope: pack.scope,
+        authorized: async () => true,
+        async attest(request: { inputDigest: string }, result: { evidence: { fiscalDigest: string; calculationRef: string; taxDate: string }; evidenceDigest: string }) {
+          return { scope: pack.scope, inputDigest: request.inputDigest, evidenceDigest: result.evidenceDigest,
+            calculationRef: result.evidence.calculationRef, fiscalDigest: result.evidence.fiscalDigest,
+            observedAt: new Date().toISOString(), from: result.evidence.taxDate, until: new Date(Date.now()+120000).toISOString() };
+        },
+      };
+      const job = () => runScheduledRenewal(connection.href, config, { paymentAdapter, paymentRailMode: 'test',
+        capture: createPrivateCapture(join(scratch, 'card-mail')), diagnostics: true, saleOwner, taxLifecycle });
+      await makeDue(3);
+      decline = true;
+      const start = await job();
+      expect(start.renewals).toContainEqual(expect.objectContaining({ subscriptionId: sub, status: 'refused' }));
+      decline = false;
+      const state = async () => (await installer!.query(`SELECT o.id,o.renewal_operation_id,o.state,o.order_id,o.attempt_sequence,o.case_id,t.status,
+        t.renewal_retry IS NOT NULL enrolled, jsonb_array_length(t.renewal_retry->'versions') versions,
+        t.renewal_retry ? 'held' held, t.renewal_retry ? 'claim' claimed FROM public.subscription_retry_obligations o
+        JOIN public.tax_transactions t ON t.order_id=o.order_id WHERE o.subscription_id=$1`, [sub])).rows[0];
+      const row = await state();
+      expect(row).toMatchObject({ enrolled: true, state: 'waiting', versions: 0, status: 'pending', case_id: null });
+      if (!interruption || interruption === 'uncertain') {
+        expect(row.renewal_operation_id).toEqual(expect.any(String));
+        expect(row.renewal_operation_id).not.toBe(row.id);
+        // The separate mail worker can start after the merchant switches retries off.
+        config.renewal.usSaleRetry = !interruption;
+        await verifyDeclineNotices(sub, row.renewal_operation_id);
+        config.renewal.usSaleRetry = true;
+      }
+      await installer!.query(`WITH due AS (UPDATE public.subscription_retry_obligations SET next_retry_at=clock_timestamp()-interval '1 second'
+        WHERE id=$1 RETURNING id,next_retry_at)
+        UPDATE public.subscription_retry_receipts r SET result=jsonb_set(result,'{next_retry_at}',to_jsonb(due.next_retry_at))
+        FROM due WHERE r.obligation_id=due.id AND r.kind='failure'`,[row.id]);
+      // The scheduler normally waits hours. A new fiscal probe must start
+      // on a later whole second even when we accelerate the retry.
+      await new Promise(resolve => setTimeout(resolve, 1010 - Date.now() % 1000));
+      config.renewal.usSaleRetry = false;
+      await job();
+      expect(cancelled.size).toBe(0);
+      expect(attempts).toHaveLength(2);
+      expect((await orderEvidence(runtime, config, orderRef)).saleReviews[0]).toMatchObject({action:'inspect', actor:'operator'});
+      config.renewal.usSaleRetry = true;
+      expect((await orderEvidence(runtime, config, orderRef)).saleReviews[0]).toMatchObject({action:'verify', actor:'worker'});
+      // Link this guest purchase to the test buyer before reading their account.
+      const principalRef = randomUUID();
+      const customerRef = (await installer!.query(`UPDATE public.clients SET principal_id=$2
+        WHERE id=(SELECT client_id FROM public.subscriptions WHERE id=$1) RETURNING id`, [sub, principalRef])).rows[0].id;
+      async function verifyPanels() {
+        const { operationId, ...sale } = (await orderEvidence(runtime, config, orderRef)).saleReviews[0];
+        expect(operationId).toBe(row.renewal_operation_id);
+        const account = await bindings.actions['account.read']({}, { config, commandKey: randomUUID(),
+          actor: { ...actor, principalRef, customerRef } });
+        const { composeAdminPortalActions } = await installed('host/admin-composition.ts');
+        const { dunningListResult } = await installed('shared/operator-operation-schemas.ts');
+        const admin = composeAdminPortalActions({ pool: runtime, authorizeOperator: async () => true });
+        const result = await admin['operator.dunningList']({}, { config, actor: { operatorRef: randomUUID() } });
+        const matches = (item: { subscriptionId: string }) => item.subscriptionId === sub;
+        const subscription = account.value.renewal.subscriptions.find(matches);
+        for (const review of [subscription?.review,
+          dunningListResult.parse(result.value).items.find(matches)]) {
+          expect(review.operationId).toBe(operationId);
+          expect(review.sale).toEqual({ ...sale, observedAt: expect.any(String) });
+        }
+        return subscription.careRevision;
+      }
+      if (!interruption) await verifyPanels();
+      const { reviewFor, renewalReview }: typeof import('../../examples/neutral-store/host/renewal-review.js') =
+        await installed('host/renewal-review.ts');
+      if (interruption === 'pagination' || interruption === 'conflict') {
+        await job();
+        expect(await state()).toMatchObject({ held: true, state: 'waiting', versions: 0 });
+        await job();
+        expect(cancelled.size).toBe(0);
+        expect(attempts).toHaveLength(2);
+        return;
+      }
+      if (interruption === 'uncertain' || interruption === 'cancel' || interruption === 'identity') {
+        let reads = 0;
+        const port: PaymentAdapter['readbackPort'] = paymentAdapter.readbackPort;
+        const close = port.closeDeclinedRenewal!;
+        port.closeDeclinedRenewal = async input => {
+          reads++;
+          return interruption === 'uncertain' ? 'unknown' : close(input);
+        };
+        await job();
+        expect(reads).toBe(1);
+        expect(attempts).toHaveLength(2);
+        if (interruption !== 'uncertain') expect(cancelled.size).toBe(1);
+        else expect(cancelled.size).toBe(0);
+        expect(await state()).toMatchObject({held:true, state:'waiting', versions:0});
+        for (const enabled of [true,false]) {
+          config.renewal.usSaleRetry = enabled;
+          await job();
+          const shared = (await runtime!.query(`${renewalReview(false,72,true,enabled)} SELECT * FROM cases WHERE obligation_id=$1`,[row.id])).rows.map(reviewFor);
+          expect(shared[0].sale).toMatchObject({ collection:'unconfirmed', reason:'payment_unconfirmed', action:'reconcile' });
+          expect((await orderEvidence(runtime, config, orderRef)).saleReviews[0]).toMatchObject({collection:'unconfirmed',action:'reconcile'});
+          expect((await runtime!.query("SELECT public.subscription_retry_decision($1,clock_timestamp())->>'route' AS route",[row.id])).rows[0].route).toBe('reconcile');
+        }
+        expect(reads).toBe(1);
+        expect(attempts).toHaveLength(2);
+        return;
+      }
+      // The first worker loses authority as soon as the successor is
+      // durable. No in-memory admission or tax cache survives its restart.
+      saleOwner.authorized = async () => (await state()).versions === 0;
+      await job();
+      expect(await state()).toMatchObject({ state: 'waiting', versions: 1, status: 'pending', case_id: null });
+      expect(attempts).toHaveLength(2);
+      expect(cancelled.size).toBe(1);
+      expect(taxLifecycle.stats().commits).toBe(0);
+      taxLifecycle = boot();
+      saleOwner.authorized = async () => true;
+      saleOwner.revision = 'different-policy';
+      await job();
+      expect(attempts).toHaveLength(2);
+      saleOwner.revision = 'local-1';
+      if (interruption === 'takeover') {
+        // Expire the original lease after the provider marker commits.
+        // Another worker can claim readback, never the right to send.
+        let claimed = false;
+        saleOwner.authorized = async () => {
+          if (!claimed) {
+            const expired = await installer!.query(`UPDATE public.subscription_retry_readback_leases l
+              SET available_at=clock_timestamp()-interval '1 second'
+              FROM public.subscription_retry_obligations o JOIN public.payment_provider_attempts a
+                ON a.settlement_intent_id=o.settlement_intent_id AND a.status='created'
+              WHERE l.obligation_id=$1 AND o.id=l.obligation_id AND o.state='prepared'
+              RETURNING l.attempt_sequence`, [row.id]);
+            if (expired.rowCount) {
+              const next = await runtime!.query('SELECT public.subscription_retry_job_claim_readback($1,$2,clock_timestamp()) AS deadline',
+                [row.id, expired.rows[0].attempt_sequence]);
+              claimed = !!next.rows[0].deadline;
+            }
+          }
+          return true;
+        };
+        await job();
+        expect(claimed).toBe(true);
+        expect(await state()).toMatchObject({ state: 'prepared', versions: 1, status: 'pending' });
+        await installer!.query(`UPDATE public.subscription_retry_readback_leases SET available_at=clock_timestamp()-interval '1 second'
+          WHERE obligation_id=$1`, [row.id]);
+        await job();
+        expect(attempts).toHaveLength(2);
+        expect((await installer!.query("SELECT renewal_retry ? 'dispatches' AS sent FROM public.tax_transactions WHERE order_id=$1",
+          [row.order_id])).rows).toEqual([{ sent: false }]);
+        return;
+      }
+      const beforeSend = await captureStoreJourney(installer!, 'pre-send');
+      const retry = await job();
+      expect({ state: await state(), retry: retry.retries, calls: attempts.length, cancelled: cancelled.size }).toMatchObject({
+        state: { state: 'prepared', versions: 1, status: 'pending', case_id: null }, calls: 3, cancelled: 1,
+      });
+      const paid = attempts[2]!;
+      expect(paid.payment_method).toBe(attempts[1]!.payment_method);
+      expect(paid.amount).toBe(attempts[1]!.amount);
+      expect(paid.key).toMatch(/^sale-retry:/u);
+      // A signed provider clock has one-second resolution. Confirm on
+      // the next tick to prove capture after calculation without rounding.
+      await new Promise(resolve => setTimeout(resolve, 1010 - Date.now() % 1000));
+      const beforeSettlement = await captureStoreJourney(installer!, 'pre-settlement');
+      const confirm = paymentEvent(paid);
+      // The old webhook process has only an offline tax table. It cannot
+      // report the verified sale and must retain the payment for the worker.
+      expect(await confirm()).toMatchObject({ status: 503 });
+      expect(await state()).toMatchObject({ state: 'recovered', versions: 1, status: 'pending', case_id: null });
+      expect((await runtime!.query("SELECT public.renewal_sale_capture($1)->>'kind' AS kind",[row.order_id])).rows)
+        .toEqual([{ kind: 'verified' }]);
+      const review = async () => (await runtime!.query(`${renewalReview(false, 72, true)}
+        SELECT * FROM cases WHERE obligation_id=$1`,[row.id])).rows.map(reviewFor);
+      const [received] = await review();
+      expect(received).toMatchObject({ sale: { collection: 'received', action: 'review_tax' } });
+      const report = await orderEvidence(runtime, config, orderRef);
+      expect(report.saleReviews).toEqual([{ operationId: received.operationId, ...received.sale, observedAt: expect.any(String) }]);
+      expect(JSON.stringify(report.saleReviews)).not.toContain(paid.id);
+      const careRevision = !interruption ? await verifyPanels() : undefined;
+      const { createTaxPosting } = await installed('host/tax-transactions.ts');
+      const other = createTaxPosting({ pool: runtime, taxLifecycle: boot('different-installation'), includeSubscriptions: true });
+      await expect(other.postPaidOrder(paid.metadata.paymentIntentId)).rejects.toThrow(/^tax_transaction_capture_review$/);
+      expect(await state()).toMatchObject({ status: 'pending' });
+      expect(taxClient.stats()).toEqual({ commits: 0, reversals: 0 });
+      expect(await orderEvidence(runtime, { ...config, id: 'foreign' }, orderRef)).toBeNull();
+      if (!interruption) {
+        // A new address for the next parcel cannot change the paid order being reported.
+        expect(careRevision).toMatch(/^[a-f0-9]{64}$/);
+        const change = await bindings.actions['subscription.address']({
+          subscriptionRef: sub, careRevision, recipientName: 'Example Buyer', phone: input.phone,
+          line1: '2 Market Street', city: 'New York', postalCode: '10001', countryCode: 'US', subdivisionCode: 'NY',
+        }, { config, actor: { ...actor, principalRef, customerRef }, commandKey: randomUUID() });
+        expect(change).toMatchObject({ ok: true, value: { appliesFrom: 'next_parcel', replayed: false } });
+        const { original, future } = (await runtime!.query(`SELECT
+          public.commerce_read_destination('order', $1::uuid) AS original,
+          public.commerce_read_destination('subscription', $2::uuid) AS future`, [row.order_id, sub])).rows[0];
+        expect(original.address).toMatchObject({ line1: input.line1, postalCode: input.postalCode });
+        expect(future.address).toMatchObject({ line1: '2 Market Street', postalCode: '10001' });
+        expect(future.destinationId).not.toBe(original.destinationId);
+      }
+      taxLifecycle = boot();
+      await job();
+      expect(await state()).toMatchObject({ state: 'recovered', status: 'committed' });
+      expect(taxClient.stats()).toEqual({ commits: 1, reversals: 0 });
+      expect(await review()).toEqual([]);
+      expect((await orderEvidence(runtime, config, orderRef)).saleReviews).toEqual([]);
+      expect(await confirm()).toMatchObject({ status: 200 });
+      expect(await confirm()).toMatchObject({ status: 200 });
+      await job();
+      expect(await state()).toMatchObject({ state: 'recovered', versions: 1, status: 'committed', case_id: null });
+      expect(attempts).toHaveLength(3);
+      expect(taxLifecycle.stats().commits).toBe(1);
+      // Consume the same applied payment fact twice through the normal
+      // fulfillment port. A scheduler run does not drive the parcel worker.
+      const { createPostgresPaidFulfillmentHandoffStore } = require('@openlup/platform/fulfillment') as typeof import('@openlup/platform/fulfillment');
+      await installer!.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('sale-proof','simulator',true)");
+      const events = (await installer!.query(`SELECT source_event_id FROM public.payment_truth_events
+        WHERE settlement_intent_id=$1 AND outcome='captured'
+          AND public.payment_truth_readback(id,true)#>>'{event,applicationStatus}'='applied'`, [paid.metadata.paymentIntentId])).rows;
+      expect(events).toHaveLength(1);
+      const handoff = createPostgresPaidFulfillmentHandoffStore(runtime!, 'sale-proof');
+      const delivery = { requestKey: 'sale-paid:' + row.order_id, orderRef: row.order_id, paidFactRef: events[0].source_event_id };
+      const firstDelivery = await handoff.ensureObligation(delivery);
+      expect(firstDelivery).toEqual({ fulfillmentRef: expect.any(String), replayed: false });
+      expect(await handoff.ensureObligation(delivery)).toEqual({ ...firstDelivery, replayed: true });
+      const effects = await installer!.query(`SELECT
+        (SELECT count(*)::int FROM public.payment_truth_events e WHERE e.settlement_intent_id=o.settlement_intent_id
+          AND e.state='settled' AND e.outcome='captured') captures,
+        (SELECT count(*)::int FROM public.subscription_retry_receipts r WHERE r.obligation_id=o.id AND r.kind='recovery') settlements,
+        (SELECT count(*)::int FROM public.subscription_cycles sc WHERE sc.subscription_id=o.subscription_id AND sc.status='paid') paid_cycles,
+        (SELECT count(*)::int FROM public.fulfillment_paid_handoffs h WHERE h.order_id=o.order_id) handoffs,
+        (SELECT count(*)::int FROM public.fulfillment_shipments s WHERE s.order_id=o.order_id) shipments
+        FROM public.subscription_retry_obligations o WHERE o.id=$1`, [row.id]);
+      expect(effects.rows).toEqual([{ captures: 1, settlements: 1, paid_cycles: 2, handoffs: 1, shipments: 1 }]);
+      // Restore real packets after the original store sent and settled.
+      for (const [name, packet] of [['before_send', beforeSend], ['before_settlement', beforeSettlement]] as const) {
+        await bootstrap!.query(`CREATE DATABASE ${name} TEMPLATE recovery OWNER starter_install`);
+        const copy = connectCopy(connection.href, name);
+        try {
+          const freshTarget = await captureStoreJourney(copy.owner, 'destination');
+          const restore = () => restoreConnectedNativeStore({ owner: copy.owner, installation: selection, packet, freshTarget });
+          expect(await restore()).toMatchObject({ replayed: false });
+          expect(await restore()).toMatchObject({ replayed: true });
+          const snapshot = async () => (await copy.owner.query(`SELECT o.state, t.renewal_retry ? 'held' AS held,
+            t.renewal_retry#>>'{versions,0,generation}' AS generation, t.status, o.attempt_sequence
+            FROM public.subscription_retry_obligations o JOIN public.tax_transactions t ON t.order_id=o.order_id WHERE o.id=$1`, [row.id])).rows[0];
+          const saved = await snapshot();
+          expect(saved).toMatchObject({ state: name === 'before_send' ? 'waiting' : 'prepared', status: 'pending', generation: paid.key.slice('sale-retry:'.length) });
+          await copy.owner.query(`COMMENT ON DATABASE ${name} IS 'openlup-neutral-store-demo-v1'`);
+          expect((await copy.owner.query('SELECT FROM public.payment_capture_time_test_qualification')).rowCount).toBe(0);
+          await copy.owner.query('INSERT INTO public.payment_capture_time_test_qualification VALUES (true, now(), $1, $2, $3)',
+            [providerKind, 'signed_webhook', ownAccountRef]);
+          const restart = () => runScheduledRenewal(copy.runtimeUrl, config, { paymentAdapter, paymentRailMode: 'test',
+            capture: createPrivateCapture(join(scratch, name)), diagnostics: true, saleOwner, taxLifecycle: boot() });
+          await restart();
+          await restart();
+          expect(await snapshot()).toMatchObject({ state: saved.state, generation: saved.generation, attempt_sequence:saved.attempt_sequence, status:'pending' });
+          expect(attempts).toHaveLength(3);
+          expect(cancelled.size).toBe(1);
+          expect(taxClient.stats()).toEqual({ commits: 1, reversals: 0 });
+        } finally {
+          await Promise.all([copy.owner.end(), copy.runtime.end()]);
+          await bootstrap!.query(`DROP DATABASE ${name}`);
+        }
+      }
+      // A fresh webhook worker has no cached sale. Resolve the committed
+      // transaction and the successor allocation before reversing it.
+      config.renewal.usSaleRetry = false;
+      const afterRestart = boot();
+      // A cumulative amount is not proof of the refunded positions.
+      expect(await paymentEvent(paid, false, { refund: true })()).toMatchObject({ status: 503 });
+      expect(await state()).toMatchObject({ status: 'committed' });
+      expect(taxClient.stats()).toEqual({ commits: 1, reversals: 0 });
+      // Exercise the fiscal consumer independently with a controlled full
+      // refund receipt. It cannot issue or approve a money refund.
+      const posting = createTaxPosting({ pool: runtime, taxLifecycle: afterRestart, includeSubscriptions: true });
+      const operationId = randomUUID();
+      const receipt = { orderId: row.order_id, refundKind: 'full', operationId,
+        refundEvidenceRef: 'refund:' + operationId, occurredAt: new Date().toISOString() };
+      const offline = createTaxPosting({ pool: runtime, taxLifecycle: createUsTaxLifecycleBridge({ config }), includeSubscriptions: true });
+      for (const invalid of [other, offline]) {
+        await expect(invalid.refund(receipt)).rejects.toThrow('tax_transaction_capture_review');
+        expect(await state()).toMatchObject({ status: 'committed' });
+        expect(taxClient.stats()).toEqual({ commits: 1, reversals: 0 });
+      }
+      await posting.refund(receipt);
+      await posting.refund(receipt);
+      expect(await state()).toMatchObject({ state: 'recovered', versions: 1, status: 'reversed' });
+      expect(taxClient.stats()).toEqual({ commits: 1, reversals: 1 });
+      expect(attempts).toHaveLength(3);
+      return;
+    }
     if (scenario === 'retry') {
       // The service binds eligibility before the first payment. Install a test-only hook
       // at this boundary to exercise the database without enabling a worker.
@@ -863,6 +1235,10 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const expireLease = () => installer!.query(`UPDATE public.tax_transactions
         SET renewal_retry=jsonb_set(renewal_retry,'{claim,leaseUntil}',to_jsonb(now()-interval '1 second')) WHERE order_id=$1`, [row.order_id]);
       await expireLease();
+      const { reviewFor, renewalReview } = await installed('host/renewal-review.ts');
+      const available = await runtime!.query(`${renewalReview(false, 72, true, true)}
+        SELECT * FROM cases WHERE obligation_id=$1`, [row.id]);
+      expect(reviewFor(available.rows[0]).sale).toMatchObject({ action:'verify', actor:'worker' });
       const { claim } = await saleAction('claim');
       expect(claim.taxDate).toBe(firstClaim.claim.taxDate);
       expect(claim.generation).not.toBe(firstClaim.claim.generation);
@@ -1283,8 +1659,12 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
           [key+':finalize',intent,attempt,key,source.fingerprint,paid.id,source.payload,
             {providerCall:true, providerAttemptId:paid.id, providerStatus:'processing'}]);
         const accept = paymentEvent(paid);
-        expect(await accept()).toMatchObject({status:200});
-        expect(await accept()).toMatchObject({status:200});
+        // The SQL-only fixture supplies a synthetic successor. Its offline
+        // tax connection cannot post that calculation, even on redelivery.
+        expect(await accept()).toMatchObject({status:503});
+        expect(await accept()).toMatchObject({status:503});
+        expect((await installer!.query('SELECT status FROM public.tax_transactions WHERE order_id=$1',
+          [row.order_id])).rows).toEqual([{ status: 'pending' }]);
         const verified = await captured();
         expect(verified).toMatchObject({ kind: 'verified', version: proof, installationRef: cfg.installationRef });
         const delayed = await installer!.connect();

@@ -241,16 +241,38 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
     if (!context.actor.operatorRef || !await authorizeOperator(context)) return refused('operator_required');
     const parsed = operatorSchemas.prepareShipmentInput.safeParse(payload);
     if (!parsed.success) return refused('starter_input_invalid');
-    // The database copies the type of the port to the parcel, so an operator prepares one only on a manual port.
-    const { rows: [manual] } = await pool.query('SELECT provider_type FROM public.fulfillment_ports WHERE port_key=$1', [manualFulfillmentPort]);
-    if (manual && manual.provider_type !== 'manual') return refused('starter_fulfillment_port_not_routable');
-    const port = createPostgresFulfillmentCommerceMutationPort(pool, { portKey: manualFulfillmentPort,
-      providerRef: context.config.purchase.stock.providerRef, stockSourceKey: `starter-demo:${context.config.id}` });
+    const db = await pool.connect();
+    let committed = false;
     try {
+      await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      // The database copies the type of the port to the parcel, so an operator prepares one only on a manual port.
+      const { rows: [manual] } = await db.query('SELECT provider_type FROM public.fulfillment_ports WHERE port_key=$1', [manualFulfillmentPort]);
+      if (manual && manual.provider_type !== 'manual') return refused('starter_fulfillment_port_not_routable');
+      // Lock the target order FOR UPDATE before any metadata write so fulfillment_operator_create_order
+      // never upgrades a FOR NO KEY UPDATE lock, and skip writing if this commandKey already created a parcel.
+      await db.query('SELECT id FROM public.commerce_orders WHERE id = $1::uuid FOR UPDATE', [parsed.data.orderRef]);
+      await db.query(`UPDATE public.commerce_orders o
+        SET metadata = o.metadata || jsonb_build_object('selectedDelivery', $2::jsonb)
+        WHERE o.id = $1::uuid AND o.status IN ('paid', 'fulfillment_pending')
+          AND NOT (o.metadata ? 'selectedDelivery')
+          AND o.metadata#>'{runtimeFinalize,selectedDelivery}' IS NULL
+          AND NOT EXISTS (SELECT 1 FROM public.fulfillment_shipments s
+            WHERE s.order_id = o.id OR s.create_idempotency_key = $3)`, [
+        parsed.data.orderRef,
+        JSON.stringify({ providerKind: context.config.purchase.stock.providerRef, carrierKind: 'manual', service: 'standard', deliveryKind: 'courier' }),
+        context.commandKey,
+      ]);
+      const port = createPostgresFulfillmentCommerceMutationPort(db, { portKey: manualFulfillmentPort,
+        providerRef: context.config.purchase.stock.providerRef, stockSourceKey: `starter-demo:${context.config.id}` });
       // An order that already has a first parcel answers with that parcel.
       const value = await port.createCommerceFulfillmentOrder({ actorUserId: context.actor.operatorRef,
         idempotencyKey: context.commandKey, orderId: parsed.data.orderRef });
       if (!('replayed' in value)) return refused('starter_fulfillment_conflict');
+      // Only commit a fresh creation; rolling back a replay guarantees zero side effects on any foreign order.
+      if (!value.replayed) {
+        await db.query('COMMIT');
+        committed = true;
+      }
       return { ok: true, value, replayed: value.replayed };
     } catch (error) {
       if (error instanceof CommerceFulfillmentConflictError) {
@@ -259,6 +281,8 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
       }
       if (error instanceof Error && /^fulfillment_port_not_(?:registered|routable)$/u.test(error.message)) return refused(`starter_${error.message}`);
       throw error;
+    } finally {
+      try { if (!committed) await db.query('ROLLBACK'); } finally { db.release(); }
     }
   };
   const releaseRenewalHold: ActionBinding = async (payload, context) => {

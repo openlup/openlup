@@ -12868,6 +12868,20 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "return-contents-received-condition",
+        "path": "db/platform/migrations/20261227140018_return_contents_received_condition.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_return_contents(uuid)",
+            "beforeSha256": "ec67be8cf5289a7134e4960858dd7a430b0baec0f9641b93231d6969b7da16bb",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19964,6 +19978,17 @@
           "afterSha256": "ada5c0a5663e8584002b5db0a5a611decd0e493b7cbf5e53ff886538fb64125f"
         }
       ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140018_return_contents_received_condition.sql",
+      "sha256": "343feef315e0516e3b23e0353e406bf5fe80b93d89f3b1bc20e772fcd00bac96",
+      "functions": [
+        {
+          "signature": "public.commerce_return_contents(uuid)",
+          "beforeSha256": "ec67be8cf5289a7134e4960858dd7a430b0baec0f9641b93231d6969b7da16bb",
+          "afterSha256": "8634948d818debf6e51b91e474ca4260d4366211d809cbc97d8b93744dd932ec"
+        }
+      ]
     }
   ],
   "managedExactForwards": [
@@ -20128,8 +20153,8 @@
       "prefixSha256": "20e7692fd78ee824189532d5677b19b4f74ee94b2a0401fb455d63c8cc4194df"
     },
     {
-      "path": "supabase/migrations/20261227140017_managed_full_correction.sql",
-      "sha256": "6ef7460899345b94722b2adcae028f48d2e0bd0876b8bf385c1e3383e8c3516e",
+      "path": "supabase/migrations/20261227140019_managed_full_correction.sql",
+      "sha256": "f927ad68d5cae178c1701e088dd162aed49b874dc77fab07656f2afec9e7b45b",
       "prefixSha256": "fefe19564bdd6cd2bb78fb08cfae834ce838337f6d227de968a1bee284aba7a0"
     }
   ]

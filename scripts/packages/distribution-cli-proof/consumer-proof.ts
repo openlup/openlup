@@ -484,14 +484,15 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     checkUpgradeFiles();
   });
   const targetGuide = join(pair.to, "node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md");
-  const renewalEntry = targetRenewalEnablementEntry(
-    existsSync(targetSettings) ? readFileSync(targetSettings, "utf8") : undefined,
-    existsSync(targetGuide) ? readFileSync(targetGuide, "utf8") : undefined,
-  );
+  const targetRegistry = existsSync(targetSettings) ? readFileSync(targetSettings, "utf8") : undefined;
+  const guideText = existsSync(targetGuide) ? readFileSync(targetGuide, "utf8") : undefined;
+  const renewalEntry = targetRenewalEnablementEntry(targetRegistry, guideText);
+  const saleEntry = targetRenewalEnablementEntry(targetRegistry, guideText, "usSaleRetry");
   if (renewalEntry) phase("renewal-enabled-settings-reconciliation", () => {
     const current = readFileSync(settingsHost, "utf8");
-    // Upgrades keep owned files. Apply just the entry as documented in the migration note.
-    const updated = reconcileRenewalEnablement(current, renewalEntry);
+    // Upgrades keep owned files. Apply just the missing declarations.
+    const enabled = reconcileRenewalEnablement(current, renewalEntry);
+    const updated = saleEntry ? reconcileRenewalEnablement(enabled, saleEntry) : enabled;
     if (updated !== current) {
       const reconciled = Buffer.from(updated);
       writeFileSync(settingsHost, reconciled);
@@ -555,6 +556,14 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       assert.deepEqual(setting.change, { file: "owned/renewal.config.ts", symbol: "enabled" });
       assert.equal(observation.state, "file");
       assert.equal(typeof observation.value, "boolean");
+      if (saleEntry) {
+        const { setting: sale, observation: value } = JSON.parse(execFileSync(join(app, "node_modules/.bin/openlup"),
+          ["settings", "--app", "./owned/settings-host.ts", "show", "renewal.usSaleRetry", "--json"],
+          { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 }));
+        assert.deepEqual(sale.change, { file: "owned/renewal.config.ts", symbol: "usSaleRetry" });
+        assert.equal(value.state, "file");
+        assert.equal(value.value, false);
+      }
     });
     if (Object.hasOwn(to.files, "verification-input.ts")) phase("installed-storefront-readiness", () => {
       const result = spawnSync(process.execPath, [starterLifecycle, "verify", "--json"],
