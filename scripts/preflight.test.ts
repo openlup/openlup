@@ -1300,7 +1300,9 @@ describe("shift-left preflight guards and --affected discovery", () => {
       expect(areaGuardTests([path]), path).toContain("scripts/check-client-secret-boundary.test.ts");
       expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(true);
     }
-    for (const name of ["tsconfig.json", "tsconfig.client-types.json", "skeleton-extract.mjs", "client-unit.mjs"]) {
+    for (const name of ["tsconfig.json", "tsconfig.client-types.json", "skeleton-extract.mjs", "client-unit.mjs",
+      "shared/commerce-expectations.ts", "client/main.ts", "templates/owned-client/unit/src/main.tsx",
+      "fixture-browser/payment-element.ts", "browser/card-payment-element.ts"]) {
       const path = "examples/neutral-store/" + name;
       expect(areaGuardTests([path]), path).toContain("scripts/check-client-secret-boundary.test.ts");
       expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(true);

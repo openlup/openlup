@@ -162,8 +162,11 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   root. Use relative imports for files in the same directory.
   Check type dependencies in JSDoc and triple-slash directives too. In the React
   fixture, keep the Playwright adapter and proof files outside browser imports.
-  Both starter layouts generate declarations from owned files. Their inclusion
-  in the declaration build does not make them browser runtime dependencies.
+  Both starter layouts generate declarations from owned files and every
+  shared source. The guard checks imports in all of them. Only import browser
+  modules from the client. The commerce proof, manual fulfillment constant
+  and selling conditions belong to tests, installation or tooling. The
+  inventory records the tool's existing dynamic import by its exact expression.
   [CLIENT_SECRET_BOUNDARY_TRIGGER](../../../scripts/preflight/checks.ts) covers
   the reference app, server, API, UI, storefront, starter clients and shared files,
   fixtures, templates, package import maps, registries and the guard itself.

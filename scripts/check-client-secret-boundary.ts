@@ -378,6 +378,7 @@ const DISTRIBUTION_ROOTS = [
   "examples/neutral-store/templates",
 ] as const;
 const SERVER_FILES = [
+  "examples/neutral-store/shared/fulfillment-port.ts",
   "src/app/renderStream.ts",
   "src/public-reference/entry-server.tsx",
   "examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx",
@@ -395,6 +396,7 @@ const TOOL_FILES = [
   "examples/storefront-fixture-ui/playwright.config.js",
 ] as const;
 const TEST_ROOTS = [
+  "examples/neutral-store/shared/commerce-expectations.ts",
   "examples/storefront-fixture-ui/storefront-adapter.js",
   "examples/storefront-fixture-ui/storefront-proof.json",
   "src/domains/commerce/omsClient.fixtures.ts",
@@ -547,8 +549,10 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   for (const file of files) {
     const rel = relative(root, file).split(sep).join("/");
     const entries = rel.startsWith("src/") ? reference : browser;
-    if (isTestPath(rel) || TEST_ROOTS.some(path => rel === path || rel.startsWith(path + "/"))
-      || [...SERVER_FILES, ...TOOL_FILES].some(path => rel === path)) continue;
+    // Both client declaration builds consume all of shared, including non-browser targets.
+    if (!rel.startsWith("examples/neutral-store/shared/") && (isTestPath(rel)
+      || TEST_ROOTS.some(path => rel === path || rel.startsWith(path + "/"))
+      || [...SERVER_FILES, ...TOOL_FILES].some(path => rel === path))) continue;
     const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, scriptKindForPath(file));
     function check(specifier: string, erased: boolean, pos: number) {
       if (!restrictedImport(root, rel, specifier, entries)) return;
@@ -572,7 +576,9 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
       }
       const specifier = extractModuleSpecifier(node);
       if (specifier === null && ts.isCallExpression(node) && isModuleCall(node)) {
-        findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a literal client import or move module loading to the host." });
+        if (!stale.delete(JSON.stringify([rel, "runtime", node.getText(source)]))) {
+          findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a literal client import or move module loading to the host." });
+        }
       } else if (specifier !== null) check(specifier, typeOnly(node), node.getStart(source));
       // forEachChild skips JSDoc, including adjacent @import and inline import types.
       for (const child of node.getChildren(source)) visit(child);

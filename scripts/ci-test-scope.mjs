@@ -336,6 +336,7 @@ export const CLIENT_HTML_ENTRIES = {
 };
 export const CLIENT_DECLARATION_INPUTS = [
   ...Object.keys(CLIENT_HTML_ENTRIES),
+  'examples/neutral-store/browser/card-payment-element.ts',
   ...OWNED_FILES, ...DECLARATION_INPUTS,
   'scripts/ci-test-scope.mjs',
   'examples/neutral-store/tsconfig.json',

@@ -856,7 +856,8 @@ export function areaGuardTests(changedPaths: readonly string[]): string[] {
       (test) => !excluded.has(test) && !AREA_EXCLUDED_TESTS.has(test) && !test.startsWith("tests/postgres/"),
     ),
   );
-  if (changedPaths.some(path => CLIENT_DECLARATION_INPUTS.includes(path))) {
+  if (changedPaths.some(path => CLIENT_DECLARATION_INPUTS.includes(path)
+    || (path.startsWith("examples/neutral-store/") && CLIENT_SECRET_BOUNDARY_TRIGGER.test(path)))) {
     selected.add("scripts/check-client-secret-boundary.test.ts");
   }
   if (changedPaths.some((path) => CATALOG_BOUNDARY_PREFIXES.some((prefix) => path.startsWith(prefix)))) {

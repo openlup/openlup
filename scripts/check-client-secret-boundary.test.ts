@@ -1,6 +1,7 @@
-import { readdirSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
+import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkClientDistributionBoundary, checkClientSecretBoundary } from "./check-client-secret-boundary.js";
 
@@ -205,6 +206,43 @@ describe("direct client distribution imports", () => {
     expect(checkClientDistributionBoundary(root).map(f => f.file).sort()).toEqual(
       [shared, prefix + full.include[1], prefix + projected.include[1]].sort(),
     );
+  });
+
+  it("derives shared browser targets from the starter entry points including the installed card module", () => {
+    const dir = "examples/neutral-store/";
+    const roots = ["client/main.ts", "templates/owned-client/unit/src/main.tsx", "fixture-browser/payment-element.ts",
+      "browser/card-payment-element.ts"];
+    const reached = new Set(roots);
+    for (const file of reached) {
+      const imports = ts.preProcessFile(readFileSync(dir + file, "utf8"), true, true).importedFiles;
+      for (const { fileName } of imports) {
+        if (!fileName.startsWith(".") && !fileName.startsWith("@starter/")) continue;
+        const target = fileName.startsWith(".") ? posix.join(posix.dirname(file), fileName) : fileName.slice("@starter/".length);
+        if (target.startsWith("../")) continue;
+        const source = target.replace(/\.js$/u, ".ts");
+        if (existsSync(dir + source)) reached.add(source);
+      }
+    }
+    const files = readdirSync(dir + "shared", { recursive: true, encoding: "utf8" })
+      .filter(f => /\.[cm]?[jt]sx?$/u.test(f)).sort();
+    const outside = files.filter(f => !reached.has("shared/" + f));
+    expect(outside).toEqual(["commerce-expectations.ts", "fulfillment-port.ts", "selling-conditions.ts"]);
+    const root = makeTempRoot();
+    inventory(root);
+    const caller = dir + "client/main.ts";
+    const imports = files.flatMap(file => ["../shared/" + file, "@starter/shared/" + file.slice(0, -3)]);
+    writeSource(root, caller, imports.map(name => 'import "' + name + '";').join("\n"));
+    const lines = files.flatMap((f, i) => outside.includes(f) ? [2 * i + 1, 2 * i + 2] : []);
+    expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line])).toEqual(lines.map(line => [caller, line]));
+  });
+
+  it("checks all shared declaration sources even when their runtime belongs to the host or a proof", () => {
+    const root = makeTempRoot();
+    const dir = "examples/neutral-store/shared/";
+    const files = readdirSync(dir).filter(name => name.endsWith(".ts")).map(name => dir + name);
+    inventory(root);
+    for (const file of files) writeSource(root, file, 'export type { X } from "@openlup/core/subscription";');
+    expect(checkClientDistributionBoundary(root).map(f => f.file).sort()).toEqual(files.sort());
   });
 
   it("checks external module targets and refuses inline imports in every shipped HTML entry", () => {
