@@ -313,6 +313,35 @@ describe("direct client distribution imports", () => {
     expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line])).toEqual(invalid.map((_, i) => [main, i + 1]));
   });
 
+  it("rejects imports of every excluded test filename at the caller", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const dir = "examples/neutral-store/client";
+    const stems = ["test", "spec", "nested/test", "nested/spec", "order.test", "order.spec"];
+    const blocked = [...stems];
+    for (const stem of stems) {
+      for (const ext of ["js", "ts", "tsx", "jsx", "mjs", "cjs", "mts", "cts"]) {
+        const name = stem + "." + ext;
+        writeSource(root, dir + "/" + name, 'import "@openlup/core/subscription";');
+        blocked.push(name);
+      }
+    }
+    const main = dir + "/main.ts";
+    writeSource(root, main, [...blocked, "contest.ts", "inspect.js", "test-data.ts"]
+      .map(name => 'import "./' + name + '";').join("\n"));
+    expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line])).toEqual(blocked.map((_, i) => [main, i + 1]));
+  });
+
+  it("checks absolute imports against both the standalone unit and its containing Vite app", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const dir = "examples/storefront-fixture-ui";
+    const unit = dir + "/blocks/src/extensions.ts";
+    writeSource(root, dir + "/main.jsx", 'import "./blocks/src/extensions.ts";');
+    writeSource(root, unit, 'import "/storefront-adapter.js";\nimport "/src/entry-server";\nimport "/src/main.tsx";');
+    expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line])).toEqual([[unit, 1], [unit, 2]]);
+  });
+
   it("uses the fixture's real browser and proof inputs as separate targets", () => {
     const dir = "examples/storefront-fixture-ui";
     const root = makeTempRoot();

@@ -147,8 +147,9 @@ function isSourceFile(path: string): boolean {
   return [...SOURCE_EXTENSIONS].some((ext) => path.endsWith(ext));
 }
 
+const testStem = /(?:^|[./])(?:test|spec)$/u;
 function isTestPath(path: string): boolean {
-  return /(?:^|[./])(?:test|spec)\.[cm]?[tj]sx?$/.test(path) || path.includes(`${sep}tests${sep}`);
+  return testStem.test(path.replace(/\.[cm]?[tj]sx?$/u, "")) || path.includes(`${sep}tests${sep}`);
 }
 
 function isExcludedClientPath(rel: string): boolean {
@@ -438,12 +439,12 @@ const clientUnits = ["examples/neutral-store/templates/owned-client/unit", "exam
 
 function restrictedPath(path: string): boolean {
   const stem = moduleStem(path);
-  return nonClientModules.has(stem)
+  return nonClientModules.has(stem) || testStem.test(stem)
     || TEST_ROOTS.some(item => stem === moduleStem(item))
     || /(?:^|\/)(?:\.[^/]+|node_modules|dist|build|out|coverage|artifacts)(?:\/|$)/u.test(path)
     || /(?:^|\/)package(?:-lock)?$/u.test(stem)
     || /(?:^|\/)(?:server|host|scripts|testing|tests?|testSupport|__tests__)(?:\/|$)/u.test(path)
-    || /(?:\.test|\.spec|\.server|\/(?:vite|playwright(?:\.database)?)\.config)$/u.test(stem)
+    || /(?:\.server|\/(?:vite|playwright(?:\.database)?)\.config)$/u.test(stem)
     || !(DISTRIBUTION_ROOTS.some(dir => path.startsWith(dir + "/")) || ownedModules.has(stem));
 }
 
@@ -494,8 +495,8 @@ function restrictedImport(root: string, file: string, raw: string, entries: Read
   if (name.startsWith("@starter/")) return restrictedPath(posix.join("examples/neutral-store", name.slice("@starter/".length)));
   const unit = clientUnits.find(dir => file.startsWith(dir + "/"));
   if (name.startsWith("/")) {
-    const base = unit ?? ["examples/neutral-store", "examples/storefront-fixture-ui"].find(dir => file.startsWith(dir + "/")) ?? ".";
-    return restrictedPath(posix.join(base, name));
+    const base = ["examples/neutral-store", "examples/storefront-fixture-ui"].find(dir => file.startsWith(dir + "/")) ?? ".";
+    return restrictedPath(posix.join(base, name)) || !!unit && restrictedPath(posix.join(unit, name));
   }
   // Bare imports are exact browser entry points. A framework client does
   // not grant its test utilities, server renderer or a new sibling entry.
