@@ -3106,6 +3106,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/checkout-terms.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/commerce-expectations.ts",
       "class": "public-output"
     },

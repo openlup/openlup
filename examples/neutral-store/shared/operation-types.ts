@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
 import { quoteViewSchema, type QuoteView } from '@openlup/platform/storefront';
-import { checkoutQuoteTotal } from './transport.ts';
+import { checkoutQuoteTotal } from './checkout-terms.ts';
 import { statusWire } from './application-status.ts';
 import type { StoreOperationName } from './api.ts';
 import { isPurchaseSelection, isRecord, matchesExpectedTotal, unsupportedCartField, type PurchaseSelection } from './offer.ts';
@@ -638,7 +638,7 @@ export function checkoutQuoteReview(quote: {
     terms: policy?.data, total: checked.total, checkoutScope: checked.checkoutScope };
 }
 
-export { checkoutPaymentTerms } from './transport.ts';
+export { checkoutPaymentTerms } from './checkout-terms.ts';
 
 export function isOperationValue<K extends TypedOperation>(operation: K, value: unknown): value is OperationValue<K> {
   return managedOperations[operation].result.safeParse(value, { jitless: true }).success;

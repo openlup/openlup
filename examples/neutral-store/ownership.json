@@ -358,6 +358,7 @@
     "test/status-reread.test.ts",
     "client/quote-acceptance.ts",
     "shared/checkout-review.ts",
+    "shared/checkout-terms.ts",
     "shared/checkout-flow.ts",
     "shared/checkout-credentials.ts",
     "shared/checkout-browser.ts",
