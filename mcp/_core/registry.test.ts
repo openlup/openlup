@@ -1,3 +1,4 @@
+import { build } from "vite";
 import { z } from "zod";
 import { describe, expect, it, vi } from "vitest";
 
@@ -8,14 +9,17 @@ import {
   createBffClient,
 } from "./bffClient.js";
 import { createToolRegistry } from "./registry.js";
-import type { McpToolDefinition } from "./toolFromContract.js";
-
-vi.mock("@openlup/platform/operations/server", () => {
-  throw new Error("Tool schema projection must work without the operations server");
-});
+import { toolInputSchema, type McpToolDefinition } from "./toolFromContract.js";
 
 it("projects inline Draft 7 inputs without loading the settings server", async () => {
-  const { toolInputSchema } = await import("./toolFromContract.js");
+  const loaded: string[] = [];
+  await build({
+    configFile: false, publicDir: false, envFile: false, logLevel: "silent",
+    build: { write: false, lib: { entry: "mcp/_core/toolFromContract.ts", formats: ["es"] } },
+    plugins: [{ name: "observe-tool-schema", moduleParsed({ id }) { loaded.push(id); } }],
+  });
+  expect(loaded.some(id => id.endsWith("/mcp/_core/toolFromContract.ts"))).toBe(true);
+  expect(loaded.filter(id => id.includes("/operations/server/"))).toEqual([]);
   const shared = z.string().default("draft");
   const contract = z.strictObject({ first: shared, second: shared });
   const expected = {
