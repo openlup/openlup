@@ -708,6 +708,12 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     const fixture = mode.dataMode === 'fixture' ? mode.fixture.selection(request, origin) : undefined;
     const activeBindings = fixture?.bindings ?? bindings;
+    const publicActor = (name: typeof operation) => {
+      const binding = name === 'storefront.catalogue' ? activeBindings.authenticate.publicCatalogue
+        : name === 'acquisition.submit' ? activeBindings.authenticate.publicAcquisition : undefined;
+      return binding && !isStoreOperation(name) && binding.action === activeBindings.actions[name]
+        ? binding.requester(request) : undefined;
+    };
     let actionCookie: string | undefined;
     const ownedResult = isStoreOperation(operation) ? storeOperations.resultSchema(operation) : undefined;
     const sendActionSuccess = (result: Extract<ActionResult, { ok: true }>, actor?: ActionContext['actor']) => {
@@ -741,7 +747,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         return;
       }
       if (selected) {
-        sendActionSuccess({ ok: true, value: discovery(activeConfig, activeBindings, await activeBindings.authenticate(request)) });
+        const buyer = await activeBindings.authenticate(request);
+        sendActionSuccess({ ok: true, value: discovery(activeConfig, activeBindings, buyer, publicActor('storefront.catalogue') ?? buyer) });
         return;
       }
       sendActionSuccess({ ok: true, value: {
@@ -756,11 +763,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       } });
       return;
     }
-    const publicBinding = operation === 'storefront.catalogue' ? activeBindings.authenticate.publicCatalogue
-      : operation === 'acquisition.submit' ? activeBindings.authenticate.publicAcquisition : undefined;
-    const actor = publicBinding && !isStoreOperation(operation) && publicBinding.action === activeBindings.actions[operation]
-      ? publicBinding.requester(request)
-      : await activeBindings.authenticate(request);
+    const actor = publicActor(operation) ?? await activeBindings.authenticate(request);
     const scope = request.headers[checkoutScopeHeader];
     const checkedOperation = !isStoreOperation(operation) || ownedResult !== undefined;
     const context: ActionContext = { actor, commandKey, receivedAt, config: activeConfig,

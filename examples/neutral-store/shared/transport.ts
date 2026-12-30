@@ -6,7 +6,9 @@ import { isOfferQuoteView } from './checkout-review.ts';
 import { actionPath } from './action-path.ts';
 import type { OperationInput, OperationValue, TypedOperation, TypedStoreOperation } from './operation-types.ts';
 
-export { actionPath };
+import { quoteOnDeviceClock } from './checkout-terms.ts';
+
+export { actionPath, quoteOnDeviceClock };
 
 // Account pages and optional account carts share one invalidation. No account data crosses tabs.
 export const cartSessionEvent = 'openlup:cart-session-changed';
@@ -43,23 +45,6 @@ type TypedAction = TypedOperation | TypedStoreOperation;
 type TypedActionResult<K extends TypedAction> =
   | (Extract<ActionResult, { ok: true }> & { value: OperationValue<K> })
   | Extract<ActionResult, { ok: false }>;
-
-/**
- * Moves the end of a quote to the clock of this device, so that every later check compares like with like. Each call
- * sends one uncached request and the host reads its clock for that request, so the send time is never later than the
- * host's reading: an offer cannot live longer here than there, also after a slow answer. `observedAt` is removed. The
- * end is no longer a host time then, and no second conversion can move it.
- */
-export function quoteOnDeviceClock(value: unknown, sentAt: number): unknown {
-  const observed = isRecord(value) && typeof value.observedAt === 'string' ? Date.parse(value.observedAt) : NaN;
-  if (!isRecord(value) || !Number.isFinite(observed)) return value;
-  const moved = <T extends Record<string, unknown>>(record: T): T => {
-    const until = typeof record.validUntil === 'string' ? Date.parse(record.validUntil) : NaN;
-    return Number.isFinite(until) ? { ...record, validUntil: new Date(until - observed + sentAt).toISOString() } : record;
-  };
-  const { observedAt: _hostTime, ...quote } = moved(value);
-  return { ...quote, ...(isRecord(value.quoteView) ? { quoteView: moved(value.quoteView) } : {}) };
-}
 
 /**
  * Sends one starter action under `commandKey` and reads its answer. It never throws: a lost or unreadable answer

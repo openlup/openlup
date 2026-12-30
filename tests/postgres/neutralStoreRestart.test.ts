@@ -40,7 +40,7 @@ import { actionPath, storefrontV1Path } from '../../examples/neutral-store/share
 import { checkoutScopeHeader } from '../../examples/neutral-store/shared/route-table.ts';
 import { isRecord, validateCart } from '../../examples/neutral-store/shared/offer.ts';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
-  waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
+  reservePort, waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
 const customQuoteShipping = vi.hoisted(() => ({
   resolver: null as null | ((input: { subtotalGrossMinor: number; currency: string }) => Promise<{
@@ -392,9 +392,23 @@ it('shares a subscription receipt across legacy and v1 HTTP and reads the buyer 
   let bindings: ApplicationBindings | undefined;
   let server: ReturnType<typeof createApplication> | undefined;
   try {
-    bindings = await composeNativeBindings(db.runtimeUrl, createOriginPolicy(config, 4319), config, acceptanceKey,
+    const port = await reservePort();
+    const policy = createOriginPolicy(config, port);
+    for (const optIn of [undefined, 'false']) {
+      const options = { captureDirectory };
+      // Exercise an untyped harness passing a string instead of the literal boolean.
+      if (optIn !== undefined) Reflect.set(options, 'localStorefrontTrial', optIn);
+      const off = await composeNativeBindings(db.runtimeUrl, policy, config, acceptanceKey, undefined, options);
+      try {
+        expect(off.localStorefrontTrial).toBeUndefined();
+      } finally {
+        await off.close();
+      }
+    }
+    bindings = await composeNativeBindings(db.runtimeUrl, policy, config, acceptanceKey,
       undefined, { captureDirectory, localStorefrontTrial: true });
-    server = createApplication(bindings, config, 0, { dataMode: 'database' }).listen(0, '127.0.0.1');
+    expect(bindings.localStorefrontTrial).toBe(config);
+    server = createApplication(bindings, config, port, { dataMode: 'database' }).listen(port, '127.0.0.1');
     await once(server, 'listening');
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('test_port_required');
@@ -412,13 +426,22 @@ it('shares a subscription receipt across legacy and v1 HTTP and reads the buyer 
     }
     const status = async () => (await post(storefrontV1Path('application.status'), {})).value;
     expect(await status()).toMatchObject({ contractVersion: 'openlup.storefront/v1', configuration: config.id,
-      operations: { 'checkout.create': { supported: true, bound: true, verified: 'unknown' }, 'account.read': { authorized: false } } });
+      operations: { 'checkout.create': { supported: true, bound: true, verified: 'unknown' },
+        'storefront.catalogue': { bound: true, authorized: true }, 'account.read': { authorized: false } } });
+    expect((await post(storefrontV1Path('storefront.catalogue'), {})).value.products).toHaveLength(1);
     const { termsAccepted, ...input } = cartInput(config, { sku: 'JAR-01', mode: 'subscription' });
+    await expect(post(storefrontV1Path('offer.validate'), input)).rejects.toThrow('starter_input_invalid');
     const { value: quote } = await post(storefrontV1Path('offer.validate'), { ...input, checkoutScope: true });
     if (typeof quote.checkoutScope !== 'string' || !isRecord(quote.renewalNotice)) throw new Error('review_required');
     const body = { ...input, termsAccepted, ...quote.renewalNotice, expectedTotal: quote.expectedTotal,
       ...(typeof quote.quoteAcceptance === 'string' ? { quoteAcceptance: quote.quoteAcceptance } : {}) };
     const key = randomUUID();
+    const otherScope = (quote.checkoutScope.startsWith('0') ? '1' : '0') + quote.checkoutScope.slice(1);
+    const orders = async () => (await db.owner.query('SELECT count(*) FROM public.commerce_orders')).rows[0].count;
+    const before = await orders();
+    await expect(post(storefrontV1Path('checkout.create'), body, key)).rejects.toThrow('starter_input_invalid');
+    await expect(post(storefrontV1Path('checkout.create'), body, key, otherScope)).rejects.toThrow('starter_checkout_review_session_changed');
+    expect(await orders()).toBe(before);
     const { value: created } = await post(actionPath('checkout.create'), body, key, quote.checkoutScope);
     const orderRef = created.orderRef;
     const intents = async () => (await db.owner.query('SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1', [orderRef])).rows;
@@ -427,6 +450,8 @@ it('shares a subscription receipt across legacy and v1 HTTP and reads the buyer 
     const replay = await post(storefrontV1Path('checkout.create'), body, key, quote.checkoutScope);
     expect(replay).toMatchObject({ replayed: true, value: { orderRef, total: quote.expectedTotal } });
     const resume = () => post(storefrontV1Path('checkout.continuation'), { action: 'resume', checkoutScope: quote.checkoutScope, locale: 'en' }, key);
+    await expect(post(storefrontV1Path('checkout.continuation'),
+      { action: 'resume', checkoutScope: otherScope, locale: 'en' }, key)).rejects.toThrow('starter_checkout_session_changed');
     const { value: resumed } = await resume();
     expect(resumed).toMatchObject({ orderRef, total: quote.expectedTotal });
     const ref = { orderRef, token: resumed.token };

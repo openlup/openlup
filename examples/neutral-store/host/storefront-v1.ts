@@ -38,10 +38,12 @@ export const trialStatus = z.strictObject({
   termsRevision: z.string().min(1), operations: z.record(z.enum(names), facts),
 });
 
-export function discovery(config: StoreConfig, bindings: ApplicationBindings, actor: VerifiedActor) {
+export function discovery(config: StoreConfig, bindings: ApplicationBindings,
+  actor: VerifiedActor, catalogueActor: VerifiedActor) {
   // A resource-specific decision needs the actual purchase. Dispatch always rechecks admission.
   const authorized = (name: TrialAction) => {
     if (name === 'application.status') return true;
+    if (name === 'storefront.catalogue') return !actionAdmission(registry[name].admission, catalogueActor);
     if (name === 'account.read') return !actionAdmission(registry[name].admission, actor);
     return 'unknown';
   };
@@ -57,7 +59,8 @@ export function discovery(config: StoreConfig, bindings: ApplicationBindings, ac
   };
 }
 
-const resume = registry['checkout.continuation'].input.options[0].required({ checkoutScope: true }).strict();
+const resume = registry['checkout.continuation'].input.options[0]
+  .required({ checkoutScope: true }).extend({ locale: trialStatus.shape.locale }).strict();
 export const checkoutScope = resume.shape.checkoutScope;
 const empty = z.strictObject({});
 export const inputs = {

@@ -862,7 +862,9 @@ test('storefront v1 shares provider facts and rejects out-of-profile actions bef
     (item: { operation: string }) => item.operation === 'checkout.create').bound;
   assert.equal(await legacyBound(), false);
   assert.equal((await status()).status, 404);
-  Object.assign(bindings, { localStorefrontTrial: config, sandboxPayments: true, offlineMixedQuotes: true });
+  Object.assign(bindings, { sandboxPayments: true, offlineMixedQuotes: true });
+  assert.equal((await status()).status, 404);
+  bindings.localStorefrontTrial = config;
   const first = await status();
   assert.equal(first.status, 200);
   assert.equal(first.body.value.contractVersion, 'openlup.storefront/v1');
@@ -876,9 +878,25 @@ test('storefront v1 shares provider facts and rejects out-of-profile actions bef
   bindings.authenticate = pendingBindings().authenticate;
   const denied = await post(storefrontV1Path('account.read'));
   assert.equal(denied.body.code, 'customer_session_required');
+  const { managedOperations } = await import('../shared/operation-types.ts');
+  const scope = 'a'.repeat(64);
+  const target = { orderRef: randomUUID(), attemptRef: randomUUID(), outcome: 'captured' };
+  const reached = async () => { calls++; return { ok: false as const, code: 'starter_dependency_unavailable' }; };
+  bindings.actions['checkout.payment'] = reached;
+  bindings.actions['checkout.continuation'] = reached;
+  for (const [operation, input] of [
+    ['checkout.continuation', { action: 'abandon', checkoutScope: scope, locale: 'en' }],
+    ['checkout.continuation', { action: 'resume', locale: 'en' }],
+    ['checkout.continuation', { action: 'resume', checkoutScope: scope }],
+    ['checkout.continuation', { action: 'resume', checkoutScope: scope, locale: 'pl' }],
+    ['checkout.payment', { action: 'simulate', ...target }],
+    ['checkout.payment', { action: 'inspect', ...target }],
+  ] as const) {
+    assert.ok(managedOperations[operation].input.safeParse(input).success);
+    assert.equal((await post(storefrontV1Path(operation), input)).status, 400, operation);
+    assert.equal(calls, 0);
+  }
   for (const [operation, input, expected] of [
-    ['checkout.continuation', { action: 'abandon' }, 400], ['checkout.continuation', { action: 'resume' }, 400],
-    ['checkout.payment', { action: 'simulate' }, 400], ['checkout.payment', { action: 'inspect', outcome: 'captured' }, 400],
     ['checkout.paymentSimulate', {}, 404], ['payment.simulate', {}, 404], ['checkout.recovery', {}, 404],
     ['checkout.create', {}, 400], ['offer.validate', {}, 400], ['account.read', { saveOfferFor: 'another' }, 400],
     ['operator.bundle', {}, 404], ['store.proposal', {}, 404], ['application.status', { extra: 1 }, 400],

@@ -1002,7 +1002,8 @@ on the quote. Show the returned total and renewal terms before acceptance.
 For `checkout.create`, send that scope in the checkout scope header. Keep the
 original command key and scope through uncertain results. Let the existing
 continuation controller own replay. `checkout.continuation` accepts only
-resume with the original scope. Use `checkout.payment` for inspection,
+resume with the original scope, command key and discovered locale (`en`).
+Use `checkout.payment` for inspection,
 `checkout.read` for order status and `account.read` for the signed-in buyer's
 subscriptions. The store owns login and simulation.
 

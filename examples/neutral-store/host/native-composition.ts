@@ -1508,7 +1508,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(paymentElement ? { paymentElement } : {}),
     ...(Object.keys(ownedSeams).length > 0 ? { ownedSeams } : {}),
     sandboxPayments: sandboxWrites,
-    ...(options?.localStorefrontTrial && sandboxWrites && !configuredPaymentAdapter && explicitLocalTax
+    ...(options?.localStorefrontTrial === true && sandboxWrites && !configuredPaymentAdapter && explicitLocalTax
       && privateCapture && delivery.mode === 'capture' && Object.values(providerStatus).every(p => p.bound && p.localDefault)
       ? { localStorefrontTrial: config } : {}),
     offlineMixedQuotes: exclusiveTax?.offline === true,
