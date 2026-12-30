@@ -37,9 +37,10 @@ export function deriveOrderMoney(
   if (order.discount_cents < 0 || order.discount_cents > order.subtotal_cents) {
     issueCodes.add("product_discount_out_of_range");
   }
+  const preTaxTotal = order.subtotal_cents - order.discount_cents + shippingEffective;
   if (
-    order.subtotal_cents - order.discount_cents + shippingEffective
-    !== order.total_cents
+    preTaxTotal !== order.total_cents
+    && !(order.tax_cents > 0 && preTaxTotal + order.tax_cents === order.total_cents)
   ) {
     issueCodes.add("header_equation_mismatch");
   }

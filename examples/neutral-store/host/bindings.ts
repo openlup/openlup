@@ -15,7 +15,7 @@ import { bindCatalogueOffers, evaluateOffer, isRecord, parseCheckoutCart, select
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
 import type { PgQueryExecutor } from '@openlup/platform/data';
-import type { installationFinding } from '../shared/refusals.ts';
+import { starterDiagnostic, type installationFinding } from '../shared/refusals.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import type { composeCatalogueStorefront } from './catalogue-storefront.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
@@ -161,11 +161,15 @@ export function requesterKeyFor(request: IncomingMessage): string | undefined {
 
 export const digestAddress = (address: string) => createHash('sha256').update(address).digest('hex');
 
-export const requesterKeyRefusal = () => new Error('OPENLUP_E_STARTER_REQUESTER_KEY_INVALID\n'
-  + 'Observed: The requesterKey option of composeNativeBindings is not a function or returned a value that is not a digest.\n'
-  + 'Cause: Quotas are keyed on a lowercase 64-hex SHA-256 digest of the requester, or on no key at all.\n'
-  + 'Fix: Pass a function that returns such a digest, for example of a verified client address, or undefined.\n'
-  + 'Recheck: Restart the host and repeat the request.');
+export const requesterKeyRefusal = () => {
+  const code = 'OPENLUP_E_STARTER_REQUESTER_KEY_INVALID' as const;
+  const error = Object.assign(new Error(`${code}\n`
+    + 'Observed: The requesterKey option of composeNativeBindings is not a function or returned a value that is not a digest.\n'
+    + 'Cause: Quotas are keyed on a lowercase 64-hex SHA-256 digest of the requester, or on no key at all.\n'
+    + 'Fix: Pass a function that returns such a digest, for example of a verified client address, or undefined.\n'
+    + 'Recheck: Restart the host and repeat the request.'), { code });
+  return starterDiagnostic(code, error);
+};
 
 /** Checks a requester key replacement. A value that is not a function is refused
  * at once, at composition. A returned value that is not a digest throws the same

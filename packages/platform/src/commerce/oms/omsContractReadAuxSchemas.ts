@@ -8,6 +8,7 @@ export const omsPricingSummarySchema = z.object({
   shipping: commerceMoneySchema,
   shippingDiscount: commerceMoneySchema,
   discountTotal: commerceMoneySchema,
+  tax: commerceMoneySchema.optional(),
   finalTotal: commerceMoneySchema,
   source: z.literal("order_columns"),
 }).strict();

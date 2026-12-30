@@ -830,6 +830,14 @@ describe("openlup brief CLI", () => {
     expect(missingArg.status).toBe(64);
     expect(JSON.parse(missingArg.stdout)).toMatchObject({ formatVersion: 1, state: "refused", exitCode: 64 });
   });
+
+  it("lists openlup brief schema and check in top-level --help", () => {
+    const help = runCli("--help");
+    expect(help.status, help.stderr).toBe(0);
+    expect(help.stderr).toBe("");
+    expect(help.stdout).toContain("openlup brief schema [--json]");
+    expect(help.stdout).toContain("openlup brief check <file> [--json]");
+  });
 });
 
 /** One mistake: the fields it writes, the findings it gives, and the change itself. */

@@ -266,6 +266,48 @@ describe("deriveOrderMoney", () => {
       "unit_price_cents, total_cents, discount_allocated_cents, effective_total_cents, effective_net_cents, vat_rate_bps",
     );
   });
+
+  it("reconciles tax-exclusive header totals without flagging header_equation_mismatch", () => {
+    const exclusive = deriveOrderMoney({
+      id: "order-us-exclusive",
+      currency: "USD",
+      subtotal_cents: 10_000,
+      discount_cents: 1_000,
+      shipping_cents: 500,
+      shipping_discount_cents: 0,
+      tax_cents: 888,
+      total_cents: 10_388,
+    }, undefined, () => {});
+    expect(exclusive.reconciled).toBe(true);
+    expect(exclusive.issueCodes).toEqual([]);
+    expect(exclusive.tax).toBe(888);
+
+    const mismatched = deriveOrderMoney({
+      id: "order-us-exclusive-bad",
+      currency: "USD",
+      subtotal_cents: 10_000,
+      discount_cents: 1_000,
+      shipping_cents: 500,
+      shipping_discount_cents: 0,
+      tax_cents: 888,
+      total_cents: 10_389,
+    }, undefined, () => {});
+    expect(mismatched.reconciled).toBe(false);
+    expect(mismatched.issueCodes).toEqual(["header_equation_mismatch"]);
+
+    const negativeTax = deriveOrderMoney({
+      id: "order-negative-tax",
+      currency: "USD",
+      subtotal_cents: 10_000,
+      discount_cents: 0,
+      shipping_cents: 0,
+      shipping_discount_cents: 0,
+      tax_cents: -100,
+      total_cents: 9_900,
+    }, undefined, () => {});
+    expect(negativeTax.reconciled).toBe(false);
+    expect(negativeTax.issueCodes).toEqual(["header_equation_mismatch"]);
+  });
 });
 
 // Captured from d2cda7d5's implementation with the same neutral input corpus.

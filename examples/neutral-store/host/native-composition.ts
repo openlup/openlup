@@ -1343,7 +1343,19 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       if (row.status !== 'delivered' || !row.delivered_at) return refused('delivery_alignment_replacement_not_delivered');
       // Confirmation settles all open cases on the order for this subscription.
       if (row.outstanding) return refused('delivery_alignment_newer_replacement_undelivered');
-      if (!row.case_id) return refused('delivery_alignment_case_not_found');
+      if (!row.case_id) {
+        const { rows: [control] } = await db.query(
+          'SELECT mode FROM public.subscription_delivery_alignment_control WHERE singleton',
+        ).catch(() => ({ rows: [] as { mode?: unknown }[] }));
+        const mode = typeof control?.mode === 'string' ? control.mode : null;
+        const enableHint = `Run \`./lifecycle delivery preview auto_align --configuration ${context.config.id}\` and \`./lifecycle delivery apply auto_align <revision> --configuration ${context.config.id}\`.`;
+        return {
+          ...refused('delivery_alignment_case_not_found'),
+          ...(mode && mode !== 'auto_align'
+            ? { message: `No open delivery-alignment case exists because delivery alignment mode is "${mode}" rather than "auto_align".`, fix: enableHint }
+            : { fix: `Verify that an open delivery-alignment case exists for this order and that delivery alignment is set to auto_align. ${enableHint}` }),
+        };
+      }
       const { rows: [confirmed] } = await db.query(
         "SELECT public.subscription_delivery_alignment_confirm_replacement($1, 'customer_confirmed_delivery') AS result",
         [row.case_id]);

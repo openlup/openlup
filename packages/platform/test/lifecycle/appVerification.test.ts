@@ -917,6 +917,48 @@ describe("truthful readiness JSON contract", () => {
       expect(mismatch.body.nextAction?.recheck, field).not.toContain("{scenario}");
     }
 
+    const recheckByTier = {
+      fixture_preview: "npm run proof:fixture -- --scenario {scenario} --width {width}",
+      postgres_sandbox: "npm run proof:postgres -- --scenario {scenario} --width {width}",
+    };
+    const tierExpected = { buildDigest: digest, configDigest: "sha256:expected", origin: "http://127.0.0.1:4319", mode: "local", version: "1.23.0" };
+    const fixtureMismatch = await runVerifyInProcess(readyStoreInput({
+      recheckByTier,
+      readinessMeta: {
+        proofExpected: tierExpected,
+        proofObserved: { ...tierExpected, buildDigest: "sha256:stale", time: "2030-01-15T12:00:00.000Z", scope: "fixture_preview:local" },
+      },
+    }));
+    expect(fixtureMismatch.exitCode).toBe(2);
+    expect(fixtureMismatch.body.items).toContainEqual(expect.objectContaining({
+      id: "proof:storefront", passed: null, code: "OPENLUP_E_PROOF_MISMATCH", recheck: "npm run proof:fixture",
+    }));
+    expect(fixtureMismatch.body.nextAction).toMatchObject({
+      code: "OPENLUP_E_PROOF_MISMATCH", command: "npm run proof:fixture", recheck: "npm run proof:fixture",
+    });
+
+    const pgMismatch = await runVerifyInProcess(readyStoreInput({
+      recheckByTier,
+      readinessMeta: {
+        proofExpected: tierExpected,
+        proofObserved: { ...tierExpected, configDigest: "sha256:stale", time: "2030-01-15T12:00:00.000Z", scope: "postgres_sandbox:local" },
+      },
+    }));
+    expect(pgMismatch.body.nextAction).toMatchObject({
+      code: "OPENLUP_E_PROOF_MISMATCH", command: "npm run proof:postgres", recheck: "npm run proof:postgres",
+    });
+
+    const unknownTierMismatch = await runVerifyInProcess(readyStoreInput({
+      recheckByTier,
+      readinessMeta: {
+        proofExpected: tierExpected,
+        proofObserved: { ...tierExpected, version: "1.22.0", time: "2030-01-15T12:00:00.000Z", scope: "unknown_tier:local" },
+      },
+    }));
+    expect(unknownTierMismatch.body.nextAction).toMatchObject({
+      code: "OPENLUP_E_PROOF_MISMATCH", command: "npm run proof:postgres", recheck: "npm run proof:postgres",
+    });
+
     const failedInput = readyStoreInput();
     (failedInput.storefront!.judgedVerdicts as StorefrontVerdict[])[0]!.result = "failed";
     const witnessed = await runVerifyInProcess(failedInput);

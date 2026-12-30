@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultOmsFulfillmentDebug, omsOrderDetailSchema } from "../../src/commerce/index.js";
+import { defaultOmsFulfillmentDebug, omsOrderDetailSchema, omsPricingSummarySchema } from "../../src/commerce/index.js";
 import { deliveryContactFixture } from "./omsNeutralFixtures.js";
 import {
   adminCommerceOrderDetailResponseSchema,
@@ -330,5 +330,12 @@ describe("commerce OMS contracts", () => {
 
     expect(parsed.order.operations).toEqual([]);
     expect(parsed.order.paymentTransitions).toHaveLength(1);
+  });
+
+  it("accepts optional tax in omsPricingSummarySchema while preserving strict rejection", () => {
+    expect(omsPricingSummarySchema.parse(pricingSummary)).toEqual(pricingSummary);
+    const withTax = { ...pricingSummary, tax: { amountMinor: 888, currency: "USD" }, finalTotal: { amountMinor: 13788, currency: "USD" } };
+    expect(omsPricingSummarySchema.parse(withTax)).toEqual(withTax);
+    expect(omsPricingSummarySchema.safeParse({ ...withTax, extra: true }).success).toBe(false);
   });
 });

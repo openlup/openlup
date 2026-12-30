@@ -282,6 +282,11 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_dev_origin_invalid: fixtureStartup('Use a canonical HTTP localhost, 127.0.0.1 or [::1] origin on a separate port, with a loopback listener.'),
   starter_trusted_proxy_invalid: fixtureStartup('Name the one IP address from which the reverse proxy connects, for a host with a database. A Compose store also accepts OPENLUP_STARTER_TRUSTED_PROXY=gateway.'),
   starter_trusted_proxy_conflict: fixtureStartup('Remove the trusted proxy option, or remove requesterKey from owned/host-mount.ts.'),
+  OPENLUP_E_STARTER_REQUESTER_KEY_INVALID: {
+    cause: 'Quotas are keyed on a lowercase 64-hex SHA-256 digest of the requester, or on no key at all.',
+    fix: 'Pass a function that returns such a digest, for example of a verified client address, or undefined.',
+    recheck: 'Restart the host and repeat the request.',
+  },
   starter_dev_platform_unsupported: fixtureStartup('Run the development command on macOS or Linux.'),
   starter_host_policy_invalid: fixtureStartup('Use canonical HTTPS or loopback HTTP origins in font-src, img-src, style-src, connect-src or media-src in owned/host-policy.json.'),
   starter_proof_database_configuration_count: {

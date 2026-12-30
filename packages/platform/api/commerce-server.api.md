@@ -407,6 +407,7 @@ type OmsPricingSummary = {
     shipping: CommerceMoney;
     shippingDiscount: CommerceMoney;
     discountTotal: CommerceMoney;
+    tax?: undefined | CommerceMoney;
     finalTotal: CommerceMoney;
     source: "order_columns";
 };

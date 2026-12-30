@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildOmsOrderRowCore } from "../../src/commerce/model/omsReadModelRowCore.js";
-import { deriveOmsOrderMoney } from "../../src/commerce/model/omsReadModelPricing.js";
+import { deriveOmsOrderMoney, pricingSummaryForOrder } from "../../src/commerce/model/omsReadModelPricing.js";
 import { mapCustomer } from "../../src/commerce/model/omsReadModelHelpers.js";
 import type {
   OmsAccountingInvoiceRow,
@@ -171,5 +171,25 @@ describe("OMS order row core", () => {
 
     expect(with_.row).toEqual(without.row);
     expect(with_.fulfillment.providerEvidence.length).toBe(without.fulfillment.providerEvidence.length + 1);
+  });
+
+  it("populates optional tax in pricingSummaryForOrder when tax_cents is positive and omits it when zero or null", () => {
+    const exclusiveOrder: OmsOrderRow = {
+      ...order,
+      currency: "USD",
+      subtotal_cents: 10000,
+      discount_cents: 0,
+      shipping_cents: 500,
+      shipping_discount_cents: 0,
+      tax_cents: 888,
+      total_cents: 11388,
+    };
+    const exclusiveSummary = pricingSummaryForOrder(exclusiveOrder);
+    expect(exclusiveSummary.tax).toEqual({ amountMinor: 888, currency: "USD" });
+    expect(exclusiveSummary.finalTotal).toEqual({ amountMinor: 11388, currency: "USD" });
+    expect(deriveOmsOrderMoney(exclusiveOrder).reconciled).toBe(true);
+
+    expect(pricingSummaryForOrder({ ...order, tax_cents: 0 }).tax).toBeUndefined();
+    expect(pricingSummaryForOrder({ ...order, tax_cents: null }).tax).toBeUndefined();
   });
 });

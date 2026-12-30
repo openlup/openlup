@@ -48,6 +48,7 @@ export function pricingSummaryForOrder(
       orderMoney.productDiscount + orderMoney.shippingDiscount,
       order.currency,
     ),
+    ...(orderMoney.tax > 0 ? { tax: money(orderMoney.tax, order.currency) } : {}),
     finalTotal: money(orderMoney.total, order.currency),
     source: "order_columns",
   };

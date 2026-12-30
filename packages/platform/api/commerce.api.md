@@ -971,6 +971,7 @@ type OmsPricingSummary = {
     shipping: CommerceMoney;
     shippingDiscount: CommerceMoney;
     discountTotal: CommerceMoney;
+    tax?: undefined | CommerceMoney;
     finalTotal: CommerceMoney;
     source: "order_columns";
 };
@@ -3144,6 +3145,10 @@ export declare function baseOrder(input: {
             amountMinor: number;
             currency: string;
         };
+        tax?: undefined | {
+            amountMinor: number;
+            currency: string;
+        };
         finalTotal: {
             amountMinor: number;
             currency: string;
@@ -3552,6 +3557,10 @@ export declare const omsPricingSummarySchema: z.ZodObject<{
         amountMinor: z.ZodNumber;
         currency: z.ZodString;
     }, z.core.$strict>;
+    tax: z.ZodOptional<z.ZodObject<{
+        amountMinor: z.ZodNumber;
+        currency: z.ZodString;
+    }, z.core.$strict>>;
     finalTotal: z.ZodObject<{
         amountMinor: z.ZodNumber;
         currency: z.ZodString;
@@ -4056,6 +4065,10 @@ export declare const omsOrderListItemSchema: z.ZodObject<{
             amountMinor: z.ZodNumber;
             currency: z.ZodString;
         }, z.core.$strict>;
+        tax: z.ZodOptional<z.ZodObject<{
+            amountMinor: z.ZodNumber;
+            currency: z.ZodString;
+        }, z.core.$strict>>;
         finalTotal: z.ZodObject<{
             amountMinor: z.ZodNumber;
             currency: z.ZodString;
@@ -4356,6 +4369,10 @@ export declare const omsOrderDetailSchema: z.ZodObject<{
             amountMinor: z.ZodNumber;
             currency: z.ZodString;
         }, z.core.$strict>;
+        tax: z.ZodOptional<z.ZodObject<{
+            amountMinor: z.ZodNumber;
+            currency: z.ZodString;
+        }, z.core.$strict>>;
         finalTotal: z.ZodObject<{
             amountMinor: z.ZodNumber;
             currency: z.ZodString;
@@ -5088,6 +5105,10 @@ export declare const adminCommerceOrdersListResponseSchema: z.ZodObject<{
                 amountMinor: z.ZodNumber;
                 currency: z.ZodString;
             }, z.core.$strict>;
+            tax: z.ZodOptional<z.ZodObject<{
+                amountMinor: z.ZodNumber;
+                currency: z.ZodString;
+            }, z.core.$strict>>;
             finalTotal: z.ZodObject<{
                 amountMinor: z.ZodNumber;
                 currency: z.ZodString;
@@ -5299,6 +5320,10 @@ export declare const adminCommerceOrderDetailResponseSchema: z.ZodObject<{
                 amountMinor: z.ZodNumber;
                 currency: z.ZodString;
             }, z.core.$strict>;
+            tax: z.ZodOptional<z.ZodObject<{
+                amountMinor: z.ZodNumber;
+                currency: z.ZodString;
+            }, z.core.$strict>>;
             finalTotal: z.ZodObject<{
                 amountMinor: z.ZodNumber;
                 currency: z.ZodString;
