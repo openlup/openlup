@@ -265,15 +265,15 @@ it('installs qualified-admin installer-managed on empty PG16, refuses misdirecte
   let quoteExpectedTotal: unknown;
   let quoteRenewalNotice: Record<string, unknown> | undefined;
   try {
-    const health = await rawHttp(host1.port, 'GET', '/healthz', { Host: 'internal.railway.local' });
+    const health = await rawHttp(host1.port, 'GET', '/healthz', { Host: 'internal.paas.local' });
     expect(health.status).toBe(200);
     expect(health.body).toBe('{"ok":true}');
 
-    const headHealth = await rawHttp(host1.port, 'HEAD', '/healthz', { Host: 'internal.railway.local' });
+    const headHealth = await rawHttp(host1.port, 'HEAD', '/healthz', { Host: 'internal.paas.local' });
     expect(headHealth.status).toBe(200);
     expect(headHealth.body).toBe('');
 
-    const badConfigHost = await rawHttp(host1.port, 'GET', '/api/config', { Host: 'internal.railway.local' });
+    const badConfigHost = await rawHttp(host1.port, 'GET', '/api/config', { Host: 'internal.paas.local' });
     expect(badConfigHost.status).toBe(403);
     expect(JSON.parse(badConfigHost.body)).toMatchObject({ ok: false, code: 'starter_local_host_required' });
 

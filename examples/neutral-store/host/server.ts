@@ -136,7 +136,11 @@ async function readDatabaseUrl(file: string): Promise<string> {
 async function assertPrivateHostFiles(files: readonly (string | undefined)[]): Promise<void> {
   for (const file of files) {
     if (file === undefined) continue;
-    const path = await realpath(file).catch(async () => resolve(await realpath(pathDirname(file)).catch(() => pathDirname(file)), pathBasename(file)));
+    let cursor = resolve(file), path = cursor;
+    for (const tail: string[] = [];;) {
+      try { path = resolve(await realpath(cursor), ...tail); break; }
+      catch { const parent = pathDirname(cursor); if (parent === cursor) break; tail.unshift(pathBasename(cursor)); cursor = parent; }
+    }
     if (inServedRoot(path) || inServedRoot(resolve(file))) {
       throw fixtureStartupError(fixtureRefusal('starter_host_credential_file_exposed',
         'A host credential file is inside the supplied static root.', 'Files in the static root can be served over HTTP.',
@@ -989,9 +993,8 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       { ...(frameAncestor ? { frameAncestor } : {}), separateOriginCookies: origins.length > 1 || Boolean(options.devOrigin) }) };
   } else {
     const publicationPasswordFile = options.cataloguePublicationPasswordFile;
-    const persistedQuoteKeyFile = options.quoteAcceptanceKeyFile === undefined && portableEnv.quoteAcceptanceKeyring === undefined
-      ? resolve(portableEnv.dataDir, 'quote-acceptance-keyring.json') : undefined;
-    await assertPrivateHostFiles([options.quoteAcceptanceKeyFile, persistedQuoteKeyFile, publicationPasswordFile, runtimeMounted() ? runtimeTarget : undefined]);
+    await assertPrivateHostFiles([options.quoteAcceptanceKeyFile, portableEnv.dataDir, resolve(portableEnv.dataDir, 'quote-acceptance-keyring.json'),
+      resolve(portableEnv.dataDir, 'captured-messages'), publicationPasswordFile, runtimeMounted() ? runtimeTarget : undefined]);
     const publicationPassword = publicationPasswordFile
       ? (await readFile(publicationPasswordFile, 'utf8').catch(() => { throw new Error('starter_catalogue_publication_password_missing'); })).trim()
       : portableEnv.publicationPassword;

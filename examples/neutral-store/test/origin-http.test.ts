@@ -297,6 +297,10 @@ test('portable host env resolves PORT, TLS DATABASE_URL, OPENLUP_PUBLIC_ORIGIN, 
   assert.equal(parsePortableHostArguments(['--managed-cutover-file', '/private/cutover.json'], dbEnv, false).options.managedCutoverFile, '/private/cutover.json');
   assert.throws(() => parsePortableHostArguments(['--dev-origin', 'http://127.0.0.1:4321'], { PORT: '4321' }, false), /starter_dev_origin_invalid/);
   assert.equal(parsePortableHostArguments(['--dev-origin', 'http://127.0.0.1:4319'], { PORT: '8080' }, false).portable.port, 8080);
+  assert.equal(parsePortableHostArguments([], { PORT: '80' }, false).portable.port, 80);
+  assert.equal(parsePortableHostArguments([], { PORT: '443' }, false).portable.port, 443);
+  assert.equal(parsePortableHostArguments(['--dev-origin', 'http://127.0.0.1:4319'], { PORT: '80' }, false).portable.port, 80);
+  assert.throws(() => parsePortableHostArguments(['--dev-origin', 'http://127.0.0.1:80'], { PORT: '80' }, false), /starter_dev_origin_invalid/);
 
   // Role-name agnostic restricted runtime check (rejects superuser, bypassrls, createrole, createdb, replication, db owner)
   const restricted = { login: 'app_rt', role: 'app_rt', rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false, is_db_owner: false };
@@ -327,11 +331,17 @@ test('host refuses OPENLUP_DATA_DIR inside default static root and lifecycle val
 
     const linkPath = resolve(directory, 'data-link');
     await symlink(resolve(directory, 'dist'), linkPath);
-    const exposedLink = await children.run(process.execPath, ['--experimental-strip-types', 'host/server.ts'], {
-      cwd: directory, env: { PATH: env.PATH ?? '', OPENLUP_DATA_DIR: linkPath },
-    });
-    assert.notEqual(exposedLink.status, 0);
-    assert.match(exposedLink.stderr, /starter_host_credential_file_exposed/u);
+    for (const badEnv of [
+      { OPENLUP_DATA_DIR: linkPath },
+      { OPENLUP_DATA_DIR: resolve(linkPath, 'nested/deep') },
+      { OPENLUP_DATA_DIR: resolve(directory, 'dist'), OPENLUP_QUOTE_ACCEPTANCE_KEY: 'q'.repeat(32) },
+    ]) {
+      const refused = await children.run(process.execPath, ['--experimental-strip-types', 'host/server.ts'], {
+        cwd: directory, env: { PATH: env.PATH ?? '', ...badEnv },
+      });
+      assert.notEqual(refused.status, 0, JSON.stringify(badEnv));
+      assert.match(refused.stderr, /starter_host_credential_file_exposed/u, JSON.stringify(badEnv));
+    }
 
     const badTrusted = await children.run(process.execPath, [
       'lifecycle.mjs', 'install', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db',

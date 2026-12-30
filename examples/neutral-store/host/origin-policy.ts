@@ -55,9 +55,11 @@ export function parsePortableHostArguments(rawArgs: readonly string[], sourceEnv
   const envDatabaseUrl = readEnv && !(modeIndex >= 0 && rawArgs[modeIndex + 1] === 'fixture')
     && !rawArgs.includes('--database-url') && !rawArgs.includes('--database-url-file') && !mounted ? parseEnvDatabaseUrl(sourceEnv.DATABASE_URL) : undefined;
   const envPort = readEnv && !rawArgs.includes('--port') ? parseEnvPort(sourceEnv.PORT) : undefined;
-  const argsForParse = envPort === undefined ? rawArgs : [...rawArgs, '--port', String(envPort)];
-  const options = parseHostArguments(argsForParse, true, mounted || Boolean(envDatabaseUrl));
-  return { options, portable: resolvePortableHostEnv(options, argsForParse, readEnv ? sourceEnv : {}, mounted, envDatabaseUrl) };
+  const parsePort = envPort === undefined ? undefined : envPort >= 1024 ? envPort : ['http://127.0.0.1:4319', 'http://localhost:4319', 'http://[::1]:4319'].some(o => rawArgs.includes(o)) ? 4320 : undefined;
+  const options = parseHostArguments(parsePort === undefined ? rawArgs : [...rawArgs, '--port', String(parsePort)], true, mounted || Boolean(envDatabaseUrl));
+  if (envPort !== undefined && envPort < 1024 && options.devOrigin !== undefined && Number(new URL(options.devOrigin).port) === envPort)
+    throw badPortable('starter_dev_origin_invalid', 'The development origin or listener is invalid.', 'The development server and host use distinct ports on loopback.', 'Use --listen 127.0.0.1 and --dev-origin http://127.0.0.1:<dev-port>, http://localhost:<dev-port> or http://[::1]:<dev-port>.');
+  return { options, portable: resolvePortableHostEnv(options, rawArgs, readEnv ? sourceEnv : {}, mounted, envDatabaseUrl) };
 }
 /** Resolve portable environment configuration with CLI flags taking precedence. */
 export function resolvePortableHostEnv(parsed: ReturnType<typeof parseHostArguments>, rawArgs: readonly string[],
