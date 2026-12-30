@@ -5,14 +5,20 @@ import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { fileURLToPath } from "node:url";
+import { packageBuildPlan } from "./packages/package-build.ts";
+import { PACKAGES_CONFIG_PATH, parsePackagesConfig } from "./packages/package-manifest-policy.ts";
 
 const require = createRequire(import.meta.url);
 
-export const DEFAULT_INCREMENTAL_PACKAGES = [
-  "packages/core",
-  "packages/outbox",
-  "packages/platform",
-];
+export function incrementalBuildPlan(root, directories, inventory = readFileSync(join(root, PACKAGES_CONFIG_PATH), "utf8")) {
+  const packages = parsePackagesConfig(inventory).packages.filter(entry => entry.publish);
+  const selected = directories?.map(directory => {
+    const entry = packages.find(candidate => candidate.directory === directory);
+    if (!entry) throw new Error(`package-build: unavailable package ${directory}`);
+    return entry;
+  }) ?? packages;
+  return packageBuildPlan(root, selected, packages);
+}
 
 export const TSBUILDINFO_FILENAME = ".tsbuildinfo-build";
 export const BUILD_FINGERPRINT_FILENAME = ".tsbuildinfo-build.fingerprint";
@@ -255,7 +261,7 @@ export function computePackageBuildStatDigest(packageDir, {
 /**
  * Content-addressed build input + output fingerprint for skipping no-op `tsc --incremental`
  * spawns. Hashes actual bytes of config, manifest, all `src/` files, upstream files
- * (core `.tsbuildinfo-build` + `package.json`), installed lockfile/compiler metadata, and
+ * (transitive prerequisite `.tsbuildinfo-build` + `package.json`), installed lockfile/compiler metadata, and
  * emitted `dist/` bytes + `.tsbuildinfo-build` so any edit, deletion, truncation, or
  * dependency install always triggers a rebuild.
  */
@@ -523,25 +529,14 @@ export function buildPackageIncremental(packageDir, options = {}) {
 export function buildPackagesIncremental(options = {}) {
   const rootDir = resolve(options.rootDir ?? join(fileURLToPath(new URL(".", import.meta.url)), ".."));
   const seedRootDir = options.seedRootDir ? resolve(options.seedRootDir) : undefined;
-  const packages = options.packages ?? DEFAULT_INCREMENTAL_PACKAGES;
+  const { order, upstream } = incrementalBuildPlan(rootDir, options.packages, options.inventory);
   const results = [];
-  const coreDir = resolve(rootDir, "packages/core");
-  const outboxDir = resolve(rootDir, "packages/outbox");
-  const platformDir = resolve(rootDir, "packages/platform");
-  const coreUpstreams = [
-    join(coreDir, TSBUILDINFO_FILENAME),
-    join(coreDir, "package.json"),
-  ];
-  const seedCoreDir = seedRootDir ? resolve(seedRootDir, "packages/core") : undefined;
-  const seedCoreUpstreams = seedCoreDir
-    ? [join(seedCoreDir, TSBUILDINFO_FILENAME), join(seedCoreDir, "package.json")]
-    : [];
-  for (const pkg of packages) {
-    const absPkg = resolve(rootDir, pkg);
-    const hasCoreUpstream = absPkg === outboxDir || absPkg === platformDir;
-    const upstreamBuildInfos = hasCoreUpstream ? coreUpstreams : [];
-    const seedPackageDir = seedRootDir ? resolve(seedRootDir, pkg) : undefined;
-    const seedUpstreamBuildInfos = seedRootDir && hasCoreUpstream ? seedCoreUpstreams : [];
+  for (const { name, directory } of order) {
+    const absPkg = resolve(rootDir, directory);
+    const files = [...upstream.get(name)].flatMap(dir => [join(dir, TSBUILDINFO_FILENAME), join(dir, "package.json")]);
+    const upstreamBuildInfos = files.map(file => join(rootDir, file));
+    const seedPackageDir = seedRootDir ? resolve(seedRootDir, directory) : undefined;
+    const seedUpstreamBuildInfos = seedRootDir ? files.map(file => join(seedRootDir, file)) : [];
     results.push(buildPackageIncremental(absPkg, {
       ...options,
       rootDir,

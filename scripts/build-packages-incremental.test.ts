@@ -119,23 +119,7 @@ describe("build-packages-incremental", () => {
   });
 
   it("rebuilds downstream packages when packages/core/package.json changes even if core .tsbuildinfo-build is identical", () => {
-    const ws = mkdtempSync(join(tmpdir(), "openlup-inc-ws-"));
-    tempDirs.push(ws);
-    for (const pkg of ["packages/core", "packages/outbox"]) {
-      const pDir = join(ws, pkg);
-      mkdirSync(join(pDir, "src"), { recursive: true });
-      writeFileSync(join(pDir, "tsconfig.build.json"), JSON.stringify({
-        compilerOptions: {
-          target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext",
-          strict: true, declaration: true, rootDir: "src", outDir: "dist",
-        },
-        include: ["src/**/*.ts"],
-      }, null, 2));
-      writeFileSync(join(pDir, "src/index.ts"), `export const pkg = ${JSON.stringify(pkg)};\n`);
-    }
-    writeFileSync(join(ws, "packages/core/package.json"), JSON.stringify({ name: "@openlup/core", type: "module", exports: { ".": "./dist/index.js" } }));
-    writeFileSync(join(ws, "packages/outbox/package.json"), JSON.stringify({ name: "@openlup/outbox", type: "module" }));
-
+    const ws = makeWorkspace();
     const first = buildPackagesIncremental({ rootDir: ws, packages: ["packages/core", "packages/outbox"], stdio: "pipe" });
     expect(first.map((r) => r.skipped)).toEqual([false, false]);
 
@@ -188,27 +172,79 @@ describe("build-packages-incremental", () => {
     expect(hasOrphanDistFiles(dir)).toBe(false);
   });
 
-  it("seeds identical workspace packages from seedRootDir and falls back to tsc on any input or seed drift", () => {
-    const makeWorkspace = () => {
-      const ws = mkdtempSync(join(tmpdir(), "openlup-inc-seed-"));
-      tempDirs.push(ws);
-      for (const pkg of ["packages/core", "packages/outbox"]) {
-        const pDir = join(ws, pkg);
-        mkdirSync(join(pDir, "src"), { recursive: true });
-        writeFileSync(join(pDir, "tsconfig.build.json"), JSON.stringify({
-          compilerOptions: {
-            target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext",
-            strict: true, declaration: true, rootDir: "src", outDir: "dist",
-          },
-          include: ["src/**/*.ts"],
-        }, null, 2));
-        writeFileSync(join(pDir, "src/index.ts"), `export const pkg = ${JSON.stringify(pkg)};\n`);
-      }
-      writeFileSync(join(ws, "packages/core/package.json"), JSON.stringify({ name: "@openlup/core", type: "module", exports: { ".": "./dist/index.js" } }));
-      writeFileSync(join(ws, "packages/outbox/package.json"), JSON.stringify({ name: "@openlup/outbox", type: "module" }));
-      return ws;
-    };
+  function makeWorkspace(names = ["core", "outbox"]) {
+    const ws = mkdtempSync(join(tmpdir(), "openlup-inc-seed-"));
+    tempDirs.push(ws);
+    const packages = names.map(name => ({ name: `@openlup/${name}`, directory: `packages/${name}`, publish: true }));
+    mkdirSync(join(ws, "config"));
+    writeFileSync(join(ws, "config/openlup-packages.json"), JSON.stringify({ schemaVersion: 2, packages, unreleased: [] }));
+    for (const { name, directory: pkg } of packages) {
+      const pDir = join(ws, pkg);
+      mkdirSync(join(pDir, "src"), { recursive: true });
+      writeFileSync(join(pDir, "package.json"), JSON.stringify({ name, type: "module",
+        ...(name === "@openlup/core" ? { exports: { ".": "./dist/index.js" } } : {}),
+        ...(name === "@openlup/outbox" ? { peerDependencies: { "@openlup/core": "1.0.0" } } : {}),
+      }));
+      writeFileSync(join(pDir, "tsconfig.build.json"), JSON.stringify({
+        compilerOptions: {
+          target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext",
+          strict: true, declaration: true, rootDir: "src", outDir: "dist",
+        },
+        include: ["src/**/*.ts"],
+      }, null, 2));
+      writeFileSync(join(pDir, "src/index.ts"), `export const pkg = ${JSON.stringify(pkg)};\n`);
+    }
+    return ws;
+  }
 
+  function graphFixture() {
+    const root = makeWorkspace(["platform", "core", "contracts", "outbox"]);
+    const declare = (pkg: string, fields: object) => writeFileSync(join(root, "packages", pkg, "package.json"),
+      JSON.stringify({ name: `@openlup/${pkg}`, type: "module", ...fields }));
+    declare("outbox", {});
+    declare("platform", { peerDependencies: { "@openlup/core": "1.0.0" } });
+    declare("core", { dependencies: { "@openlup/contracts": "1.0.0" } });
+    return { root, declare };
+  }
+
+  it("orders the inventory and invalidates warm and seeded dependents through an unchanged intermediate", () => {
+    const seed = graphFixture(), target = graphFixture();
+    const run = (rootDir: string, seedRootDir?: string) => buildPackagesIncremental({ rootDir, seedRootDir, stdio: "pipe" });
+    expect(run(seed.root).map(row => row.packageDir)).toEqual(["contracts", "core", "platform", "outbox"]
+      .map(name => join(seed.root, "packages", name)));
+    expect(run(seed.root).every(row => row.skipped)).toBe(true);
+    const intermediate = join(seed.root, "packages/core", TSBUILDINFO_FILENAME);
+    const before = readFileSync(intermediate);
+    target.declare("contracts", { description: "changed" });
+    expect(run(target.root, seed.root).map(row => row.seeded)).toEqual([false, false, false, true]);
+    seed.declare("contracts", { description: "changed" });
+    expect(run(seed.root).map(row => row.skipped)).toEqual([false, false, false, true]);
+    expect(readFileSync(intermediate)).toEqual(before);
+    const selected = buildPackagesIncremental({ rootDir: seed.root, packages: ["packages/platform"], stdio: "pipe" });
+    expect(selected.map(row => row.packageDir)).toEqual(["contracts", "core", "platform"].map(name => join(seed.root, "packages", name)));
+  });
+
+  it("rejects cycles, unknown or private dependencies and incorrect package identity before any build", () => {
+    const { root, declare } = graphFixture();
+    const run = (packages?: string[]) => buildPackagesIncremental({ rootDir: root, packages, stdio: "pipe" });
+    expect(() => run(["packages/other"])).toThrow(/unavailable/);
+    declare("outbox", { optionalDependencies: { "@openlup/missing": "1.0.0" } });
+    expect(() => run()).toThrow(/unavailable.*missing/);
+    declare("outbox", { name: "@openlup/other" });
+    expect(() => run()).toThrow(/identity/);
+    declare("outbox", {});
+    declare("contracts", { optionalDependencies: { "@openlup/platform": "1.0.0" } });
+    expect(() => run()).toThrow(/dependency cycle/);
+    const path = join(root, "config/openlup-packages.json");
+    const catalog = JSON.parse(readFileSync(path, "utf8"));
+    catalog.packages[2].publish = false;
+    writeFileSync(path, JSON.stringify(catalog));
+    expect(() => run()).toThrow(/unavailable.*contracts/);
+    expect(() => run(["packages/contracts"])).toThrow(/unavailable/);
+    for (const { directory } of catalog.packages) expect(existsSync(join(root, directory, "dist"))).toBe(false);
+  });
+
+  it("seeds identical workspace packages from seedRootDir and falls back to tsc on any input or seed drift", () => {
     const seedWs = makeWorkspace();
     const initial = buildPackagesIncremental({ rootDir: seedWs, packages: ["packages/core", "packages/outbox"], stdio: "pipe" });
     expect(initial.map((r) => ({ skipped: r.skipped, seeded: r.seeded }))).toEqual([

@@ -99,7 +99,8 @@ export function runDerivedOutputGenerators(root, source, installationRoot, carri
   }
   const installed = join(installationRoot, 'node_modules');
   if (!existsSync(join(installed, 'typescript/bin/tsc'))) throw new Error('derived: locked TypeScript is absent');
-  const packages = JSON.parse(trusted['config/openlup-packages.json']).packages;
+  const inventory = trusted['config/openlup-packages.json'];
+  const packages = JSON.parse(inventory).packages;
   const linkInstallation = tree => {
     const target = join(tree, 'node_modules');
     mkdirSync(join(target, '@openlup'), { recursive: true });
@@ -125,6 +126,7 @@ export function runDerivedOutputGenerators(root, source, installationRoot, carri
         : undefined;
     buildPackagesIncremental({
       rootDir: root,
+      inventory,
       seedRootDir: installationRoot,
       ...(reportPackages ? { packages: reportPackages } : {}),
       tscBin: join(installed, 'typescript/bin/tsc'),
@@ -143,6 +145,7 @@ export function runDerivedOutputGenerators(root, source, installationRoot, carri
     linkSource();
     buildPackagesIncremental({
       rootDir: source,
+      inventory,
       seedRootDir: installationRoot,
       packages: ['packages/core', 'packages/platform'],
       tscBin: join(installed, 'typescript/bin/tsc'),

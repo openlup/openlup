@@ -117,6 +117,7 @@ beforeAll(async () => {
     'packages/core/release-gates.json', 'packages/outbox/release-gates.json', 'packages/platform/release-gates.json',
     'packages/core/scripts',
     'packages/platform/src/migrations/catalog.ts',
+    'scripts/packages/package-build.ts', 'scripts/packages/package-manifest-policy.ts',
     'scripts/local-toolchain.mjs', 'scripts/build-packages-incremental.mjs', 'scripts/oss-strict-json.mts',
     'scripts/documentation-git.ts', 'scripts/documentation-routing.ts', 'scripts/documentation-navigation.ts',
     'scripts/migration-slots.mjs', 'scripts/migrations', 'scripts/reviewed-platform-forward.ts',

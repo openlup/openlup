@@ -196,6 +196,7 @@ export async function proveReviewIntegration(cwd, previous, current, portable = 
         'scripts/agent-review/coverage.mjs', 'scripts/agent-review/git-candidate.mjs',
         'scripts/agent-review/integration.mjs', 'scripts/agent-review/sql-objects.mjs',
         'scripts/agent-review/sql-tokenize.mjs', 'scripts/agent-review/state.mjs',
+        'scripts/packages/package-build.ts', 'scripts/packages/package-manifest-policy.ts',
         'scripts/build-packages-incremental.mjs', 'scripts/settings-catalogue.ts',
         'config/openlup-packages.json', 'package-lock.json',
         ...(ownerPaths.some(path => /\/api\//u.test(path)) ? [

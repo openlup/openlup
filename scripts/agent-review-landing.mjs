@@ -12,7 +12,7 @@ import { git as ordinaryGit } from './agent-review-session.mjs';
 import { PG_SUITE_CLOSURES_PATH, REGISTRY_PATHS, SHARD_WEIGHTS_PATH, registryUnion } from './agent-review-registry.mjs';
 import { INVENTORY_PATH, MIGRATION_REGISTRIES, inventoryEnvelope, migrationRegistryUnion } from './agent-review-derived.mjs';
 import * as carrierGenerators from './agent-review-generators.mjs';
-import { DEFAULT_INCREMENTAL_PACKAGES, TSBUILDINFO_FILENAME } from './build-packages-incremental.mjs';
+import { incrementalBuildPlan, TSBUILDINFO_FILENAME } from './build-packages-incremental.mjs';
 import { isMigrationSlotAfter, isUtcMigrationSlot, MIGRATION_RAILS, migrationIdentity, migrationSlotFloor, nextFreeMigrationSlot, planMigrationSlots } from './migration-slots.mjs';
 export { nextFreeMigrationSlot };
 import { resolveResourceGateInvocation } from './resource-gate.mjs';
@@ -241,9 +241,9 @@ async function mergeWithRollback(cwd, { hasMerge, requireNoMerge, ...context }) 
   return { head: (await git(cwd, 'rev-parse', 'HEAD')).trim(), main, inventoryRefreshed };
 }
 
-async function checkMergedLandingToolchain(cwd, head, run, carrierEnv, diagnostics) {
+async function checkMergedLandingToolchain(cwd, head, run, carrierEnv, diagnostics, owners) {
   const toolchainInputs = ['.nvmrc', '.npmrc', 'package.json', 'package-lock.json', 'config/openlup-packages.json', 'scripts/agent-review-landing.mjs',
-    ...DEFAULT_INCREMENTAL_PACKAGES.map(directory => `${directory}/package.json`)];
+    ...owners.map(({ directory }) => `${directory}/package.json`)];
   if (await git(cwd, '--literal-pathspecs', 'diff', '--name-only', '-z', head, '--', ...toolchainInputs)) {
     const install = [process.execPath, carrierNpmCli(), 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'];
     const gated = resolveResourceGateInvocation({
@@ -346,10 +346,9 @@ export async function assertCarrierBuildOutputs(cwd, directories, incremental = 
 }
 
 export function readReportOwners(cwd) {
-  const workspace = readJson(cwd, 'config/openlup-packages.json');
-  return DEFAULT_INCREMENTAL_PACKAGES.map(directory => {
-    const { name } = workspace.packages.find(owner => owner.directory === directory);
-    const manifest = readJson(cwd, `${directory}/package.json`);
+  const { order, manifests } = incrementalBuildPlan(cwd);
+  return order.map(({ directory, name }) => {
+    const manifest = manifests.get(name);
     const gates = readJson(cwd, `${directory}/release-gates.json`);
     const reports = Object.values(gates.packageSurface).map(({ snapshot }) => {
       if (typeof snapshot !== 'string' || !snapshot.startsWith('api/') || !safeRelativePath(snapshot)) {
@@ -369,7 +368,7 @@ function ownerOutputs(owners, publicPaths) {
 }
 
 export function carrierPlan(owners, paths) {
-  const shared = /^(?:package(?:-lock)?\.json|\.nvmrc|\.npmrc|config\/openlup-packages\.json|tsconfig[^/]*\.json|scripts\/(?:build-packages-incremental\.mjs|packages\/package-build\.ts))$/u;
+  const shared = /^(?:package(?:-lock)?\.json|\.nvmrc|\.npmrc|config\/openlup-packages\.json|tsconfig[^/]*\.json|scripts\/(?:build-packages-incremental\.mjs|packages\/package-(?:build|manifest-policy)\.ts))$/u;
   const inputs = /^(?:src\/|scripts\/|(?:package|release-gates|tsconfig[^/]*)\.json$)/u;
   const settingsData = /^packages\/platform\/src\/[^/]+\/settings-data\.json$/u;
   const selected = new Set(owners.filter(({ directory, reports }) => paths.some(path => shared.test(path) ||
@@ -809,8 +808,8 @@ async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diag
   const envelopes = inventories.map(inventoryEnvelope);
   if (needsInventoryRefresh && !envelopes.every(value => value.before === envelopes[0].before && value.after === envelopes[0].after)) throw new Error('landing: historical inventory conflict');
   // Main can change the requirements after the initial checkout passes validation.
-  await guarded({}, () => checkMergedLandingToolchain(cwd, head, run, carrierEnv, diagnostics));
-  if (needsInventoryRefresh) await assertCarrierBuildOutputs(cwd, DEFAULT_INCREMENTAL_PACKAGES, true);
+  await guarded({}, () => checkMergedLandingToolchain(cwd, head, run, carrierEnv, diagnostics, owners));
+  if (needsInventoryRefresh) await assertCarrierBuildOutputs(cwd, owners.map(({ directory }) => directory), true);
   const preliminary = carrierPlan(owners, inputs);
   if (preliminary.builds.length) {
     await assertCarrierBuildOutputs(cwd, preliminary.builds.map(({ directory }) => directory));
