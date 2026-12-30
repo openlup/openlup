@@ -1,4 +1,4 @@
-import type { CatalogQuantity } from '@openlup/core/catalog';
+import type { CatalogQuantity } from '@openlup/platform/catalog/contracts';
 import { starterDiagnostic } from './refusals.ts';
 
 export type SeedPhysical = {

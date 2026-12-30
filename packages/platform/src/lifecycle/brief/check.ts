@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { basename, dirname } from "node:path";
 import { z } from "zod";
 import { isInternalGtinRange } from "../../_internal/gtinRange.js";
-import type { StoreBrief, StoreBriefCommercialProfile, StoreBriefFinding, StoreBriefImage, StoreBriefPurchaseMode, StoreBriefReport } from "./contracts.js";
+import type { StoreBrief, StoreBriefCommercialProfile, StoreBriefFinding, StoreBriefImage, StoreBriefPurchaseMode, StoreBriefReport } from "../contracts/brief.js";
 import { parseCsv } from "./csv.js";
 import { decode, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, readInput, type FileProblem } from "./files.js";
 import { readImageFacts } from "./image.js";

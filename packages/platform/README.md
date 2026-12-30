@@ -246,6 +246,7 @@ Provision your PostgreSQL 16 host profile first (`qualified-admin` or `qualified
 | `./job-ledger` | rail | stable |
 | `./kernel` | rail | stable |
 | `./lifecycle` | rail | experimental |
+| `./lifecycle/contracts` | rail | experimental |
 | `./market-packs` | capability | stable |
 | `./marketing` | capability | stable |
 | `./marketing/contracts` | capability | stable |

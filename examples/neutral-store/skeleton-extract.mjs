@@ -69,7 +69,7 @@ const ownedBundles = {
       "import type { EditorProduct, SubscriptionEditorConfig } from '../shared/subscription-edit.ts';",
     ],
     'owned/brief-store.ts': [
-      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
+      "import type { StoreBrief } from '@openlup/platform/lifecycle/contracts';",
       "import type { StoreConfig } from '../shared/config.ts';",
       "import type { SubscriptionOffers } from '../shared/subscription-offer.ts';",
       "import { range, set } from '../shared/policy.ts';",
@@ -85,7 +85,7 @@ const ownedBundles = {
       "import { subscriptionEditing } from './subscription-editing.ts';",
       "import { brief, briefKey } from './brief.ts';",
       "import { storeFromBrief } from './brief-store.ts';",
-      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
+      "import type { StoreBrief } from '@openlup/platform/lifecycle/contracts';",
     ],
   },
   'owned/catalogue.ts': {
@@ -96,7 +96,7 @@ const ownedBundles = {
   // `./lifecycle up --brief` writes this file, so it stays separate.
   'owned/brief.ts': {
     'owned/brief.ts': [
-      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
+      "import type { StoreBrief } from '@openlup/platform/lifecycle/contracts';",
     ],
   },
   'owned/copy.ts': {

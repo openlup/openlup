@@ -21,17 +21,12 @@ From the application root, invoke the installed local executable:
 ./node_modules/.bin/openlup-context search "subscription renewal"
 ```
 
-This MVP indexes English documentation. Translate Polish or other natural-language
-tasks into concise English domain terms, or search an exact public symbol;
-freeform Polish queries may miss relevant guidance. `--code` scans a bounded
-set of application source paths; `--package-code` scans installed package `src/`
-files. Both are opt-in and may be incomplete; direct `rg` remains available.
+Search in English or use an exact public symbol. Translate Polish requests into concise English domain terms.
+The optional `--code` scans selected application paths and `--package-code` scans installed package `src/` files.
+Both can miss results. Use `rg` for direct searches.
 
-Choose the next lookup from the evidence needed: read a known path or symbol
-directly; use `openlup-context` when the package owner or seam is unclear; then
-open its cited source. For work spanning packages, follow the relevant exports,
-callers and tests until each required contract has a witness. A ranked hit is a
-starting point, not proof that all related constraints were found.
+Read known paths directly. For unclear ownership, use `openlup-context` and open the cited source.
+Across packages, trace exports, callers and tests to verify each contract. Ranked results can miss constraints.
 
 Core supplies this Node-only executable. It searches the installed reader guide
 and package files on invocation and grants no application policy, tool permission
@@ -95,6 +90,7 @@ Portable summary, detail and the combined read port remain experimental.
 | `./job-ledger` | rail | stable |
 | `./kernel` | rail | stable |
 | `./lifecycle` | rail | experimental |
+| `./lifecycle/contracts` | rail | experimental |
 | `./market-packs` | capability | stable |
 | `./marketing` | capability | stable |
 | `./marketing/contracts` | capability | stable |

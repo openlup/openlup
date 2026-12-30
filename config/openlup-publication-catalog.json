@@ -5386,6 +5386,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/api/lifecycle-contracts.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/api/lifecycle.api.md",
       "class": "public-output"
     },
@@ -9086,10 +9090,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/lifecycle/brief/contracts.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/lifecycle/brief/csv.ts",
       "class": "public-output"
     },
@@ -9119,6 +9119,14 @@
     },
     {
       "path": "packages/platform/src/lifecycle/checkoutGoal.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/contracts/brief.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/contracts/index.ts",
       "class": "public-output"
     },
     {
