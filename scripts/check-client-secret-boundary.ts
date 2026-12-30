@@ -445,7 +445,7 @@ function restrictedPath(root: string, path: string): boolean {
   const target = path.toLowerCase();
   const stem = moduleStem(target);
   return nonClientModules.has(stem) || testStem.test(stem)
-    || /(?:^|\/)(?:\.[^/]+|node_modules|dist|build|out|coverage|artifacts)(?:\/|$)/u.test(target)
+    || /(?:^|\/)(?:\.[^/]+|node_modules|dist|dist-server|build|out|coverage|artifacts)(?:\/|$)/u.test(target)
     || /(?:^|\/)package(?:-lock)?$/u.test(stem)
     || /(?:^|\/)(?:server|host|scripts|testing|tests?|testsupport|__tests__)(?:\/|$)/u.test(target)
     || /(?:\.server|\/(?:vite|playwright(?:\.database)?)\.config)$/u.test(stem)

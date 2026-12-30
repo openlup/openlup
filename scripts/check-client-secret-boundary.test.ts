@@ -612,8 +612,9 @@ describe("direct client distribution imports", () => {
       ["packages/platform/src/storefront/x.ts", 'import "./testing/index.js";'],
       [shared, 'import("./../host/server.ts")'],
       [template, 'type T = import("@starter/shared/selling-conditions").T;'],
+      ["examples/neutral-store/templates/owned-client/unit/src/main.tsx", 'import "../dist-server/entry-server.js";'],
       ["examples/storefront-fixture-ui/blocks/src/tester.tsx", 'import "./entry-server";'],
     ] as const) writeSource(root, file, text);
-    expect(checkClientDistributionBoundary(root)).toHaveLength(11);
+    expect(checkClientDistributionBoundary(root)).toHaveLength(12);
   });
 });
