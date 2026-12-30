@@ -31,9 +31,16 @@ export function createFakturowniaAccountingDocumentProvider(client: FakturowniaC
           const lookupRefs = shortOid === options.correctionRef ? [shortOid] : [shortOid, options.correctionRef];
           let recovered: Awaited<ReturnType<typeof client.findInvoiceByOid>> = null;
           for (const oid of lookupRefs) {
-            const existing = await checkedCorrection(
-              client.findInvoiceByOid(oid), snapshot, options.correctedProviderInvoiceId, oid, true,
-            );
+            let existing: FakturowniaInvoiceResult | null;
+            try {
+              existing = await checkedCorrection(
+                client.findInvoiceByOid(oid), snapshot, options.correctedProviderInvoiceId, oid, true,
+              );
+            } catch (error) {
+              // A retry has no record of the first credit and could accept a different one.
+              if (!recovered || (error instanceof Error && "kind" in error && error.kind === "blocked")) throw error;
+              correctionConflict("accounting_correction_recovery_incomplete");
+            }
             if (existing) {
               if (recovered && (recovered.providerInvoiceId !== existing.providerInvoiceId
                 || recovered.providerInvoiceNumber !== existing.providerInvoiceNumber)) {
