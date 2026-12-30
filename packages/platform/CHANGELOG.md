@@ -10,6 +10,33 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.26.0]
+
+- Publishable on the npm `latest` dist-tag as `1.26.0`, from tag
+  `openlup-platform-v1.26.0`.
+
+Link `public.clients.principal_id` atomically via `public.customer_identity_challenge_redeem` when verifying a 6-digit customer OTP in `createPostgresCustomerOtpStore`, generate a fresh principal UUID when `clients.principal_id` is `NULL`, enforce `identity_privacy_erasures` before redemption, and map principal-conflict (`23505`) errors cleanly to `{ ok: false, reason: "invalid_or_expired" }`.
+
+- Managed installations should stop correction workers, apply
+  `20261227140019_managed_full_correction.sql` and use the matching recovery
+  adapter before resuming. Cancellation and refund now share one full
+  correction. Reconcile earlier duplicates, partial corrections and uncertain
+  provider results with finance. Do not create a replacement on a lookup miss.
+
+Add an optional `tax` field to `OmsPricingSummary` and `omsPricingSummarySchema`, add an optional `tax_included` discriminator to `OrderMoneyHeaderRow` and `OmsOrderRow`, populate `pricingSummary.tax` for positive-tax exclusive orders (`tax_included: false`), and reconcile tax-exclusive order totals in `deriveOrderMoney` while keeping tax-inclusive validation fail-closed.
+
+Expose `toolInputSchema` from `@openlup/platform/operations` for callers that
+derive tool schemas without loading the settings server. Input remains the
+default and repeated fields stay inline.
+
+Migration: Existing imports from `@openlup/platform/operations/server` keep
+working. With this addition, schema-only consumers can switch the import
+to `@openlup/platform/operations` and keep the same arguments.
+
+- On proof mismatch, suggest a rerun in the observed tier. Show the store brief validation commands in CLI help.
+
+Migration: Accept optional `pricingSummary.tax` before updating writers. For exclusive rows supply `tax_included: false`. On Managed installations pause correction workers, let active calls settle and apply `20261227140019_managed_full_correction.sql` before resuming with the matching adapter. Keep the migration on rollback. Reconcile uncertain credits before retrying.
+
 ## [1.25.0]
 
 - Publishable on the npm `latest` dist-tag as `1.25.0`, from tag
@@ -145,17 +172,3 @@ Migration: Before upgrading the starter, check `legal.returnsDays` in your store
 Report `state: "skipped"`, `reason: "not_configured"`, and exit `0` with `OPENLUP_JOBS_NOT_MOUNTED` from `openlup jobs doctor --app <module> --json` when `createJobsInput()` throws `starter_store_jobs_not_mounted` on an extracted store with no `storeJobs` mount.
 
 Refuse incompatible `openlupPlatformRange` manifests in `openlup recipe add` with exit `1` and `OPENLUP_E_RECIPE_PLATFORM_RANGE` before reading remaining recipe files or mutating the destination directory, matching `openlup recipe plan` and `openlup recipe verify`.
-
-## [1.23.0]
-
-- Publishable on the npm `latest` dist-tag as `1.23.0`, from tag
-  `openlup-platform-v1.23.0`.
-
-- Add an optional PostgreSQL capture review (`createPostgresCaptureReview`, `db/platform/migrations/20261227140004_capture_review.sql`) for cancelled or expired orders. Apply the full migration catalogue before enabling proposals and human confirmation of a verified external refund.
-
-Order portable payment method registrations and lifecycle updates by provider event timestamp, record detach tombstones when revocations outrun registration, enforce CAS anti-revival guards in `payment_method_ref_upsert`, emit and scan immediate `subscription.payment_method.revoked` at-risk notices outside the day window while deduplicating across scans, and expose `"add_payment_method"` CTA on missing subscription payment methods across `@openlup/platform/account-support` and customer read models.
-
-- Bound partial return approvals and add opt-in server ports for audited amount corrections (`ReturnAmountCorrectionPort`, `createPostgresReturnAmountCorrectionPort`, `createSupabaseReturnAmountCorrectionPort`, `createAdminReturnCorrectAmountHandler`). Apply the matching native (`db/platform/migrations/20261227140003_return_amounts.sql`) or managed (`supabase/migrations/20261227140002_managed_return_amounts.sql`) migration before enabling corrections.
-- Require `row.attemptRef === reference` in `createPostgresProviderRenewalPaymentRecorder` before returning `{ kind: "recorded", result: "failed", replayed: true }` on refused-renewal failure readbacks, refusing mismatched or missing references instead of replaying unrelated failures.
-
-Migration: Apply `db/platform/migrations/20261227140001_payment_method_lifecycle_ordering_and_tombstones.sql`, `db/platform/migrations/20261227140003_return_amounts.sql`, and `db/platform/migrations/20261227140004_capture_review.sql` on native PostgreSQL (and `supabase/migrations/20261227140002_managed_return_amounts.sql` on managed PostgreSQL). Callers handling `applyPostgresPaymentMethodLifecycleEvent` on absent `method_revoked` / `method_expired` / `method_suspended` events now receive `{ outcome: "tombstoned", reason: "method_ref_absent" }` and record a tombstone row instead of no-op skipping. Consumers of `AccountActionRequired["cta"]` may now receive `"add_payment_method"` for `payment_method_missing`.
