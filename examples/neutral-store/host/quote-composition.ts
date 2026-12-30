@@ -32,13 +32,20 @@ import { databaseTime, matchesAdmittedBox, resolveBundleCards } from './bundle-c
 import { assertNoAcquisitionCampaign, type AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { ExclusiveQuoteRefusal, executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
+function isDefaultQuoteShipping<Request extends CreateQuoteRequest & { visitorId?: string }>(
+  config: StoreConfig,
+  shipping: ReturnType<typeof quoteShippingComposition.createQuoteShipping<Request>>,
+): boolean {
+  return 'ownsDefaultShipping' in quoteShippingComposition
+    && typeof quoteShippingComposition.ownsDefaultShipping === 'function'
+    && quoteShippingComposition.ownsDefaultShipping(shipping.resolveQuoteShippingPromotions, config) === true;
+}
+
 export function guardQuoteShipping<Request extends CreateQuoteRequest & { visitorId?: string }>(
   config: StoreConfig,
   shipping: ReturnType<typeof quoteShippingComposition.createQuoteShipping<Request>>,
 ): ReturnType<typeof quoteShippingComposition.createQuoteShipping<Request>> {
-  const isDefault = 'ownsDefaultShipping' in quoteShippingComposition
-    && typeof quoteShippingComposition.ownsDefaultShipping === 'function'
-    && quoteShippingComposition.ownsDefaultShipping(shipping.resolveQuoteShippingPromotions, config) === true;
+  const isDefault = isDefaultQuoteShipping(config, shipping);
   const configNeverFree = (input: { subtotalGrossMinor: number; atTime: string }) =>
     reachesNeverFree({ flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor }, input.subtotalGrossMinor)
     && Date.parse(input.atTime) >= Date.parse(config.quote.policy.effectiveFrom);
@@ -403,7 +410,9 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
             && row.discount_value > 0 && row.discount_value < extra.amountMinor)
             .map(row => ({ ...row, applies_to_payload: { cart_mode: 'one_time' } })) : activeDefinitions;
           const promoDataPort = { ...promotions, listActivePromotions: async () => structuredClone(eligible) };
-          const shipping = guardQuoteShipping(config, quoteShippingComposition.createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort }));
+          const rawShipping = quoteShippingComposition.createQuoteShipping<Request>(config, { ...automatic, ...codes, promoDataPort });
+          const customShipping = !isDefaultQuoteShipping(config, rawShipping);
+          const shipping = guardQuoteShipping(config, rawShipping);
           const result = await shipping.resolveQuoteShippingPromotions({
             request: extra ? { ...request, mode: 'one_time' } : request,
             atTime, regionCode: config.market.country, currency: config.market.currency,
@@ -411,10 +420,10 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
             options: { clientId: resolvedClientId, pricingPolicy },
           });
           const candidate = result.discounts[0];
-          if (!candidate) return result;
+          if (!candidate) return customShipping ? { ...result, customShipping: true } : result;
           reviewedDefinition = activeDefinitions.find(row => row.id === candidate.promotionId);
           if (!reviewedDefinition) throw new Error('starter_quote_unavailable');
-          return { ...result, definitionDigest: digest(reviewedDefinition) };
+          return { ...result, ...(customShipping ? { customShipping: true } : {}), definitionDigest: digest(reviewedDefinition) };
         },
         db,
         config,
@@ -674,7 +683,7 @@ function exclusiveReview({ quote }: CreateExclusiveQuoteResponse, key: string, e
       const { atTime: _observedAt, ...facts } = catalogFacts;
       return { ...line, catalogFacts: facts };
     });
-    const terms = [until, quote.context.exclusiveOffer, quote.context.purchaseSelection, quote.context.shippingTerms,
+    const terms = [until, quote.context.exclusiveOffer, quote.context.purchaseSelection, quote.context.shippingTerms ?? null,
       lines, quote.shippingGross ?? null, quote.taxTotal, quote.totalGross, ...(quote.context.paymentScope ? [quote.context.paymentScope] : []),
       ...(quote.context.renewalGroups ? [quote.context.renewalGroups] : [])];
     return `us-mixed-v1.${until}.` + createHmac('sha256', key).update(canonicalCatalogDraftJson(terms)).digest('hex');

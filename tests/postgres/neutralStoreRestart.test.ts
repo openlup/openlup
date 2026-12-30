@@ -39,6 +39,31 @@ import { validateCart } from '../../examples/neutral-store/shared/offer.ts';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
+const customQuoteShipping = vi.hoisted(() => ({
+  resolver: null as null | ((input: { subtotalGrossMinor: number; currency: string }) => Promise<{
+    shippingGrossMinor: number;
+    hasShipping: boolean;
+    shippingTerms?: { version: 'shipping-threshold.v1'; currency: string; flatMinor: number; freeThresholdMinor: number };
+    discounts: [];
+    codeRejections: [];
+    codeRejectionDetails: [];
+  }>),
+}));
+vi.mock('../../examples/neutral-store/owned/quote-shipping.ts', async original => {
+  const actual = await original<typeof import('../../examples/neutral-store/owned/quote-shipping.ts')>();
+  return {
+    ...actual,
+    createQuoteShipping: ((storeConfig, deps, resolver) => {
+      if (resolver) return actual.createQuoteShipping(storeConfig, deps, resolver);
+      if (customQuoteShipping.resolver) {
+        const active = customQuoteShipping.resolver;
+        return actual.createQuoteShipping(storeConfig, deps, input => active(input));
+      }
+      return actual.createQuoteShipping(storeConfig, deps);
+    }) as typeof actual.createQuoteShipping,
+  };
+});
+
 const config = structuredClone(selectConfiguration()), principalId = randomUUID();
 const seed = buildDemoSeed(config), seeded = seed.prices.find(row => row.mode === 'one_time')!;
 let container: PostgresContainer | undefined;
@@ -1448,12 +1473,76 @@ it('projects exact sandbox invoice net, shipping, and tax facts for US tax_exclu
     const nyShip = await buyCart(usShipBindings, usPaidShip, {
       sku: 'CEDAR-OIL', mode: 'one_time', subdivisionCode: 'NY', city: 'New York', postalCode: '10001',
     });
+    let nyCustom: Awaited<ReturnType<typeof buyCart>>;
+    let nyCustomFree: Awaited<ReturnType<typeof buyCart>>;
+    try {
+      // Custom $9.00 quoted shipping rate and $0.00 eligible free-shipping rate with no discount on the $5-flat store.
+      customQuoteShipping.resolver = async () => ({
+        shippingGrossMinor: 900, hasShipping: true, discounts: [], codeRejections: [], codeRejectionDetails: [],
+      });
+      nyCustom = await buyCart(usShipBindings, usPaidShip, {
+        sku: 'CEDAR-OIL', mode: 'one_time', subdivisionCode: 'NY', city: 'New York', postalCode: '10001',
+      });
+      expect(nyCustom.quote).toMatchObject({
+        subtotalMinor: 3400, discountMinor: 0, shippingMinor: 900, taxMinor: 382, totalMinor: 4682,
+      });
+
+      customQuoteShipping.resolver = async () => ({
+        shippingGrossMinor: 0, hasShipping: true, discounts: [], codeRejections: [], codeRejectionDetails: [],
+      });
+      nyCustomFree = await buyCart(usShipBindings, usPaidShip, {
+        sku: 'CEDAR-OIL', mode: 'one_time', subdivisionCode: 'NY', city: 'New York', postalCode: '10001',
+      });
+      expect(nyCustomFree.quote).toMatchObject({
+        subtotalMinor: 3400, discountMinor: 0, shippingMinor: 0, taxMinor: 302, totalMinor: 3702,
+      });
+
+      // Changing the custom shipping rate mid-checkout refuses a stale quote.
+      customQuoteShipping.resolver = async () => ({
+        shippingGrossMinor: 900, hasShipping: true, discounts: [], codeRejections: [], codeRejectionDetails: [],
+      });
+      const staleInput = {
+        locale: usPaidShip.market.locales[0] ?? 'en',
+        email: `${randomUUID()}@example.test`,
+        configuration: usPaidShip.id,
+        country: 'US',
+        subdivisionCode: 'NY',
+        termsAccepted: true,
+        termsRevision: usPaidShip.legal.revision,
+        firstName: 'Example',
+        lastName: 'Buyer',
+        phone: '555010100',
+        line1: '100 Market Street',
+        city: 'New York',
+        postalCode: '10001',
+        acquisitionCapability: 'subscription-acquisition.v1',
+        cart: {
+          schemaVersion: 1,
+          configuration: usPaidShip.id,
+          mode: 'one_time' as const,
+          cadenceDays: null,
+          lines: [{ sku: 'CEDAR-OIL', quantity: 1 }],
+        },
+      };
+      const quotedBeforeChange = await dispatchAction(usShipBindings, 'offer.validate', staleInput, anonContext(usPaidShip));
+      expect(quotedBeforeChange).toMatchObject({ ok: true, value: { shippingMinor: 900, totalMinor: 4682 } });
+      customQuoteShipping.resolver = async () => ({
+        shippingGrossMinor: 1200, hasShipping: true, discounts: [], codeRejections: [], codeRejectionDetails: [],
+      });
+      const staleCheckout = await dispatchAction(usShipBindings, 'checkout.create', {
+        ...staleInput,
+        expectedTotal: (quotedBeforeChange as { value: { expectedTotal: unknown } }).value.expectedTotal,
+      }, anonContext(usPaidShip));
+      expect(staleCheckout).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });
+    } finally {
+      customQuoteShipping.resolver = null;
+    }
     const buyerPrincipal = randomUUID();
     const freeClient = (await usDb.owner.query<{ client_id: string }>('SELECT client_id FROM public.commerce_orders WHERE id = $1::uuid', [nyFree.orderRef])).rows[0]!.client_id;
     await usDb.owner.query('INSERT INTO public.platform_human_principals(principal_id, email) VALUES ($1, $2)', [buyerPrincipal, nyFree.email]);
     await usDb.owner.query('UPDATE public.clients SET principal_id = $1 WHERE id = $2', [buyerPrincipal, freeClient]);
 
-    expect(await runSandboxInvoices(usDb.runtimeUrl, usFreeShip)).toMatchObject({ failures: 0, updated: 2, ok: true });
+    expect(await runSandboxInvoices(usDb.runtimeUrl, usFreeShip)).toMatchObject({ failures: 0, updated: 4, ok: true });
 
     const readFacts = async (pool: Pool, orderId: string) => (await pool.query<{
       total_amount_minor: number; tax_minor: number;
@@ -1490,6 +1579,43 @@ it('projects exact sandbox invoice net, shipping, and tax facts for US tax_exclu
     const deliveryLines = shipRow.facts.lines.filter(line => line.positionKind === 'delivery');
     expect(deliveryLines).toHaveLength(1);
     expect(deliveryLines[0]!.totalNetMinor).toBe(500);
+
+    // Custom $9.00 shipping flows end-to-end: stored order, shipping_charge adjustment, settled simulator charge, and issued invoice.
+    const customRow = await readFacts(usDb.owner, nyCustom.orderRef);
+    expect(customRow.total_amount_minor).toBe(4682);
+    expect(customRow.tax_minor).toBe(382);
+    expect((await usDb.owner.query<{ amount_minor: number }>(
+      "SELECT amount_minor::int FROM public.commerce_order_adjustments WHERE order_id = $1::uuid AND kind = 'shipping_charge'",
+      [nyCustom.orderRef],
+    )).rows).toEqual([{ amount_minor: 900 }]);
+    expect((await usDb.owner.query<{ status: string; amount_minor: number; currency_code: string }>(
+      'SELECT status, amount_minor::int, currency_code FROM public.commerce_settlement_intents WHERE order_id = $1::uuid',
+      [nyCustom.orderRef],
+    )).rows).toEqual([{ status: 'settled', amount_minor: 4682, currency_code: 'USD' }]);
+    expect(customRow.facts).toMatchObject({
+      totalNetMinor: 4300, totalTaxMinor: 382, totalGrossMinor: 4682, chargedTotalGrossMinor: 4682,
+    });
+    const customDelivery = customRow.facts.lines.filter(line => line.positionKind === 'delivery');
+    expect(customDelivery).toHaveLength(1);
+    expect(customDelivery[0]).toMatchObject({ totalNetMinor: 900, totalTaxMinor: 80, totalGrossMinor: 980 });
+
+    // Custom $0.00 eligible free shipping flows end-to-end with no shipping_charge adjustment or fabricated delivery invoice line.
+    const customFreeRow = await readFacts(usDb.owner, nyCustomFree.orderRef);
+    expect(customFreeRow.total_amount_minor).toBe(3702);
+    expect(customFreeRow.tax_minor).toBe(302);
+    expect((await usDb.owner.query<{ amount_minor: number }>(
+      "SELECT amount_minor::int FROM public.commerce_order_adjustments WHERE order_id = $1::uuid AND kind = 'shipping_charge'",
+      [nyCustomFree.orderRef],
+    )).rows).toEqual([]);
+    expect((await usDb.owner.query<{ status: string; amount_minor: number; currency_code: string }>(
+      'SELECT status, amount_minor::int, currency_code FROM public.commerce_settlement_intents WHERE order_id = $1::uuid',
+      [nyCustomFree.orderRef],
+    )).rows).toEqual([{ status: 'settled', amount_minor: 3702, currency_code: 'USD' }]);
+    expect(customFreeRow.facts).toMatchObject({
+      totalNetMinor: 3400, totalTaxMinor: 302, totalGrossMinor: 3702, chargedTotalGrossMinor: 3702,
+    });
+    expect(customFreeRow.facts.lines.filter(line => line.positionKind === 'delivery')).toEqual([]);
+    expect(customFreeRow.facts.lines).toHaveLength(1);
 
     // Account invoice PDF download works on the issued tax_exclusive order.
     const usCustomerCtx = () => ({
