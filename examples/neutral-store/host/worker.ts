@@ -464,7 +464,7 @@ async function main() {
   const cliArgs = process.argv.slice(2), standalone = cliArgs.includes('--standalone');
   if (!standalone && typeof process.send !== 'function') throw starterDiagnostic('starter_worker_standalone_required');
   const { selectConfiguration } = await import('../owned/store.config.ts');
-  const { assertConfig, assertPublicOrigin } = await import('../shared/config.ts');
+  const { assertConfig, assertPublicOrigin, storeMode } = await import('../shared/config.ts');
   const parsed = standalone ? parseStandaloneWorkerOptions(cliArgs, env) : undefined;
   const start = parsed ? undefined : await new Promise<WorkerStart>(done => process.once('message', message => done(message as WorkerStart)));
   const config = selectConfiguration(parsed ? parsed.configuration : start!.configuration);
@@ -472,7 +472,8 @@ async function main() {
   const connectionString = parsed ? parsed.connectionString : start!.connectionString;
   let publicOrigin = parsed ? (parsed.publicOrigin ?? config.publicOrigin ?? 'http://127.0.0.1:4319') : start!.publicOrigin;
   if (parsed) {
-    const checked = { publicOrigin, ...(config.allowInsecurePublicOrigin === true ? { allowInsecurePublicOrigin: true } : {}) };
+    const allowInsecure = storeMode(config).mode !== 'test_store' && config.allowInsecurePublicOrigin === true;
+    const checked = { publicOrigin, ...(allowInsecure ? { allowInsecurePublicOrigin: true } : {}) };
     assertPublicOrigin(checked);
     publicOrigin = checked.publicOrigin!;
   }

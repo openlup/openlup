@@ -161,8 +161,13 @@ export async function testEmailTransport(owned: OwnedTestEmail | undefined, env:
   if (env.OPENLUP_EMAIL_MODE !== 'test' || load === undefined || load === null) {
     const factory = owned?.createOwnedTestEmailTransport;
     if (env.OPENLUP_EMAIL_MODE === 'test' && factory && hasWebhook) {
-      const webhookTransport: NonNullable<StoreEmailOptions['createTransport']> = policy =>
-        factory(policy, createTestWebhookEmailSender({ settings: env }));
+      const webhookTransport: NonNullable<StoreEmailOptions['createTransport']> = policy => {
+        const candidate = factory(policy, createTestWebhookEmailSender({ settings: env }));
+        if (candidate !== null && candidate.providerKind !== 'test-webhook') {
+          throw new ProviderIssue('provider_settings_invalid', ['OPENLUP_EMAIL_TEST_WEBHOOK_URL']);
+        }
+        return candidate;
+      };
       webhookFactories.add(webhookTransport);
       return webhookTransport;
     }

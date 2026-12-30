@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { createInMemoryEmailTransport, type EmailEgressContext, type EmailEgressPolicy, type EmailMessage } from '@openlup/platform/communications';
+import { createGuardedEmailTransport, createInMemoryEmailTransport, type EmailEgressContext, type EmailEgressPolicy, type EmailMessage } from '@openlup/platform/communications';
 import type { TransactionalDeliveryReceiptStore } from '@openlup/platform/communications/contracts';
 import { createStoreEmailDelivery, createTestWebhookEmailSender, emailBinding, testEmailTransport, type OwnedTestEmail } from '../host/email-delivery.ts';
 import * as shipped from '../owned/email-transport.ts';
@@ -351,4 +351,28 @@ test('webhook credentials never bypass or leak into non-webhook transports, and 
   assert.equal(shippedConflict.issue?.code, 'provider_settings_invalid');
   assert.ok(shippedConflict.issue.fix.includes('OPENLUP_EMAIL_API_KEY'));
   assert.ok(shippedConflict.issue.fix.includes('OPENLUP_EMAIL_TEST_WEBHOOK_URL'));
+
+  // 4. Legacy/custom 1-arg owned.createOwnedTestEmailTransport that ignores the webhook sender must fail closed, never receiving test-webhook-managed.
+  let customProviderSends = 0;
+  const customOwned: OwnedTestEmail = {
+    createOwnedTestEmailTransport: (policy) => createGuardedEmailTransport({
+      policy,
+      providerKind: 'custom-provider',
+      async send(envelope) {
+        customProviderSends += 1;
+        return createInMemoryEmailTransport().send(envelope);
+      },
+    }),
+  };
+  for (const override of [
+    { OPENLUP_EMAIL_API_KEY: undefined, OPENLUP_EMAIL_TEST_WEBHOOK_URL: 'http://127.0.0.1:4444/hook' },
+    { OPENLUP_EMAIL_API_KEY: 'synthetic-key', OPENLUP_EMAIL_TEST_WEBHOOK_URL: 'http://127.0.0.1:4444/hook' },
+  ]) {
+    const customWebhookBypass = await deliver(customOwned, override);
+    assert.equal(customWebhookBypass.mode, 'unavailable');
+    assert.equal(customWebhookBypass.issue?.code, 'provider_settings_invalid');
+    assert.ok(customWebhookBypass.issue.fix.includes('OPENLUP_EMAIL_TEST_WEBHOOK_URL'));
+    assert.deepEqual(await customWebhookBypass.send(message, capture), { state: 'unavailable' });
+  }
+  assert.equal(customProviderSends, 0);
 });
