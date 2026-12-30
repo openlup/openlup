@@ -305,7 +305,60 @@ const WORKFLOW_MANAGED_SERVICES_INPUTS = [
   'scripts/public-ci-managed-services.mjs',
   'config/ci-images.json',
 ];
+// These owned modules are read by the managed client or exposed to the copied unit.
+export const OWNED_FILES = /** @type {const} */ ([
+  'examples/neutral-store/owned/acquisition-addresses.ts',
+  'examples/neutral-store/owned/brief.ts',
+  'examples/neutral-store/owned/brief-store.ts',
+  'examples/neutral-store/owned/copy.ts',
+  'examples/neutral-store/owned/editor-copy.ts',
+  'examples/neutral-store/owned/fragments.ts',
+  'examples/neutral-store/owned/market.config.ts',
+  'examples/neutral-store/owned/quote-copy.ts',
+  'examples/neutral-store/owned/quote.config.ts',
+  'examples/neutral-store/owned/renewal-copy.ts',
+  'examples/neutral-store/owned/renewal.config.ts',
+  'examples/neutral-store/owned/store.config.ts',
+  'examples/neutral-store/owned/subscription-editing.ts',
+]);
+// These augment the generated declarations but are not browser entry points.
+export const DECLARATION_INPUTS = /** @type {const} */ ([
+  'examples/neutral-store/owned/operation-types.ts',
+  'examples/neutral-store/owned/host-mount.ts',
+]);
+// The shipped HTML pages enter the checked JS/TS trees through these modules.
+export const CLIENT_HTML_ENTRIES = {
+  'index.html': '/src/public-reference/main.tsx',
+  'examples/neutral-store/index.html': '/client/main.ts',
+  'examples/neutral-store/templates/owned-client/unit/index.html': '/src/main.tsx',
+  'examples/storefront-fixture-ui/index.html': '/main.jsx',
+  'examples/storefront-fixture-ui/blocks/index.html': '/src/main.tsx',
+};
+// These example servers retain the installed-browser lanes without a reference build.
+export const EXAMPLE_SERVER_FILES = /** @type {const} */ ([
+  'examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx',
+  'examples/storefront-fixture-ui/blocks/src/entry-server.tsx',
+  'examples/storefront-fixture-ui/exclusive-fixture-host.js',
+]);
+export const CLIENT_DECLARATION_INPUTS = [
+  ...Object.keys(CLIENT_HTML_ENTRIES),
+  'examples/neutral-store/browser/card-payment-element.ts',
+  ...OWNED_FILES, ...DECLARATION_INPUTS,
+  'scripts/ci-test-scope.mjs',
+  'examples/neutral-store/tsconfig.json',
+  'examples/neutral-store/tsconfig.client-types.json',
+  'examples/neutral-store/skeleton-extract.mjs',
+  'examples/neutral-store/client-unit.mjs',
+];
 const WORKFLOW_REFERENCE_BUILD_INPUTS = [
+  ...CLIENT_DECLARATION_INPUTS,
+  'examples/neutral-store/fixture-browser/',
+  'examples/neutral-store/package.json',
+  'examples/neutral-store/client/',
+  'examples/neutral-store/shared/',
+  'examples/neutral-store/templates/',
+  'examples/storefront-fixture-ui/',
+  'scripts/check-client-secret-boundary.ts',
   'src/',
   'server/',
   'api/',
@@ -396,7 +449,8 @@ export function workflowScopeFromPaths(changedPaths, { hasDeletion = false } = {
   const touched = inputs => changedPaths.some(path => inputs.some(input => coversInput(input, path)));
   const run_pgtap = touched(WORKFLOW_PGTAP_INPUTS);
   const run_managed_services = touched(WORKFLOW_MANAGED_SERVICES_INPUTS);
-  const run_reference_build = touched(WORKFLOW_REFERENCE_BUILD_INPUTS);
+  const run_reference_build = changedPaths.some(path => !EXAMPLE_SERVER_FILES.includes(path)
+    && WORKFLOW_REFERENCE_BUILD_INPUTS.some(input => coversInput(input, path)));
   // Deleting or renaming any tracked file (reported as D under --no-renames) can
   // break repository-link existence checks in packages/core docs:check.
   const run_package_gates = hasDeletion || touched(WORKFLOW_PACKAGE_GATES_INPUTS);

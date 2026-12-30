@@ -35,6 +35,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -46,12 +47,6 @@ const SHELL_ENTRYPOINT =
 // Entrypoints spelled as an argv array element, the shape `scripts/openlup/*.ts` uses
 // when it spawns a sibling tool.
 const ARGV_ENTRYPOINT = /--experimental-strip-types"\s*,\s*"([A-Za-z0-9_@.\-/]+\.(?:ts|mts|mjs))"/g;
-
-const IMPORT_PATTERNS = [
-  /\bfrom\s*['"]([^'"]+)['"]/g,
-  /\bimport\s*\(\s*['"]([^'"]+)['"]/g,
-  /^\s*import\s+['"]([^'"]+)['"]/g,
-];
 
 /** An entrypoint whose graph reaches an unresolvable specifier that this rule does
  *  not own, because the carrier is compiled for Vercel where `.js` is required.
@@ -143,12 +138,9 @@ export function collectStripTypesEntrypoints(): string[] {
   return Array.from(found).sort();
 }
 
-/** The relative specifiers Node will actually resolve for this module: the source
- *  as `stripTypeScriptTypes` leaves it, so `import type` lines are already gone,
- *  and only lines that open an import/export statement count — a specifier quoted
- *  inside a string constant is data, not an edge. */
-function runtimeSpecifiers(rel: string): { line: number; specifier: string }[] {
-  const source = readIfPresent(rel);
+/** Parse after Node strips types. A template's literal text can contain a whole
+ *  generated module. Only imports inside its expressions run in the generator. */
+function runtimeSpecifiers(rel: string, source = readIfPresent(rel)): { line: number; specifier: string }[] {
   if (source === null) return [];
   let runtime = source;
   if (/\.[cm]?ts$/.test(rel)) {
@@ -158,23 +150,17 @@ function runtimeSpecifiers(rel: string): { line: number; specifier: string }[] {
       return [];
     }
   }
+  const file = ts.createSourceFile(rel, runtime, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
   const out: { line: number; specifier: string }[] = [];
-  const lines = runtime.split("\n");
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const trimmed = line.trim();
-    if (!/^(?:import\b|export\b|\})/.test(trimmed) && !/\bimport\s*\(/.test(trimmed)) continue;
-    for (const pattern of IMPORT_PATTERNS) {
-      pattern.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = pattern.exec(line)) !== null) {
-        const specifier = match[1];
-        if (!specifier.startsWith("./") && !specifier.startsWith("../")) continue;
-        if (specifier.includes("${")) continue;
-        out.push({ line: index + 1, specifier });
-      }
+  function visit(node: ts.Node): void {
+    const target = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
+      : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
+    if (target && ts.isStringLiteralLike(target) && (target.text.startsWith("./") || target.text.startsWith("../"))) {
+      out.push({ line: file.getLineAndCharacterOfPosition(target.getStart(file)).line + 1, specifier: target.text });
     }
+    ts.forEachChild(node, visit);
   }
+  visit(file);
   return out;
 }
 
@@ -207,6 +193,29 @@ export function scanStripTypesGraphs(): Finding[] {
 
 describe("strip-types entrypoint specifiers", () => {
   const findings = scanStripTypesGraphs();
+
+  it("distinguishes emitted client text from the generator's real runtime dependencies", () => {
+    const source = [
+      "const client = `",
+      "import { value } from './client-only.ts';",
+      "export * from './also-client.ts';",
+      "${import('./generator-part.ts')}",
+      "`;",
+      "import './setup.ts';",
+      "export {",
+      "  project",
+      "} from '../projection.mjs';",
+      "await import(",
+      "  './late.ts'",
+      ");",
+    ].join("\n");
+    expect(runtimeSpecifiers("fixture.mjs", source)).toEqual([
+      { line: 4, specifier: "./generator-part.ts" },
+      { line: 6, specifier: "./setup.ts" },
+      { line: 9, specifier: "../projection.mjs" },
+      { line: 11, specifier: "./late.ts" },
+    ]);
+  });
 
   it("finds the strip-types entrypoints the repository actually launches", () => {
     const entrypoints = collectStripTypesEntrypoints();

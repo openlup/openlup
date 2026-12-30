@@ -1332,6 +1332,39 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_install_browser: true,
       run_install_pack: true,
     });
+    for (const host of ['examples/storefront-fixture-ui/exclusive-fixture-host.js',
+      'examples/storefront-fixture-ui/blocks/src/entry-server.tsx',
+      'examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx']) {
+      expect(workflowScopeFromPaths([host]), host).toMatchObject({
+        run_reference_build: false, run_install_browser: true, run_install_pack: true,
+      });
+      for (const paths of [[host, 'examples/storefront-fixture-ui/main.jsx'], ['examples/storefront-fixture-ui/main.jsx', host]]) {
+        expect(workflowScopeFromPaths(paths).run_reference_build).toBe(true);
+      }
+      expect(workflowScopeFromPaths([host + '.tsx']).run_reference_build).toBe(true);
+    }
+    for (const path of ['examples/storefront-fixture-ui/main.jsx', 'examples/storefront-fixture-ui/storefront.spec.js']) {
+      expect(workflowScopeFromPaths([path]), path).toEqual({
+        ...allFalse, run_reference_build: true, run_install_browser: true, run_install_pack: true,
+      });
+    }
+    for (const path of ['examples/neutral-store/templates/owned-client/unit/src/env.d.ts',
+      'examples/neutral-store/shared/config.ts', 'examples/neutral-store/client/main.ts',
+      'index.html', 'examples/neutral-store/index.html', 'examples/neutral-store/templates/owned-client/unit/index.html',
+      'examples/storefront-fixture-ui/index.html', 'examples/storefront-fixture-ui/blocks/index.html',
+      'examples/neutral-store/tsconfig.json', 'examples/neutral-store/tsconfig.client-types.json',
+      'examples/neutral-store/client-unit.mjs', 'examples/neutral-store/skeleton-extract.mjs',
+      'examples/neutral-store/fixture-browser/payment-element.ts', 'examples/neutral-store/owned/brief.ts',
+      'examples/neutral-store/owned/operation-types.ts', 'examples/neutral-store/owned/host-mount.ts',
+      'src/sub/package.json', 'examples/storefront-fixture-ui/package.template.json',
+      'examples/neutral-store/browser/card-payment-element.ts', 'examples/neutral-store/shared/commerce-expectations.ts',
+      'examples/neutral-store/package.json', 'packages/platform/package.json', 'package.json',
+      'config/license-boundaries.json', 'scripts/check-client-secret-boundary.ts']) {
+      expect(workflowScopeFromPaths([path]).run_reference_build, path).toBe(true);
+    }
+    for (const name of ['email-transport.ts', 'invoice-provider.ts']) {
+      expect(workflowScopeFromPaths(['examples/neutral-store/owned/' + name]).run_reference_build, name).toBe(false);
+    }
     expect(workflowScopeFromPaths(['examples/neutral-store/host/server.ts'])).toEqual({
       run_pgtap: false,
       run_managed_services: false,
@@ -1350,8 +1383,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_install_browser: true,
       run_install_pack: true,
     });
-    for (const path of ['tests/postgres/m14ReleasedSchemaUpgrade.proof.ts', 'tests/postgres/m14ReleasedSchemaUpgradeChild.ts',
-      'examples/storefront-fixture-ui/main.jsx', 'examples/storefront-fixture-ui/storefront.spec.js']) {
+    for (const path of ['tests/postgres/m14ReleasedSchemaUpgrade.proof.ts', 'tests/postgres/m14ReleasedSchemaUpgradeChild.ts']) {
       expect(workflowScopeFromPaths([path]), path).toEqual({
         ...allFalse,
         run_install_browser: true,

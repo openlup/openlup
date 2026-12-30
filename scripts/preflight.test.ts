@@ -1295,16 +1295,51 @@ describe("test skips and removals", () => {
 
 describe("shift-left preflight guards and --affected discovery", () => {
   it("triggers client-secret-boundary and site-routes guards on their actual scanned inputs", () => {
+    for (const path of ["index.html", "examples/neutral-store/index.html", "examples/neutral-store/templates/owned-client/unit/index.html",
+      "examples/storefront-fixture-ui/index.html", "examples/storefront-fixture-ui/blocks/index.html"]) {
+      expect(areaGuardTests([path]), path).toContain("scripts/check-client-secret-boundary.test.ts");
+      expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(true);
+    }
+    for (const name of ["tsconfig.json", "tsconfig.client-types.json", "skeleton-extract.mjs", "client-unit.mjs",
+      "shared/commerce-expectations.ts", "client/main.ts", "templates/owned-client/unit/src/main.tsx",
+      "fixture-browser/payment-element.ts", "browser/card-payment-element.ts"]) {
+      const path = "examples/neutral-store/" + name;
+      expect(areaGuardTests([path]), path).toContain("scripts/check-client-secret-boundary.test.ts");
+      expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(true);
+    }
     for (const path of [
       "src/pages/Home.tsx",
       "server/adapters/postgres/connectedStoreRestore.ts",
       "api/health.ts",
       "config/environment-variables.json",
       "scripts/check-client-secret-boundary.ts",
+      "config/license-boundaries.json",
+      "examples/neutral-store/fixture-browser/payment-element.ts",
+      "examples/neutral-store/owned/brief.ts",
+      "examples/neutral-store/owned/operation-types.ts",
+      "examples/neutral-store/owned/host-mount.ts",
+      "src/sub/package.json",
+      "examples/storefront-fixture-ui/package.template.json",
+      "examples/neutral-store/package.json",
+      "packages/platform/package.json",
+      "package.json",
+      "examples/neutral-store/templates/owned-client/unit/src/env.d.ts",
+      "examples/neutral-store/client/pages/account.ts",
+      "examples/neutral-store/shared/config.ts",
+      "examples/storefront-fixture-ui/blocks/src/main.tsx",
+      "packages/ui/src/index.ts",
+      "packages/platform/src/storefront/bindings.ts",
     ]) {
       expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(true);
     }
-    for (const path of ["packages/core/src/index.ts", "docs/platform/README.md"]) {
+    for (const path of ["examples/storefront-fixture-ui/exclusive-fixture-host.js",
+      "examples/storefront-fixture-ui/blocks/src/entry-server.tsx",
+      "examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx"]) {
+      expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(false);
+      expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path + ".tsx"), path).toBe(true);
+    }
+    for (const path of ["packages/core/src/index.ts", "docs/platform/README.md", "examples/neutral-store/host/server.ts",
+      "examples/neutral-store/owned/email-transport.ts", "examples/neutral-store/owned/invoice-provider.ts"]) {
       expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(false);
     }
 

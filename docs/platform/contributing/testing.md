@@ -144,7 +144,40 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   `ast-grep` rule tests (`ast-grep test --skip-snapshot-tests`);
 - `eslint changed`: ESLint on changed non-deleted JS/TS files before package builds;
 - `client-secret-boundary`: `node --experimental-strip-types scripts/check-client-secret-boundary.ts`
-  when `src/`, `server/`, `api/`, `config/environment-variables.json`, or the guard script changed;
+  checks secrets and direct browser imports. The distribution inventory in
+  `config/license-boundaries.json` records client surfaces and existing exceptions by
+  file, use and target. Remove an exception when its last caller goes away.
+  Keep one empty external module script in each checked HTML source. Vite can
+  include nested scripts even inside a template. Use explicit client imports and
+  keep dependencies behind their package entries. Imports from installation
+  directories, generated manifests and build output are refused, as are glob
+  loaders. The guard checks JSON targets with or without the
+  file extension. Update `CLIENT_HTML_ENTRIES` when moving an entry point.
+  Review a new browser dependency at its exact entry point in `browserEntries`.
+  Only the reference app may use the browser SDK roots declared in its runtime
+  dependencies for a registered public build key. This excludes sibling subpaths.
+  Keep `#` imports in the reference app's root package scope. Map each name
+  directly to an existing browser source file under `./src/` without a query
+  or fragment. Copied clients can have a different package manifest and Vite
+  root. Use relative imports for files in the same directory.
+  If a directory has its own `package.json`, import the browser file explicitly.
+  The manifest can redirect a directory import to a server implementation.
+  Use forward slashes. The guard checks both the literal TypeScript path
+  and the Vite path without a query or fragment. Exceptions keep the original spelling.
+  Check type dependencies in JSDoc and triple-slash directives too. In the React
+  fixture, keep the Playwright adapter and proof files outside browser imports.
+  Both starter layouts generate declarations from owned files and every
+  shared source. The guard checks imports in all of them. Only import browser
+  modules from the client. The commerce proof, manual fulfillment constant
+  and selling conditions belong to tests, installation or tooling. The
+  inventory records the tool's existing dynamic import by its exact expression.
+  The guard also checks the operator entry, fragments and browser shims
+  generated during skeleton extraction and upgrades. Review exceptions at
+  the emitted path. Changing only an example server or its server rendering
+  entry keeps the existing installation checks without a reference build.
+  [CLIENT_SECRET_BOUNDARY_TRIGGER](../../../scripts/preflight/checks.ts) covers
+  the reference app, server, API, UI, storefront, starter clients and shared files,
+  fixtures, templates, package import maps, registries and the guard itself.
 - `site-routes`: `node scripts/site-routes.mjs --public-reference` when `config/site-routes.json`,
   `config/public-reference-site-routes.json`, or `scripts/site-routes*` changed;
 - `migration manifest`: pure-Node canonical migration manifest, package projection,
