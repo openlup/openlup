@@ -1015,28 +1015,21 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       if (slot?.emailTransport !== undefined) slotOptions.emailTransport = slot.emailTransport;
       if (slot?.invoiceProvider !== undefined) slotOptions.invoiceProvider = slot.invoiceProvider;
       if (slot?.decideReturnStock !== undefined) slotOptions.decideReturnStock = slot.decideReturnStock;
-      let closeStaff: (() => Promise<void>) | undefined;
-      if (slotOptions.staff === undefined) {
-        const staffOrigin = origins[0]?.origin ?? (configuredPort > 0 ? `http://127.0.0.1:${configuredPort}` : undefined);
-        const created = await createDefaultStaffBinding(connectionString, staffOrigin);
-        slotOptions.staff = created.staff;
-        closeStaff = created.close;
-      }
+      const staffOrigin = origins[0]?.origin ?? (configuredPort > 0 ? `http://127.0.0.1:${configuredPort}` : undefined);
+      const defaultStaff = await createDefaultStaffBinding(connectionString, staffOrigin);
+      slotOptions.staff = defaultStaff.staff;
       try {
         bindings = await composeNativeBindings(connectionString, originPolicy, config,
           options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
           publicationPassword, { readinessJobs: true, ...(requesterKey ? { requesterKey } : {}), ...slotOptions, ...resolvedTaxBindingOption });
       } catch (error) {
-        await closeStaff?.();
+        await defaultStaff.close();
         throw error;
       }
-      if (closeStaff) {
-        const closeBindings = bindings.close.bind(bindings);
-        const closeDefaultStaff = closeStaff;
-        bindings.close = async () => {
-          await Promise.allSettled([closeBindings(), closeDefaultStaff()]);
-        };
-      }
+      const closeBindings = bindings.close.bind(bindings);
+      bindings.close = async () => {
+        await Promise.allSettled([closeBindings(), defaultStaff.close()]);
+      };
       bindings.requesterKey = requesterKey;
     }
     if (connectionString && options.worker) {

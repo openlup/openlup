@@ -2147,7 +2147,7 @@ Before each shift, open **Diagnostics** in each administrator's own session.
 Verify the principal and check Commerce access for notes and holds separately
 from notification access. Ask the database owner to provision missing entries
 below. Reload and verify the same principal before reopening the order.
-Staff invitations and payment actions require their own host integrations.
+Live payment actions require their own host integrations; `host/server.ts` wires direct PostgreSQL staff invitations and revocation automatically when a database connection is configured.
 See **Check operator access and stock** in the starter’s customization guide.
 
 From the extracted demonstration application, open the database owner connection;

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { globSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -153,7 +154,16 @@ describe('concurrent changed-store proofs', { concurrency: 2 }, () => {
     });
 
     const child = spawn(process.execPath, ['host/server.ts', '--port', '0'], { cwd: target, stdio: ['ignore', 'pipe', 'pipe'] });
-    t.after(() => { child.kill('SIGTERM'); });
+    t.after(async () => {
+      if (child.exitCode === null) {
+        const exited = once(child, 'exit');
+        child.kill('SIGTERM');
+        const fallback = setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, 5000);
+        fallback.unref();
+        await exited;
+        clearTimeout(fallback);
+      }
+    });
     const rl = createInterface({ input: child.stdout! });
     let origin = '';
     for await (const line of rl) {
