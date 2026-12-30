@@ -420,7 +420,11 @@ it('shares a subscription receipt across legacy and v1 HTTP and reads the buyer 
       Object.assign(trial, declaration);
       const refused = await composeNativeBindings(db.runtimeUrl, policy, config, acceptanceKey, undefined, trial)
         .then(async unexpected => { await unexpected.close(); return null; }, error => error);
-      expect(refused).toMatchObject({ code: 'payment_test_key_required' });
+      const path = 'options.' + Object.keys(declaration)[0];
+      expect(refused).toMatchObject({ code: 'payment_test_key_required', path, observed: expect.stringContaining(path),
+        fix: expect.stringContaining('composeNativeBindings'), recheck: expect.stringContaining('application.status') });
+      expect(refused.fix).toContain(path);
+      expect(refused.message).not.toMatch(/providerBindings|owned\/|lifecycle up/u);
     }
     bindings = await composeNativeBindings(db.runtimeUrl, policy, config, acceptanceKey,
       undefined, { captureDirectory, localStorefrontTrial: true, paymentRailMode: 'test' });

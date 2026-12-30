@@ -300,7 +300,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const { operations: mountOperations, providerBindings, providerWebhookRoutes, storeJobs } = resolveStoreMountInput(mount);
   const trialSelected = mode.dataMode === 'database' && activeBindings.localStorefrontTrial === activeConfig;
   if (trialSelected) {
-    const refusal = mountedPaymentRefusal(providerBindings);
+    const refusal = mountedPaymentRefusal(providerBindings, false, 'createApplication');
     if (refusal) throw refusal;
   }
   if (mode.dataMode !== 'fixture' && providerBindings) {

@@ -985,6 +985,12 @@ and private message capture. Keep the public origin unset. Use the simulator
 alone. Remove payment adapters and Live mode from owned configuration,
 composition options and the application mount. Select the trial before
 creating the application. The normal host leaves this trial off.
+
+For `payment_test_key_required`, remove only the declarations reported by the
+trial. Check `options` in the sixth argument to `composeNativeBindings`,
+`providerBindings` on the mount supplied to `createApplication`, or
+`ownedPaymentAdapters` in `owned/payment-rail.ts`, as indicated.
+Restart the same local trial harness and repeat discovery.
 This is an experimental interface with no release or Live support.
 
 Call `storefrontV1Path('application.status')` first. Use the same-origin

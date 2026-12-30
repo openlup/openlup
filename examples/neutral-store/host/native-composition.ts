@@ -543,7 +543,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   // Computed specifiers let upgraded stores typecheck without optional owned seam modules.
   const ownedRailModule = await loadOwnedPaymentRailModule();
   if (localStorefrontTrial) {
-    const refusal = mountedPaymentRefusal(options, Boolean(ownedRailModule?.ownedPaymentAdapters?.length));
+    const refusal = mountedPaymentRefusal(options, Boolean(ownedRailModule?.ownedPaymentAdapters?.length), 'composeNativeBindings');
     if (refusal) throw refusal;
   }
   const { configuredPaymentAdapter, paymentElement } = resolveOwnedPaymentComposition(ownedRailModule, options);

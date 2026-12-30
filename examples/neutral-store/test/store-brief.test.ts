@@ -874,7 +874,9 @@ test('storefront v1 shares provider facts and rejects out-of-profile actions bef
   for (const providerBindings of [{ paymentRailMode: 'live' }, { paymentAdapter: {} },
     { paymentRailMode: 'test', paymentAdapter: {} }]) {
     assert.throws(() => createApplication(bindings, config, 0, { dataMode: 'database' },
-      { storeOperations: [], providerBindings }), { code: 'payment_test_key_required' });
+      { storeOperations: [], providerBindings }), { code: 'payment_test_key_required',
+      path: 'paymentAdapter' in providerBindings ? 'providerBindings.paymentAdapter' : 'providerBindings.paymentRailMode',
+      fix: /createApplication/u, recheck: /application\.status/u });
   }
   assert.equal((await status()).status, 404, 'changing the marker after construction must not open the trial');
   const enabled = createApplication(bindings, config, 0, { dataMode: 'database' },

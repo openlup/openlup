@@ -9,7 +9,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { isOperationValue, operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
-import { starterDiagnostic, starterDiagnosticCode, storeRefusal, unusedSeamCodes, unusedSeamGuidance } from '../shared/refusals.ts';
+import { completeRefusal, starterDiagnostic, starterDiagnosticCode, storeRefusal, unusedSeamCodes, unusedSeamGuidance } from '../shared/refusals.ts';
 import { actionAdmission, dispatchAction, hostFailure, inspectActionEnvelope, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import type { StoreReturnStockBinding } from './return-stock.ts';
 
@@ -86,14 +86,24 @@ function invalidMount(explanation: string, fix: string, subject?: string, cause?
 
 /** Use declared sources even when no adapter has yet been constructed. */
 export function mountedPaymentRefusal(slot: Pick<StoreProviderBindings, 'paymentAdapter' | 'paymentRailMode'> | undefined,
-  hasOwnedAdapters = false) {
+  hasOwnedAdapters = false, trialSource?: 'composeNativeBindings' | 'createApplication') {
+  const prefix = trialSource === 'composeNativeBindings' ? 'options.' : 'providerBindings.';
   const mounted: string[] = [];
   if (hasOwnedAdapters) mounted.push('ownedPaymentAdapters');
-  if (slot?.paymentAdapter) mounted.push('providerBindings.paymentAdapter');
-  if (slot?.paymentRailMode === 'live') mounted.push('providerBindings.paymentRailMode');
+  if (slot?.paymentAdapter) mounted.push(prefix + 'paymentAdapter');
+  if (slot?.paymentRailMode === 'live') mounted.push(prefix + 'paymentRailMode');
   if (!mounted.length) return;
   const observed = `The store configures ${mounted.map(name => '`' + name + '`').join(' and ')}.`;
-  return storeRefusal('payment_test_key_required', mounted[0]!, observed);
+  if (!trialSource) return storeRefusal('payment_test_key_required', mounted[0]!, observed);
+  const source = trialSource === 'composeNativeBindings'
+    ? 'the options passed to composeNativeBindings'
+    : 'the mount passed to createApplication (owned/host-mount.ts for the default mount)';
+  const fix = mounted.map(name => name === 'ownedPaymentAdapters'
+    ? 'Clear ownedPaymentAdapters in owned/payment-rail.ts.'
+    : 'Remove ' + name + ' from ' + source + '.').join(' ');
+  return completeRefusal('payment_test_key_required', mounted[0]!, observed,
+    'The local storefront trial accepts only simulated payments.', fix,
+    "Restart the same local trial harness and POST to storefrontV1Path('application.status') again.");
 }
 
 /** This host has no consumer for these seams. Accepting an adapter would look like a working integration. */

@@ -58,6 +58,14 @@ test('owned and mounted payment declarations report every conflicting source in 
     const refusal = mountedPaymentRefusal(slot, true);
     assert.equal(refusal?.code, 'payment_test_key_required');
     assert.equal(refusal?.path, 'ownedPaymentAdapters');
+    assert.equal(refusal?.recheck, 'Run `./lifecycle up`.');
+    const trial = installationFinding(mountedPaymentRefusal(slot, true, 'composeNativeBindings'));
+    assert.equal(trial?.path, 'ownedPaymentAdapters');
+    assert.ok(trial && trial.fix.includes('owned/payment-rail.ts'));
+    assert.equal(trial.fix.includes('options.paymentRailMode'), Boolean(slot));
+    assert.equal(trial.fix.includes('options.paymentAdapter'), Boolean(slot));
+    assert.doesNotMatch(trial.fix, /providerBindings|host-mount/u);
+    assert.match(trial.recheck, /application\.status/u);
     assert.equal(refusal?.observed, slot
       ? 'The store configures `ownedPaymentAdapters` and `providerBindings.paymentAdapter` and `providerBindings.paymentRailMode`.'
       : 'The store configures `ownedPaymentAdapters`.');
