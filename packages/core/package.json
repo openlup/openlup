@@ -244,6 +244,16 @@
       "import": "./dist/subscription/index.js",
       "default": "./dist/subscription/index.js"
     },
+    "./subscription/limits": {
+      "core-source": "./src/subscription/limits/index.ts",
+      "types": "./dist/subscription/limits/index.d.ts",
+      "module": "./dist/subscription/limits/index.js",
+      "node": "./dist/subscription/limits/index.js",
+      "development": "./dist/subscription/limits/index.js",
+      "production": "./dist/subscription/limits/index.js",
+      "import": "./dist/subscription/limits/index.js",
+      "default": "./dist/subscription/limits/index.js"
+    },
     "./testing": {
       "core-source": "./src/testing.ts",
       "types": "./dist/testing.d.ts",

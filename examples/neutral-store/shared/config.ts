@@ -5,7 +5,7 @@ import { isConfigurationId } from './route-table.ts';
 export { isConfigurationId };
 import type { CheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/contracts';
 import type { RenewalStockProtectionPolicy } from '@openlup/platform/inventory/contracts';
-import { MAX_CADENCE_DAYS } from '@openlup/core/subscription';
+import { MAX_CADENCE_DAYS } from '@openlup/core/subscription/limits';
 import type { AdminCommerceOrderHoldRequest } from '@openlup/platform/commerce/contracts';
 import { estimateOffer } from './offer-estimate.ts';
 import { assertQuoteConfiguration, type QuoteConfiguration } from './quote-config.ts';

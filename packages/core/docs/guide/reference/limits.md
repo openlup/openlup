@@ -29,8 +29,10 @@ for the installation boundary.
 ## Subscription cadence representation
 
 Fresh platform quotes, order drafts and editor results accept **1 through 3660
-whole days** (ten years). `MAX_CADENCE_DAYS` is exported from
-`@openlup/core/subscription`. This admission limit avoids timestamp and settlement
+whole days** (ten years). Import `MAX_CADENCE_DAYS` from
+`@openlup/core/subscription/limits` to validate a form without loading the
+subscription engine. The original `@openlup/core/subscription` export remains
+available. This admission limit avoids timestamp and settlement
 integer overflows, with room for lateness. Applications choose offered cadences
 in owned configuration.
 
@@ -901,7 +903,9 @@ live payment integration.
 
 Use [virtual bundles](../how-to/build/bundles.md#sell-a-virtual-bundle) for a
 priced kit or a constrained choice of physical SKUs. Enable the card in a
-tax-inclusive v2 sandbox with explicit prices. A subscription bundle
+tax-inclusive v2 sandbox with explicit prices. A non-US native host can
+also [test one box and one extra](../how-to/build/bundles.md#test-a-one-time-box-and-one-extra)
+with an explicitly bound test card account. A subscription bundle
 requires introductory offers to be off. The v1 [configurator](../how-to/build/own-the-client.md#quiz-to-cart-without-replacing-the-buyers-selection)
 can still select ordinary SKUs in one mode. It cannot accept a bundle code.
 

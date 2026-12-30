@@ -504,7 +504,7 @@ function restrictedImport(root: string, file: string, raw: string, entries: Read
 function restrictedTarget(root: string, file: string, name: string, entries: ReadonlySet<string>): boolean {
   if (name.startsWith("/@") || isBuiltin(name) || /^(?:node:|file:|react-dom\/server(?:\.|$))/u.test(name)) return true;
   if (name.startsWith("@openlup/")) {
-    return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|platform\/(?:storefront|[a-z-]+\/(?:contracts|read-contracts)|pricing\/browser))$/u.test(name);
+    return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|core\/subscription\/limits|platform\/(?:storefront|[a-z-]+\/(?:contracts|read-contracts)|pricing\/browser))$/u.test(name);
   }
   if (name.startsWith("@/")) return restrictedPath(root, posix.join("src", name.slice(2)));
   if (name.startsWith("@starter/")) return restrictedPath(root, posix.join("examples/neutral-store", name.slice("@starter/".length)));

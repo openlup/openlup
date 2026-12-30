@@ -112,6 +112,7 @@ export interface ApplicationBindings {
   /** A controlled tax quote does not authorize opening a payment. */
   offlineMixedQuotes?: boolean;
   scopedMixedQuotes?: boolean;
+  grossBoxQuotes?: boolean;
   /** Optional programmatic auth handlers & capabilities manifest; never serialized directly over HTTP. */
   authHandlers?: HostAuthHandlers;
   /** The requester key of this host for the sign-in limits; requesterKeyFor when absent. */
@@ -415,7 +416,7 @@ export async function dispatchAction(
     const netQuoteUnavailable = context.config.purchase.taxBasis === 'tax_exclusive'
       && (operation !== 'offer.validate' || !(bindings.offlineMixedQuotes || bindings.scopedMixedQuotes));
     if (preCheck.selection && !receiptReader && (!action || netQuoteUnavailable
-      || selectionPaymentRestriction(context.config, bindings.sandboxPayments))) {
+      || selectionPaymentRestriction(context.config, bindings.sandboxPayments, preCheck.selection, bindings.grossBoxQuotes))) {
       return { ok: false, code: 'purchase_mode_unavailable' };
     }
     if (action || operation === 'offer.validate') {

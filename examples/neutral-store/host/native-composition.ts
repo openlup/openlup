@@ -516,6 +516,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     taxLifecycle?: UsTaxLifecycleBridge;
     channelKey?: string;
     paymentRail?: PostgresProviderPaymentRail;
+    /** Test-only reference card binding for one gross box and one loose item. */
+    grossBoxPayment?: { installationRef: string; accountRef: string };
     cardSetup?: HostedCardSetup;
     /** The offline fixture uses an explicit marker. Provider test accounts use the adapter scope. */
     paymentAdapter?: PaymentAdapter & { offlineMixedCard?: true };
@@ -930,6 +932,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       ...(exclusiveTax ? { exclusiveTax } : {}),
       ...(options?.onQuoteDiagnostic ? { onQuoteDiagnostic: options.onQuoteDiagnostic } : {}),
       channelKey, sandboxWrites, offlineMixedCard,
+      ...(options?.grossBoxPayment && { grossBoxPayment: options.grossBoxPayment }),
       ...(activePaymentRail ? { paymentRail: activePaymentRail } : {}),
       bindContact(session) {
         // The contact registrar owns a nested unit of the native draft transaction.
@@ -1518,6 +1521,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(paymentElement ? { paymentElement } : {}),
     ...(Object.keys(ownedSeams).length > 0 ? { ownedSeams } : {}),
     sandboxPayments: sandboxWrites,
+    grossBoxQuotes: !!options?.grossBoxPayment && !paymentUnbound,
     ...(localStorefrontTrial && sandboxWrites && !configuredPaymentAdapter && explicitLocalTax
       && privateCapture && delivery.mode === 'capture' && Object.values(providerStatus).every(p => p.bound && p.localDefault)
       ? { localStorefrontTrial: config } : {}),
