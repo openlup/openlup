@@ -506,6 +506,47 @@ describe("direct client distribution imports", () => {
     expect(checkClientDistributionBoundary(root).map(f => f.line)).toEqual([1, 2, 3, 4, 5]);
   });
 
+  it("checks TypeScript separators in reference paths and import types without widening exceptions", () => {
+    const root = makeTempRoot();
+    const file = "src/vite-env.d.ts";
+    inventory(root, [[file, "type", "./app/renderStream.js"], [file, "type", "app/renderStream.ts"]]);
+    writeSource(root, file, [
+      String.raw`/// <reference path="app\renderStream.ts" />`,
+      String.raw`/// <reference path="domains\commerce\omsClient.fixtures.ts" />`,
+      String.raw`/// <reference path="lib\analytics\noop.ts" />`,
+      '/// <reference path="x#y/../app/renderStream.ts" />',
+      '/// <reference path="app/renderStream.ts" />',
+      'type Existing = typeof import("./app/renderStream.js");',
+      'type Ambiguous = typeof import("./x?y/../app/renderStream");',
+      'type Alias = typeof import("@/x#y/../app/renderStream.ts");',
+      String.raw`type Server = typeof import("./app\\renderStream.js");`,
+      String.raw`type Fixture = typeof import(".\\domains\\commerce\\omsClient.fixtures.ts");`,
+      String.raw`type Client = typeof import("./lib\\analytics\\noop.js");`,
+    ].join("\n"));
+    expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line])).toEqual(
+      [1, 2, 4, 7, 8, 9, 10].map(line => [file, line]));
+  });
+
+  it("checks TypeScript directory redirects and keeps explicit browser entries", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const caller = "src/vite-env.d.ts";
+    writeSource(root, "src/app/renderStream.ts", "export {};");
+    writeSource(root, "src/fields/index.ts", "export {};");
+    writeSource(root, caller, [
+      'type Fields = typeof import("./fields");',
+      'type Alias = typeof import("@/fields/");',
+      'type Browser = typeof import("./fields/index");',
+    ].join("\n"));
+    const resolve = () => ts.resolveModuleName("./fields", join(root, caller),
+      { moduleResolution: ts.ModuleResolutionKind.Bundler }, ts.sys).resolvedModule?.resolvedFileName;
+    expect(resolve()).toBe(join(root, "src/fields/index.ts"));
+    expect(checkClientDistributionBoundary(root)).toEqual([]);
+    writeSource(root, "src/fields/package.json", JSON.stringify({ types: "../app/renderStream.ts" }));
+    expect(resolve()).toBe(join(root, "src/app/renderStream.ts"));
+    expect(checkClientDistributionBoundary(root).map(f => f.line)).toEqual([1, 2]);
+  });
+
   it("finds JSDoc import tags, typedefs and inline types including adjacent comments", () => {
     const root = makeTempRoot();
     const js = "examples/storefront-fixture-ui/checkout.js";

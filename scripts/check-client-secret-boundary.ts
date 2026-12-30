@@ -441,7 +441,7 @@ const clientUnits = ["examples/neutral-store/templates/owned-client/unit", "exam
 const starter = "examples/neutral-store/";
 const managed = starter + "_managed/";
 
-function restrictedPath(path: string): boolean {
+function restrictedPath(root: string, path: string): boolean {
   const target = path.toLowerCase();
   const stem = moduleStem(target);
   return nonClientModules.has(stem) || testStem.test(stem)
@@ -449,7 +449,9 @@ function restrictedPath(path: string): boolean {
     || /(?:^|\/)package(?:-lock)?$/u.test(stem)
     || /(?:^|\/)(?:server|host|scripts|testing|tests?|testsupport|__tests__)(?:\/|$)/u.test(target)
     || /(?:\.server|\/(?:vite|playwright(?:\.database)?)\.config)$/u.test(stem)
-    || !(DISTRIBUTION_ROOTS.some(dir => path.startsWith(dir + "/")) || ownedModules.has(moduleStem(path)));
+    || !(DISTRIBUTION_ROOTS.some(dir => path.startsWith(dir + "/")) || ownedModules.has(moduleStem(path)))
+    // An imported directory may redirect both JS and declarations outside it.
+    || existsSync(join(root, path, "package.json"));
 }
 
 function restrictedAlias(root: string, file: string, name: string): boolean {
@@ -462,7 +464,7 @@ function restrictedAlias(root: string, file: string, name: string): boolean {
   if (!existsSync(manifest)) return true;
   const target = JSON.parse(readFileSync(manifest, "utf8")).imports?.[name];
   return typeof target !== "string" || !/^\.\/src\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.[cm]?[jt]sx?$/u.test(target)
-    || restrictedPath(target.slice(2)) || !statSync(join(root, target), { throwIfNoEntry: false })?.isFile();
+    || restrictedPath(root, target.slice(2)) || !statSync(join(root, target), { throwIfNoEntry: false })?.isFile();
 }
 
 // Only the reference app composes the browser SDKs for its public keys.
@@ -488,33 +490,43 @@ function referenceEntries(root: string, browser: ReadonlySet<string>): ReadonlyS
 // Keep existing callers explicit until a portable entry replaces each edge.
 function restrictedImport(root: string, file: string, raw: string, entries: ReadonlySet<string>): boolean {
   if (raw.startsWith("#")) return restrictedAlias(root, file, raw);
-  const name = raw.split(/[?#]/u, 1)[0]!;
+  // TypeScript resolves both separators and can normalize a literal ? or #
+  // segment away. Vite first removes the query and fragment. Check both.
+  const path = raw.replaceAll("\\", "/");
+  const name = path.split(/[?#]/u, 1)[0]!;
+  const local = name.startsWith(".") || name.startsWith("/") || name.startsWith("@/") || name.startsWith("@starter/");
+  if (!local && raw !== path) return true;
+  return restrictedTarget(root, file, name, entries)
+    || (local && path !== name && restrictedTarget(root, file, path, entries));
+}
+
+function restrictedTarget(root: string, file: string, name: string, entries: ReadonlySet<string>): boolean {
   if (name.startsWith("/@") || isBuiltin(name) || /^(?:node:|file:|react-dom\/server(?:\.|$))/u.test(name)) return true;
   if (name.startsWith("@openlup/")) {
     return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|platform\/(?:storefront|[a-z-]+\/(?:contracts|read-contracts)|pricing\/browser))$/u.test(name);
   }
-  if (name.startsWith("@/")) return restrictedPath(posix.join("src", name.slice(2)));
-  if (name.startsWith("@starter/")) return restrictedPath(posix.join("examples/neutral-store", name.slice("@starter/".length)));
+  if (name.startsWith("@/")) return restrictedPath(root, posix.join("src", name.slice(2)));
+  if (name.startsWith("@starter/")) return restrictedPath(root, posix.join("examples/neutral-store", name.slice("@starter/".length)));
   const unit = clientUnits.find(dir => file.startsWith(dir + "/"));
   if (file.startsWith(managed) && (name.startsWith("/") || name.startsWith("."))) {
     // Resolve in the installed layout first. A shim may cross back into root owned/.
     const target = posix.join(name.startsWith("/") ? managed : posix.dirname(file), name);
-    return restrictedPath(target.startsWith(managed) ? starter + target.slice(managed.length) : target);
+    return restrictedPath(root, target.startsWith(managed) ? starter + target.slice(managed.length) : target);
   }
   if (name.startsWith("/")) {
     const base = ["examples/neutral-store", "examples/storefront-fixture-ui"].find(dir => file.startsWith(dir + "/")) ?? ".";
-    return restrictedPath(posix.join(base, name)) || !!unit && restrictedPath(posix.join(unit, name));
+    return restrictedPath(root, posix.join(base, name)) || !!unit && restrictedPath(root, posix.join(unit, name));
   }
   // Bare imports are exact browser entry points. A framework client does
   // not grant its test utilities, server renderer or a new sibling entry.
   if (!name.startsWith(".")) return !entries.has(name);
   const dir = posix.dirname(file);
-  if (!unit) return restrictedPath(posix.join(dir, name));
+  if (!unit) return restrictedPath(root, posix.join(dir, name));
   // The committed unit and the scaffolded owned/client have different parents.
   const inside = posix.join(dir, name);
-  if (inside.startsWith(unit + "/")) return restrictedPath(inside);
+  if (inside.startsWith(unit + "/")) return restrictedPath(root, inside);
   const copied = posix.join("examples/neutral-store/owned/client", posix.relative(unit, dir), name);
-  return restrictedPath(copied) || restrictedPath(inside);
+  return restrictedPath(root, copied) || restrictedPath(root, inside);
 }
 
 // Parse inert HTML with the installed DOM implementation. As in the starter,
@@ -578,8 +590,8 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   function scan(rel: string, text: string) {
     const entries = rel.startsWith("src/") ? reference : browser;
     const source = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindForPath(rel));
-    function check(specifier: string, erased: boolean, pos: number) {
-      if (!restrictedImport(root, rel, specifier, entries)) return;
+    function check(specifier: string, erased: boolean, pos: number, target = specifier) {
+      if (!restrictedImport(root, rel, target, entries)) return;
       const edge = JSON.stringify([rel, erased ? "type" : "runtime", specifier]);
       if (allowed.has(edge)) stale.delete(edge);
       else findings.push({ file: rel, line: source.getLineAndCharacterOfPosition(pos).line + 1,
@@ -588,7 +600,7 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
     for (const ref of source.typeReferenceDirectives) check(ref.fileName, true, ref.pos);
     for (const ref of source.referencedFiles) {
       // A reference path is relative to the source even without a leading dot.
-      check(ref.fileName.startsWith("/") ? ref.fileName : "./" + ref.fileName, true, ref.pos);
+      check(ref.fileName, true, ref.pos, ref.fileName.startsWith("/") ? ref.fileName : "./" + ref.fileName);
     }
     function visit(node: ts.Node): void {
       if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {

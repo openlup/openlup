@@ -160,6 +160,10 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   directly to an existing browser source file under `./src/` without a query
   or fragment. Copied clients can have a different package manifest and Vite
   root. Use relative imports for files in the same directory.
+  If a directory has its own `package.json`, import the browser file explicitly.
+  The manifest can redirect a directory import to a server implementation.
+  Use forward slashes. The guard checks both the literal TypeScript path
+  and the Vite path without a query or fragment. Exceptions keep the original spelling.
   Check type dependencies in JSDoc and triple-slash directives too. In the React
   fixture, keep the Playwright adapter and proof files outside browser imports.
   Both starter layouts generate declarations from owned files and every
