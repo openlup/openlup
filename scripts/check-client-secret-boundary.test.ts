@@ -136,6 +136,55 @@ describe("direct client distribution imports", () => {
     expect(checkClientDistributionBoundary(root).map(f => f.file).sort()).toEqual([shared, template, catalog].sort());
   });
 
+  it("checks erased imports, package aliases and paths as resolved in a scaffolded client", () => {
+    const root = makeTempRoot();
+    inventory(root, [[shared, "type", "@openlup/core/payment"]]);
+    writeSource(root, "package.json", JSON.stringify({ imports: {
+      "#deployment-analytics": "./src/lib/analytics/noop.ts",
+      "#deployment-route-policy": "./server/_lib/publicDeploymentPolicies.ts",
+    } }));
+    writeSource(root, "packages/platform/package.json", JSON.stringify({ imports: {
+      "#catalog-testing/projector": "./dist/catalog/testing/catalogExtensionConformance.js",
+    } }));
+    writeSource(root, "src/view.ts", 'import "#deployment-analytics";');
+    writeSource(root, shared, 'export type { X } from "@openlup/core/payment";');
+    expect(checkClientDistributionBoundary(root)).toEqual([]);
+    writeSource(root, shared, [
+      'import type { X } from "@openlup/core/payment";',
+      'import { type Y } from "@openlup/core/payment";',
+      'export { type Z } from "@openlup/core/payment";',
+    ].join("\n"));
+    writeSource(root, "src/view.ts", 'import "#deployment-route-policy";');
+    writeSource(root, "packages/platform/src/storefront/x.ts", 'import "#catalog-testing/projector";');
+    writeSource(root, template, [
+      'import "../../../shared/selling-conditions.ts";',
+      'import "/src/entry-server.tsx";',
+    ].join("\n"));
+    expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line])).toEqual(expect.arrayContaining([
+      [shared, 2], [shared, 3], ["src/view.ts", 1], ["packages/platform/src/storefront/x.ts", 1],
+      [template, 1], [template, 2],
+    ]));
+  });
+
+  it("refuses direct loaders and tool-only targets in every distributed client", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const owned = "examples/neutral-store/owned/brief.ts";
+    writeSource(root, owned, 'import "../owned/host-mount.ts";');
+    const fixture = "examples/neutral-store/fixture-browser/payment-element.ts";
+    writeSource(root, fixture, 'import type { X } from "@openlup/core/payment";');
+    const imports = [
+      'module.require("node:fs")', '(require)("fs")', 'module["require"](name)',
+      'import "vitest"', 'import "@playwright/test"', 'import "vite"',
+      'import "../browser/buyer.ts"', 'import "../client-unit.mjs"', 'import "../verification-input.ts"',
+      'import "../vite.config.ts"', 'import "../playwright.config.ts"', 'import "../installation/install.ts"',
+    ];
+    writeSource(root, shared, imports.join(";\n"));
+    const findings = checkClientDistributionBoundary(root);
+    expect(findings.map(f => f.file)).toEqual(expect.arrayContaining([fixture, owned]));
+    expect(findings.filter(f => f.file === shared).map(f => f.line)).toEqual(imports.map((_, i) => i + 1));
+  });
+
   it("refuses new engine, host, tool, test and unresolved imports at the source", () => {
     const root = makeTempRoot();
     inventory(root);

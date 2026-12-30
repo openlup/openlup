@@ -144,7 +144,12 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   `ast-grep` rule tests (`ast-grep test --skip-snapshot-tests`);
 - `eslint changed`: ESLint on changed non-deleted JS/TS files before package builds;
 - `client-secret-boundary`: `node --experimental-strip-types scripts/check-client-secret-boundary.ts`
-  when `src/`, `server/`, `api/`, `config/environment-variables.json`, or the guard script changed;
+  checks secrets and direct browser imports. The distribution inventory in
+  `config/license-boundaries.json` records client surfaces and existing exceptions by
+  file, use and target. Remove an exception when its last caller goes away.
+  [CLIENT_SECRET_BOUNDARY_TRIGGER](../../../scripts/preflight/checks.ts) covers
+  the reference app, server, API, UI, storefront, starter clients and shared files,
+  fixtures, templates, package import maps, registries and the guard itself.
 - `site-routes`: `node scripts/site-routes.mjs --public-reference` when `config/site-routes.json`,
   `config/public-reference-site-routes.json`, or `scripts/site-routes*` changed;
 - `migration manifest`: pure-Node canonical migration manifest, package projection,

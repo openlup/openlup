@@ -306,6 +306,9 @@ const WORKFLOW_MANAGED_SERVICES_INPUTS = [
   'config/ci-images.json',
 ];
 const WORKFLOW_REFERENCE_BUILD_INPUTS = [
+  'examples/neutral-store/fixture-browser/',
+  'examples/neutral-store/owned/',
+  'examples/neutral-store/package.json',
   'examples/neutral-store/client/',
   'examples/neutral-store/shared/',
   'examples/neutral-store/templates/',

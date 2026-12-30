@@ -1339,6 +1339,8 @@ describe('workflow scope gate (--workflow-outputs)', () => {
     }
     for (const path of ['examples/neutral-store/templates/owned-client/unit/src/env.d.ts',
       'examples/neutral-store/shared/config.ts', 'examples/neutral-store/client/main.ts',
+      'examples/neutral-store/fixture-browser/payment-element.ts', 'examples/neutral-store/owned/brief.ts',
+      'examples/neutral-store/package.json', 'packages/platform/package.json', 'package.json',
       'config/license-boundaries.json', 'scripts/check-client-secret-boundary.ts']) {
       expect(workflowScopeFromPaths([path]).run_reference_build, path).toBe(true);
     }

@@ -228,8 +228,13 @@ function hasEnvDestructuringBinding(pattern: ts.BindingName): boolean {
 }
 
 function isModuleCall(node: ts.CallExpression): boolean {
-  const callee = node.expression;
-  return callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require");
+  const callee = unwrapParensAndAssertions(node.expression);
+  if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require")) return true;
+  if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee)) return false;
+  const target = unwrapParensAndAssertions(callee.expression);
+  const key = ts.isPropertyAccessExpression(callee) ? callee.name : callee.argumentExpression;
+  return ts.isIdentifier(target) && target.text === "module"
+    && (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && key.text === "require";
 }
 
 function extractModuleSpecifier(node: ts.Node): string | null {
@@ -366,8 +371,25 @@ export function checkClientSecretBoundary(root = process.cwd()): BoundaryFinding
 // entry can live beside browser sources without becoming a browser import.
 const DISTRIBUTION_ROOTS = [
   ...CLIENT_BOUNDARY_DIRS,
+  "examples/neutral-store/fixture-browser",
   "examples/neutral-store/shared",
   "examples/neutral-store/templates",
+] as const;
+// These owned modules are read by the managed client or exposed to the copied unit.
+const OWNED_FILES = [
+  "examples/neutral-store/owned/acquisition-addresses.ts",
+  "examples/neutral-store/owned/brief.ts",
+  "examples/neutral-store/owned/brief-store.ts",
+  "examples/neutral-store/owned/copy.ts",
+  "examples/neutral-store/owned/editor-copy.ts",
+  "examples/neutral-store/owned/fragments.ts",
+  "examples/neutral-store/owned/market.config.ts",
+  "examples/neutral-store/owned/quote-copy.ts",
+  "examples/neutral-store/owned/quote.config.ts",
+  "examples/neutral-store/owned/renewal-copy.ts",
+  "examples/neutral-store/owned/renewal.config.ts",
+  "examples/neutral-store/owned/store.config.ts",
+  "examples/neutral-store/owned/subscription-editing.ts",
 ] as const;
 const SERVER_FILES = [
   "src/app/renderStream.ts",
@@ -382,33 +404,29 @@ const TOOL_FILES = [
   "examples/storefront-fixture-ui/blocks/vite.config.mjs",
   "examples/storefront-fixture-ui/playwright.config.js",
 ] as const;
-const TEST_ROOTS = ["src/test", "src/lib/testSupport", "packages/platform/src/storefront/testing"] as const;
+const TEST_ROOTS = ["src/pages/admin/OrdersPage.testHelpers.ts", "src/test", "src/lib/testSupport", "packages/platform/src/storefront/testing"] as const;
 const inventoryFile = "config/license-boundaries.json";
 const inventorySchema = z.strictObject({
   currentLicense: z.literal("Apache-2.0"),
-  surfaces: z.record(z.enum([...DISTRIBUTION_ROOTS, ...SERVER_FILES, ...TOOL_FILES, ...TEST_ROOTS]), z.strictObject({
+  surfaces: z.record(z.enum([...DISTRIBUTION_ROOTS, ...OWNED_FILES, ...SERVER_FILES, ...TOOL_FILES, ...TEST_ROOTS]), z.strictObject({
     owner: z.string().trim().min(1),
     targetTier: z.enum(["browser", "copyable", "generated", "shared", "server", "tooling", "test"]),
   })).refine(surfaces =>
     SERVER_FILES.every(file => surfaces[file].targetTier === "server")
     && TOOL_FILES.every(file => surfaces[file].targetTier === "tooling")
     && TEST_ROOTS.every(file => surfaces[file].targetTier === "test")
+    && OWNED_FILES.every(path => surfaces[path].targetTier === "shared")
     && DISTRIBUTION_ROOTS.every(dir => ["browser", "copyable", "generated", "shared"].includes(surfaces[dir].targetTier)),
   "Match browser, server, test and tooling roles to their entry points."),
   existingImports: z.array(z.tuple([z.string(), z.enum(["type", "runtime"]), z.string()])),
 });
 
+// An inline "type" modifier can still emit import {} or export {} under
+// verbatimModuleSyntax. Only a declaration-level type edge is erased.
 function typeOnly(node: ts.Node): boolean {
   if (ts.isImportTypeNode(node)) return true;
-  if (ts.isImportEqualsDeclaration(node)) return node.isTypeOnly;
-  if (ts.isExportDeclaration(node)) {
-    const clause = node.exportClause;
-    return node.isTypeOnly || !!(clause && ts.isNamedExports(clause) && clause.elements.length && clause.elements.every(e => e.isTypeOnly));
-  }
-  if (!ts.isImportDeclaration(node) || !node.importClause) return false;
-  const { isTypeOnly, name, namedBindings } = node.importClause;
-  return isTypeOnly || !!(!name && namedBindings && ts.isNamedImports(namedBindings)
-    && namedBindings.elements.length && namedBindings.elements.every(e => e.isTypeOnly));
+  if (ts.isImportEqualsDeclaration(node) || ts.isExportDeclaration(node)) return node.isTypeOnly;
+  return ts.isImportDeclaration(node) && node.importClause?.isTypeOnly === true;
 }
 
 function moduleStem(file: string): string {
@@ -416,26 +434,60 @@ function moduleStem(file: string): string {
 }
 
 const nonClientModules = new Set([...SERVER_FILES, ...TOOL_FILES].map(moduleStem));
+const ownedModules = new Set(OWNED_FILES.map(moduleStem));
+const clientUnits = ["examples/neutral-store/templates/owned-client/unit", "examples/storefront-fixture-ui/blocks"];
+
+function restrictedPath(path: string): boolean {
+  const stem = moduleStem(path);
+  return nonClientModules.has(stem)
+    || TEST_ROOTS.some(item => stem === moduleStem(item))
+    || /(?:^|\/)(?:server|host|scripts|testing|tests?|testSupport|__tests__)(?:\/|$)/u.test(path)
+    || /(?:\.test|\.spec|\.server|\/(?:vite|playwright(?:\.database)?)\.config)$/u.test(stem)
+    || !(DISTRIBUTION_ROOTS.some(dir => path.startsWith(dir + "/")) || ownedModules.has(stem));
+}
+
+function restrictedAlias(root: string, file: string, name: string): boolean {
+  // Current package imports are literal file mappings. Unknown mappings
+  // need a distribution decision before a browser entry can use them.
+  let dir = posix.dirname(file);
+  while (true) {
+    const manifest = join(root, dir, "package.json");
+    if (existsSync(manifest)) {
+      const target = JSON.parse(readFileSync(manifest, "utf8")).imports?.[name];
+      return typeof target !== "string" || !target.startsWith("./") || restrictedPath(posix.join(dir, target));
+    }
+    if (dir === ".") return true;
+    dir = posix.dirname(dir);
+  }
+}
 
 // Other Platform entries contain mixed runtime and persistence contracts.
 // Keep existing callers explicit until a portable entry replaces each edge.
-function restrictedImport(file: string, raw: string): boolean {
+function restrictedImport(root: string, file: string, raw: string): boolean {
+  if (raw.startsWith("#")) return restrictedAlias(root, file, raw);
   const name = raw.split(/[?#]/u, 1)[0]!;
-  if (isBuiltin(name) || /^(?:node:|pg(?:\/|$)|react-dom\/server(?:\.|$))/u.test(name)) return true;
+  if (isBuiltin(name) || /^(?:node:|file:|react-dom\/server(?:\.|$))/u.test(name)) return true;
+  if (/^(?:pg|vitest|@vitest|@playwright|playwright|playwright-core|vite|@vitejs|typescript|@testing-library)(?:\/|$)/u.test(name)) {
+    return name !== "vite/client";
+  }
   if (name.startsWith("@openlup/")) {
     return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|platform\/(?:storefront|[a-z-]+\/(?:contracts|read-contracts)|pricing\/browser))$/u.test(name);
   }
-  const path = name.startsWith("@/") ? posix.join("src", name.slice(2))
-    : name.startsWith("@starter/shared/") ? posix.join("examples/neutral-store/shared", name.slice("@starter/shared/".length))
-    : name.startsWith(".") ? posix.join(posix.dirname(file), name)
-    : name.startsWith("/") ? posix.normalize(name).slice(1) : null;
-  if (path === null) return false;
-  return nonClientModules.has(moduleStem(path))
-    || path.startsWith("api/")
-    || /(?:^|\/)(?:server|host|scripts|testing|tests?|testSupport|__tests__)(?:\/|$)/u.test(path)
-    || /(?:^|\/)packages\/(?:core|outbox|platform(?!\/src\/storefront\/))(?:\/|$)/u.test(path)
-    || /(?:\.test|\.spec|\.server)$/u.test(moduleStem(path))
-    || path.startsWith("../");
+  if (name.startsWith("@/")) return restrictedPath(posix.join("src", name.slice(2)));
+  if (name.startsWith("@starter/")) return restrictedPath(posix.join("examples/neutral-store", name.slice("@starter/".length)));
+  const unit = clientUnits.find(dir => file.startsWith(dir + "/"));
+  if (name.startsWith("/")) {
+    const base = unit ?? (file.startsWith("examples/neutral-store/") ? "examples/neutral-store" : ".");
+    return restrictedPath(posix.join(base, name));
+  }
+  if (!name.startsWith(".")) return false;
+  const dir = posix.dirname(file);
+  if (!unit) return restrictedPath(posix.join(dir, name));
+  // The committed unit and the scaffolded owned/client have different parents.
+  const inside = posix.join(dir, name);
+  if (inside.startsWith(unit + "/")) return restrictedPath(inside);
+  const copied = posix.join("examples/neutral-store/owned/client", posix.relative(unit, dir), name);
+  return restrictedPath(copied) || restrictedPath(inside);
 }
 
 export function checkClientDistributionBoundary(root = process.cwd()): BoundaryFinding[] {
@@ -451,16 +503,18 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
     return [{ file: inventoryFile, line: 1, message: "Remove duplicate client exceptions." }];
   }
   const stale = new Set(allowed);
-  for (const dir of DISTRIBUTION_ROOTS) for (const file of listFiles(join(root, dir))) {
+  const files = DISTRIBUTION_ROOTS.flatMap(dir => listFiles(join(root, dir)));
+  for (const path of OWNED_FILES) if (existsSync(join(root, path))) files.push(join(root, path));
+  for (const file of files) {
     const rel = relative(root, file).split(sep).join("/");
-    if (isTestPath(rel) || TEST_ROOTS.some(path => rel.startsWith(path + "/"))
+    if (isTestPath(rel) || TEST_ROOTS.some(path => rel === path || rel.startsWith(path + "/"))
       || [...SERVER_FILES, ...TOOL_FILES].some(path => rel === path)) continue;
     const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, scriptKindForPath(file));
     function visit(node: ts.Node): void {
       const specifier = extractModuleSpecifier(node);
       if (specifier === null && ts.isCallExpression(node) && isModuleCall(node)) {
         findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a literal client import or move module loading to the host." });
-      } else if (specifier !== null && restrictedImport(rel, specifier)) {
+      } else if (specifier !== null && restrictedImport(root, rel, specifier)) {
         const edge = JSON.stringify([rel, typeOnly(node) ? "type" : "runtime", specifier]);
         if (allowed.has(edge)) stale.delete(edge);
         else findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a browser contract or move this dependency to the host. " + edge });
