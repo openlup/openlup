@@ -78,6 +78,8 @@ DECLARE
   context jsonb:=p_draft->'context';
   selection jsonb:=context->'purchaseSelection';
   plan jsonb:=selection->'subscription';
+  scoped_gross boolean:=p_draft->'taxIncluded' = 'true'::jsonb AND context ? 'paymentScope';
+  market text:=p_draft#>>'{lines,0,tax,country}';
   recurring boolean;
   component text;
 BEGIN
@@ -101,8 +103,14 @@ BEGIN
        (context,p_draft->'lines',p_draft->'discounts',p_draft->'currency',p_draft->'taxIncluded') THEN
     RAISE EXCEPTION 'commerce_order_draft_invalid_purchase_selection' USING ERRCODE='22023';
   END IF;
-  IF p_draft->'taxIncluded' = 'true'::jsonb AND context ? 'paymentScope' AND (
-    jsonb_typeof(p_draft->'discounts') IS DISTINCT FROM 'array'
+  -- The host quotes every position against one inclusive market. A currency
+  -- or two identical copies of the same draft cannot establish that market.
+  IF scoped_gross AND (
+    (market COLLATE "C" ~ '^[A-Z]{2}$' AND market <> 'US') IS NOT TRUE
+    OR context ? 'taxCalculationId'
+    OR coalesce(context->'pricingMode','"gross_fixed"'::jsonb) <> '"gross_fixed"'::jsonb
+    OR coalesce(context->'amountBasis','"inclusive"'::jsonb) <> '"inclusive"'::jsonb
+    OR jsonb_typeof(p_draft->'discounts') IS DISTINCT FROM 'array'
     OR EXISTS (SELECT FROM jsonb_array_elements(p_draft->'discounts') d WHERE d->>'code' IS NOT NULL)
   ) THEN
     RAISE EXCEPTION 'commerce_order_draft_invalid_purchase_selection' USING ERRCODE='22023';
@@ -123,6 +131,9 @@ BEGIN
       OR jsonb_typeof(item->'quantity') IS DISTINCT FROM 'number' OR item->>'quantity' !~ '^[1-9][0-9]?$'
       OR NOT coalesce(item->>'mode' IN ('one_time','subscription'),false)
       OR (item->'sku',item->'quantity') IS DISTINCT FROM (line->'sku',line->'quantity')
+      OR (scoped_gross AND (line#>'{tax,country}' IS DISTINCT FROM to_jsonb(market)
+        OR line#>'{tax,included}' IS DISTINCT FROM 'true'::jsonb
+        OR line#>'{catalogFacts,basePriceEntryId}' IS DISTINCT FROM line#>'{catalogFacts,resolvedPriceEntryId}'))
       OR jsonb_typeof(line#>'{unitPriceGross,amountMinor}') IS DISTINCT FROM 'number'
       OR jsonb_typeof(line#>'{lineSubtotalGross,amountMinor}') IS DISTINCT FROM 'number'
       OR line#>'{unitPriceGross,currency}' IS DISTINCT FROM p_draft->'currency'
@@ -186,6 +197,7 @@ DECLARE
   components jsonb;
   evaluated_at timestamptz;
   net boolean:=coalesce(p_draft->'taxIncluded'='false'::jsonb,false);
+  scoped_gross boolean:=p_draft->'taxIncluded' = 'true'::jsonb AND p_draft->'context' ? 'paymentScope';
   basis text:=CASE WHEN net THEN 'net' ELSE 'gross' END;
 BEGIN
   IF allocations IS NULL THEN RETURN ARRAY[]::text[]; END IF;
@@ -236,6 +248,7 @@ BEGIN
       AND pl.status='active' AND pl.currency=p_draft->>'currency' AND coalesce(pl.amount_basis,'tax_inclusive')=
         CASE WHEN net THEN 'tax_exclusive' ELSE 'tax_inclusive' END
       AND (NOT net OR (pl.region_code='US' AND batch.mode='subscription'))
+      AND (NOT scoped_gross OR pl.region_code=p_draft#>>'{lines,0,tax,country}')
       AND pl.valid_from<=evaluated_at AND (pl.valid_to IS NULL OR pl.valid_to>evaluated_at)
       AND bp.price_list_id=(SELECT p.price_list_id FROM public.price_entries p
         WHERE p.id::text=batch.parts#>>'{0,facts,resolvedPriceEntryId}')
@@ -277,6 +290,23 @@ BEGIN
           OR part#>'{facts,currency}' IS DISTINCT FROM p_draft->'currency'
       ) THEN RAISE EXCEPTION 'commerce_order_draft_catalog_price_changed' USING ERRCODE='22023'; END IF;
 
+    -- The unallocated position can share a SKU with the box. Bind its own
+    -- frozen entry to the same locked list before the legacy price check.
+    IF scoped_gross AND NOT EXISTS (
+      SELECT FROM jsonb_array_elements(selection) WITH ORDINALITY AS selected(item,i)
+      JOIN jsonb_array_elements(p_draft->'lines') WITH ORDINALITY AS priced(line,i) USING (i)
+      JOIN public.catalog_skus sku ON sku.sku=item->>'sku'
+      JOIN public.price_entries entry ON entry.variant_id=sku.id AND entry.price_list_id=price.price_list_id
+      WHERE item->>'lineKey' <> ALL(result) AND entry.active AND entry.mode='one_time'
+        AND entry.min_qty=1 AND entry.amount_kind='gross' AND entry.valid_from<=evaluated_at
+        AND (entry.valid_to IS NULL OR entry.valid_to>evaluated_at)
+        AND line#>'{catalogFacts,skuId}'=to_jsonb(sku.id)
+        AND line#>'{catalogFacts,resolvedPriceEntryId}'=to_jsonb(entry.id)
+        AND line#>'{catalogFacts,baseUnitAmountMinor}'=to_jsonb(entry.unit_price_minor)
+        AND line#>'{unitPriceGross,amountMinor}'=to_jsonb(entry.unit_price_minor)
+      FOR SHARE OF entry
+    ) THEN RAISE EXCEPTION 'commerce_order_draft_catalog_price_changed' USING ERRCODE='22023'; END IF;
+
     SELECT jsonb_agg(to_jsonb(piece) ORDER BY sku) INTO components FROM (
       SELECT part->>'sku' AS sku,sum((part->>'qty')::int) AS qty,min((part->>'reference')::bigint) AS reference,
         jsonb_agg(jsonb_build_array(part->'unit',part->'qty') ORDER BY (part->>'unit')::bigint DESC) AS splits
@@ -285,7 +315,7 @@ BEGIN
     rules:=offer.composition_constraint;
     -- The locked offer decides whether a fresh scoped gross box requires choices.
     -- The frozen quantities are checked separately without re-reading this catalogue.
-    IF p_draft->'taxIncluded' = 'true'::jsonb AND p_draft->'context' ? 'paymentScope'
+    IF scoped_gross
       AND (rules <> '{}'::jsonb) IS DISTINCT FROM EXISTS (
         SELECT FROM jsonb_array_elements(p_draft#>'{context,bundleSelection,lines}') line
         WHERE line->>'lineKey' = batch.parent AND line->'bundle' ? 'choices'
@@ -319,7 +349,7 @@ BEGIN
   END LOOP;
   -- A coupon ID alone must not qualify as a code-free adjustment. Lock in
   -- host order on fresh admission only. Replay uses the original reservation.
-  IF p_draft->'taxIncluded' = 'true'::jsonb AND p_draft->'context' ? 'paymentScope' THEN
+  IF scoped_gross THEN
     FOR promotion_id_input IN SELECT d->>'promotionId' FROM jsonb_array_elements(p_draft->'discounts') d
       ORDER BY (d->>'promotionId') COLLATE "C"
     LOOP

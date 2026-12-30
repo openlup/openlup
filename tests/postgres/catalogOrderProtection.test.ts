@@ -2594,12 +2594,29 @@ it.each([
         metadata->'orderDraftSnapshot' AS draft,metadata->'catalogAdmissionSubmit' AS submit FROM public.commerce_orders WHERE id=$1`,[id]);
       const pair = { sku: product.sku, quantity: 2 };
       const other = config.offer.products[1]!.sku;
-      for (const change of ["loose-key","box-parent","second-instance","fixed-mismatch","fixed-match",
+      for (const change of ["us","loose-country","missing-country","exclusive","other-market","foreign-price",
+        "loose-key","box-parent","second-instance","fixed-mismatch","fixed-match",
         "choice-match","choice-mismatch","choice-omitted","choice-duplicate","choice-includes-extra"]) await edit(async db => {
         const { snapshot, draft, submit } = structuredClone(original);
         const context = snapshot.quote.context;
         const { purchaseSelection,bundleSelection,bundleAllocations,paymentChannel,paymentScope } = context;
         const box = bundleSelection.lines[0];
+        // A matching pair of snapshots is not proof of the market. The loose
+        // third position has the same SKU and money as the first component.
+        const lines = draft.lines = snapshot.quote.lines;
+        if (change === "us" || change === "other-market") for (const line of lines)
+          line.tax.country = change === "us" ? "US" : "DE";
+        if (change === "loose-country") lines[2].tax.country = "US";
+        if (change === "missing-country") delete lines[0].tax.country;
+        if (change === "exclusive") lines[1].tax.included = false;
+        if (change === "foreign-price") {
+          const list = randomUUID(), entry = randomUUID();
+          await db.query("INSERT INTO public.price_lists(id,name,region_code,currency) VALUES($1,'Other market','US',$2)",[list,currency]);
+          await db.query(`INSERT INTO public.price_entries(id,price_list_id,variant_id,mode,unit_price_minor)
+            VALUES($1,$2,$3,'one_time',3900)`,[entry,list,lines[2].catalogFacts.skuId]);
+          lines[2].catalogFacts.basePriceEntryId = lines[2].catalogFacts.resolvedPriceEntryId = entry;
+          await db.query("SET LOCAL ROLE starter_runtime");
+        }
         if (change === "loose-key") bundleSelection.lines[1].lineKey = "other";
         if (change === "box-parent") box.lineKey = "other";
         if (change === "second-instance") for (const part of bundleAllocations) part.bundleIndex = 2;
@@ -2626,8 +2643,9 @@ it.each([
         const write = db.query("SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2,$3,$4) AS result",
           [randomUUID(),snapshot,draft,buyer.id]);
         if (change === "choice-match") expect((await write).rows[0].result.orderDraft).toMatchObject({ replayed: false });
-        else await refuses(write,"commerce_order_draft_invalid_purchase_selection","22023");
-      },change.startsWith("choice-") ? starter.owner : starter.runtime);
+        else await refuses(write,change === "other-market" || change === "foreign-price"
+          ? "commerce_order_draft_catalog_price_changed" : "commerce_order_draft_invalid_purchase_selection","22023");
+      },change.startsWith("choice-") || change === "foreign-price" ? starter.owner : starter.runtime);
       // An empty request list does not make an adjustment automatic. Exercise
       // both the frozen discount and the definition used for the claim.
       const coupon = await scheduleCoupon();
