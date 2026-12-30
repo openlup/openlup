@@ -18,7 +18,7 @@ export interface StoreEmailResult {
 const fixes = {
   invalid_mode: 'Set OPENLUP_EMAIL_MODE to capture, disabled or test.',
   invalid_sender: 'Set OPENLUP_EMAIL_FROM to one sender mailbox.',
-  invalid_recipient: 'Set OPENLUP_EMAIL_TEST_RECIPIENT to one approved mailbox.',
+  invalid_recipient: 'Set OPENLUP_EMAIL_TEST_RECIPIENT or OPENLUP_EMAIL_TEST_RECIPIENTS to approved mailboxes.',
   missing_credential: 'Supply the test credential through OPENLUP_EMAIL_API_KEY.',
   adapter_unavailable: 'Check the createOwnedTestEmailTransport export and imports in owned/email-transport.ts.',
   adapter_unconfigured: 'In owned/email-transport.ts choose a ready sender with testEmailProvider, or configure your own in createOwnedTestEmailTransport.',
@@ -30,17 +30,20 @@ const fixes = {
 type EmailIssue = keyof typeof fixes;
 
 type EmailSettings = Readonly<Record<string, string | undefined>>;
-interface TestEmailSender {
+export interface TestEmailSender {
   readonly providerKind: string;
   sendTest: Parameters<typeof createGuardedEmailTransport>[0]['send'];
 }
 /** The parts of `owned/email-transport.ts` that test mode reads. A file from an earlier release has no `testEmailProvider`. */
 export interface OwnedTestEmail {
   testEmailProvider?: (() => Promise<{ createTestEmailSender(input: { settings: EmailSettings }): TestEmailSender }>) | null;
-  createOwnedTestEmailTransport?: StoreEmailOptions['createTransport'];
+  createOwnedTestEmailTransport?: (policy: EmailEgressPolicy, sender?: TestEmailSender | null) => EmailTransport | null;
 }
 /** Only the names of known settings leave a provider's refusal, never its text. */
-const emailSettings = ['OPENLUP_EMAIL_FROM', 'OPENLUP_EMAIL_TEST_RECIPIENT', 'OPENLUP_EMAIL_API_KEY'];
+const emailSettings = [
+  'OPENLUP_EMAIL_MODE', 'OPENLUP_EMAIL_FROM', 'OPENLUP_EMAIL_TEST_RECIPIENT', 'OPENLUP_EMAIL_TEST_RECIPIENTS',
+  'OPENLUP_EMAIL_API_KEY', 'OPENLUP_EMAIL_TEST_WEBHOOK_URL', 'OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN',
+];
 class ProviderIssue extends Error {
   readonly issue: 'provider_unavailable' | 'provider_settings_invalid';
   readonly settings: readonly string[];
@@ -51,10 +54,115 @@ class ProviderIssue extends Error {
   }
 }
 
+export interface TestWebhookEmailSenderOptions {
+  readonly settings: EmailSettings;
+  readonly storeId?: string;
+  readonly kind?: string;
+  readonly timeoutMs?: number;
+  readonly fetch?: typeof fetch;
+}
+
+const DEFAULT_WEBHOOK_TIMEOUT_MS = 10_000;
+const MAX_WEBHOOK_RESPONSE_BYTES = 16 * 1024;
+const VALID_MESSAGE_ID = /^[a-z0-9_-]{1,128}$/iu;
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string | null> {
+  const declared = Number(response.headers.get('content-length')?.trim());
+  if (Number.isFinite(declared) && declared > maxBytes) { await response.body?.cancel().catch(() => {}); return null; }
+  const reader = response.body?.getReader();
+  if (!reader) { const text = await response.text(); return Buffer.byteLength(text, 'utf8') <= maxBytes ? text : null; }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) { await reader.cancel().catch(() => {}); return null; }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
+function validateTestWebhookUrl(raw: string | undefined): string {
+  const trimmed = raw?.trim() ?? '', parsed = trimmed ? URL.parse(trimmed) : null;
+  const loopback = parsed?.hostname === '127.0.0.1' || parsed?.hostname === 'localhost' || parsed?.hostname === '[::1]';
+  if (!parsed || parsed.username || parsed.password || !parsed.hostname
+    || (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback))) {
+    throw new ProviderIssue('provider_settings_invalid', ['OPENLUP_EMAIL_TEST_WEBHOOK_URL']);
+  }
+  return parsed.href;
+}
+
+/**
+ * Guarded non-production test email webhook sender.
+ * Strictly refuses outside `OPENLUP_EMAIL_MODE=test` and accepts only HTTPS or loopback HTTP endpoints.
+ */
+export function createTestWebhookEmailSender(input: TestWebhookEmailSenderOptions): TestEmailSender {
+  if (input.settings.OPENLUP_EMAIL_MODE !== 'test') throw new ProviderIssue('provider_settings_invalid', ['OPENLUP_EMAIL_MODE']);
+  const webhookUrl = validateTestWebhookUrl(input.settings.OPENLUP_EMAIL_TEST_WEBHOOK_URL);
+  const token = input.settings.OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN?.trim() || undefined;
+  if (token !== undefined && /\p{Cc}/u.test(token)) throw new ProviderIssue('provider_settings_invalid', ['OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN']);
+  const timeoutMs = input.timeoutMs ?? DEFAULT_WEBHOOK_TIMEOUT_MS;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 30_000) throw new ProviderIssue('provider_settings_invalid', ['OPENLUP_EMAIL_TEST_WEBHOOK_URL']);
+  const storeId = input.storeId?.trim() || input.settings.OPENLUP_STORE_ID?.trim() || input.settings.OPENLUP_CONFIGURATION?.trim() || null;
+  const kind = input.kind?.trim() || 'transactional', fetcher = input.fetch ?? fetch;
+  return {
+    providerKind: 'test-webhook',
+    async sendTest(message, decision) {
+      const fail = (httpStatus: number, providerError: string, aborted = false) => ({
+        outcome: { ok: false, resendId: null, httpStatus, providerError, aborted, egressMode: decision.mode, egressReason: decision.reason },
+        providerResponse: aborted || httpStatus === 0 ? { exception: true, aborted } : { http_status: httpStatus },
+      });
+      if (decision.mode !== 'sandbox_direct' || decision.environmentTag !== 'non_production'
+        || message.to !== decision.recipient || decision.intendedRecipient !== decision.recipient) {
+        return { outcome: { ok: false, resendId: null, httpStatus: 0, providerError: 'test_recipient_not_allowed', aborted: false },
+          providerResponse: { refused: 'test_recipient_not_allowed' } };
+      }
+      const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(message.idempotencyKey ? { 'Idempotency-Key': message.idempotencyKey } : {}) };
+      const payload = { to: decision.recipient, from: message.from, subject: message.subject, text: message.text ?? null,
+        html: message.html, idempotencyKey: message.idempotencyKey ?? null, storeId, kind };
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const signal = message.signal ? AbortSignal.any([message.signal, timeoutSignal]) : timeoutSignal;
+      try {
+        const response = await fetcher(webhookUrl, { method: 'POST', headers, body: JSON.stringify(payload), redirect: 'manual', signal });
+        if (!response.ok) { await response.body?.cancel().catch(() => {}); return fail(response.status, `test_webhook_http_${response.status}`); }
+        const rawText = await readBoundedText(response, MAX_WEBHOOK_RESPONSE_BYTES);
+        if (rawText === null) return fail(response.status, 'test_webhook_response_too_large');
+        let body: Record<string, unknown> = {};
+        if (rawText.trim()) {
+          let parsed: unknown;
+          try { parsed = JSON.parse(rawText); } catch { parsed = null; }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fail(response.status, 'test_webhook_response_invalid');
+          body = parsed as Record<string, unknown>;
+        }
+        const supplied = body.providerMessageId ?? body.messageId ?? body.id;
+        if (supplied !== undefined && supplied !== null && (typeof supplied !== 'string' || !VALID_MESSAGE_ID.test(supplied))) {
+          return fail(response.status, 'test_webhook_message_id_invalid');
+        }
+        const providerMessageId = typeof supplied === 'string' ? supplied
+          : 'wh_' + digest(message.idempotencyKey ?? JSON.stringify([decision.recipient, message.from, message.subject])).slice(0, 32);
+        return { outcome: { ok: true, resendId: providerMessageId, httpStatus: response.status, providerError: null, aborted: false,
+          egressMode: decision.mode, egressReason: decision.reason }, providerResponse: { providerMessageId } };
+      } catch (error) {
+        const aborted = message.signal?.aborted === true || timeoutSignal.aborted
+          || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'));
+        return fail(0, aborted ? 'test_webhook_timeout' : 'test_webhook_network_error', aborted);
+      }
+    },
+  };
+}
+
 /** The chosen ready sender comes first. Its failure is reported and never replaced by the store's own factory. */
 export async function testEmailTransport(owned: OwnedTestEmail | undefined, env: EmailSettings): Promise<StoreEmailOptions['createTransport']> {
   const load = owned?.testEmailProvider;
-  if (env.OPENLUP_EMAIL_MODE !== 'test' || load === undefined || load === null) return owned?.createOwnedTestEmailTransport;
+  if (env.OPENLUP_EMAIL_MODE !== 'test' || load === undefined || load === null) {
+    const factory = owned?.createOwnedTestEmailTransport;
+    if (env.OPENLUP_EMAIL_MODE === 'test' && factory && env.OPENLUP_EMAIL_TEST_WEBHOOK_URL?.trim()) {
+      return policy => factory(policy, createTestWebhookEmailSender({ settings: env }));
+    }
+    return factory;
+  }
   let create: Awaited<ReturnType<typeof load>>['createTestEmailSender'] | undefined;
   try { create = (await load()).createTestEmailSender; } catch { /* Reported below without the loader's text. */ }
   return policy => {
@@ -98,6 +206,23 @@ const mailbox = (value: string) => /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/iu.t
 const unknown: StoreEmailResult = { state: 'unknown' };
 const unavailable: StoreEmailResult = { state: 'unavailable' };
 
+/** Resolve approved synthetic test recipients from OPENLUP_EMAIL_TEST_RECIPIENT and/or OPENLUP_EMAIL_TEST_RECIPIENTS. */
+function parseTestRecipients(env: EmailSettings): readonly string[] | null {
+  const single = env.OPENLUP_EMAIL_TEST_RECIPIENT;
+  const list = env.OPENLUP_EMAIL_TEST_RECIPIENTS;
+  const recipients = new Set<string>();
+  if (single !== undefined && single !== '') {
+    if (!mailbox(single)) return null;
+    recipients.add(single);
+  }
+  if (list !== undefined && list !== '') {
+    const items = list.split(',').map(item => item.trim());
+    if (!items.length || items.some(item => !mailbox(item))) return null;
+    for (const item of items) recipients.add(item);
+  }
+  return recipients.size > 0 ? [...recipients].sort() : null;
+}
+
 function project(receipt: TransactionalDeliveryReceipt): StoreEmailResult {
   if (receipt.state === 'accepted') return { state: 'accepted', deliveryReference: receipt.deliveryReference };
   return receipt.errorCode === 'email_delivery_refused' ? { state: 'refused' } : unknown;
@@ -112,21 +237,24 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
   const { receipts, env } = input;
   const requested = env.OPENLUP_EMAIL_MODE ?? 'capture';
   const from = env.OPENLUP_EMAIL_FROM ?? '';
-  const allowed = env.OPENLUP_EMAIL_TEST_RECIPIENT ?? '';
-  const credential = env.OPENLUP_EMAIL_API_KEY?.trim() ?? '';
+  const allowedList = parseTestRecipients(env);
+  const allowedSet = new Set(allowedList ?? []);
+  const hasWebhookUrl = Boolean(env.OPENLUP_EMAIL_TEST_WEBHOOK_URL?.trim());
+  const credential = env.OPENLUP_EMAIL_API_KEY?.trim()
+    || (hasWebhookUrl ? (env.OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN?.trim() || 'test-webhook-no-token') : '');
   let transport: EmailTransport | null = null;
   let issue: EmailIssue | undefined, refused: readonly string[] = [];
   if (requested !== 'capture' && requested !== 'disabled' && requested !== 'test') issue = 'invalid_mode';
   else if (requested === 'test') {
     if (!mailbox(from)) issue = 'invalid_sender';
-    else if (!mailbox(allowed)) issue = 'invalid_recipient';
+    else if (!allowedList) issue = 'invalid_recipient';
     else if (!credential) issue = 'missing_credential';
     else if (!input.createTransport) issue = 'adapter_unavailable';
     else {
-      const policy: EmailEgressPolicy = recipient => recipient === allowed
+      const policy: EmailEgressPolicy = recipient => allowedSet.has(recipient)
         ? { mode: 'sandbox_direct', environmentTag: 'non_production', intendedRecipient: recipient,
           recipient, credential, reason: 'store_test_recipient' }
-        : { mode: 'blocked', reason: 'store_recipient_denied' };
+        : { mode: 'blocked', reason: 'test_recipient_not_allowed' };
       try {
         const candidate = input.createTransport(policy);
         if (!candidate) issue = 'adapter_unconfigured';
@@ -140,14 +268,17 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
   }
   const mode = requested === 'capture' || requested === 'disabled' ? requested
     : transport ? 'test' : 'unavailable';
+  const profileBinding = allowedList?.length === 1
+    ? emailBinding(from, allowedList[0]!)
+    : allowedList ? 'email:' + digest(JSON.stringify([from, ...allowedList])) : '';
 
   return {
     mode,
-    ...(mode === 'test' ? { testProfile: 'test_' + digest(emailBinding(from, allowed)).slice(0, 40) } : {}),
+    ...(mode === 'test' ? { testProfile: 'test_' + digest(profileBinding).slice(0, 40) } : {}),
     ...(issue ? { issue: { code: issue, fix: refused.length
       ? fixes[issue].replace('the OPENLUP_EMAIL_* settings', refused.join(', ')) : fixes[issue] } } : {}),
     matchesTestMessage({ recipient, templateReference, subject, body }, fingerprint, reference) {
-      return mode === 'test' && recipient === allowed && reference.startsWith(emailBinding(from, allowed) + ':')
+      return mode === 'test' && allowedSet.has(recipient) && reference.startsWith(emailBinding(from, recipient) + ':')
         && fingerprint === digest(JSON.stringify([from, templateReference, recipient, subject, body]));
     },
     async read(key) {
@@ -176,7 +307,7 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
           await capture();
           return { state: 'captured' };
         }
-        if (!transport || recipient !== allowed) return { state: 'refused' };
+        if (!transport || !allowedSet.has(recipient)) return { state: 'refused' };
         // The installed RPC serializes concurrent writers and increments attemptCount.
         // Only the next claim after an explicitly unsent deferral, or the initial
         // insert winner, may send. A crash or missing acknowledgement keeps
@@ -210,7 +341,7 @@ export function createStoreEmailDelivery(input: StoreEmailOptions & {
           return project(await receipts.recordFailed({ ...command, errorCode: 'email_delivery_refused' }));
         }
         const id = emailTransportMessageId(outcome);
-        if (!outcome.ok || !id || !/^[a-z0-9_-]{1,128}$/iu.test(id)) return unknown;
+        if (!outcome.ok || !id || !VALID_MESSAGE_ID.test(id)) return unknown;
         return project(await receipts.recordAccepted({ ...command, deliveryReference: emailBinding(from, recipient) + ':' + id }));
       } catch { return unknown; }
     },

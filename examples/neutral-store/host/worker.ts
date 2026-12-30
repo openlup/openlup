@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { env } from 'node:process';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -7,8 +8,9 @@ import { getSystemErrorMap } from 'node:util';
 import pg from 'pg';
 import type { InvoiceFacts, InvoiceLine } from '@openlup/platform/invoicing/contracts';
 import type { StoreConfig } from '../shared/config.ts';
-import { starterDiagnosticCode } from '../shared/refusals.ts';
+import { starterDiagnostic, starterDiagnosticCode } from '../shared/refusals.ts';
 import { workerLock, type WorkerStart } from './background-work.ts';
+import { createPrivateCapture } from './private-capture.ts';
 
 /** `run` is one pass of an existing command. It returns the result of that command. */
 export interface WorkerJob {
@@ -333,19 +335,26 @@ export async function runSandboxInvoices(
   }
 }
 
+export interface StoreWorkerJobOptions {
+  readonly captureDirectory?: string;
+  readonly renewalEverySeconds?: number;
+}
+
 /** The same jobs as the `renewal`, `care` and `checkout-recovery` commands. The worker posts pending tax and sandbox invoices in jobs of their own. */
-export function storeWorkerJobs(connectionString: string, config: StoreConfig, publicOrigin: string): WorkerJob[] {
+export function storeWorkerJobs(connectionString: string, config: StoreConfig, publicOrigin: string, options?: StoreWorkerJobOptions): WorkerJob[] {
+  const capture = options?.captureDirectory ? createPrivateCapture(resolve(options.captureDirectory)) : undefined;
+  const renewalEvery = options?.renewalEverySeconds ?? config.renewal.cadenceSeconds;
   const jobs: Omit<WorkerJob, 'stuckAfterSeconds'>[] = [
-    { name: 'renewal', everySeconds: config.renewal.cadenceSeconds, async run() {
+    { name: 'renewal', everySeconds: renewalEvery, async run() {
       const { runScheduledRenewal } = await import('./scheduled-renewal.ts');
-      return runScheduledRenewal(connectionString, config, { publicOrigin, email: { env }, taxPosting: false });
+      return runScheduledRenewal(connectionString, config, { publicOrigin, email: { env }, taxPosting: false, ...(capture ? { capture } : {}) });
     }, async unconfirmed() {
       const { countUnconfirmedRenewals } = await import('./support-exceptions.ts');
       const db = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000, query_timeout: 10_000 });
       db.on('error', () => {}); // The query reports a lost connection itself.
       try { await db.connect(); return await countUnconfirmedRenewals(db); } finally { await db.end(); }
     } },
-    ...(config.purchase.taxBasis === 'tax_exclusive' ? [{ name: 'tax', everySeconds: config.renewal.cadenceSeconds, async run() {
+    ...(config.purchase.taxBasis === 'tax_exclusive' ? [{ name: 'tax', everySeconds: renewalEvery, async run() {
       const { runScheduledTaxPosting } = await import('./scheduled-renewal.ts');
       return runScheduledTaxPosting(connectionString, config);
     } }] : []),
@@ -354,7 +363,7 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
     } }] : []),
     { name: 'care', everySeconds: 300, async run() {
       const { runScheduledCare } = await import('./scheduled-renewal.ts');
-      return runScheduledCare(connectionString, config, { publicOrigin, email: { env }, summary: false });
+      return runScheduledCare(connectionString, config, { publicOrigin, email: { env }, summary: false, ...(capture ? { capture } : {}) });
     } },
     { name: 'checkout-recovery', everySeconds: 300, async run() {
       const { runCheckoutRecovery } = await import('./paid-mail.ts');
@@ -364,7 +373,7 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
       try {
         await assertStoreDatabase(pool, config);
         const delivery = await composeStoreEmail(connectionString, pool, config, { env });
-        const result = await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery });
+        const result = await runCheckoutRecovery({ executor: pool, config, publicOrigin, delivery, ...(capture ? { capture } : {}) });
         // The command reports this failure in its result.
         if (!('kind' in result) && !result.enqueued.ok) throw new Error('checkout_recovery_enqueue_failed');
         return result;
@@ -372,6 +381,66 @@ export function storeWorkerJobs(connectionString: string, config: StoreConfig, p
     } },
   ];
   return jobs.map(job => ({ ...job, stuckAfterSeconds: Math.max(900, 2 * job.everySeconds) }));
+}
+
+export interface StandaloneWorkerOptions {
+  readonly connectionString: string;
+  readonly configuration?: string;
+  readonly publicOrigin?: string;
+  readonly captureDirectory?: string;
+  readonly renewalEverySeconds?: number;
+}
+
+const standaloneValueFlags = new Set(['--database-url', '--database-url-file', '--configuration', '--public-origin', '--capture-directory', '--renewal-every-seconds']);
+const nonEmpty = (value: string | undefined) => value?.trim() || undefined;
+
+/** Parse CLI arguments and environment for standalone worker execution without parent IPC. */
+export function parseStandaloneWorkerOptions(
+  args: readonly string[],
+  sourceEnv: Readonly<Record<string, string | undefined>> = env,
+  readUrlFile: (path: string) => string = path => readFileSync(path, 'utf8'),
+): StandaloneWorkerOptions {
+  const seen = new Set<string>(), values = new Map<string, string>();
+  for (let index = 0; index < args.length;) {
+    const flag = args[index++]!;
+    if (seen.has(flag)) throw starterDiagnostic('starter_worker_argument_duplicate');
+    seen.add(flag);
+    if (flag === '--standalone') continue;
+    if (!standaloneValueFlags.has(flag)) throw starterDiagnostic('starter_worker_argument_unknown');
+    const value = args[index++];
+    if (!value || value.startsWith('--')) throw starterDiagnostic('starter_worker_argument_value_required');
+    values.set(flag, value);
+  }
+  const urlFlag = values.get('--database-url'), fileFlag = values.get('--database-url-file');
+  if (urlFlag !== undefined && fileFlag !== undefined) throw starterDiagnostic('starter_worker_database_url_conflict');
+  let connectionString: string | undefined;
+  if (fileFlag !== undefined) {
+    try { connectionString = readUrlFile(fileFlag).trim(); }
+    catch { throw starterDiagnostic('starter_worker_database_url_unreadable'); }
+  } else connectionString = nonEmpty(urlFlag) ?? nonEmpty(sourceEnv.DATABASE_URL);
+  if (!connectionString) throw starterDiagnostic('starter_worker_database_url_missing');
+  const parsedDb = URL.parse(connectionString);
+  if (parsedDb?.protocol !== 'postgresql:' && parsedDb?.protocol !== 'postgres:') throw starterDiagnostic('starter_worker_database_url_invalid');
+  const configuration = nonEmpty(values.get('--configuration')) ?? nonEmpty(sourceEnv.OPENLUP_CONFIGURATION);
+  const rawOrigin = nonEmpty(values.get('--public-origin')) ?? nonEmpty(sourceEnv.OPENLUP_PUBLIC_ORIGIN);
+  let publicOrigin: string | undefined;
+  if (rawOrigin !== undefined) {
+    const parsedOrigin = URL.parse(rawOrigin), normalized = rawOrigin.replace(/\/$/u, '');
+    if (!parsedOrigin || (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:')
+      || parsedOrigin.origin !== normalized || parsedOrigin.pathname !== '/' || parsedOrigin.search || parsedOrigin.hash) {
+      throw starterDiagnostic('starter_worker_public_origin_invalid');
+    }
+    publicOrigin = parsedOrigin.origin;
+  }
+  const captureDirectory = nonEmpty(values.get('--capture-directory')) ?? nonEmpty(sourceEnv.OPENLUP_CAPTURE_DIRECTORY);
+  const rawRenewal = values.get('--renewal-every-seconds'), parsedRenewal = Number(rawRenewal);
+  if (rawRenewal !== undefined && (!/^[1-9]\d*$/u.test(rawRenewal) || parsedRenewal < 1 || parsedRenewal > 86_400)) {
+    throw starterDiagnostic('starter_worker_renewal_interval_invalid');
+  }
+  return {
+    connectionString, ...(configuration ? { configuration } : {}), ...(publicOrigin ? { publicOrigin } : {}),
+    ...(captureDirectory ? { captureDirectory } : {}), ...(rawRenewal !== undefined ? { renewalEverySeconds: parsedRenewal } : {}),
+  };
 }
 
 /** Wrong password, login refused, no such database, too many connections, database still starting. */
@@ -388,26 +457,33 @@ function fail(code: string, error?: unknown): never {
 }
 
 async function main() {
-  const start = await new Promise<WorkerStart>(done => process.once('message', message => done(message as WorkerStart)));
+  const cliArgs = process.argv.slice(2), standalone = cliArgs.includes('--standalone');
+  if (!standalone && typeof process.send !== 'function') throw starterDiagnostic('starter_worker_standalone_required');
   const { selectConfiguration } = await import('../owned/store.config.ts');
   const { assertConfig } = await import('../shared/config.ts');
-  const config = selectConfiguration(start.configuration);
+  const parsed = standalone ? parseStandaloneWorkerOptions(cliArgs, env) : undefined;
+  const start = parsed ? undefined : await new Promise<WorkerStart>(done => process.once('message', message => done(message as WorkerStart)));
+  const config = selectConfiguration(parsed ? parsed.configuration : start!.configuration);
   assertConfig(config);
+  const connectionString = parsed ? parsed.connectionString : start!.connectionString;
+  const publicOrigin = parsed ? (parsed.publicOrigin ?? config.publicOrigin ?? 'http://127.0.0.1:4319') : start!.publicOrigin;
+  const jobOptions = parsed ? { ...(parsed.captureDirectory ? { captureDirectory: parsed.captureDirectory } : {}),
+    ...(parsed.renewalEverySeconds ? { renewalEverySeconds: parsed.renewalEverySeconds } : {}) } : undefined;
   const stop = new AbortController();
   process.on('SIGTERM', () => stop.abort());
   process.on('SIGINT', () => stop.abort());
-  // Without its host this process would keep working unseen.
-  process.once('disconnect', () => process.exit(1));
-  await runWorker({ connectionString: start.connectionString, configuration: config.id, signal: stop.signal,
-    jobs: storeWorkerJobs(start.connectionString, config, start.publicOrigin),
+  if (!standalone) process.once('disconnect', () => process.exit(1));
+  await runWorker({ connectionString, configuration: config.id, signal: stop.signal,
+    jobs: storeWorkerJobs(connectionString, config, publicOrigin, jobOptions),
     lost: () => fail('starter_worker_lock_lost'),
-    ready: () => { process.send!('ready'); },
+    ready: standalone ? () => { process.stdout.write(`background work: ${JSON.stringify({ state: 'ready', configuration: config.id })}\n`); }
+      : () => { process.send!('ready'); },
     print: line => { process.stdout.write(`background work: ${line}\n`); } });
   process.exit(0);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const stopped = (error: unknown) => fail('starter_worker_stopped', error);
+  const stopped = (error: unknown) => fail(starterDiagnosticCode(error)?.split(':')[0] ?? 'starter_worker_stopped', error);
   process.on('uncaughtException', stopped);
   process.on('unhandledRejection', stopped);
   await main().catch(stopped);
