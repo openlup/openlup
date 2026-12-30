@@ -138,9 +138,26 @@ test('portable blueprint validation accepts committed manifests and refuses drif
   assert.ok(validatePortableBlueprints({ ...baseline, railwayJson: baseline.railwayJson.replace('/healthz', '/ready') }).some(f => f.rule === 'healthcheck-path'));
   assert.ok(validatePortableBlueprints({ ...baseline, renderYaml: baseline.renderYaml.replace('private-cidr', '0.0.0.0/0') }).some(f => f.rule === 'trusted-proxy-private-cidr'));
   assert.ok(validatePortableBlueprints({ ...baseline, renderYaml: baseline.renderYaml.replace('"16"', '"15"') }).some(f => f.rule === 'postgres-16'));
+  assert.ok(validatePortableBlueprints({ ...baseline, renderYaml: baseline.renderYaml.replace('plan: basic-256mb', 'plan: starter') }).some(f => f.rule === 'postgres-plan-valid'));
   assert.ok(validatePortableBlueprints({
     ...baseline,
-    renderYaml: baseline.renderYaml.replace('key: OPENLUP_OTP_SECRET\n        sync: false', 'key: OPENLUP_OTP_SECRET\n        value: hardcoded-secret'),
+    renderYaml: baseline.renderYaml.replace('- key: DATABASE_URL\n        sync: false', '- key: DATABASE_URL\n        fromDatabase:\n          name: openlup-store-db\n          property: connectionString'),
+  }).some(f => f.rule === 'database-url-restricted'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml.replace('- key: OPENLUP_RESTORE_ROLE\n        sync: false', '- key: OPENLUP_RESTORE_ROLE\n        sync: false\n      - key: OPENLUP_OPERATOR_ROLE\n        sync: false'),
+  }).some(f => f.rule === 'install-role-mode'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml.replace('- key: OPENLUP_ROLE\n        value: worker', '- key: OPENLUP_ROLE\n        value: worker\n      - key: OPENLUP_DATA_DIR\n        value: /var/data'),
+  }).some(f => f.rule === 'data-dir-mount'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml.replace('OPENLUP_DATA_DIR=/application/.context ', ''),
+  }).some(f => f.rule === 'install-predeploy'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml.replace('- key: OPENLUP_OTP_SECRET\n        sync: false', '- value: hardcoded-secret\n        key: OPENLUP_OTP_SECRET'),
   }).some(f => f.rule === 'secret-OPENLUP_OTP_SECRET'));
   assert.ok(validatePortableBlueprints({
     ...baseline,

@@ -152,8 +152,10 @@ node --test deploy/neutral-store/prove.test.mjs
 
 ## Current limits
 
-The starter runs on its local demonstration database only; a hosted database
-connection is not part of this release.
+The local Compose proof above exercises only the disposable demonstration
+database; external PostgreSQL 16 deployment uses the qualified-admin
+`OPENLUP_ROLE=install` path documented in the Railway and Render blueprint
+guides and does not by itself establish production qualification.
 See the [starter’s limits](../../packages/core/docs/guide/reference/limits.md).
 
 ## Executed data proof

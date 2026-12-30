@@ -95,12 +95,13 @@ test('invalid role, web --worker conflict, and invalid PORT fail closed with sec
     () => resolveEntrypointInvocation({ OPENLUP_ROLE: 'web' }, ['--worker'], fullBaseUrl),
     error => starterDiagnosticCode(error) === 'starter_entrypoint_role_invalid',
   );
-  for (const port of ['0', '-1', '65536', '04319', 'abc', '4319.5']) {
+  for (const port of ['0', '-1', '65536', '04319', 'abc', '4319.5', ' 8080 ', '   ', '\t8080']) {
     assert.throws(
       () => resolveEntrypointInvocation({ OPENLUP_ROLE: 'all', PORT: port }, [], fullBaseUrl),
       error => starterDiagnosticCode(error) === 'starter_port_invalid',
     );
   }
+  assert.equal(resolveEntrypointInvocation({ OPENLUP_ROLE: 'web', PORT: '' }, [], fullBaseUrl).port, undefined);
 });
 
 test('CLI execution emits secret-free JSON diagnostics on refusal and forwards SIGTERM cleanly to child', async t => {

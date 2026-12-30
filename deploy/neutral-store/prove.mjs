@@ -37,14 +37,67 @@ export function parseArguments(args) {
   throw new Error('usage: prove.mjs digest <A> <B> <restored-A> | edge <checkout> | blueprints <checkout> | rollback <prepared-app> <scratch-parent> | data-rollback <prepared-app> <scratch-parent>');
 }
 
-const BLUEPRINT_SECRET_KEYS = [
-  'OPENLUP_OTP_SECRET',
-  'OPENLUP_OAUTH_COOKIE_SECRET',
-  'OPENLUP_QUOTE_ACCEPTANCE_KEY',
-  'OPENLUP_INSTALL_DATABASE_URL',
-  'OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN',
-];
+const REQUIRED_SYNC_FALSE_SECRETS = ['OPENLUP_OTP_SECRET', 'OPENLUP_OAUTH_COOKIE_SECRET', 'OPENLUP_QUOTE_ACCEPTANCE_KEY'];
+const ALL_SECRET_KEYS = [...REQUIRED_SYNC_FALSE_SECRETS, 'DATABASE_URL', 'OPENLUP_INSTALL_DATABASE_URL', 'OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN'];
 const HARDCODED_SECRET_PATTERN = /(?:postgres(?:ql)?:\/\/\S+|Bearer\s+\S+|\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]+|\/Users\/|\/home\/)/u;
+
+function yamlValue(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const quote = trimmed[0];
+  if ((quote === '"' || quote === "'") && trimmed.endsWith(quote) && trimmed.length >= 2) return trimmed.slice(1, -1);
+  return trimmed.replace(/\s+#.*$/u, '').trim();
+}
+
+function parseRenderBlueprint(source) {
+  const parsed = { services: [], databases: [] };
+  let section = null, item = null, itemIndent = -1, sub = null, subIndent = -1, envItem = null, fromDbIndent = -1;
+  const kv = text => /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/u.exec(text);
+  for (const line of String(source ?? '').split(/\r?\n/u)) {
+    const text = line.trimStart();
+    if (!text || text.startsWith('#')) continue;
+    const indent = line.length - text.length;
+    if (indent === 0) {
+      section = text.startsWith('services:') ? 'services' : text.startsWith('databases:') ? 'databases' : null;
+      item = sub = envItem = null; itemIndent = subIndent = fromDbIndent = -1;
+      continue;
+    }
+    if (!section) continue;
+    if (text.startsWith('- ')) {
+      const m = kv(text.slice(2));
+      if (item === null || indent <= itemIndent) {
+        itemIndent = indent; sub = envItem = null; subIndent = fromDbIndent = -1;
+        item = section === 'services' ? { envVars: [] } : {};
+        parsed[section].push(item);
+        if (m) item[m[1]] = yamlValue(m[2]);
+      } else if (section === 'services' && sub === 'envVars') {
+        fromDbIndent = -1; envItem = {}; item.envVars.push(envItem);
+        if (m) {
+          if (m[1] === 'fromDatabase') { envItem.fromDatabase = {}; fromDbIndent = indent + 2; }
+          else envItem[m[1]] = yamlValue(m[2]);
+        }
+      }
+      continue;
+    }
+    const m = kv(text);
+    if (!m || !item) continue;
+    const [, key, raw] = m;
+    if (section === 'databases') { item[key] = yamlValue(raw); continue; }
+    if (sub && indent <= subIndent) { sub = envItem = null; subIndent = fromDbIndent = -1; }
+    if (sub === 'disk') item.disk[key] = yamlValue(raw);
+    else if (sub === 'envVars' && envItem) {
+      if (fromDbIndent >= 0 && indent > fromDbIndent) envItem.fromDatabase[key] = yamlValue(raw);
+      else {
+        fromDbIndent = -1;
+        if (key === 'fromDatabase') { envItem.fromDatabase = {}; fromDbIndent = indent; }
+        else envItem[key] = yamlValue(raw);
+      }
+    } else if (key === 'disk') { sub = 'disk'; subIndent = indent; item.disk = {}; }
+    else if (key === 'envVars') { sub = 'envVars'; subIndent = indent; }
+    else item[key] = yamlValue(raw);
+  }
+  return parsed;
+}
 
 /** Offline static validation for starter Dockerfile, Railway JSON, and Render Blueprint YAML. */
 export function validatePortableBlueprints({ dockerfile, railwayJson, renderYaml }) {
@@ -67,18 +120,37 @@ export function validatePortableBlueprints({ dockerfile, railwayJson, renderYaml
   check('deploy/railway/railway.json', 'no-hardcoded-secrets', !HARDCODED_SECRET_PATTERN.test(railwayJson));
 
   const render = String(renderYaml ?? '');
-  check('deploy/render/render.yaml', 'services-and-databases', /^services:/mu.test(render) && /^databases:/mu.test(render));
-  check('deploy/render/render.yaml', 'web-service-docker', /type:\s*web[\s\S]*?runtime:\s*docker[\s\S]*?dockerfilePath:\s*\.\/Dockerfile[\s\S]*?healthCheckPath:\s*\/healthz/u.test(render));
-  check('deploy/render/render.yaml', 'install-predeploy', /preDeployCommand:\s*.*OPENLUP_ROLE=install\b.*host\/entrypoint\.ts/u.test(render));
-  check('deploy/render/render.yaml', 'worker-service-docker', /type:\s*worker[\s\S]*?runtime:\s*docker[\s\S]*?dockerfilePath:\s*\.\/Dockerfile/u.test(render));
-  check('deploy/render/render.yaml', 'web-and-worker-roles', /key:\s*OPENLUP_ROLE\s*\n\s*value:\s*web\b/u.test(render) && /key:\s*OPENLUP_ROLE\s*\n\s*value:\s*worker\b/u.test(render));
-  check('deploy/render/render.yaml', 'trusted-proxy-private-cidr', /key:\s*OPENLUP_TRUSTED_PROXY\s*\n\s*value:\s*private-cidr\b/u.test(render));
-  check('deploy/render/render.yaml', 'data-dir-mount', /mountPath:\s*\/var\/data\b/u.test(render) && /key:\s*OPENLUP_DATA_DIR\s*\n\s*value:\s*\/var\/data\b/u.test(render));
-  check('deploy/render/render.yaml', 'postgres-16', /postgresMajorVersion:\s*["']16["']/u.test(render));
-  for (const key of BLUEPRINT_SECRET_KEYS) {
-    const syncFalse = new RegExp(`key:\\s*${key}\\s*\\n\\s*sync:\\s*false\\b`, 'u').test(render);
-    const hardcodedValue = new RegExp(`key:\\s*${key}\\s*\\n\\s*value:`, 'u').test(render);
-    check('deploy/render/render.yaml', `secret-${key}`, syncFalse && !hardcodedValue);
+  const bp = parseRenderBlueprint(render);
+  const web = bp.services.find(s => s.type === 'web'), worker = bp.services.find(s => s.type === 'worker'), db = bp.databases[0];
+  const envEntries = (svc, key) => (svc?.envVars ?? []).filter(e => e.key === key);
+  const envOf = (svc, key) => envEntries(svc, key)[0];
+  check('deploy/render/render.yaml', 'services-and-databases', Boolean(web && worker && db));
+  check('deploy/render/render.yaml', 'web-service-docker', web?.runtime === 'docker' && web?.dockerfilePath === './Dockerfile' && web?.healthCheckPath === '/healthz');
+  check('deploy/render/render.yaml', 'worker-service-docker', worker?.runtime === 'docker' && worker?.dockerfilePath === './Dockerfile');
+  check('deploy/render/render.yaml', 'web-and-worker-roles', envOf(web, 'OPENLUP_ROLE')?.value === 'web' && envOf(worker, 'OPENLUP_ROLE')?.value === 'worker');
+  check('deploy/render/render.yaml', 'trusted-proxy-private-cidr', envOf(web, 'OPENLUP_TRUSTED_PROXY')?.value === 'private-cidr');
+  const dbUrls = bp.services.flatMap(svc => envEntries(svc, 'DATABASE_URL'));
+  check('deploy/render/render.yaml', 'database-url-restricted', Boolean(envOf(web, 'DATABASE_URL') && envOf(worker, 'DATABASE_URL'))
+    && dbUrls.every(e => e.sync === 'false' && !e.fromDatabase && !Object.hasOwn(e, 'value')));
+  const roleMode = envOf(web, 'OPENLUP_INSTALL_ROLE_MODE')?.value;
+  check('deploy/render/render.yaml', 'install-role-mode', (roleMode === 'installer-managed' && envEntries(web, 'OPENLUP_OPERATOR_ROLE').length === 0)
+    || roleMode === 'operator-provisioned');
+  const webDataDir = envOf(web, 'OPENLUP_DATA_DIR')?.value;
+  check('deploy/render/render.yaml', 'data-dir-mount', web?.disk?.mountPath === '/var/data' && webDataDir === '/var/data'
+    && bp.services.every(svc => envOf(svc, 'OPENLUP_DATA_DIR')?.value !== '/var/data' || svc.disk?.mountPath === '/var/data'));
+  const preDeploy = web?.preDeployCommand ?? '';
+  const preDataDir = /\bOPENLUP_DATA_DIR=(\S+)/u.exec(preDeploy)?.[1];
+  check('deploy/render/render.yaml', 'install-predeploy', /\bOPENLUP_ROLE=install\b/u.test(preDeploy) && /host\/entrypoint\.ts\b/u.test(preDeploy)
+    && (webDataDir !== '/var/data' || (Boolean(preDataDir) && preDataDir !== '/var/data')));
+  check('deploy/render/render.yaml', 'postgres-16', db?.postgresMajorVersion === '16');
+  check('deploy/render/render.yaml', 'postgres-plan-valid', Boolean(db?.plan) && db.plan !== 'starter');
+  for (const key of ALL_SECRET_KEYS) {
+    const entries = bp.services.flatMap(svc => envEntries(svc, key));
+    const noHardcoded = entries.every(e => !Object.hasOwn(e, 'value'));
+    const webEntry = envOf(web, key);
+    const present = REQUIRED_SYNC_FALSE_SECRETS.includes(key) ? webEntry?.sync === 'false'
+      : key === 'OPENLUP_INSTALL_DATABASE_URL' ? Boolean(webEntry && (webEntry.sync === 'false' || webEntry.fromDatabase)) : true;
+    check('deploy/render/render.yaml', `secret-${key}`, noHardcoded && present);
   }
   check('deploy/render/render.yaml', 'no-hardcoded-secrets', !HARDCODED_SECRET_PATTERN.test(render));
   return findings;
