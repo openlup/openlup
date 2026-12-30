@@ -307,6 +307,19 @@ shipping. The builder, cart and checkout show the supplied tax and payable
 amount, including zero tax. Card forms retain the first order's amounts on
 reload and retry.
 
+If your shipping resolver uses a different threshold for subscriptions,
+the offline preview cannot call it. For tax-inclusive carts with one purchase
+mode (`schemaVersion: 1`), set `offer.fixtureSubscriptionFreeShippingFromMinor`
+in your owned store configuration to the same threshold in minor units.
+For example, to keep charging delivery on subscriptions, define one constant
+of `2_147_483_647` in your owned policy and use it for both the resolver's
+subscription threshold and this preview field. Zero means free delivery.
+Omit the field to use `offer.freeShippingFromMinor` in the preview.
+One-time, per-line and tax-exclusive previews always use the shared threshold.
+The preview field has no effect on checkout prices or existing agreements.
+Run `npm run proof:postgres -- --checkout` with a subscription whose delivery
+fee would differ between the two thresholds. Check the one-time entry too.
+
 Fixture previews evaluate the demonstration bundle and subscription offer.
 Like the installed quote, a fixture refuses a subtotal below the configured
 product minimum or an enabled subscription offer outside its effective

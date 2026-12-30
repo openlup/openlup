@@ -290,6 +290,8 @@ export interface StoreConfig {
     maxUnits: number;
     shippingMinor: number;
     freeShippingFromMinor: number;
+    /** Offline estimate for a custom inclusive subscription threshold on single-mode carts. */
+    fixtureSubscriptionFreeShippingFromMinor?: number;
     subscriptionDiscountBps: number;
     subscriptionRoundingQuantumMinor: number;
     cadenceDays: readonly number[];
@@ -395,6 +397,9 @@ function* offerRangeRules(offer: StoreConfig['offer']): Generator<FieldRule> {
   const cadence: readonly [string, string] = ['offer.cadenceDays', `a list with only whole numbers of days from 1 to ${MAX_CADENCE_DAYS}, at least one`];
   yield [offer.shippingMinor <= MAX_INT32, 'offer.shippingMinor', minor(0)];
   yield [offer.freeShippingFromMinor <= MAX_INT32, 'offer.freeShippingFromMinor', minor(0)];
+  const preview = offer.fixtureSubscriptionFreeShippingFromMinor;
+  yield [preview === undefined || (isWhole(preview) && preview >= 0 && preview <= MAX_INT32),
+    'offer.fixtureSubscriptionFreeShippingFromMinor', minor(0)];
   yield [offer.subscriptionRoundingQuantumMinor >= 1, 'offer.subscriptionRoundingQuantumMinor', whole(1, 'number of minor units')];
   yield [offer.minUnits >= 1, 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`];
   yield [offer.minUnits <= MAX_STARTER_OFFER_UNITS, 'offer.minUnits', `a whole number from 1 to ${MAX_STARTER_OFFER_UNITS}`];
