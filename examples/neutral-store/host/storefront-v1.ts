@@ -1,3 +1,4 @@
+import type { Locale as PlatformLocale } from '@openlup/platform/communications/contracts';
 import { z } from 'zod';
 import { actionAdmission, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import type { ManagedOperation } from '../shared/api.ts';
@@ -30,12 +31,15 @@ export const inputFix = {
   'checkout.payment': 'Use inspect with orderRef and no simulation fields.',
 } satisfies Record<TrialAction, string>;
 
+// An extracted store can narrow its configured locale to Polish alone.
+const trialLocale = (locale: PlatformLocale) => locale === 'en';
+
 // The marker is supplied only by the explicitly selected disposable native composition.
 export function trialAvailable(bindings: ApplicationBindings, config: StoreConfig) {
   const providers = config.briefProviders;
   return bindings.localStorefrontTrial === config && storeMode(config).mode === 'test_store'
     && config.publicOrigin === undefined && usesExplicitLocalTestTaxTable(config)
-    && config.market.country === 'US' && config.market.currency === 'USD' && config.market.defaultLocale === 'en'
+    && config.market.country === 'US' && config.market.currency === 'USD' && trialLocale(config.market.defaultLocale)
     && config.offer.commercialProfile === 'one_time_with_subscriptions'
     && providers?.payments === 'simulator' && providers.tax === 'local-test-table'
     && providers.email === 'capture' && providers.shipping === 'manual'

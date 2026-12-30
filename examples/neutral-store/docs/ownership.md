@@ -979,8 +979,12 @@ the native order UUID for the opaque checkout journey.
 
 Use a disposable US test store with the `one_time_with_subscriptions`
 commercial profile, USD and locale `en`. The local harness can pass
-`localStorefrontTrial: true` to `composeNativeBindings`. The first database query checks the
-store marker against the selected configuration. Use the database installed
+`localStorefrontTrial: true` to `composeNativeBindings`. Before connecting,
+the trial checks for a PostgreSQL URL naming a database on `127.0.0.1`,
+`localhost` or `[::1]`, or the bundled Compose runtime target. Use no query
+or fragment. For `starter_trial_local_database_required`, correct the URL,
+restart the local trial and repeat discovery. The first database query
+checks the store marker against the selected configuration. Use the database installed
 for this brief, the local test tax table, simulated payments, manual shipping
 and private message capture. Keep the public origin unset. Use the simulator
 alone. Remove payment adapters and Live mode from owned configuration,
