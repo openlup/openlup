@@ -876,6 +876,7 @@ describe("Git-fixture suite census", () => {
     "scripts/installation-inventory-refresh.test.ts": "imports inventory path helpers only; no Git",
     "scripts/packages/registry-tutorial-workflow.test.ts": "one clone of a small synthetic origin; about 5 s",
     "scripts/packages/release-workflow-authenticity.test.ts": "checkout clones of small synthetic origins; about 8 s",
+    "scripts/packages/set-release.test.ts": "one tiny local clone for offline dispatch replay, no install or build in the clone, about 63 s for the suite",
     "scripts/preflight.test.ts": "landing helpers on small synthetic repositories; about 30 s",
     "scripts/public-ci-reuse.test.ts": "one local clone of a tiny synthetic repository; about 2 s",
   };

@@ -273,6 +273,35 @@ describe("release gate controls", () => {
   beforeAll(() => { fixture = createFixture(); });
   afterAll(() => { rmSync(fixture.scratch, { recursive: true, force: true }); });
 
+  it("keeps every tag at C through product merges and stops remaining writes on audit drift", async () => {
+    const { origin, clone, mainTip: target } = createFixture();
+    let tip = target;
+    const advance = (path: string, value: string) => {
+      const blob = git(origin, ["hash-object", "-w", "--stdin"], value);
+      git(origin, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`]);
+      tip = git(origin, ["commit-tree", git(origin, ["write-tree"]), "-p", tip, "-m", value]);
+      git(origin, ["update-ref", "refs/heads/main", tip]);
+    };
+    try {
+      git(clone, ["checkout", "--detach", target]);
+      advance("product.txt", "D");
+      expect(committed.assertOnFreshMain(clone, target)).toBe(tip);
+      const contexts = github(() => Response.json({ check_runs: [run("success")] }));
+      await committed.assertRequiredChecks(target, "token", contexts);
+      expect(contexts.calls.map(({ url }) => url)).toEqual(SIX.map((name) => `${API}/commits/${target}/check-runs?check_name=${name}&filter=latest&per_page=100`));
+      const api = tagApi();
+      await committed.createReleaseTag(clone, target, "core", "1.1.0", "token", api);
+      advance("product.txt", "E");
+      const next = await committed.createReleaseTag(clone, target, "kit", "1.1.0", "token", api);
+      expect(next.mainTip).toBe(tip);
+      expect(api.calls.filter(({ url }) => url.endsWith("/tags")).map(({ body }) => body?.object)).toEqual([target, target]);
+      advance(AUDIT_OWNERS[0], "audit change");
+      expect(() => committed.assertOnFreshMain(clone, target)).toThrow(/publication audit/u);
+      await expect(committed.createReleaseTag(clone, target, "third", "1.1.0", "token", api)).rejects.toThrow(/publication audit/u);
+      expect(api.calls).toHaveLength(4);
+    } finally { rmSync(dirname(origin), { recursive: true, force: true }); }
+  });
+
   for (const [name, holds] of Object.entries(BEHAVIOUR)) {
     // Publication audit: five quiet runs on 2026-10-27 had mean 2.956 s / p95 3.072 s.
     // Full test:scoped contention previously reached 11.3 s; retain margin for real Git:

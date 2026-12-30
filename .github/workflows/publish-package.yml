@@ -89,6 +89,11 @@ jobs:
           [[ "$PACKAGE" =~ ^[a-z0-9][a-z0-9-]*$ ]]
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           [[ "$TARGET_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          if [[ "$PACKAGE" == all ]]; then
+            digest=$(printf '%s' "$RELEASE_NOTES" | sha256sum)
+            printf 'Frozen set `%s` version `%s` target `%s` notes SHA-256 `%s` dispatch `%s` run `%s` attempt `%s`\n' \
+              "$PACKAGE" "$VERSION" "$TARGET_COMMIT" "${digest%% *}" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          fi
       # Until the gate passes, the workspace is the dispatched main commit and nothing of the target
       # is checked out: setup-node's version probes and every command run in main's tree.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -589,6 +589,17 @@ package. The first set was `0.12.0`. From 1.0.0, compatibility follows the
 [stable API policy](../packages/core/docs/guide/reference/stability.md#public-api),
 with installation support bounded by the [install policy](INSTALL_SUPPORT_POLICY.md).
 
+### Keep main open for stable sets
+
+Preparation, approval, publication, recovery and qualification leave the merge
+queue open. Never reserve a quiet window or ask unrelated contributors to wait.
+Only competing publications need serialization. The release owner reconciles
+changes before the cut and freezes the reviewed integration commit carrying
+the prepared set. Later changes belong to the next set. A fresh-main audit
+mismatch or a defect in that commit stops the release. Preserve the existing
+[recovery rules](#resuming-a-set) and follow the
+[candidate procedure](../docs/platform/DEVELOPMENT_AND_RELEASE.md#releasing-a-package).
+
 ### Task authority, verification and adopter continuation
 
 The finite task record names actual implementation/submission/merge and
