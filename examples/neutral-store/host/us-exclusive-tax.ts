@@ -17,6 +17,7 @@ import type { CreateExclusiveQuoteResponse, NativeCheckoutQuery } from '@openlup
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
 import { COMMERCE_CONTRACT_VERSION, planCommerceQuoteMoneyV2, type QuoteShippingPromotionResult, type CommerceQuoteV2, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
+import { parseShippingTerms, type ShippingTerms } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer } from '@openlup/platform/subscriptions';
 import type { RenewalDynamicTaxPort, RenewalDynamicTaxResult } from '@openlup/platform/subscriptions/contracts';
 
@@ -82,7 +83,7 @@ import {
 } from '@openlup/platform/tax/contracts';
 import type { StarterExclusiveTaxConfig, StoreConfig } from '../shared/config.ts';
 import type { Cart, PurchaseSelection } from '../shared/offer.ts';
-import { reachesNeverFree } from '../shared/offer-estimate.ts';
+import { neverFreeFromMinor, reachesNeverFree } from '../shared/offer-estimate.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 
 export const SUBDIVISION_CODE_PATTERN = /^[A-Z0-9-]{1,16}$/;
@@ -1029,6 +1030,7 @@ export function projectCommerceQuoteV2ToV0(input: {
   offerContext?: Record<string, unknown> | undefined;
   taxPostingSnapshot?: PersistedTaxPostingSnapshot;
   discounts?: QuoteShippingPromotionResult['discounts'];
+  shippingTerms?: ShippingTerms | undefined;
 }): ExclusiveQuoteSnapshot {
   const { v2, config, products, mode, cadenceDays, starterRequest, country, subdivisionCode, atTime, derivedFactsByLine, offerContext, taxPostingSnapshot } = input;
   const currency = v2.currency;
@@ -1101,14 +1103,16 @@ export function projectCommerceQuoteV2ToV0(input: {
   if (netTotalMinor + taxTotalMinor !== totalMinor) {
     throw new Error('starter_quote_unavailable');
   }
-  const shippingTerms = mode === 'subscription' || discounts.length > 0
-    ? {
-      version: 'shipping-threshold.v1' as const,
-      currency,
-      flatMinor: config.offer.shippingMinor,
-      freeThresholdMinor: config.offer.freeShippingFromMinor,
-    }
-    : undefined;
+  const shippingTerms = 'shippingTerms' in input
+    ? input.shippingTerms
+    : mode === 'subscription' || discounts.length > 0
+      ? {
+        version: 'shipping-threshold.v1' as const,
+        currency,
+        flatMinor: config.offer.shippingMinor,
+        freeThresholdMinor: config.offer.freeShippingFromMinor,
+      }
+      : undefined;
   return {
     contractVersion: COMMERCE_CONTRACT_VERSION,
     quote: {
@@ -1124,8 +1128,9 @@ export function projectCommerceQuoteV2ToV0(input: {
         starterRequest,
         subdivisionCode,
         amountBasis: v2.amountBasis,
-        ...(mode === 'subscription' ? { pricingMode: 'net_fixed' as const, shippingTerms } : {}),
-        ...(discounts.length ? { shippingTerms, allocations } : {}),
+        ...(mode === 'subscription' ? { pricingMode: 'net_fixed' as const } : {}),
+        ...(shippingTerms ? { shippingTerms } : {}),
+        ...(discounts.length ? { allocations } : {}),
         taxCalculationId: v2.taxEvidence.calculationId,
         taxEvidenceDigest: v2.taxEvidence.evidenceDigest,
         ...(taxPostingSnapshot ? { taxPostingSnapshot } : {}),
@@ -1229,7 +1234,7 @@ export async function executeUsExclusiveQuote(input: {
   offerContext?: Record<string, unknown> | undefined;
   requireDestination?: boolean;
   resolvePromotions?: (subtotal: number, extra?: { sku: string; amountMinor: number }) =>
-    Promise<QuoteShippingPromotionResult & { definitionDigest?: string }>;
+    Promise<QuoteShippingPromotionResult & { definitionDigest?: string; customShipping?: boolean }>;
 }): Promise<ExclusiveQuoteSnapshot> {
   const { bindings, db, config, cart, products, payload, actor, requestIdentity, atTime, taxTime = atTime, offerContext, requireDestination = false } = input;
   const cfg: StarterExclusiveTaxConfig | undefined = config.purchase.taxExclusive;
@@ -1373,9 +1378,7 @@ export async function executeUsExclusiveQuote(input: {
     (sum, line) => sum + priceByLine.get(line.lineKey)!.unitPriceMinor * line.quantity,
     0,
   );
-  const threshold = { flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor };
-  if (reachesNeverFree(threshold, subtotalMinor)) throw new Error('starter_quote_unavailable');
-  const baselineMinor = subtotalMinor >= threshold.freeThresholdMinor ? 0 : threshold.flatMinor;
+  const defaultThreshold = { flatMinor: config.offer.shippingMinor, freeThresholdMinor: config.offer.freeShippingFromMinor };
   const extra = cart.mode === 'subscription' && once.length === 1 && once[0]!.quantity === 1 ? once[0] : undefined;
   const resolved = bundle?.edit ? undefined : await input.resolvePromotions?.(subtotalMinor, extra
     ? { sku: extra.sku, amountMinor: priceByLine.get(extra.lineKey)!.unitPriceMinor } : undefined);
@@ -1384,9 +1387,52 @@ export async function executeUsExclusiveQuote(input: {
     || !resolved?.definitionDigest || candidate.appliesTo !== 'order_total' || candidate.reasonCode !== 'promotion_v2:fixed_amount' || candidate.code))) {
     throw new Error('purchase_mode_unavailable');
   }
+  if (resolved) {
+    if (typeof resolved.hasShipping !== 'boolean'
+      || !Number.isSafeInteger(resolved.shippingGrossMinor)
+      || resolved.shippingGrossMinor < 0
+      || resolved.shippingGrossMinor > neverFreeFromMinor
+      || (!resolved.hasShipping && (resolved.shippingGrossMinor !== 0 || resolved.shippingTerms !== undefined))) {
+      throw new Error('starter_quote_unavailable');
+    }
+  }
+  let resolvedShippingTerms: ShippingTerms | undefined;
+  if (resolved?.shippingTerms !== undefined) {
+    try {
+      resolvedShippingTerms = parseShippingTerms(resolved.shippingTerms);
+    } catch {
+      throw new Error('starter_quote_unavailable');
+    }
+    if (resolvedShippingTerms && resolvedShippingTerms.currency !== config.market.currency) {
+      throw new Error('starter_quote_unavailable');
+    }
+  }
+  const preEffectiveDefault = Boolean(resolved && !resolved.customShipping && !resolvedShippingTerms
+    && Number.isFinite(Date.parse(atTime)) && Number.isFinite(Date.parse(config.quote.policy.effectiveFrom))
+    && Date.parse(atTime) < Date.parse(config.quote.policy.effectiveFrom));
+  const threshold = resolvedShippingTerms
+    ? { flatMinor: resolvedShippingTerms.flatMinor, freeThresholdMinor: resolvedShippingTerms.freeThresholdMinor }
+    : resolved?.customShipping || resolved?.hasShipping === false || preEffectiveDefault
+      ? undefined
+      : defaultThreshold;
+  if (reachesNeverFree(threshold, subtotalMinor)) throw new Error('starter_quote_unavailable');
+  const effectiveShippingTerms: ShippingTerms | undefined = resolvedShippingTerms
+    ?? (threshold ? { version: 'shipping-threshold.v1' as const, currency: config.market.currency, ...threshold } : undefined);
+  const thresholdShipping = (merchandiseMinor: number) =>
+    merchandiseMinor >= threshold!.freeThresholdMinor ? 0 : threshold!.flatMinor;
+  const baselineMinor = !resolved
+    ? thresholdShipping(subtotalMinor)
+    : threshold && candidate
+      ? thresholdShipping(subtotalMinor)
+      : resolved.shippingGrossMinor;
+  if (!Number.isSafeInteger(baselineMinor) || baselineMinor < 0 || baselineMinor > neverFreeFromMinor) {
+    throw new Error('starter_quote_unavailable');
+  }
   const deliverySelectionRef = `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`;
   const priceContextDigest = sha256({
-    ...bundleContext, priceListId, threshold, deliverySelectionRef, promotion: candidate ?? null,
+    ...bundleContext, priceListId, threshold: threshold ?? null, shippingMinor: baselineMinor,
+    ...(candidate ? { selectedShippingMinor: resolved!.shippingGrossMinor } : {}),
+    deliverySelectionRef, promotion: candidate ?? null,
     ...(groupCadences ? { groupCadences } : {}),
     ...(candidate ? { definitionDigest: resolved!.definitionDigest } : {}),
     policyRevision: cfg.policyRevision, classMapRevision: cfg.classMapRevision,
@@ -1413,7 +1459,7 @@ export async function executeUsExclusiveQuote(input: {
     serviceRef: cfg.serviceRef,
     cost: { ref: `cost:${cfg.serviceRef}`, currency: config.market.currency, amountMinor },
     separatelyStated: true,
-    amountMinor, threshold,
+    amountMinor, ...(threshold ? { threshold } : {}),
   }];
   const planInput: PlanCommerceQuoteMoneyV2Input = {
     currency: config.market.currency,
@@ -1489,6 +1535,9 @@ export async function executeUsExclusiveQuote(input: {
       };
     });
     const netTotalMinor = subtotalMinor - discountMinor + shippingMinor;
+    if (!Number.isSafeInteger(subtotalMinor) || !Number.isSafeInteger(netTotalMinor) || netTotalMinor < 0) {
+      throw new Error('starter_quote_unavailable');
+    }
     return {
       contractVersion: COMMERCE_CONTRACT_VERSION,
       quote: {
@@ -1505,7 +1554,8 @@ export async function executeUsExclusiveQuote(input: {
             ...(cfg.channelKey === referenceCardProvider ? { paymentChannel: cfg.channelKey, paymentScope: mixedPaymentScope(config) }
               : bindings.offline ? { paymentChannel: 'offline_card' } : {}),
           } : {}),
-          ...(selection ? { purchaseSelection: selection, shippingTerms: { version: 'shipping-threshold.v1', currency, ...threshold } } : {}),
+          ...(selection ? { purchaseSelection: selection } : {}),
+          ...(effectiveShippingTerms ? { shippingTerms: effectiveShippingTerms } : {}),
           mode: cart.mode,
           cadenceDays: cart.cadenceDays,
           promoCodes: [],
@@ -1721,6 +1771,7 @@ export async function executeUsExclusiveQuote(input: {
     componentFacts,
     v2: outcome.quote,
     discounts,
+    shippingTerms: effectiveShippingTerms,
     config,
     products,
     mode: cart.mode,
