@@ -12888,6 +12888,11 @@
         "path": "db/platform/migrations/20261227140020_gross_box_payment.sql",
         "replacedFunctions": [
           {
+            "signature": "public.commerce_validate_bundle_allocations(jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "b90429be8d04e3dbbd8c347cb2c920c2fee2b55247f23505bdbf6917654fc5e6"
+          },
+          {
             "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
             "searchPath": "pg_catalog, pg_temp",
             "beforeSha256": "67a689d51ca1866f3f121f041fb151af3f98ca059974283ae5189ddd8b165af5"
@@ -20021,8 +20026,13 @@
     },
     {
       "path": "db/platform/migrations/20261227140020_gross_box_payment.sql",
-      "sha256": "6b0fd21a4c38889fca940499b44c3487de3a99cf8f965e0ab44bfd287fe35486",
+      "sha256": "cd74c0447353401ffa463a7137ce210f359176169512a0b322600c7e3b2b65ba",
       "functions": [
+        {
+          "signature": "public.commerce_validate_bundle_allocations(jsonb)",
+          "beforeSha256": "b90429be8d04e3dbbd8c347cb2c920c2fee2b55247f23505bdbf6917654fc5e6",
+          "afterSha256": "9278a978e934f3ad65fd7ed32bdd0b1697aea50cfc434c467fd1e1d335848344"
+        },
         {
           "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
           "beforeSha256": "67a689d51ca1866f3f121f041fb151af3f98ca059974283ae5189ddd8b165af5",
@@ -20041,7 +20051,7 @@
         {
           "signature": "public.commerce_checkout_gross_box_v1(jsonb,text)",
           "beforeSha256": null,
-          "afterSha256": "53cf3b18bab15e63d47fd045eb5a481709fffbd570490baac420c0f67e0051ef"
+          "afterSha256": "d52d8cff8f2815163d1b6af4d58a6b3da97bcc7db64ee1635a5ec41e7c05cb7f"
         }
       ]
     }

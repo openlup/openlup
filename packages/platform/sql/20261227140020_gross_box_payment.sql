@@ -8,6 +8,9 @@ RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = pg_cat
   ), parts AS (
     SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_context->'bundleAllocations') = 'array'
       THEN p_context->'bundleAllocations' END)
+  ), physical AS (
+    SELECT * FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_context#>'{purchaseSelection,lines}') = 'array'
+      THEN p_context#>'{purchaseSelection,lines}' END)
   )
   SELECT COALESCE(
     p_context->>'mode' = 'one_time'
@@ -17,20 +20,34 @@ RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = pg_cat
     AND p_context#>'{purchaseSelection,schemaVersion}' = '2'::jsonb
     AND p_context#>'{bundleSelection,schemaVersion}' = '2'::jsonb
     AND p_context#>'{bundleSelection,configuration}' = p_context#>'{purchaseSelection,configuration}'
-    AND NOT (p_context->'bundleSelection' ? 'subscription' OR p_context->'purchaseSelection' ? 'subscription')
+    AND (p_context->'bundleSelection') - ARRAY['schemaVersion','configuration','lines'] = '{}'::jsonb
+    AND NOT p_context->'purchaseSelection' ? 'subscription'
     AND (SELECT count(*) FROM declared) = 2
     AND EXISTS (
       SELECT FROM declared box, declared extra
-      WHERE box.value @> '{"mode":"one_time","quantity":1}' AND NOT box.value ? 'sku'
+      WHERE box.value @> '{"mode":"one_time","quantity":1}' AND box.value - ARRAY['lineKey','mode','quantity','bundle'] = '{}'::jsonb
+        AND (box.value->'bundle') - ARRAY['code','choices'] = '{}'::jsonb
         AND jsonb_typeof(box.value#>'{bundle,code}') = 'string'
+        AND box.value#>>'{bundle,code}' ~ '^[A-Za-z0-9._:-]{1,128}$'
         AND extra.value @> '{"mode":"one_time","quantity":1}' AND NOT extra.value ? 'bundle'
         AND jsonb_typeof(extra.value->'sku') = 'string'
         AND box.value->'lineKey' <> extra.value->'lineKey'
         AND (SELECT bool_and((part->'bundleLineKey',part->'bundleCode',part->'bundleIndex')
           IS NOT DISTINCT FROM (box.value->'lineKey',box.value#>'{bundle,code}','1'::jsonb)) FROM parts AS p(part))
+        -- Compare the frozen choice as a set. Split prices may produce several
+        -- rows per SKU. Only allocated rows count, never a loose unit of that SKU.
+        AND (NOT box.value->'bundle' ? 'choices' OR
+          (SELECT jsonb_agg(choice ORDER BY choice->>'sku') FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(box.value#>'{bundle,choices}') = 'array' THEN box.value#>'{bundle,choices}' END) choice)
+          = (SELECT jsonb_agg(to_jsonb(units) ORDER BY sku) FROM (
+              SELECT item->>'sku' AS sku, sum(CASE WHEN item->>'quantity' ~ '^[1-9][0-9]?$'
+                THEN (item->>'quantity')::int END) AS quantity
+              FROM physical line(item) WHERE EXISTS (SELECT FROM parts WHERE parts.value->'lineKey' = item->'lineKey')
+              GROUP BY 1
+            ) units))
         -- The existing allocation validator checks every allocated key against
         -- the priced selection and catalogue. Only the exact extra may remain.
-        AND (SELECT jsonb_agg(item) FROM jsonb_array_elements(p_context#>'{purchaseSelection,lines}') item
+        AND (SELECT jsonb_agg(item) FROM physical line(item)
           WHERE NOT EXISTS (SELECT FROM parts WHERE parts.value->'lineKey' = item->'lineKey')) = jsonb_build_array(extra.value))
     AND EXISTS (SELECT FROM public.payment_provider_profile(p_context->>'paymentChannel') profile
       WHERE profile.provider = p_context->>'paymentChannel' AND profile.refund_kind = 'cumulative-snapshot'
@@ -146,6 +163,154 @@ BEGIN
     RAISE EXCEPTION 'commerce_order_draft_mixed_promotion_unsupported' USING ERRCODE='22023';
   END IF;
   RETURN selection;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.commerce_validate_bundle_allocations(p_draft jsonb)
+RETURNS text[] LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  allocations jsonb:=p_draft#>'{context,bundleAllocations}';
+  selection jsonb:=p_draft#>'{context,purchaseSelection,lines}';
+  result text[];
+  batch record;
+  offer public.catalog_bundles;
+  price public.catalog_bundle_prices;
+  rules jsonb;
+  components jsonb;
+  evaluated_at timestamptz;
+  net boolean:=coalesce(p_draft->'taxIncluded'='false'::jsonb,false);
+  basis text:=CASE WHEN net THEN 'net' ELSE 'gross' END;
+BEGIN
+  IF allocations IS NULL THEN RETURN ARRAY[]::text[]; END IF;
+  IF jsonb_typeof(allocations) IS DISTINCT FROM 'array' OR jsonb_array_length(allocations) NOT BETWEEN 1 AND 50
+    OR jsonb_typeof(selection) IS DISTINCT FROM 'array'
+    OR EXISTS (SELECT FROM jsonb_array_elements(allocations) a
+      WHERE jsonb_typeof(a) IS DISTINCT FROM 'object'
+        OR a-ARRAY['lineKey','bundleLineKey','bundleIndex','bundleCode','bundleId','revision','priceId','referenceUnitPriceMinor']<>'{}'::jsonb
+        OR jsonb_typeof(a->'bundleLineKey') IS DISTINCT FROM 'string' OR a->>'bundleLineKey' !~ '^[A-Za-z0-9_-]{1,64}$'
+        OR jsonb_typeof(a->'bundleIndex') IS DISTINCT FROM 'number' OR a->>'bundleIndex' !~ '^[1-9][0-9]?$'
+        OR EXISTS(SELECT FROM jsonb_array_elements(selection) l WHERE l->'lineKey'=a->'bundleLineKey')
+        OR NOT EXISTS(SELECT FROM jsonb_array_elements(selection) l WHERE l->'lineKey'=a->'lineKey'))
+    OR EXISTS(SELECT FROM jsonb_array_elements(allocations) a GROUP BY a->'lineKey' HAVING count(*)>1)
+    OR EXISTS(SELECT FROM jsonb_array_elements(allocations) a JOIN jsonb_array_elements(selection) l
+      ON l->'lineKey'=a->'lineKey' GROUP BY a->'bundleLineKey'
+      HAVING count(DISTINCT (a-ARRAY['lineKey','bundleIndex','referenceUnitPriceMinor'],l->'mode'))<>1
+        OR max((a->>'bundleIndex')::integer)<>count(DISTINCT a->'bundleIndex')) THEN
+    RAISE EXCEPTION 'commerce_order_draft_invalid_purchase_selection' USING ERRCODE='22023';
+  END IF;
+  SELECT array_agg(a->>'lineKey') INTO result FROM jsonb_array_elements(allocations) a;
+  PERFORM 1 FROM public.catalog_bundles b WHERE EXISTS(
+    SELECT FROM jsonb_array_elements(allocations) a WHERE a->>'bundleId'=b.id::text) ORDER BY b.id FOR SHARE;
+  PERFORM 1 FROM public.catalog_bundle_prices bp WHERE EXISTS(
+    SELECT FROM jsonb_array_elements(allocations) a WHERE a->>'bundleId'=bp.bundle_id::text) ORDER BY bp.id FOR SHARE;
+  PERFORM 1 FROM public.catalog_products product JOIN public.catalog_skus sku ON sku.product_id=product.id
+    WHERE EXISTS(SELECT FROM jsonb_array_elements(selection) item WHERE item->>'sku'=sku.sku)
+    ORDER BY product.id,sku.id FOR SHARE OF product,sku;
+  evaluated_at:=clock_timestamp();
+  FOR batch IN
+    SELECT a->>'bundleLineKey' AS parent,(a->>'bundleIndex')::integer AS instance,
+      (jsonb_agg(a)->0) AS identity,l->>'mode' AS mode,
+      jsonb_agg(jsonb_build_object('sku',l->'sku','qty',l->'quantity','unit',q#>'{unitPriceGross,amountMinor}',
+        'facts',q->'catalogFacts','reference',a->'referenceUnitPriceMinor')) AS parts
+    FROM jsonb_array_elements(selection) WITH ORDINALITY AS selected(l,i)
+    JOIN jsonb_array_elements(p_draft->'lines') WITH ORDINALITY AS priced(q,i) USING (i)
+    JOIN jsonb_array_elements(allocations) a ON a->'lineKey'=l->'lineKey'
+    GROUP BY 1,2,4
+  LOOP
+    SELECT * INTO offer FROM public.catalog_bundles b
+      WHERE to_jsonb(b.id)=batch.identity->'bundleId' AND to_jsonb(b.code)=batch.identity->'bundleCode'
+        AND b.fulfillment_mode='virtual' AND b.status='active'
+        AND to_jsonb((extract(epoch FROM b.updated_at)*1000000)::bigint::text)=batch.identity->'revision';
+    IF NOT FOUND THEN RAISE EXCEPTION 'commerce_order_draft_catalog_price_changed' USING ERRCODE='22023'; END IF;
+    SELECT bp.* INTO price FROM public.catalog_bundle_prices bp
+    JOIN public.price_lists pl ON pl.id=bp.price_list_id
+    WHERE bp.bundle_id=offer.id AND bp.mode IN (batch.mode,'any') AND bp.active AND bp.amount_kind=basis AND bp.target_price_minor>0
+      AND bp.valid_from<=evaluated_at AND (bp.valid_to IS NULL OR bp.valid_to>evaluated_at)
+      AND pl.status='active' AND pl.currency=p_draft->>'currency' AND coalesce(pl.amount_basis,'tax_inclusive')=
+        CASE WHEN net THEN 'tax_exclusive' ELSE 'tax_inclusive' END
+      AND (NOT net OR (pl.region_code='US' AND batch.mode='subscription'))
+      AND pl.valid_from<=evaluated_at AND (pl.valid_to IS NULL OR pl.valid_to>evaluated_at)
+      AND bp.price_list_id=(SELECT p.price_list_id FROM public.price_entries p
+        WHERE p.id::text=batch.parts#>>'{0,facts,resolvedPriceEntryId}')
+    ORDER BY (bp.mode=batch.mode) DESC,bp.valid_from DESC,bp.id LIMIT 1 FOR SHARE OF pl;
+    IF NOT FOUND OR to_jsonb(price.id) IS DISTINCT FROM batch.identity->'priceId'
+      OR EXISTS(SELECT FROM public.catalog_bundle_prices bp WHERE bp.bundle_id=offer.id AND bp.id<>price.id
+        AND bp.price_list_id=price.price_list_id AND bp.mode=price.mode AND bp.amount_kind=basis AND bp.active
+        AND bp.target_price_minor>0 AND bp.valid_from<=evaluated_at AND (bp.valid_to IS NULL OR bp.valid_to>evaluated_at))
+      OR EXISTS(SELECT FROM public.catalog_bundle_components c WHERE c.bundle_id=offer.id AND c.is_addon)
+      OR EXISTS (
+        SELECT FROM jsonb_array_elements(batch.parts) part
+        LEFT JOIN public.catalog_skus sku ON sku.sku=part->>'sku' AND sku.status='active'
+          AND coalesce(sku.publication_facts->>'lifecycleState','active')='active'
+          AND CASE WHEN batch.mode='subscription' THEN sku.sellable_in_subscription ELSE sku.sellable_standalone END
+        LEFT JOIN public.catalog_products product ON product.id=sku.product_id AND product.status='active'
+          AND coalesce(product.publication_facts->>'lifecycleState','active')='active'
+        LEFT JOIN public.catalog_bundle_components c ON c.catalog_sku_id=sku.id AND c.bundle_id=offer.id
+        LEFT JOIN LATERAL (
+          SELECT p.id,p.unit_price_minor FROM public.price_entries p
+          WHERE p.variant_id=sku.id AND p.price_list_id=price.price_list_id AND p.active AND p.amount_kind=basis
+            AND (CASE WHEN net THEN p.mode='one_time' ELSE p.mode IN (batch.mode,'any') END) AND p.min_qty=1
+            AND p.valid_from<=evaluated_at AND (p.valid_to IS NULL OR p.valid_to>evaluated_at)
+          ORDER BY (p.mode=batch.mode) DESC,p.id LIMIT 1 FOR SHARE
+        ) ref ON true
+        WHERE product.id IS NULL OR c.id IS NULL OR ref.id IS NULL OR ref.unit_price_minor<=0
+          OR (SELECT count(*) FROM public.price_entries p WHERE p.variant_id=sku.id
+            AND p.price_list_id=price.price_list_id AND p.active AND p.amount_kind=basis AND p.min_qty=1
+            AND p.mode=(SELECT x.mode FROM public.price_entries x WHERE x.id=ref.id)
+            AND p.valid_from<=evaluated_at AND (p.valid_to IS NULL OR p.valid_to>evaluated_at))<>1
+          OR (net AND (part#>'{facts,basePriceEntryId}' IS DISTINCT FROM to_jsonb(ref.id)
+            OR part#>'{facts,baseUnitAmountMinor}' IS DISTINCT FROM to_jsonb(ref.unit_price_minor)
+            OR part#>'{facts,documentRevisionId}' IS DISTINCT FROM to_jsonb(product.current_document_revision_id)))
+          OR part->'reference' IS DISTINCT FROM to_jsonb(ref.unit_price_minor)
+          OR part#>>'{facts,version}' IS DISTINCT FROM 'catalog_facts_v1'
+          OR part#>'{facts,skuId}' IS DISTINCT FROM to_jsonb(sku.id)
+          OR part#>'{facts,resolvedPriceEntryId}' IS DISTINCT FROM to_jsonb(ref.id)
+          OR part#>'{facts,resolvedUnitAmountMinor}' IS DISTINCT FROM part->'unit'
+          OR part#>'{facts,resolvedLineAmountMinor}' IS DISTINCT FROM to_jsonb((part->>'unit')::numeric*(part->>'qty')::numeric)
+          OR part#>'{facts,currency}' IS DISTINCT FROM p_draft->'currency'
+      ) THEN RAISE EXCEPTION 'commerce_order_draft_catalog_price_changed' USING ERRCODE='22023'; END IF;
+
+    SELECT jsonb_agg(to_jsonb(piece) ORDER BY sku) INTO components FROM (
+      SELECT part->>'sku' AS sku,sum((part->>'qty')::int) AS qty,min((part->>'reference')::bigint) AS reference,
+        jsonb_agg(jsonb_build_array(part->'unit',part->'qty') ORDER BY (part->>'unit')::bigint DESC) AS splits
+      FROM jsonb_array_elements(batch.parts) part GROUP BY 1
+    ) piece;
+    rules:=offer.composition_constraint;
+    -- The locked offer decides whether a fresh scoped gross box requires choices.
+    -- The frozen quantities are checked separately without re-reading this catalogue.
+    IF p_draft->'taxIncluded' = 'true'::jsonb AND p_draft->'context' ? 'paymentScope'
+      AND (rules <> '{}'::jsonb) IS DISTINCT FROM EXISTS (
+        SELECT FROM jsonb_array_elements(p_draft#>'{context,bundleSelection,lines}') line
+        WHERE line->>'lineKey' = batch.parent AND line->'bundle' ? 'choices'
+      ) THEN
+      RAISE EXCEPTION 'commerce_order_draft_invalid_purchase_selection' USING ERRCODE='22023';
+    END IF;
+    IF EXISTS(
+      SELECT FROM public.catalog_bundle_components c JOIN public.catalog_skus k ON k.id=c.catalog_sku_id
+      LEFT JOIN jsonb_array_elements(components) item ON item->>'sku'=k.sku
+      WHERE c.bundle_id=offer.id AND (coalesce((item->>'qty')::int,0)>c.quantity
+        OR (item IS NOT NULL AND (item->>'qty')::int<k.min_order_qty)
+        OR (rules='{}'::jsonb AND (item->>'qty')::int IS DISTINCT FROM c.quantity))
+    ) OR (rules<>'{}'::jsonb AND (
+      rules->>'kind' IS DISTINCT FROM 'choice' OR rules->'version' IS DISTINCT FROM '1'::jsonb
+      OR NOT coalesce(rules#>>'{data,pricing}' IN ('fixed','sum'),false)
+      OR jsonb_typeof(rules#>'{data,editable}') IS DISTINCT FROM 'boolean'
+      OR jsonb_typeof(rules#>'{data,groups}') IS DISTINCT FROM 'array'
+      OR EXISTS(SELECT FROM jsonb_array_elements(rules#>'{data,groups}') g
+        WHERE jsonb_typeof(g->'quantity') IS DISTINCT FROM 'number' OR g->>'quantity' !~ '^[1-9][0-9]?$'
+          OR g->'quantity' IS DISTINCT FROM (SELECT to_jsonb(sum((item->>'qty')::integer))
+            FROM jsonb_array_elements(components) item WHERE g->'skus' ? (item->>'sku')))
+      OR (SELECT jsonb_agg(code ORDER BY code) FROM jsonb_array_elements(rules#>'{data,groups}') g
+          CROSS JOIN jsonb_array_elements_text(g->'skus') code) IS DISTINCT FROM
+        (SELECT jsonb_agg(k.sku ORDER BY k.sku) FROM public.catalog_bundle_components c
+          JOIN public.catalog_skus k ON k.id=c.catalog_sku_id WHERE c.bundle_id=offer.id)
+    )) OR NOT public.commerce_bundle_split_matches(components,CASE WHEN rules#>>'{data,pricing}'='sum'
+      THEN (SELECT sum((c->>'qty')::bigint*(c->>'reference')::bigint)::bigint FROM jsonb_array_elements(components) c)
+      ELSE price.target_price_minor END) THEN
+      RAISE EXCEPTION 'commerce_order_draft_catalog_price_changed' USING ERRCODE='22023';
+    END IF;
+  END LOOP;
+  RETURN result;
 END;
 $$;
 

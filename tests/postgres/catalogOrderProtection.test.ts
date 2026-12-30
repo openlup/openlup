@@ -2575,19 +2575,42 @@ it.each([
       // An accepted box cannot be attached to a different physical extra or parent.
       const { rows: [original] } = await starter.owner.query(`SELECT metadata->'quoteSnapshot' AS snapshot,
         metadata->'orderDraftSnapshot' AS draft,metadata->'catalogAdmissionSubmit' AS submit FROM public.commerce_orders WHERE id=$1`,[id]);
-      for (const change of ["loose-key","box-parent","second-instance"]) await edit(async db => {
+      const pair = { sku: product.sku, quantity: 2 };
+      const other = config.offer.products[1]!.sku;
+      for (const change of ["loose-key","box-parent","second-instance","fixed-mismatch","fixed-match",
+        "choice-match","choice-mismatch","choice-omitted","choice-duplicate","choice-includes-extra"]) await edit(async db => {
         const { snapshot, draft, submit } = structuredClone(original);
         const context = snapshot.quote.context;
-        if (change === "loose-key") context.bundleSelection.lines[1].lineKey = "other";
-        if (change === "box-parent") context.bundleSelection.lines[0].lineKey = "other";
-        if (change === "second-instance") for (const part of context.bundleAllocations) part.bundleIndex = 2;
         const { purchaseSelection,bundleSelection,bundleAllocations,paymentChannel,paymentScope } = context;
+        const box = bundleSelection.lines[0];
+        if (change === "loose-key") bundleSelection.lines[1].lineKey = "other";
+        if (change === "box-parent") box.lineKey = "other";
+        if (change === "second-instance") for (const part of bundleAllocations) part.bundleIndex = 2;
+        if (change === "fixed-mismatch") box.bundle.choices = [{ sku: other, quantity: 2 }];
+        if (change === "fixed-match") box.bundle.choices = [pair];
+        if (change.startsWith("choice-")) {
+          // Both SKUs are permitted. Physical lines split two units of the first across prices.
+          await db.query("INSERT INTO public.catalog_bundle_components(bundle_id,catalog_sku_id,quantity) VALUES($1,$2,2)",
+            [bundleId,demoIdentifier(config,"sku",other)]);
+          const rules = { kind: "choice", version: 1, data: { pricing: "fixed", editable: true,
+            groups: [{ quantity: 2, skus: [product.sku,other] }] } };
+          const revision = await val(db,`UPDATE public.catalog_bundles SET composition_constraint=$2 WHERE id=$1
+            RETURNING (extract(epoch FROM updated_at)*1000000)::bigint::text AS value`,[bundleId,rules]);
+          for (const part of bundleAllocations) part.revision = revision;
+          if (change === "choice-match") box.bundle.choices = [pair];
+          if (change === "choice-mismatch") box.bundle.choices = [{ sku: other, quantity: 2 }];
+          if (change === "choice-duplicate") box.bundle.choices = [1,1].map(quantity => ({ sku: product.sku,quantity }));
+          if (change === "choice-includes-extra") box.bundle.choices = [{ ...pair, quantity: 3 }];
+          await db.query("SET LOCAL ROLE starter_runtime");
+        }
         context.selectionAcceptanceDigest = digest(canonicalCatalogDraftJson(["selection-acceptance.v1",submit,
           { purchaseSelection,bundleSelection,bundleAllocations,paymentChannel,paymentScope }]));
         draft.context = context;
-        await refuses(db.query("SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2,$3,$4)",
-          [randomUUID(),snapshot,draft,buyer.id]),"commerce_order_draft_invalid_purchase_selection","22023");
-      },starter.runtime);
+        const write = db.query("SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2,$3,$4) AS result",
+          [randomUUID(),snapshot,draft,buyer.id]);
+        if (change === "choice-match") expect((await write).rows[0].result.orderDraft).toMatchObject({ replayed: false });
+        else await refuses(write,"commerce_order_draft_invalid_purchase_selection","22023");
+      },change.startsWith("choice-") ? starter.owner : starter.runtime);
       // The restarted host sees the original order but the attempt now names a different installation.
       const alter = await starter.owner.connect();
       try {
