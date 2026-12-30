@@ -6,7 +6,7 @@ import { env as processEnvironment } from "node:process";
 
 import { SYNTAX_CACHE_LOCATION, TYPE_AWARE_LINT_TARGETS } from "../run-eslint.mjs";
 import { findAffectedTests } from "../affected-tests.mjs";
-import { TOOLING_INPUTS, excludedToolingTests } from "../ci-test-scope.mjs";
+import { CLIENT_DECLARATION_INPUTS, TOOLING_INPUTS, excludedToolingTests } from "../ci-test-scope.mjs";
 import { runPublicTypecheckProjects } from "../oss-public-typecheck.ts";
 import { SCRIPT, isTestEntry, sqlTreeChanges } from "./diff-checks.ts";
 import { executeAsync, git } from "./exec.ts";
@@ -16,7 +16,9 @@ import { lastLine, tail, type AffectedSelectionMeta, type Change, type CheckResu
 export const CORE_SMOKE_TSCONFIG = "packages/core/tsconfig.smoke.json";
 export const GUIDE_TRIGGER = /^(?:AGENTS\.md$|CONTRIBUTING\.md$|packages\/[^/]+\/(?:api\/|src\/|sql\/.*\.sql$|(?:AGENTS|README)\.md$|(?:package|release-gates)\.json$)|packages\/core\/(?:docs\/guide\/|scripts\/(?:documentation[^/]*|public-api-config)\.ts$)|packages\/platform\/(?:jobs-catalog|settings-refusals)\.json$|packages\/ui\/smoke\/neutrality\.ts$|config\/(?:environment-variables|documentation-guide-allowlist)\.json$)/u;
 export const PACKAGE_MANIFEST_TRIGGER = /^(?:packages\/[^/]+\/package\.json|config\/openlup-packages\.json)$/u;
-export const CLIENT_SECRET_BOUNDARY_TRIGGER = /^(?:src\/|server\/|api\/|(?:(?:packages\/(?:ui|platform)|examples\/(?:neutral-store|storefront-fixture-ui))\/)?package\.json$|packages\/(?:ui\/src|platform\/src\/storefront)\/|examples\/(?:neutral-store\/(?:client|fixture-browser|owned|shared|templates)|storefront-fixture-ui)\/|config\/(?:environment-variables|license-boundaries)\.json$|scripts\/check-client-secret-boundary\.ts$)/u;
+const clientSource = /^(?:src\/|server\/|api\/|(?:(?:packages\/(?:ui|platform)|examples\/(?:neutral-store|storefront-fixture-ui))\/)?package\.json$|packages\/(?:ui\/src|platform\/src\/storefront)\/|examples\/(?:neutral-store\/(?:client|fixture-browser|owned|shared|templates)|storefront-fixture-ui)\/|config\/(?:environment-variables|license-boundaries)\.json$|scripts\/check-client-secret-boundary\.ts$)/u;
+const declarationFiles = CLIENT_DECLARATION_INPUTS.map(path => path.replaceAll(".", "\\.")).join("|");
+export const CLIENT_SECRET_BOUNDARY_TRIGGER = new RegExp(clientSource.source + "|^(?:" + declarationFiles + ")$", "u");
 export const SITE_ROUTES_TRIGGER = /^(?:config\/site-routes\.json$|config\/public-reference-site-routes\.json$|scripts\/site-routes)/u;
 
 export const ROOT_TYPECHECK_PROJECTS = [
@@ -854,6 +856,9 @@ export function areaGuardTests(changedPaths: readonly string[]): string[] {
       (test) => !excluded.has(test) && !AREA_EXCLUDED_TESTS.has(test) && !test.startsWith("tests/postgres/"),
     ),
   );
+  if (changedPaths.some(path => CLIENT_DECLARATION_INPUTS.includes(path))) {
+    selected.add("scripts/check-client-secret-boundary.test.ts");
+  }
   if (changedPaths.some((path) => CATALOG_BOUNDARY_PREFIXES.some((prefix) => path.startsWith(prefix)))) {
     selected.add(CATALOG_BOUNDARY_TEST);
   }

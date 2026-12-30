@@ -305,7 +305,14 @@ const WORKFLOW_MANAGED_SERVICES_INPUTS = [
   'scripts/public-ci-managed-services.mjs',
   'config/ci-images.json',
 ];
+export const CLIENT_DECLARATION_INPUTS = [
+  'examples/neutral-store/tsconfig.json',
+  'examples/neutral-store/tsconfig.client-types.json',
+  'examples/neutral-store/skeleton-extract.mjs',
+  'examples/neutral-store/client-unit.mjs',
+];
 const WORKFLOW_REFERENCE_BUILD_INPUTS = [
+  ...CLIENT_DECLARATION_INPUTS,
   'examples/neutral-store/fixture-browser/',
   'examples/neutral-store/owned/',
   'examples/neutral-store/package.json',

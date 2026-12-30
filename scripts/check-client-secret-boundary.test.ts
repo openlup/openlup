@@ -185,6 +185,43 @@ describe("direct client distribution imports", () => {
     expect(findings.filter(f => f.file === shared).map(f => f.line)).toEqual(imports.map((_, i) => i + 1));
   });
 
+  it("covers the declaration roots of the full and projected starter without exposing the host mount", async () => {
+    const prefix = "examples/neutral-store/";
+    const { projectToSkeletonSnapshot } = await import(new URL("../examples/neutral-store/skeleton-extract.mjs", import.meta.url).href);
+    const skeleton = projectToSkeletonSnapshot({ files: {} }).files;
+    const config = "tsconfig.client-types.json";
+    const full = JSON.parse(readFileSync(prefix + config, "utf8"));
+    const projected = JSON.parse(skeleton[config]);
+    expect(full.include).toEqual(["shared", "owned/operation-types.ts"]);
+    expect(projected.include).toEqual(["_managed/shared", "owned/host-mount.ts"]);
+    expect([full.extends, projected.extends]).toEqual(["./tsconfig.json", "./tsconfig.json"]);
+    const root = makeTempRoot();
+    inventory(root);
+    for (const path of [full.include[1], projected.include[1]]) {
+      writeSource(root, prefix + path, 'export type { X } from "@openlup/core/subscription";');
+    }
+    writeSource(root, shared, 'import "../owned/host-mount.js";');
+    expect(checkClientDistributionBoundary(root).map(f => f.file).sort()).toEqual(
+      [shared, prefix + full.include[1], prefix + projected.include[1]].sort(),
+    );
+  });
+
+  it("classifies local fixtures and exact browser package entries without granting sibling subpaths", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const file = "src/lib/analytics/noop.ts";
+    const valid = ["react-dom/client", "openlup-store-payment-element", "react", "zod", "@openlup/platform/storefront"];
+    const blocked = [
+      "@/domains/commerce/omsClient.fixtures", "@/domains/subscription/subscriptionEngineTestHelpers.js",
+      "@/pages/admin/OrdersPage.testHelpers", "@/domains/commerce/outboxEventEquivalence.fixture.json",
+      "react-dom/test-utils", "@axe-core/playwright", "tsx/esm/api", "eslint", "jsdom", "node-cron",
+      "@modelcontextprotocol/sdk/server/index.js", "react-dom/unclassified",
+    ];
+    writeSource(root, file, [...blocked, ...valid].map(name => 'import "' + name + '";').join("\n"));
+    expect(checkClientDistributionBoundary(root).map(f => f.line)).toEqual(blocked.map((_, i) => i + 1));
+  });
+
+
   it("refuses new engine, host, tool, test and unresolved imports at the source", () => {
     const root = makeTempRoot();
     inventory(root);

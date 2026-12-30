@@ -404,17 +404,30 @@ const TOOL_FILES = [
   "examples/storefront-fixture-ui/blocks/vite.config.mjs",
   "examples/storefront-fixture-ui/playwright.config.js",
 ] as const;
-const TEST_ROOTS = ["src/pages/admin/OrdersPage.testHelpers.ts", "src/test", "src/lib/testSupport", "packages/platform/src/storefront/testing"] as const;
+// These augment the generated declarations but are not browser entry points.
+const DECLARATION_INPUTS = [
+  "examples/neutral-store/owned/operation-types.ts",
+  "examples/neutral-store/owned/host-mount.ts",
+] as const;
+const TEST_ROOTS = [
+  "src/domains/commerce/omsClient.fixtures.ts",
+  "src/domains/commerce/outboxEventEquivalence.fixture.json",
+  "src/domains/subscription/subscriptionEngineTestHelpers.ts",
+  "src/pages/admin/OrdersPage.testHelpers.ts",
+  "src/test", "src/lib/testSupport", "packages/platform/src/storefront/testing",
+] as const;
 const inventoryFile = "config/license-boundaries.json";
 const inventorySchema = z.strictObject({
   currentLicense: z.literal("Apache-2.0"),
-  surfaces: z.record(z.enum([...DISTRIBUTION_ROOTS, ...OWNED_FILES, ...SERVER_FILES, ...TOOL_FILES, ...TEST_ROOTS]), z.strictObject({
+  browserEntries: z.array(z.string().min(1)).min(1),
+  surfaces: z.record(z.enum([...DISTRIBUTION_ROOTS, ...OWNED_FILES, ...DECLARATION_INPUTS, ...SERVER_FILES, ...TOOL_FILES, ...TEST_ROOTS]), z.strictObject({
     owner: z.string().trim().min(1),
-    targetTier: z.enum(["browser", "copyable", "generated", "shared", "server", "tooling", "test"]),
+    targetTier: z.enum(["browser", "copyable", "generated", "shared", "declaration", "server", "tooling", "test"]),
   })).refine(surfaces =>
     SERVER_FILES.every(file => surfaces[file].targetTier === "server")
     && TOOL_FILES.every(file => surfaces[file].targetTier === "tooling")
     && TEST_ROOTS.every(file => surfaces[file].targetTier === "test")
+    && DECLARATION_INPUTS.every(path => surfaces[path].targetTier === "declaration")
     && OWNED_FILES.every(path => surfaces[path].targetTier === "shared")
     && DISTRIBUTION_ROOTS.every(dir => ["browser", "copyable", "generated", "shared"].includes(surfaces[dir].targetTier)),
   "Match browser, server, test and tooling roles to their entry points."),
@@ -463,13 +476,10 @@ function restrictedAlias(root: string, file: string, name: string): boolean {
 
 // Other Platform entries contain mixed runtime and persistence contracts.
 // Keep existing callers explicit until a portable entry replaces each edge.
-function restrictedImport(root: string, file: string, raw: string): boolean {
+function restrictedImport(root: string, file: string, raw: string, entries: ReadonlySet<string>): boolean {
   if (raw.startsWith("#")) return restrictedAlias(root, file, raw);
   const name = raw.split(/[?#]/u, 1)[0]!;
   if (isBuiltin(name) || /^(?:node:|file:|react-dom\/server(?:\.|$))/u.test(name)) return true;
-  if (/^(?:pg|vitest|@vitest|@playwright|playwright|playwright-core|vite|@vitejs|typescript|@testing-library)(?:\/|$)/u.test(name)) {
-    return name !== "vite/client";
-  }
   if (name.startsWith("@openlup/")) {
     return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|platform\/(?:storefront|[a-z-]+\/(?:contracts|read-contracts)|pricing\/browser))$/u.test(name);
   }
@@ -480,7 +490,9 @@ function restrictedImport(root: string, file: string, raw: string): boolean {
     const base = unit ?? (file.startsWith("examples/neutral-store/") ? "examples/neutral-store" : ".");
     return restrictedPath(posix.join(base, name));
   }
-  if (!name.startsWith(".")) return false;
+  // Bare imports are exact browser entry points. A framework client does
+  // not grant its test utilities, server renderer or a new sibling entry.
+  if (!name.startsWith(".")) return !entries.has(name);
   const dir = posix.dirname(file);
   if (!unit) return restrictedPath(posix.join(dir, name));
   // The committed unit and the scaffolded owned/client have different parents.
@@ -502,9 +514,10 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   if (allowed.size !== inventory.existingImports.length) {
     return [{ file: inventoryFile, line: 1, message: "Remove duplicate client exceptions." }];
   }
+  const entries = new Set(inventory.browserEntries);
   const stale = new Set(allowed);
   const files = DISTRIBUTION_ROOTS.flatMap(dir => listFiles(join(root, dir)));
-  for (const path of OWNED_FILES) if (existsSync(join(root, path))) files.push(join(root, path));
+  for (const path of [...OWNED_FILES, ...DECLARATION_INPUTS]) if (existsSync(join(root, path))) files.push(join(root, path));
   for (const file of files) {
     const rel = relative(root, file).split(sep).join("/");
     if (isTestPath(rel) || TEST_ROOTS.some(path => rel === path || rel.startsWith(path + "/"))
@@ -514,10 +527,10 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
       const specifier = extractModuleSpecifier(node);
       if (specifier === null && ts.isCallExpression(node) && isModuleCall(node)) {
         findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a literal client import or move module loading to the host." });
-      } else if (specifier !== null && restrictedImport(root, rel, specifier)) {
+      } else if (specifier !== null && restrictedImport(root, rel, specifier, entries)) {
         const edge = JSON.stringify([rel, typeOnly(node) ? "type" : "runtime", specifier]);
         if (allowed.has(edge)) stale.delete(edge);
-        else findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a browser contract or move this dependency to the host. " + edge });
+        else findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a browser contract, move this dependency to the host, or review its exact entry in config/license-boundaries.json. " + edge });
       }
       ts.forEachChild(node, visit);
     }
