@@ -547,6 +547,12 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_runtime_credential_read_failed: { cause: 'The mounted runtime credential could not be read.', fix: 'Remove any extra hard links, restore the file bind from the correct project, and start that project again.', recheck: up },
   starter_runtime_database_lock_held: { cause: 'The data volume contains postmaster.pid and PostgreSQL may still own it.', fix: 'Run `docker ps --filter volume=<volume>`. Stop every container using the volume and follow the starter guide to archive a stale lock before retrying.', recheck: up },
   starter_runtime_database_auth_failed: { cause: 'The runtime login or database identity was refused.', fix: 'Rerun the installer through lifecycle up using the retained file and database volume.', recheck: up },
+  starter_external_database_not_empty: { cause: 'External installation requires an empty PostgreSQL 16 database or one already installed for this store.', fix: 'Point the installer at a fresh empty PostgreSQL 16 database.', recheck: 'Run `./lifecycle install` with an empty PostgreSQL 16 database URL.' },
+  starter_external_database_url_invalid: { cause: 'External installation requires a PostgreSQL URL without an options query parameter.', fix: 'Supply a valid postgresql:// or postgres:// URL without `?options=...`.', recheck: 'Run `./lifecycle install` with a valid PostgreSQL URL.' },
+  starter_external_install_roles_required: { cause: 'The qualified-admin migration profile requires explicit non-superuser runtime and restore logins.', fix: 'Pass --runtime-login <role> and --restore-login <role> (and --operator-login <role> only for --role-mode operator-provisioned).', recheck: 'Run `./lifecycle install` with the required role options.' },
+  starter_external_postgres_version_unsupported: { cause: 'The qualified-admin platform schema requires PostgreSQL 16.', fix: 'Provision a PostgreSQL 16 database and point the installer at it.', recheck: 'Run `./lifecycle install` against a PostgreSQL 16 database.' },
+  starter_oauth_cookie_secret_invalid: fixtureStartup('Set OPENLUP_OAUTH_COOKIE_SECRET to a secret of at least 32 characters, or unset it to share OPENLUP_OTP_SECRET.'),
+  starter_otp_secret_invalid: fixtureStartup('Set OPENLUP_OTP_SECRET to a secret of at least 32 characters, or unset it.'),
   starter_runtime_connection_required: { fix: 'Supply the starter runtime database connection.', recheck: up },
   [ownedClientImportRefusalCode]: ownedClientImportGuidance,
   starter_owned_client_ownership_conflict: {

@@ -34066,6 +34066,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/neutralStoreExternalDb.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/neutralStoreJobsHold.test.ts",
       "class": "public-output"
     },

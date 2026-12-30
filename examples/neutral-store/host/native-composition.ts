@@ -79,6 +79,7 @@ import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { OriginPolicy } from './origin-policy.ts';
 import { composeAccountCart } from './account-cart.ts';
+import { assertRestrictedRuntimeRole } from './runtime-database.ts';
 import { createPostgresSessionStore, createSessions, type SessionStore } from './sessions.ts';
 import { bootstrapInitialAdminIfEmpty, buildHostCapabilities, type ConfiguredOauthProvider, type HostAuthHandlers } from './auth-routes.ts';
 import { createCheckoutRecoveryStartHandler, createPostgresCustomerCheckoutRecoveryStartPort, createPostgresCheckoutRecoveryTokenPort } from '@openlup/platform/commerce/server';
@@ -593,10 +594,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         if (rows[0]?.allowed !== true) throw new Error('starter_catalogue_publication_login_invalid');
       }).catch(() => { throw new Error('starter_catalogue_publication_login_invalid'); });
     }
-    const identity = (await pool.query(`SELECT session_user AS login, current_user AS role,
-      rolsuper, rolbypassrls FROM pg_roles WHERE rolname=current_user`)).rows[0];
-    if (identity?.login !== 'starter_runtime' || identity.role !== 'starter_runtime'
-      || identity.rolsuper !== false || identity.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+    if (!await assertRestrictedRuntimeRole(pool)) throw new Error('starter_runtime_connection_required');
     const ledger = await pool.query(`SELECT routine IS NOT NULL AS present,
       pg_catalog.has_function_privilege(current_user, routine, 'EXECUTE') AS executable
       FROM (SELECT pg_catalog.to_regprocedure(
@@ -637,8 +635,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const operatorOtpStore = createPostgresOperatorOtpStore({ connectionString }, { pool, otpSecret });
   // Private captured mailbox; never an HTTP route, response payload or log.
   const configuredCaptureDirectory = options?.captureDirectory?.trim();
-  const captureDirectory = resolve(configuredCaptureDirectory || '.context/captured-messages');
-  const privateCapture = configuredCaptureDirectory ? createPrivateCapture(captureDirectory) : undefined;
+  const envDataDir = env.OPENLUP_DATA_DIR?.trim();
+  const captureDirectory = resolve(configuredCaptureDirectory || (envDataDir ? resolve(envDataDir, 'captured-messages') : '.context/captured-messages'));
+  const privateCapture = configuredCaptureDirectory || envDataDir ? createPrivateCapture(captureDirectory) : undefined;
   const delivery = await composeStoreEmail(connectionString, pool, config, options?.email ?? { env });
   const identity = identityMail(config, delivery, captureDirectory);
   const challenges = (actor: 'customer' | 'operator') => createCapturedCustomerChallengeDelivery(async message => {
@@ -1494,6 +1493,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       return { ...issued, cookie: sessions.cookie(issued.accessToken) };
     },
   };
+  let healthInFlight: Promise<boolean> | null = null;
   return {
     personalData,
     authHandlers,
@@ -1524,6 +1524,15 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(options?.requesterKey !== undefined ? { requesterKey } : {}),
     actions,
     authenticate,
+    checkHealth(timeoutMs = 2000) {
+      if (healthInFlight) return healthInFlight;
+      let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+      healthInFlight = Promise.race([
+        pool.query('SELECT 1').then(() => true, () => false),
+        new Promise<boolean>(done => { timer = globalThis.setTimeout(() => done(false), timeoutMs); timer.unref?.(); }),
+      ]).finally(() => { if (timer !== undefined) globalThis.clearTimeout(timer); healthInFlight = null; });
+      return healthInFlight;
+    },
     async close() { await Promise.resolve(sessions.close()); await Promise.all([closeReadiness && closeReadiness(), capabilities.close(),
       taxLane.close(), checkoutRecoveryTokenLane.close(), contacts.close(), operators.close(), customerOtpStore.close(), operatorOtpStore.close(), publication?.close(), options?.savedCartPool?.end(), pool.end()]); },
   };

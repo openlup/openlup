@@ -1,11 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { once } from 'node:events';
+import { env } from 'node:process';
 import { createServer, connect } from 'node:net';
 import { configurations } from './fixtures/demo-mode.ts';
 import { childScope, childTestTimeoutMs, type ChildScope } from './child-signal.ts';
+import { createApplication } from '../host/server.ts';
+import { pendingBindings } from '../host/bindings.ts';
+import { applyEnvPublicOrigin, parsePortableHostArguments, resolvePortableHostEnv } from '../host/origin-policy.ts';
+import { parseQuoteAcceptanceKeyring, readQuoteAcceptanceKeyringFromEnv, resolvePersistedQuoteKeyring } from '../host/quote-secret.ts';
+import { assertRestrictedRuntimeRole } from '../host/runtime-database.ts';
+import { parseHostArguments } from '../shared/config.ts';
 
 const root = new URL('../', import.meta.url).pathname;
 async function fixture(origin?: unknown, insecure?: boolean) {
@@ -139,5 +146,215 @@ test('a development proxy preserves the declared loopback authority and origin',
       assert.match((refused.body as { fix: string }).fix, /preserve the original Host and Origin/u);
       assert.equal((await http(server.port, 'POST', action, write('localhost:4322', 'http://localhost:4322'))).status, 403);
     } finally { await server.close(); }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+function rawHttp(port: number, method: string, path: string, headers: string[]) {
+  return new Promise<{ status: number; headers: string; body: string }>((resolveReq, rejectReq) => {
+    const socket = connect(port, '127.0.0.1');
+    let bytes = '';
+    socket.setTimeout(10_000, () => socket.destroy(new Error('HTTP timeout')));
+    socket.on('error', rejectReq);
+    socket.on('data', chunk => { bytes += String(chunk); });
+    socket.on('end', () => {
+      const split = bytes.indexOf('\r\n\r\n');
+      resolveReq({ status: Number(bytes.split(' ')[1]), headers: bytes.slice(0, split), body: bytes.slice(split + 4) });
+    });
+    socket.on('connect', () => socket.end(`${method} ${path} HTTP/1.1\r\n${headers.join('\r\n')}\r\nConnection: close\r\n\r\n`));
+  });
+}
+
+test('Host-agnostic /healthz succeeds for GET/HEAD, rejects other methods, enforces /api/config Host, and leaks no secrets on 503', async () => {
+  let healthy = true;
+  const baseConfig = { ...structuredClone(Object.values(configurations)[0]!), publicOrigin: 'https://shop.example.test' };
+  const bindings = {
+    ...pendingBindings(),
+    async checkHealth() {
+      if (!healthy) throw new Error('postgresql://app_user:topsecret@db.example.test:5432/store?sslmode=require');
+      return true;
+    },
+  };
+  const server = createApplication(bindings, baseConfig, 0, { dataMode: 'database' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  try {
+    const okGet = await rawHttp(port, 'GET', '/healthz', ['Host: internal.paas.local']);
+    assert.equal(okGet.status, 200);
+    assert.equal(okGet.body, '{"ok":true}');
+    assert.doesNotMatch(okGet.headers, /set-cookie/iu);
+
+    const okHead = await rawHttp(port, 'HEAD', '/healthz', ['Host: arbitrary.internal:8080']);
+    assert.equal(okHead.status, 200);
+    assert.equal(okHead.body, '');
+
+    const dupHost = await rawHttp(port, 'GET', '/healthz', ['Host: one.local', 'Host: two.local']);
+    assert.equal(dupHost.status, 200);
+    assert.equal(dupHost.body, '{"ok":true}');
+
+    const postRefused = await rawHttp(port, 'POST', '/healthz', ['Host: internal.paas.local']);
+    assert.equal(postRefused.status, 405);
+    assert.match(postRefused.headers, /^allow:\s*GET, HEAD\r?$/imu);
+    assert.deepEqual(JSON.parse(postRefused.body), { ok: false, code: 'method_not_allowed' });
+
+    for (const bypass of ['/healthz/extra', '/healthz/../api/config', '/api/config']) {
+      const refused = await rawHttp(port, 'GET', bypass, ['Host: internal.paas.local']);
+      assert.equal(refused.status, 403, bypass);
+      assert.equal((JSON.parse(refused.body) as { code: string }).code, 'starter_local_host_required');
+    }
+
+    healthy = false;
+    const unhealthy = await rawHttp(port, 'GET', '/healthz', ['Host: internal.paas.local']);
+    assert.equal(unhealthy.status, 503);
+    assert.equal(unhealthy.body, '{"ok":false}');
+    assert.doesNotMatch(unhealthy.body + unhealthy.headers, /topsecret|app_user|sslmode|db\.example\.test/iu);
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
+});
+
+test('portable host env resolves PORT, TLS DATABASE_URL, OPENLUP_PUBLIC_ORIGIN, secrets, persisted keyring, and restricted role checks', async () => {
+  const parsedDefault = parseHostArguments([], true, false);
+  const resolved = resolvePortableHostEnv(parsedDefault, [], {
+    PORT: '8080',
+    OPENLUP_CONFIGURATION: 'supplements',
+    DATABASE_URL: 'postgresql://app_rt:pw@db.example.test:5432/shop?sslmode=verify-full',
+    OPENLUP_PUBLIC_ORIGIN: 'https://shop.example.test',
+    OPENLUP_TRUSTED_PROXY: 'private-cidr',
+    OPENLUP_OTP_SECRET: 'o'.repeat(32),
+    OPENLUP_OAUTH_COOKIE_SECRET: 'c'.repeat(32),
+    OPENLUP_QUOTE_ACCEPTANCE_KEY: 'q'.repeat(32),
+    OPENLUP_CATALOGUE_PUBLICATION_PASSWORD: 'a'.repeat(64),
+  }, false);
+  assert.equal(resolved.port, 8080);
+  assert.equal(resolved.configuration, 'supplements');
+  assert.equal(resolved.databaseUrl, 'postgresql://app_rt:pw@db.example.test:5432/shop?sslmode=verify-full');
+  assert.equal(resolved.rawPublicOrigin, 'https://shop.example.test');
+  assert.equal(resolved.trustedProxy, 'private-cidr');
+  assert.equal(resolved.otpSecret, 'o'.repeat(32));
+  assert.equal(resolved.oauthCookieSecret, 'c'.repeat(32));
+  assert.deepEqual(resolved.quoteAcceptanceKeyring, { current: 'q'.repeat(32) });
+
+  // CLI --port overrides PORT
+  const cliPort = parseHostArguments(['--port', '4325'], true, false);
+  assert.equal(resolvePortableHostEnv(cliPort, ['--port', '4325'], { PORT: '99999' }, false).port, 4325);
+
+  for (const badPort of ['0', '65536', 'abc', '08080', '-1']) {
+    assert.throws(() => resolvePortableHostEnv(parsedDefault, [], { PORT: badPort }, false), /starter_port_invalid/);
+  }
+  assert.throws(
+    () => resolvePortableHostEnv(parsedDefault, [], { DATABASE_URL: 'http://user:secretpw@host/db' }, false),
+    (error: Error) => /starter_runtime_connection_required/.test(error.message) && !error.message.includes('secretpw'),
+  );
+  assert.throws(() => resolvePortableHostEnv(parsedDefault, [], { OPENLUP_OTP_SECRET: 'short' }, false), /starter_otp_secret_invalid/);
+  assert.throws(() => resolvePortableHostEnv(parsedDefault, [], { OPENLUP_OAUTH_COOKIE_SECRET: 'short' }, false), /starter_oauth_cookie_secret_invalid/);
+  assert.throws(() => readQuoteAcceptanceKeyringFromEnv({ OPENLUP_QUOTE_ACCEPTANCE_KEY: 'short' }), /starter_quote_acceptance_key_invalid/);
+  assert.throws(() => readQuoteAcceptanceKeyringFromEnv({
+    OPENLUP_QUOTE_ACCEPTANCE_KEY: 'q'.repeat(32),
+    OPENLUP_QUOTE_ACCEPTANCE_KEYRING: JSON.stringify({ current: 'r'.repeat(32) }),
+  }), /starter_quote_acceptance_key_invalid/);
+  assert.deepEqual(
+    readQuoteAcceptanceKeyringFromEnv({ OPENLUP_QUOTE_ACCEPTANCE_KEYRING: JSON.stringify({ current: 'a'.repeat(32), previous: 'b'.repeat(32) }) }),
+    { current: 'a'.repeat(32), previous: 'b'.repeat(32) },
+  );
+
+  // OPENLUP_PUBLIC_ORIGIN enforces HTTPS on test_store even when allowInsecurePublicOrigin is true
+  const testStoreConfig = { ...structuredClone(Object.values(configurations)[0]!), mode: 'test_store' as const, allowInsecurePublicOrigin: true };
+  delete (testStoreConfig.legal as Record<string, unknown>).demoOnly;
+  assert.throws(() => applyEnvPublicOrigin(testStoreConfig, 'http://shop.example.test'), /starter_public_origin_tls_required/);
+  assert.equal(applyEnvPublicOrigin(testStoreConfig, 'https://shop.example.test/').publicOrigin, 'https://shop.example.test');
+
+  // Persisted quote keyring in OPENLUP_DATA_DIR is race-safe under concurrent starts, 0600, rejects malformed JSON & symlinks
+  assert.throws(() => parseQuoteAcceptanceKeyring('{bad'), (err: Error) => err.message === 'starter_quote_acceptance_key_invalid');
+  await mkdir(resolve(root, '.context'), { recursive: true });
+  const dataDir = await mkdtemp(resolve(root, '.context/keyring-dir-'));
+  try {
+    const concurrent = await Promise.all(Array.from({ length: 8 }, () => resolvePersistedQuoteKeyring(dataDir, true)));
+    const first = concurrent[0];
+    assert.ok(first && first.current.length >= 32);
+    for (const item of concurrent) assert.deepEqual(item, first);
+    const second = await resolvePersistedQuoteKeyring(dataDir, true);
+    assert.deepEqual(second, first);
+    const fileMode = (await stat(resolve(dataDir, 'quote-acceptance-keyring.json'))).mode & 0o777;
+    assert.equal(fileMode, 0o600);
+    assert.deepEqual(await readdir(dataDir), ['quote-acceptance-keyring.json']);
+  } finally { await rm(dataDir, { recursive: true, force: true }); }
+  const symlinkDir = await mkdtemp(resolve(root, '.context/keyring-link-'));
+  try {
+    const decoy = resolve(symlinkDir, 'decoy.json');
+    await writeFile(decoy, JSON.stringify({ current: 'a'.repeat(32) }));
+    await symlink(decoy, resolve(symlinkDir, 'quote-acceptance-keyring.json'));
+    await assert.rejects(() => resolvePersistedQuoteKeyring(symlinkDir, true), /starter_quote_acceptance_key_invalid/);
+  } finally { await rm(symlinkDir, { recursive: true, force: true }); }
+
+  // parsePortableHostArguments applies DB/port guards with env DATABASE_URL & PORT before dispatch
+  const dbEnv = { DATABASE_URL: 'postgresql://app_rt:pw@db.example.test:5432/shop?sslmode=require' };
+  assert.throws(() => parsePortableHostArguments(['--public-origin', 'https://shop.example.test'], dbEnv, false), /starter_host_origin_options_database_forbidden/);
+  assert.throws(() => parsePortableHostArguments(['--port', '0'], dbEnv, false), /starter_port_invalid/);
+  assert.equal(parsePortableHostArguments(['--trusted-proxy', 'private-cidr'], dbEnv, false).portable.trustedProxy, 'private-cidr');
+  assert.equal(parsePortableHostArguments(['--managed-cutover-file', '/private/cutover.json'], dbEnv, false).options.managedCutoverFile, '/private/cutover.json');
+  assert.throws(() => parsePortableHostArguments(['--dev-origin', 'http://127.0.0.1:4321'], { PORT: '4321' }, false), /starter_dev_origin_invalid/);
+  assert.equal(parsePortableHostArguments(['--dev-origin', 'http://127.0.0.1:4319'], { PORT: '8080' }, false).portable.port, 8080);
+  assert.equal(parsePortableHostArguments([], { PORT: '80' }, false).portable.port, 80);
+  assert.equal(parsePortableHostArguments([], { PORT: '443' }, false).portable.port, 443);
+  assert.equal(parsePortableHostArguments(['--dev-origin', 'http://127.0.0.1:4319'], { PORT: '80' }, false).portable.port, 80);
+  assert.throws(() => parsePortableHostArguments(['--dev-origin', 'http://127.0.0.1:80'], { PORT: '80' }, false), /starter_dev_origin_invalid/);
+
+  // Role-name agnostic restricted runtime check (rejects superuser, bypassrls, createrole, createdb, replication, db owner)
+  const restricted = { login: 'app_rt', role: 'app_rt', rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false, is_db_owner: false };
+  const fakeDb = (row: Record<string, unknown>) => ({ query: async () => ({ rows: [row] }) });
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb(restricted), {}), true);
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb(restricted), { OPENLUP_RUNTIME_ROLE: 'app_rt' }), true);
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb(restricted), { OPENLUP_RUNTIME_ROLE: 'other_rt' }), false);
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb(restricted), { OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1' }), false);
+  for (const override of [
+    { login: 'postgres', role: 'postgres', rolsuper: true },
+    { rolbypassrls: true }, { rolcreaterole: true }, { rolcreatedb: true }, { rolreplication: true }, { is_db_owner: true },
+    { role: 'other' },
+  ]) {
+    assert.equal(await assertRestrictedRuntimeRole(fakeDb({ ...restricted, ...override }), {}), false, JSON.stringify(override));
+  }
+});
+
+test('host refuses OPENLUP_DATA_DIR inside default static root and lifecycle validates empty role-mode and trusted-control-plane', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
+  const directory = await fixture();
+  try {
+    await mkdir(resolve(directory, 'dist/sub'), { recursive: true });
+    const exposed = await children.run(process.execPath, ['--experimental-strip-types', 'host/server.ts'], {
+      cwd: directory, env: { PATH: env.PATH ?? '', OPENLUP_DATA_DIR: resolve(directory, 'dist/sub') },
+    });
+    assert.notEqual(exposed.status, 0);
+    assert.match(exposed.stderr, /starter_host_credential_file_exposed/u);
+
+    const linkPath = resolve(directory, 'data-link');
+    await symlink(resolve(directory, 'dist'), linkPath);
+    for (const badEnv of [
+      { OPENLUP_DATA_DIR: linkPath },
+      { OPENLUP_DATA_DIR: resolve(linkPath, 'nested/deep') },
+      { OPENLUP_DATA_DIR: resolve(directory, 'dist'), OPENLUP_QUOTE_ACCEPTANCE_KEY: 'q'.repeat(32) },
+    ]) {
+      const refused = await children.run(process.execPath, ['--experimental-strip-types', 'host/server.ts'], {
+        cwd: directory, env: { PATH: env.PATH ?? '', ...badEnv },
+      });
+      assert.notEqual(refused.status, 0, JSON.stringify(badEnv));
+      assert.match(refused.stderr, /starter_host_credential_file_exposed/u, JSON.stringify(badEnv));
+    }
+
+    const badTrusted = await children.run(process.execPath, [
+      'lifecycle.mjs', 'install', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db',
+      '--runtime-login', 'rt', '--restore-login', 'rs', '--trusted-control-plane', ' , ',
+    ], { cwd: directory, env: { PATH: env.PATH ?? '' } });
+    assert.notEqual(badTrusted.status, 0);
+    assert.match(badTrusted.stderr, /starter_external_install_roles_required/u);
+
+    const emptyRoleMode = await children.run(process.execPath, [
+      'lifecycle.mjs', 'install', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db?options=-c%20search_path=public',
+      '--runtime-login', 'rt', '--restore-login', 'rs',
+    ], { cwd: directory, env: { PATH: env.PATH ?? '', OPENLUP_INSTALL_ROLE_MODE: '' } });
+    assert.notEqual(emptyRoleMode.status, 0);
+    assert.match(emptyRoleMode.stderr, /starter_external_database_url_invalid/u);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

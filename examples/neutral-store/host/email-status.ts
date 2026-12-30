@@ -7,6 +7,7 @@ import {
 } from '@openlup/platform/communications';
 import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger';
 import { emailBinding } from './email-delivery.ts';
+import { assertRestrictedRuntimeRole } from './runtime-database.ts';
 
 type Observation = DeliveryStatusRead & { ok: true; messageId: string; state: NativeObservationKind | null };
 type Failure = { ok: false; httpStatus: number };
@@ -83,10 +84,8 @@ export async function reconcileStoreEmail(connectionString: string, env: Readonl
   try {
     const db = await pool.connect();
     try {
-      const role = (await db.query(`SELECT session_user=current_user AND current_user='starter_runtime'
-        AND NOT rolsuper AND NOT rolbypassrls AS ok FROM pg_roles WHERE rolname=current_user`)).rows[0];
-      if (!role?.ok) return { kind: 'refused', code: 'starter_runtime_connection_required',
-        fix: 'Connect directly as starter_runtime with NOSUPERUSER and NOBYPASSRLS.',
+      if (!await assertRestrictedRuntimeRole(db, env)) return { kind: 'refused', code: 'starter_runtime_connection_required',
+        fix: 'Connect directly as the restricted runtime role with NOSUPERUSER and NOBYPASSRLS.',
         recheck: 'Run ./lifecycle mail-status with the corrected runtime connection.' };
       if (options.inspect) return { kind: 'diagnostics', ...await report(db, binding) };
       if (!binding || !recipient || env.OPENLUP_EMAIL_MODE !== 'test')

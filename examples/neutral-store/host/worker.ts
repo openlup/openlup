@@ -436,7 +436,9 @@ export function parseStandaloneWorkerOptions(
     }
     publicOrigin = parsedOrigin.origin;
   }
-  const captureDirectory = nonEmpty(values.get('--capture-directory')) ?? nonEmpty(sourceEnv.OPENLUP_CAPTURE_DIRECTORY);
+  const envDataDir = nonEmpty(sourceEnv.OPENLUP_DATA_DIR);
+  const captureDirectory = nonEmpty(values.get('--capture-directory')) ?? nonEmpty(sourceEnv.OPENLUP_CAPTURE_DIRECTORY)
+    ?? (envDataDir ? resolve(envDataDir, 'captured-messages') : undefined);
   const rawRenewal = values.get('--renewal-every-seconds'), parsedRenewal = Number(rawRenewal);
   if (rawRenewal !== undefined && (!/^[1-9]\d*$/u.test(rawRenewal) || parsedRenewal < 1 || parsedRenewal > 86_400)) {
     throw starterDiagnostic('starter_worker_renewal_interval_invalid');

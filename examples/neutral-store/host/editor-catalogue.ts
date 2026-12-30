@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
+import { env } from 'node:process';
 import { CommerceQuoteCatalogReadError } from '@openlup/platform/pricing';
 import { CATALOG_CANONICAL_UNITS, type CatalogQuantity } from '@openlup/core/catalog';
 import { isValidGtin, type CatalogDraftClaimV3 } from '@openlup/platform/catalog/contracts';
@@ -20,9 +20,13 @@ import { configuredSeedPhysical } from '../shared/seed-physical.ts';
 if (!Reflect.has(globalThis, Symbol.for('openlup.neutral-store.install-entry')))
   void catalogDraftRegistry.resolve;
 
+import { resolveDataDirectory } from './origin-policy.ts';
+
 export const starterCatalogueType = { key: 'starter:item', version: 1 } as const;
-const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const buildDirectory = resolve(basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir, '.context/catalogue-builds');
+
+export function defaultCatalogueBuildDirectory(sourceEnv: Readonly<Record<string, string | undefined>> = env): string {
+  return resolve(resolveDataDirectory(sourceEnv), 'catalogue-builds');
+}
 
 function readOptional(path: URL | string): Buffer | undefined {
   try { return readFileSync(path); }
@@ -59,7 +63,7 @@ function starterBuild(type: Omit<CatalogProductTypeInput, 'validateContent'>, ar
 }
 
 /** Stage the receipt and exact rules. Only a committed install may publish their link. */
-export function stageStarterCatalogueBuild(artifact: Buffer, receipt: CatalogDefinitionInstallReceipt, directory = buildDirectory,
+export function stageStarterCatalogueBuild(artifact: Buffer, receipt: CatalogDefinitionInstallReceipt, directory = defaultCatalogueBuildDirectory(),
   definition = starterCataloguePack(artifact).types[0]!) {
   const { validateContent: _callback, ...type } = definition;
   const installed = receipt.types.find(row => row.key === type.key && row.version === type.version);
@@ -118,7 +122,7 @@ function verifiesPack(pack: CatalogPackInput, receipt: CatalogDefinitionInstallR
 }
 
 export function stagePackBuild(pack: CatalogPackInput, receipt: CatalogDefinitionInstallReceipt,
-  artifact: Uint8Array, directory = buildDirectory): StagedBuild | undefined {
+  artifact: Uint8Array, directory = defaultCatalogueBuildDirectory()): StagedBuild | undefined {
   const filename = packBuildFilename(pack.id, pack.version);
   if (!filename) throw buildRefusal('starter_catalogue_pack_invalid', '/id', 'The adopter pack ID cannot form the required build filename.');
   if (!verifiesPack(pack, receipt)) throw buildRefusal('starter_catalogue_install_receipt_invalid', '',
@@ -137,7 +141,7 @@ export function stagePackBuild(pack: CatalogPackInput, receipt: CatalogDefinitio
     () => buildRefusal('starter_catalogue_build_conflict', '', 'The target already contains different build bytes for this pack version.'), samePack);
 }
 
-export function starterCatalogue(directory = buildDirectory) {
+export function starterCatalogue(directory = defaultCatalogueBuildDirectory()) {
   const artifact = readStarterCatalogueRules();
   const pack = artifact && starterCataloguePack(artifact);
   const current = pack && createCatalogProductTypeRegistry(pack.types).resolve(pack.types[0]!);

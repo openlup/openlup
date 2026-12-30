@@ -38,6 +38,7 @@ import { createPaidMailHost } from './paid-mail.ts';
 import {
   assertNoMountedPayment, createStarterPersonalDataRegistry, loadOwnedEmailModule, loadOwnedPaymentRailModule, loadOwnedTaxQuoteAdapter, resolveEffectiveBriefProviders, resolveOwnedPaymentComposition, resolveProviderBindingStatus,
 } from './native-composition.ts';
+import { assertRestrictedRuntimeRole } from './runtime-database.ts';
 import { assertStoreDatabase } from './demonstration-marker.ts';
 import { storeMailSigns } from '../shared/store-sign.ts';
 import { composePortablePaymentRail } from './portable-rail-composition.ts';
@@ -140,10 +141,7 @@ async function scheduledEmail(receipts: ReturnType<typeof createPostgresTransact
 }
 
 async function assertRuntimeRole(pool: pg.Pool) {
-  const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
-    FROM pg_roles WHERE rolname=current_user`)).rows[0];
-  if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
-    || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
+  if (!await assertRestrictedRuntimeRole(pool)) throw new Error('starter_runtime_connection_required');
 }
 
 const loadSlot = async () => (await (await import('./store-operations.ts')).loadStoreMount()).providerBindings;

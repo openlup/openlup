@@ -108,7 +108,7 @@ test('mapped action inputs pass the database composition’s request checks', as
       || sql.includes('FROM public.catalog_bundles')) return { rows: [] };
     if (stopAt && sql.includes(stopAt)) throw reachedLane;
     if (sql.includes('AS as_of')) return { rows: [{ as_of: new Date().toISOString() }] };
-    if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
+    if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false, is_db_owner: false }] };
     if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
     if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };
     if (sql.includes('invoicing_capture_duty_with_buyer')) return { rows: [{ ready: true }] };
@@ -2217,7 +2217,7 @@ test('checkout.recoveryStart reads sandboxRecoveryPolicy.buyerLifetimeMs for tok
   const settings = { inventory_renewal_protection: config.inventory.renewalProtection,
     checkout_recovery_reminders: config.checkoutRecoveryReminders };
   const query = async (sql: string, values?: unknown[]) => {
-    if (sql.includes('pg_roles')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
+    if (sql.includes('pg_roles')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false, is_db_owner: false }] };
     if (sql.includes('commerce_record_checkout_attempt')) return { rows: [{ present: true, executable: true }] };
     if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };
     if (sql.includes('invoicing_capture_duty_with_buyer')) return { rows: [{ ready: true }] };
@@ -2638,7 +2638,7 @@ test('account.deliveryAlignmentConfirm returns a customer-safe hint on delivery_
     checkout_recovery_reminders: config.checkoutRecoveryReminders };
   async function baseQuery(sql: string, values?: unknown[]) {
     if (sql.includes('AS as_of')) return { rows: [{ as_of: new Date().toISOString() }] };
-    if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
+    if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false, is_db_owner: false }] };
     if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
     if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };
     if (sql.includes('invoicing_capture_duty_with_buyer')) return { rows: [{ ready: true }] };

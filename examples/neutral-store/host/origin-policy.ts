@@ -1,5 +1,16 @@
-import { assertPublicOrigin, fixtureRefusal, fixtureStartupError, type parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { basename, dirname, resolve } from 'node:path';
+import { env } from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { assertPublicOrigin, fixtureRefusal, fixtureStartupError, parseHostArguments, storeMode, type StoreConfig } from '../shared/config.ts';
 import { starterDiagnosticCode } from '../shared/refusals.ts';
+import * as quoteSecret from './quote-secret.ts';
+import { runtimeMounted } from './runtime-database.ts';
+
+const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const starterBaseDir = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;
+/** Resolve the writable runtime data directory, honoring OPENLUP_DATA_DIR when set. */
+export const resolveDataDirectory = (sourceEnv: Readonly<Record<string, string | undefined>> = env): string =>
+  sourceEnv.OPENLUP_DATA_DIR?.trim() ? resolve(sourceEnv.OPENLUP_DATA_DIR.trim()) : resolve(starterBaseDir, '.context');
 
 export interface OriginPolicy {
   originFor(authority: string): string | null;
@@ -14,6 +25,69 @@ type Admission = { ok: true; origin: string } | { ok: false; code: string; fix: 
 const sameOriginRequired = { ok: false, code: 'starter_same_origin_required',
   fix: 'Open the configured store origin in your browser and send the action with shared/transport.ts act().',
   docs: actionAdmissionDocs } as const;
+
+const nonEmptyEnv = (value: string | undefined): string | undefined => value?.trim() || undefined;
+const badPortable = (code: string, observed: string, cause: string, fix: string) => fixtureStartupError(fixtureRefusal(code, observed, cause, fix));
+function parseRuntimeSecretEnv(raw: string | undefined, code: 'starter_otp_secret_invalid' | 'starter_oauth_cookie_secret_invalid', name: string): string | undefined {
+  if (!raw) return undefined;
+  if (raw.length < 32 || raw.length > 4096 || raw.trim() !== raw || /[\p{Cc}\p{Cf}]/u.test(raw))
+    throw badPortable(code, `${name} is invalid or shorter than 32 characters.`, `${name} must be a trimmed secret string of at least 32 characters.`, `Set ${name} to a strong secret of at least 32 characters, or unset it.`);
+  return raw;
+}
+function parseEnvDatabaseUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim(), parsedDb = URL.parse(trimmed);
+  if (parsedDb?.protocol !== 'postgresql:' && parsedDb?.protocol !== 'postgres:')
+    throw badPortable('starter_runtime_connection_required', 'DATABASE_URL does not contain a valid PostgreSQL URL.', 'The host requires a postgresql:// or postgres:// runtime connection URL.', 'Set DATABASE_URL to a valid PostgreSQL runtime connection URL.');
+  return trimmed;
+}
+function parseEnvPort(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const numeric = Number(raw);
+  if (!/^[1-9]\d{0,4}$/u.test(raw) || numeric < 1 || numeric > 65535)
+    throw badPortable('starter_port_invalid', 'The PORT environment variable is invalid.', 'PORT must be an integer from 1 to 65535.', 'Set PORT to an integer from 1 to 65535, or unset it.');
+  return numeric;
+}
+/** Parse host CLI arguments together with portable environment configuration so DB/port guards apply before dispatch. */
+export function parsePortableHostArguments(rawArgs: readonly string[], sourceEnv: Readonly<Record<string, string | undefined>> = env,
+  mounted = runtimeMounted(), readEnv = true) {
+  const modeIndex = rawArgs.indexOf('--data-mode');
+  const envDatabaseUrl = readEnv && !(modeIndex >= 0 && rawArgs[modeIndex + 1] === 'fixture')
+    && !rawArgs.includes('--database-url') && !rawArgs.includes('--database-url-file') && !mounted ? parseEnvDatabaseUrl(sourceEnv.DATABASE_URL) : undefined;
+  const envPort = readEnv && !rawArgs.includes('--port') ? parseEnvPort(sourceEnv.PORT) : undefined;
+  const parsePort = envPort === undefined ? undefined : envPort >= 1024 ? envPort : ['http://127.0.0.1:4319', 'http://localhost:4319', 'http://[::1]:4319'].some(o => rawArgs.includes(o)) ? 4320 : undefined;
+  const options = parseHostArguments(parsePort === undefined ? rawArgs : [...rawArgs, '--port', String(parsePort)], true, mounted || Boolean(envDatabaseUrl));
+  if (envPort !== undefined && envPort < 1024 && options.devOrigin !== undefined && Number(new URL(options.devOrigin).port) === envPort)
+    throw badPortable('starter_dev_origin_invalid', 'The development origin or listener is invalid.', 'The development server and host use distinct ports on loopback.', 'Use --listen 127.0.0.1 and --dev-origin http://127.0.0.1:<dev-port>, http://localhost:<dev-port> or http://[::1]:<dev-port>.');
+  return { options, portable: resolvePortableHostEnv(options, rawArgs, readEnv ? sourceEnv : {}, mounted, envDatabaseUrl) };
+}
+/** Resolve portable environment configuration with CLI flags taking precedence. */
+export function resolvePortableHostEnv(parsed: ReturnType<typeof parseHostArguments>, rawArgs: readonly string[],
+  sourceEnv: Readonly<Record<string, string | undefined>> = env, mounted = runtimeMounted(), prevalidatedDbUrl?: string) {
+  return {
+    port: !rawArgs.includes('--port') ? (parseEnvPort(sourceEnv.PORT) ?? parsed.port) : parsed.port,
+    databaseUrl: prevalidatedDbUrl ?? (parsed.dataMode !== 'fixture' && !parsed.databaseUrl && !parsed.databaseUrlFile && !mounted ? parseEnvDatabaseUrl(sourceEnv.DATABASE_URL) : undefined),
+    configuration: parsed.configuration ?? (!rawArgs.includes('--configuration') ? nonEmptyEnv(sourceEnv.OPENLUP_CONFIGURATION) : undefined),
+    rawPublicOrigin: !parsed.publicOrigins?.length && sourceEnv.OPENLUP_PUBLIC_ORIGIN ? sourceEnv.OPENLUP_PUBLIC_ORIGIN : undefined,
+    trustedProxy: parsed.trustedProxy ?? nonEmptyEnv(sourceEnv.OPENLUP_TRUSTED_PROXY) ?? nonEmptyEnv(sourceEnv.OPENLUP_STARTER_TRUSTED_PROXY),
+    explicitDataDir: Boolean(nonEmptyEnv(sourceEnv.OPENLUP_DATA_DIR)), dataDir: resolveDataDirectory(sourceEnv),
+    otpSecret: parseRuntimeSecretEnv(sourceEnv.OPENLUP_OTP_SECRET, 'starter_otp_secret_invalid', 'OPENLUP_OTP_SECRET'),
+    oauthCookieSecret: parseRuntimeSecretEnv(sourceEnv.OPENLUP_OAUTH_COOKIE_SECRET, 'starter_oauth_cookie_secret_invalid', 'OPENLUP_OAUTH_COOKIE_SECRET'),
+    quoteAcceptanceKeyring: parsed.quoteAcceptanceKeyFile === undefined ? quoteSecret.readQuoteAcceptanceKeyringFromEnv?.(sourceEnv) : undefined,
+    publicationPassword: parsed.cataloguePublicationPasswordFile === undefined ? nonEmptyEnv(sourceEnv.OPENLUP_CATALOGUE_PUBLICATION_PASSWORD) : undefined,
+  };
+}
+/** Validate and apply OPENLUP_PUBLIC_ORIGIN, preserving test_store HTTPS enforcement. */
+export function applyEnvPublicOrigin(baseConfig: StoreConfig, rawPublicOrigin: string | undefined): StoreConfig {
+  if (rawPublicOrigin === undefined) return baseConfig;
+  const candidate = { publicOrigin: rawPublicOrigin, allowInsecurePublicOrigin: storeMode(baseConfig).mode === 'test_store' ? false : baseConfig.allowInsecurePublicOrigin === true };
+  try { assertPublicOrigin(candidate); } catch (error) {
+    const code = starterDiagnosticCode(error);
+    if (!code) throw error;
+    throw badPortable(code, 'OPENLUP_PUBLIC_ORIGIN failed validation.', 'OPENLUP_PUBLIC_ORIGIN uses the store public origin and TLS rules.', 'Set OPENLUP_PUBLIC_ORIGIN to a canonical origin and use HTTPS for non-loopback hosts.');
+  }
+  return { ...baseConfig, publicOrigin: candidate.publicOrigin };
+}
 
 export function previewOriginOptions(config: StoreConfig, options: ReturnType<typeof parseHostArguments>) {
   const origins = options.publicOrigins?.map(publicOrigin => {

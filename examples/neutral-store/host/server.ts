@@ -4,11 +4,11 @@ import { addStoreSign, storeSign } from '../shared/store-sign.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { resolve, extname } from 'node:path';
+import { basename as pathBasename, dirname as pathDirname, resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatDecimalAmount, toDisplayAmount } from '@openlup/platform/storefront';
-import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, type StoreConfig } from '../shared/config.ts';
 import { selectCatalogueProduct, type StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import type { CurrentOffers } from './catalogue-storefront.ts';
 import { isRecord, smallestCart, type Cart, type PageOffer } from '../shared/offer.ts';
@@ -18,22 +18,21 @@ import { applicationRoot, clientRefusal, isWithin, matchesClientPrefix, readClie
 import { fixtureBuildInputDigest, clientAssetCandidate, clientBuildHeader, clientForPath, inspectClientBuilds } from './client-builds.ts';
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
-import { isInstallationRefusal } from '../shared/refusals.ts';
+import { isInstallationRefusal, readStarterDiagnostic } from '../shared/refusals.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
 import { assertStoreDatabaseUrl } from './demonstration-marker.ts';
 import { checkoutScopeHeader, isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import type { ActionResult } from '../shared/api.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { readStarterDiagnostic } from '../shared/refusals.ts';
 import { checkedRequesterKey, dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
 import { composeStoreOperations, loadStoreMount, refuseUnusedProviderSeams, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
 import { normalizeStoreJobsMount, createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
-import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
+import { actionAdmissionDocs, applyEnvPublicOrigin, createOriginPolicy, admitHost, admitRequest, parsePortableHostArguments, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import { handleAuthHttpRequest } from './auth-routes.ts';
-import { hostRequesterKey } from './requester.ts';
+import { containerTrustedProxy, hostRequesterKey } from './requester.ts';
 import type { createFixtureHost } from './fixture-mode.ts';
 import { applyFixtureLiveStock } from './fixture-actions.ts';
 import { superviseWorker } from './background-work.ts';
@@ -70,21 +69,22 @@ const hostModulePath = canonicalEntryPath(fileURLToPath(import.meta.url));
 const isCliHostInvocation = Boolean(process.argv[1]
   && (process.argv[1] === '-' || canonicalEntryPath(process.argv[1]) === hostModulePath));
 const hasHostFlags = rawHostArgs.length > 0 && hostArgumentFlags.has(rawHostArgs[0]!);
-const options = parseHostArguments(isCliHostInvocation || hasHostFlags ? rawHostArgs : [], true, isCliHostInvocation && runtimeMounted());
+const parsedArgs = isCliHostInvocation || hasHostFlags ? rawHostArgs : [];
+const { options, portable: portableEnv } = parsePortableHostArguments(parsedArgs, undefined, isCliHostInvocation && runtimeMounted(), isCliHostInvocation);
 const unit = readClientUnit();
 if (unit && options.staticRoot) throw clientRefusal('starter_client_static_root_conflict', 'Both host.client and --static-root select a build.',
   'The host needs one source of client routing.', 'Remove --static-root to use the declared client.');
 const clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.staticRoot);
 const hostPolicy = await readHostPolicy(applicationRoot);
 const managedRoot = clientBuilds.find(build => build.name === 'managed')?.root ?? defaultStaticRoot;
-const config = selectConfiguration(options.configuration);
+const config = applyEnvPublicOrigin(selectConfiguration(portableEnv.configuration), portableEnv.rawPublicOrigin);
 try { assertConfig(config); }
 catch (error) { throw withGuidance(error); }
 const ownedStoreMount = await loadStoreMount();
-const configuredPort = options.port;
+const configuredPort = portableEnv.port;
 // Listening on the container bridge is an explicit argument; Compose publishes loopback only.
 const host = options.listen;
-const { origins, frameAncestor } = previewOriginOptions(config, options);
+const { origins, frameAncestor } = previewOriginOptions(config, { ...options, port: configuredPort });
 const originPolicy = createOriginPolicy(config, configuredPort, origins, options.devOrigin, Boolean(frameAncestor));
 const maxBodyBytes = 64 * 1024;
 const contentTypes: Record<string, string> = {
@@ -136,7 +136,11 @@ async function readDatabaseUrl(file: string): Promise<string> {
 async function assertPrivateHostFiles(files: readonly (string | undefined)[]): Promise<void> {
   for (const file of files) {
     if (file === undefined) continue;
-    const path = await realpath(file).catch(() => resolve(file));
+    let cursor = resolve(file), path = cursor;
+    for (const tail: string[] = [];;) {
+      try { path = resolve(await realpath(cursor), ...tail); break; }
+      catch { const parent = pathDirname(cursor); if (parent === cursor) break; tail.unshift(pathBasename(cursor)); cursor = parent; }
+    }
     if (inServedRoot(path) || inServedRoot(resolve(file))) {
       throw fixtureStartupError(fixtureRefusal('starter_host_credential_file_exposed',
         'A host credential file is inside the supplied static root.', 'Files in the static root can be served over HTTP.',
@@ -559,6 +563,20 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   const testStore = storeSign(activeConfig, 'en') !== undefined;
   if (mode.dataMode === 'fixture') response.setHeader('X-OpenLup-Data-Mode', 'fixture');
   if (mode.dataMode === 'fixture' || testStore) response.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  const rawUrl = request.url ?? '/';
+  const healthUrl = rawUrl.startsWith('/') && !rawUrl.startsWith('//') ? URL.parse(rawUrl, 'http://healthz.invalid') : null;
+  if (healthUrl?.origin === 'http://healthz.invalid' && healthUrl.pathname === '/healthz') {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.setHeader('Allow', 'GET, HEAD');
+      sendJson(response, 405, { ok: false, code: 'method_not_allowed' });
+      return;
+    }
+    const healthy = mode.dataMode === 'database' && bindings.checkHealth
+      ? await bindings.checkHealth(2000).catch(() => false)
+      : true;
+    sendJsonBytes(response, healthy ? 200 : 503, request.method === 'HEAD' ? undefined : JSON.stringify({ ok: healthy }));
+    return;
+  }
   const hostAdmission = admitHost(activeOriginPolicy, request.rawHeaders);
   if (!hostAdmission.ok) {
     sendJson(response, 403, hostAdmission);
@@ -975,14 +993,13 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       { ...(frameAncestor ? { frameAncestor } : {}), separateOriginCookies: origins.length > 1 || Boolean(options.devOrigin) }) };
   } else {
     const publicationPasswordFile = options.cataloguePublicationPasswordFile;
-    if (options.staticRoot !== undefined || unit) {
-      await assertPrivateHostFiles([options.quoteAcceptanceKeyFile, publicationPasswordFile, runtimeMounted() ? runtimeTarget : undefined]);
-    }
+    await assertPrivateHostFiles([options.quoteAcceptanceKeyFile, portableEnv.dataDir, resolve(portableEnv.dataDir, 'quote-acceptance-keyring.json'),
+      resolve(portableEnv.dataDir, 'captured-messages'), publicationPasswordFile, runtimeMounted() ? runtimeTarget : undefined]);
     const publicationPassword = publicationPasswordFile
       ? (await readFile(publicationPasswordFile, 'utf8').catch(() => { throw new Error('starter_catalogue_publication_password_missing'); })).trim()
-      : undefined;
+      : portableEnv.publicationPassword;
     const connectionString = options.databaseUrlFile === undefined
-      ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
+      ? runtimeConnectionString(options.databaseUrl ?? portableEnv.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
     if (cutover && !connectionString) throw new Error('starter_cutover_database_required');
     if (connectionString) {
       await assertStoreDatabaseUrl(connectionString, config).catch((error: unknown) => {
@@ -993,7 +1010,8 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       const { assertNoMountedPayment, composeNativeBindings, loadOwnedTaxQuoteAdapter } = await import('./native-composition.ts');
       const slot = ownedStoreMount.providerBindings;
       await assertNoMountedPayment(config, async () => slot);
-      const requesterKey = hostRequesterKey(options.trustedProxy, slot?.requesterKey);
+      const resolvedTrustedProxy = portableEnv.trustedProxy === 'gateway' ? containerTrustedProxy(portableEnv.trustedProxy) : portableEnv.trustedProxy;
+      const requesterKey = hostRequesterKey(resolvedTrustedProxy, slot?.requesterKey);
       const configuredTaxAdapter = (slot?.taxAdapter as Awaited<ReturnType<typeof loadOwnedTaxQuoteAdapter>>)
         ?? (typeof loadOwnedTaxQuoteAdapter === 'function' ? await loadOwnedTaxQuoteAdapter() : undefined);
       const needsExclusiveTaxBridge = config.purchase.taxBasis === 'tax_exclusive' && Boolean(config.purchase.taxExclusive);
@@ -1018,10 +1036,14 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       const staffOrigin = origins[0]?.origin ?? (configuredPort > 0 ? `http://127.0.0.1:${configuredPort}` : undefined);
       const defaultStaff = await createDefaultStaffBinding(connectionString, staffOrigin);
       slotOptions.staff = defaultStaff.staff;
+      const quoteKeyring = options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile)
+        : portableEnv.quoteAcceptanceKeyring ?? await (await import('./quote-secret.ts')).resolvePersistedQuoteKeyring?.(portableEnv.dataDir, portableEnv.explicitDataDir);
       try {
-        bindings = await composeNativeBindings(connectionString, originPolicy, config,
-          options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined,
-          publicationPassword, { readinessJobs: true, ...(requesterKey ? { requesterKey } : {}), ...slotOptions, ...resolvedTaxBindingOption });
+        bindings = await composeNativeBindings(connectionString, originPolicy, config, quoteKeyring, publicationPassword, {
+          readinessJobs: true, ...(requesterKey ? { requesterKey } : {}),
+          ...(portableEnv.explicitDataDir ? { captureDirectory: resolve(portableEnv.dataDir, 'captured-messages') } : {}),
+          ...(portableEnv.otpSecret ? { otpSecret: portableEnv.otpSecret } : {}),
+          ...(portableEnv.oauthCookieSecret ? { oauthCookieSecret: portableEnv.oauthCookieSecret } : {}), ...slotOptions, ...resolvedTaxBindingOption });
       } catch (error) {
         await defaultStaff.close();
         throw error;
