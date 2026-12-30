@@ -31,6 +31,8 @@ After qualification, add the hosted `starter-carrier` artifact's exact `manifest
 
 ## Partial publication
 
+Keep the queue open. Reconcile every parallel leg first, including npm jobs already triggered. Reuse the frozen record and check the new run and attempt against it before approval. Fresh-main audit drift can leave a partial set ineligible. Stop that release for maintainer recovery, even when some legs succeeded.
+
 Use the [set recovery policy](../../../../.github/VERSIONING_AND_EOL.md#resuming-a-set). Check Actions for in-flight work, and use the owning [registry checks](../../../../scripts/packages/package-release.ts) to distinguish propagation, absence, withdrawal and supersession. Preserve the existing release bodies. If any package is withdrawn, overtaken or inconsistent, stop before retrying or redispatching the set.
 
 | Observed state | Authorized recovery |

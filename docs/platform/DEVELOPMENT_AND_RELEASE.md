@@ -480,9 +480,52 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    Against a current snapshot, the same command continues into the adjacent
    upgrade proof instead. Every set needs a snapshot, patches included. Recheck
    the registry version before dispatch; a conflict requires a reviewed repair.
+
+   Keep the queue open. Start in an isolated worktree with a recorded base
+   and previous complete set. Before queue admission compare the reviewed
+   preparation tree with the prospective integration tree. Reconcile every
+   intervening change from the previous set through this cut, including SemVer,
+   inventory and pins, fragments and legacy notes, API, migrations, docs,
+   source and starter. Regenerate on a clean updated base when necessary.
+   Preserve parallel contributions and consume each fragment once. Never bump
+   an already prepared version again. Refresh affected review and proofs.
+   Repair or withdraw only the preparation PR. After two attempts lost solely
+   to moving main, record the changed inputs and reassess preparation in isolation.
+
 2. Select the exact reviewed main commit that carries the version and check its
    six mechanical contexts, then run `packages:check` with
    `--cold --out <outside-checkout-directory> --release-set <version>`.
+   Resolve C from the preparation PR merge result. Check first-parent membership,
+   the actual landed tree and delta against the reviewed integration again.
+   Unaccounted changes, including batched merges, require a reviewed forward
+   correction before selection. Reconcile consumed fragments and version again.
+   Obtain renewed acceptance for material changes. Record C as pending until
+   its own checks pass. Never substitute PR, merge-group or later main results.
+
+   In a clean detached checkout of C repeat the cold pack and candidate
+   qualification above. Keep one reviewed record directory outside the checkout
+   with `notes.md`, `packs/packages-manifest.json` and its tarballs,
+   the adjacent and schema upgrade receipt `qualification.json` and `candidate.json` shaped as follows.
+   Replace placeholders and include every publishable name at C.
+
+   ```json
+   {
+     "preparationPR": 123,
+     "previousTag": "openlup-core-v1.2.0",
+     "target": "<full integration SHA>",
+     "version": "1.3.0",
+     "notesSha256": "<SHA-256 of notes.md>",
+     "packages": { "@openlup/core": "<tarball SHA-256>" }
+   }
+   ```
+
+   Review the record and notes together. Run
+   `node --experimental-strip-types scripts/packages/package-release.ts candidate <record-directory>`.
+   Capture stdout as dispatch JSON only on exit zero. The offline check binds
+   local evidence. Separately verify PR identity, hosted checks, adoption proof,
+   registry state and in-flight runs. Keep those links beside the record.
+   After interruption use the same record in a fresh detached checkout with the previous tag fetched.
+   A later main tip never changes the selected SHA.
 3. With explicit authority, dispatch `publish-package.yml` from main with package
    `all`, the set version, the exact SHA and reviewed note bytes; the notes name
    the set's carrier directory,
@@ -507,6 +550,18 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    decides ancestry, contexts and the tag's commit runs as it is at the dispatched
    main commit, never as the target's copy. A single package name still releases
    that one package, from nothing only.
+   Before approval compare the preflight summary for the current run and
+   attempt with the reviewed record. Check package, version, target and notes
+   SHA-256. Record the dispatched main SHA separately. Withhold approval on
+   missing or conflicting evidence. If eligibility changes before any write,
+   retire the candidate and review a successor as needed. Never transfer approval.
+   Changes to the pack checker, npm audit helper or npm publisher checked by
+   `release-gate.ts` can invalidate C even after the first tag. Observe every
+   parallel leg through completion before deciding recovery. Reconcile actual
+   states per package. An ineligible partial set goes to the maintainer.
+   Never change the target on resume or move a tag. Compare each artifact
+   with its own digest and use the set recovery rule for equivalent tar content
+   across machines. Keep development moving throughout.
 4. After one owner approval, the release job runs once per package to release:
    it repeats those checks without installing or packing, then the release App
    creates the annotated tag `openlup-<package>-v<version>` and draft, validates

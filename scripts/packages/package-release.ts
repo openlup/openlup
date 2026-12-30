@@ -3,6 +3,7 @@
  * `publish-packages.yml`: `node --experimental-strip-types scripts/packages/package-release.ts <phase>`.
  * PACKAGE `all` names the whole set: every publishable package at the set version VERSION.
  *
+ * - `candidate <record directory>` checks frozen local set evidence and emits dispatch JSON only.
  * - `preflight` and `prepare` run at the clean target commit, from the dispatch inputs
  *   PACKAGE, VERSION, TARGET_COMMIT and RELEASE_NOTES. Both refuse unless the package is
  *   publishable at exactly that version and passes `packages:check --release-tag` (manifests
@@ -29,6 +30,7 @@ import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { readCurrentPackManifest } from "./pack-manifest-input.ts";
 import { SYSTEM_GIT } from "./system-git.ts";
 import { assertSourceReleaseSnapshot } from "../oss-source-release-contract.ts";
 import { annotatedTag, type GithubFetch } from "../source-preview-release.ts";
@@ -502,12 +504,56 @@ export async function assertRegistryReady(tag: string, fetcher: GithubFetch = fe
   assertVersionUnpublished(release.name, release.version, await readPackument(release.name, fetcher));
 }
 
-const PHASES = ["preflight", "plan <packs directory>", "prepare", "check-draft", "verify", "registry"];
+/** Offline only. Hosted eligibility and the protected approval remain independent. */
+export function candidateDispatch(root: string, directory: string) {
+  const read = (file: string) => record(JSON.parse(readFileSync(join(directory, file), "utf8")), file);
+  const candidate = read("candidate.json");
+  const { target, version, previousTag, preparationPR } = candidate;
+  if (typeof target !== "string" || typeof version !== "string" || typeof previousTag !== "string"
+    || typeof preparationPR !== "number" || !Number.isSafeInteger(preparationPR) || preparationPR < 1) throw new Error("invalid candidate coordinates");
+  const bytes = readFileSync(join(directory, "notes.md"));
+  if (createHash("sha256").update(bytes).digest("hex") !== candidate.notesSha256) throw new Error("reviewed notes changed");
+  const notes = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  setReleaseInputs(version, target, notes);
+  assertCleanTarget(root, target);
+  const git = (...args: string[]) => execFileSync(SYSTEM_GIT, args, { cwd: root, encoding: "utf8" }).trim();
+  if (git("rev-parse", "--abbrev-ref", "HEAD") !== "HEAD") throw new Error("detach the candidate checkout");
+  assertSourceReleaseSnapshot(root, target);
+  const previous = parsePackageReleaseTag(previousTag);
+  if (previous?.directory !== "packages/core" || !releaseVersionAbove(version, previous.version)) throw new Error("invalid previous set");
+  const previousCommit = git("rev-parse", "--verify", `refs/tags/${previousTag}^{commit}`);
+  const receipt = read("qualification.json");
+  const pair = record(receipt.upgrade, "adjacent upgrade");
+  const from = record(pair.from, "previous set"), to = record(pair.to, "candidate set");
+  const tag = `openlup-core-v${version}`;
+  if (receipt.mode !== "candidate" || receipt.result !== "PASS" || receipt.tagCommit !== target || receipt.tag !== tag
+    || record(receipt.schemaUpgrade, "schema upgrade").result !== "PASS"
+    || receipt.setVersion !== version || pair.result !== "PASS" || from.result !== "PASS" || from.tag !== previousTag
+    || from.tagCommit !== previousCommit || to.result !== "PASS" || to.tagCommit !== target || to.tag !== tag
+    || to.setVersion !== version || !Array.isArray(to.packages)) throw new Error("candidate qualification mismatch");
+  const packs = readCurrentPackManifest(root, join(directory, "packs", PACKAGES_MANIFEST_FILE), target);
+  const expected = record(candidate.packages, "reviewed inventory");
+  if (Object.keys(expected).length !== packs.size || to.packages.length !== packs.size) throw new Error("candidate inventory differs");
+  for (const row of to.packages) {
+    const proof = record(row, "qualified pack");
+    const pack = typeof proof.name === "string" && packs.get(proof.name);
+    if (!pack || pack.version !== version || proof.version !== version || proof.integrity !== pack.integrity
+      || pack.sha256 !== proof.sha256 || expected[pack.name] !== pack.sha256) throw new Error("candidate pack differs");
+    packs.delete(pack.name);
+  }
+  return { package: SET_DISPATCH, version, target_commit: target, notes };
+}
+
+const PHASES = ["preflight", "plan <packs directory>", "prepare", "check-draft", "verify", "registry", "candidate <record directory>"];
 
 async function main(): Promise<void> {
   const { env, argv } = process;
   const phase = argv[2] ?? "";
-  if (argv.length !== (phase === "plan" ? 4 : 3) || !PHASES.some((listed) => listed.split(" ")[0] === phase)) throw new Error(`expected one phase: ${PHASES.join(", ")}`);
+  if (argv.length !== (phase === "plan" || phase === "candidate" ? 4 : 3) || !PHASES.some((listed) => listed.split(" ")[0] === phase)) throw new Error(`expected one phase: ${PHASES.join(", ")}`);
+  if (phase === "candidate") {
+    console.log(JSON.stringify(candidateDispatch(process.cwd(), argv[3]!)));
+    return;
+  }
   if (phase === "registry") {
     if (!parsePackageReleaseTag(env.RELEASE_TAG ?? "")) throw new Error(`${env.RELEASE_TAG ?? ""} is not a package release tag`);
     const target = assertCleanTarget(process.cwd());

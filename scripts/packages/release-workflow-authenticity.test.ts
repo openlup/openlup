@@ -640,6 +640,29 @@ describe("each release job against a hostile off-main target", () => {
   }
   const refusedByMainGate = (result: ReturnType<typeof upToGate>) => !result.passed && !result.targetRan && result.stderr === `release gate: ${side} is not on main, whose tip is ${main}`;
 
+  it("summarizes the actual set before checkout and exposes a changed final newline", () => {
+    const preflight = job(committed.dispatch, "preflight");
+    const validation = script(stepBody(preflight, "Validate dispatch coordinates before checkout"));
+    const notes = "Reviewed ✓\n";
+    const digest = createHash("sha256").update(notes).digest("hex");
+    const summary = join(scratch, "candidate-summary");
+    const show = (body: string, name = "all") => {
+      writeFileSync(summary, "");
+      execFileSync("bash", ["-eo", "pipefail", "-c", validation], { env: {
+        PATH: inherited.PATH, PACKAGE: name, VERSION: "1.2.3", TARGET_COMMIT: side, RELEASE_NOTES: body,
+        GITHUB_SHA: main, GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "2", GITHUB_STEP_SUMMARY: summary,
+      } });
+      return readFileSync(summary, "utf8");
+    };
+    expect(show(notes)).toBe(`Frozen set \`all\` version \`1.2.3\` target \`${side}\` notes SHA-256 \`${digest}\` dispatch \`${main}\` run \`42\` attempt \`2\`\n`);
+    expect(show(notes.trimEnd())).not.toContain(digest);
+    expect(show(notes, "core")).toBe("");
+    const ci = readFileSync(join(ROOT, ".github/workflows/published-tree-ci.yml"), "utf8");
+    expect(ci).toContain("github.event_name == 'push') && github.sha");
+    expect(ci).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
+    expect(committed.dispatch + committed.producer).not.toContain("openlup-main-queue-admission");
+  });
+
   it("refuses the off-main target with main's gate before any target code runs, in the preflight and in each leg", () => {
     for (const name of ["preflight", "release"] as const) {
       expect(untilGate(committed.dispatch, name).map((part) => part.slice(0, part.indexOf("\n"))), name).toEqual([MAIN_CHECKOUT.split("\n")[0], SETUP_NODE.split("\n")[0], `name: ${MAIN_ASSERT_STEP}`, ...(name === "preflight" ? [`name: ${IN_FLIGHT_STEP}`] : []), `name: ${GATE_STEPS[name]}`]);

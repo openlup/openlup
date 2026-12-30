@@ -1,3 +1,4 @@
+import { isChangelogFragmentArea } from "./changelog-fragments.ts";
 import { createSourceReleaseContract, deriveSourceReleaseContract } from "../oss-source-release-contract.ts";
 import { isGuidePage } from "../oss-publication-policy.ts";
 // Seeded falsifiers for set releases: every publishable package ships at one set
@@ -53,7 +54,7 @@ function snapshotFixture(root: string, write: (path: string, bytes: string) => v
   write("config/openlup-source-release-contract.json", createSourceReleaseContract({ inventoryDigest: zero, classDigest: zero, packageDigest: zero, rootLockDigest: zero, coreLockDigest: zero, migrationManifestDigest: zero, databaseTypesDigest: zero, policyRegistryDigest: zero, publicationCatalogDigest: zero }).contents);
   write("config/openlup-publication-catalog.json", "{}\n");
   const paths = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean);
-  write("config/openlup-publication-catalog.json", JSON.stringify({ schemaVersion: 1, publicPaths: [...new Set(paths)].filter((path) => !isGuidePage(path)).sort().map((path) => ({ path, class: "public-output" })), guardViability: [] }));
+  write("config/openlup-publication-catalog.json", JSON.stringify({ schemaVersion: 1, publicPaths: [...new Set(paths)].filter((path) => !isGuidePage(path) && !isChangelogFragmentArea(path)).sort().map((path) => ({ path, class: "public-output" })), guardViability: [] }));
   write("config/openlup-source-release-contract.json", deriveSourceReleaseContract((path) => existsSync(join(root, path)) ? readFileSync(join(root, path)) : undefined, [...new Set(paths)].map((path) => ({ path, mode: "100644" }))).contents);
 }
 
@@ -509,6 +510,85 @@ async function load(defect: Defect): Promise<Modules> {
 describe("set release controls", () => {
   beforeAll(() => { scratch = realpathSync(mkdtempSync(join(tmpdir(), "openlup-set-release-"))); });
   afterAll(() => { vi.restoreAllMocks(); rmSync(scratch, { recursive: true, force: true }); });
+
+  it("replays the landed set from a fresh checkout while main keeps moving", async () => {
+    const { root, write, read, commit, a } = fixture();
+    const fragment = "packages/core/changes/starter-cut.md";
+    write(fragment, "- Include the intervening starter change.\n");
+    write("examples/neutral-store/input.txt", "B");
+    const b = commit("B before preparation");
+    committed.bump.bumpSet(root, "0.4.1", published);
+    const target = commit("C reviewed preparation");
+    expect(read("packages/core/CHANGELOG.md").match(/intervening starter change/gu)).toHaveLength(1);
+    expect(existsSync(join(root, fragment))).toBe(false);
+    const directory = mkdtempSync(join(scratch, "record-"));
+    const packs = join(directory, "packs");
+    mkdirSync(packs);
+    const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+    const version = "0.4.1", notes = "Reviewed ✓\n\n", previousTag = "openlup-core-v0.4.0";
+    const packages = ["core", "kit"].map((name) => {
+      const filename = name + ".tgz", bytes = gzipSync(Buffer.from(name));
+      writeFileSync(join(packs, filename), bytes);
+      return { name: "@openlup/" + name, version, filename, integrity: integrity(bytes), sha256: sha(bytes) };
+    });
+    const manifest = { schemaVersion: 2, commit: target, packages };
+    const save = (path: string, value: unknown) => writeFileSync(join(directory, path), json(value));
+    const candidate = { target, version, preparationPR: 42, previousTag, notesSha256: sha(notes),
+      packages: Object.fromEntries(packages.map((pack) => [pack.name, pack.sha256])) };
+    const identity = { result: "PASS", setVersion: version, tagCommit: target, tag: "openlup-core-v" + version };
+    const proof = { ...identity, mode: "candidate", schemaUpgrade: { result: "PASS" }, upgrade: {
+      result: "PASS", from: { result: "PASS", tag: previousTag, tagCommit: a }, to: { ...identity, packages },
+    } };
+    save("candidate.json", candidate);
+    save("qualification.json", proof);
+    save("packs/packages-manifest.json", manifest);
+    writeFileSync(join(directory, "notes.md"), notes);
+    const detached = join(directory, "checkout");
+    git(root, "clone", "--quiet", root, detached);
+    const check = () => release.candidateDispatch(detached, directory);
+    expect(check).toThrow(/detach/u);
+    git(detached, "checkout", "--detach", b);
+    expect(check).toThrow(/target commit/u);
+    git(detached, "checkout", "--detach", target);
+    const expected = { package: "all", target_commit: target, version, notes };
+    expect(check()).toEqual(expected);
+    for (const change of ["D during approval", "E during publication"]) {
+      const next = "packages/core/changes/" + change[0]!.toLowerCase() + ".md";
+      write(next, "- " + change + "\n");
+      commit(change);
+      git(detached, "fetch", "origin");
+      expect(check()).toEqual(expected);
+      expect(read(next)).toContain(change);
+    }
+    const result = cli(committed.releaseScript, detached, ["candidate", directory], {});
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(expected);
+    const set = release.setReleaseInputs(expected.version, expected.target_commit, expected.notes);
+    const partial = { target, tag: true, release: true, releasePatch: { body: notes }, held: gzipSync(Buffer.from("core")) };
+    const resume = (sha: string) => release.planRelease(detached, packs, set, undefined, routes({
+      ...world("core", version, { ...partial, target: sha }), ...world("kit", version),
+    }));
+    expect(await resume(target)).toEqual(["kit"]);
+    await expect(resume(b)).rejects.toThrow(/tag|commit/u);
+    save("candidate.json", { ...candidate, previousTag: "openlup-kit-v0.4.0" });
+    expect(check).toThrow(/previous set/u);
+    save("candidate.json", { ...candidate, preparationPR: 0 });
+    expect(check).toThrow(/coordinates/u);
+    save("candidate.json", { ...candidate, packages: { ...candidate.packages, "@openlup/kit": sha("stale") } });
+    expect(check).toThrow(/pack differs/u);
+    save("candidate.json", { ...candidate, packages: {} });
+    expect(check).toThrow(/inventory/u);
+    save("candidate.json", candidate);
+    save("qualification.json", { ...proof, tagCommit: b });
+    expect(check).toThrow(/qualification/u);
+    save("qualification.json", { ...proof, schemaUpgrade: { result: "FAIL" } });
+    expect(check).toThrow(/qualification/u);
+    save("qualification.json", proof);
+    save("packs/packages-manifest.json", { ...manifest, commit: b });
+    expect(check).toThrow(/identity/u);
+    writeFileSync(join(directory, "notes.md"), notes.slice(0, -1));
+    expect(check).toThrow(/notes changed/u);
+  });
 
   it("hold on the committed modules", async () => {
     for (const [name, holds] of Object.entries(BEHAVIOUR)) await expect(holds(committed), name).resolves.toBeUndefined();
