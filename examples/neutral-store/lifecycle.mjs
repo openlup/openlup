@@ -705,14 +705,18 @@ if (command === 'refusals') {
     const progress = json ? process.stderr : process.stdout;
     let packs;
     if (externalInstall) {
-      const rawTrusted = ext.trustedControlPlane ?? env.OPENLUP_TRUSTED_CONTROL_PLANE?.trim();
-      const trustedRoles = rawTrusted ? rawTrusted.split(',').map(name => name.trim()).filter(Boolean) : undefined;
-      const operatorLogin = ext.operatorLogin ?? env.OPENLUP_OPERATOR_ROLE?.trim(), bootstrapLogin = ext.bootstrapLogin ?? env.OPENLUP_BOOTSTRAP_ROLE?.trim(), dataDir = ext.dataDir ?? env.OPENLUP_DATA_DIR?.trim();
+      const rawTrusted = ext.trustedControlPlane !== undefined ? ext.trustedControlPlane : env.OPENLUP_TRUSTED_CONTROL_PLANE;
+      const trustedRoles = rawTrusted !== undefined && (ext.trustedControlPlane !== undefined || rawTrusted !== '')
+        ? rawTrusted.split(',').map(name => name.trim()) : undefined;
+      if (trustedRoles && (!trustedRoles.length || trustedRoles.some(name => !name)))
+        throw refusal('starter_external_install_roles_required', '--trusted-control-plane', 'Trusted control-plane roles must be a non-empty comma-separated list of role names.',
+          'An empty or comma-only trusted control-plane value cannot declare provider roles.', 'Pass a comma-separated list of role names to --trusted-control-plane or omit it.', 'Repeat `./lifecycle install`.');
+      const operatorLogin = ext.operatorLogin ?? (env.OPENLUP_OPERATOR_ROLE?.trim() || undefined), bootstrapLogin = ext.bootstrapLogin ?? (env.OPENLUP_BOOTSTRAP_ROLE?.trim() || undefined), dataDir = ext.dataDir ?? (env.OPENLUP_DATA_DIR?.trim() || undefined);
       packs = await installation.installExternalPostgres(config, {
-        databaseUrl: ext.databaseUrl ?? envInstallUrl ?? '', roleMode: ext.roleMode ?? env.OPENLUP_INSTALL_ROLE_MODE?.trim() ?? 'installer-managed',
+        databaseUrl: ext.databaseUrl ?? envInstallUrl ?? '', roleMode: ext.roleMode ?? (env.OPENLUP_INSTALL_ROLE_MODE?.trim() || 'installer-managed'),
         runtimeLogin: ext.runtimeLogin ?? env.OPENLUP_RUNTIME_ROLE?.trim() ?? '', restoreLogin: ext.restoreLogin ?? env.OPENLUP_RESTORE_ROLE?.trim() ?? '',
         ...(operatorLogin ? { operatorLogin } : {}), ...(bootstrapLogin ? { bootstrapLogin } : {}),
-        ...(trustedRoles?.length ? { trustedControlPlane: { roleNames: trustedRoles } } : {}), ...(dataDir ? { dataDir } : {}), progress,
+        ...(trustedRoles ? { trustedControlPlane: { roleNames: trustedRoles } } : {}), ...(dataDir ? { dataDir } : {}), progress,
       });
     } else packs = await installation.installDemonstration(config, installation.bootstrapDemonstration, progress);
     if (json) final = installReport(configuration, packs);

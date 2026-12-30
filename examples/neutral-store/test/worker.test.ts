@@ -317,6 +317,10 @@ test('standalone worker option parsing resolves CLI flags over env, supports url
     publicOrigin: 'https://shop.example.test',
     captureDirectory: '/tmp/worker-capture',
   });
+  assert.equal(parseStandaloneWorkerOptions(['--standalone'], {
+    DATABASE_URL: dbUrl,
+    OPENLUP_DATA_DIR: '/tmp/worker-data',
+  }).captureDirectory, join('/tmp/worker-data', 'captured-messages'));
   const fromFlags = parseStandaloneWorkerOptions([
     '--standalone', '--database-url-file', '/private/db.url', '--configuration', 'coffee',
     '--public-origin', 'http://127.0.0.1:4319', '--capture-directory', '/tmp/cli-capture', '--renewal-every-seconds', '45',

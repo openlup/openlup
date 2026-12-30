@@ -4,11 +4,11 @@ import { addStoreSign, storeSign } from '../shared/store-sign.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { resolve, extname } from 'node:path';
+import { basename as pathBasename, dirname as pathDirname, resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { formatDecimalAmount, toDisplayAmount } from '@openlup/platform/storefront';
-import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, type StoreConfig } from '../shared/config.ts';
 import { selectCatalogueProduct, type StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import type { CurrentOffers } from './catalogue-storefront.ts';
 import { isRecord, smallestCart, type Cart, type PageOffer } from '../shared/offer.ts';
@@ -29,7 +29,7 @@ import { checkedRequesterKey, dispatchAction, inspectActionEnvelope, isHostFailu
 import { composeStoreOperations, loadStoreMount, refuseUnusedProviderSeams, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
 import { normalizeStoreJobsMount, createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
-import { actionAdmissionDocs, applyEnvPublicOrigin, createOriginPolicy, admitHost, admitRequest, previewOriginOptions, resolveDataDirectory, resolvePortableHostEnv } from './origin-policy.ts';
+import { actionAdmissionDocs, applyEnvPublicOrigin, createOriginPolicy, admitHost, admitRequest, parsePortableHostArguments, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import { handleAuthHttpRequest } from './auth-routes.ts';
 import { containerTrustedProxy, hostRequesterKey } from './requester.ts';
@@ -70,12 +70,7 @@ const isCliHostInvocation = Boolean(process.argv[1]
   && (process.argv[1] === '-' || canonicalEntryPath(process.argv[1]) === hostModulePath));
 const hasHostFlags = rawHostArgs.length > 0 && hostArgumentFlags.has(rawHostArgs[0]!);
 const parsedArgs = isCliHostInvocation || hasHostFlags ? rawHostArgs : [];
-const options = parseHostArguments(parsedArgs, true, isCliHostInvocation && runtimeMounted());
-const portableEnv = isCliHostInvocation
-  ? resolvePortableHostEnv(options, parsedArgs)
-  : { port: options.port, configuration: options.configuration, databaseUrl: undefined, rawPublicOrigin: undefined,
-      trustedProxy: options.trustedProxy, dataDir: resolveDataDirectory({}), explicitDataDir: false,
-      otpSecret: undefined, oauthCookieSecret: undefined, quoteAcceptanceKeyring: undefined, publicationPassword: undefined };
+const { options, portable: portableEnv } = parsePortableHostArguments(parsedArgs, undefined, isCliHostInvocation && runtimeMounted(), isCliHostInvocation);
 const unit = readClientUnit();
 if (unit && options.staticRoot) throw clientRefusal('starter_client_static_root_conflict', 'Both host.client and --static-root select a build.',
   'The host needs one source of client routing.', 'Remove --static-root to use the declared client.');
@@ -141,7 +136,7 @@ async function readDatabaseUrl(file: string): Promise<string> {
 async function assertPrivateHostFiles(files: readonly (string | undefined)[]): Promise<void> {
   for (const file of files) {
     if (file === undefined) continue;
-    const path = await realpath(file).catch(() => resolve(file));
+    const path = await realpath(file).catch(async () => resolve(await realpath(pathDirname(file)).catch(() => pathDirname(file)), pathBasename(file)));
     if (inServedRoot(path) || inServedRoot(resolve(file))) {
       throw fixtureStartupError(fixtureRefusal('starter_host_credential_file_exposed',
         'A host credential file is inside the supplied static root.', 'Files in the static root can be served over HTTP.',
@@ -568,6 +563,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   const healthUrl = rawUrl.startsWith('/') && !rawUrl.startsWith('//') ? URL.parse(rawUrl, 'http://healthz.invalid') : null;
   if (healthUrl?.origin === 'http://healthz.invalid' && healthUrl.pathname === '/healthz') {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.setHeader('Allow', 'GET, HEAD');
       sendJson(response, 405, { ok: false, code: 'method_not_allowed' });
       return;
     }
@@ -995,9 +991,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
     const publicationPasswordFile = options.cataloguePublicationPasswordFile;
     const persistedQuoteKeyFile = options.quoteAcceptanceKeyFile === undefined && portableEnv.quoteAcceptanceKeyring === undefined
       ? resolve(portableEnv.dataDir, 'quote-acceptance-keyring.json') : undefined;
-    if (options.staticRoot !== undefined || unit) {
-      await assertPrivateHostFiles([options.quoteAcceptanceKeyFile, persistedQuoteKeyFile, publicationPasswordFile, runtimeMounted() ? runtimeTarget : undefined]);
-    }
+    await assertPrivateHostFiles([options.quoteAcceptanceKeyFile, persistedQuoteKeyFile, publicationPasswordFile, runtimeMounted() ? runtimeTarget : undefined]);
     const publicationPassword = publicationPasswordFile
       ? (await readFile(publicationPasswordFile, 'utf8').catch(() => { throw new Error('starter_catalogue_publication_password_missing'); })).trim()
       : portableEnv.publicationPassword;
@@ -1039,20 +1033,14 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
       const staffOrigin = origins[0]?.origin ?? (configuredPort > 0 ? `http://127.0.0.1:${configuredPort}` : undefined);
       const defaultStaff = await createDefaultStaffBinding(connectionString, staffOrigin);
       slotOptions.staff = defaultStaff.staff;
-      const quoteKeyring = options.quoteAcceptanceKeyFile
-        ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile)
-        : portableEnv.quoteAcceptanceKeyring
-          ?? await (await import('./quote-secret.ts')).resolvePersistedQuoteKeyring?.(portableEnv.dataDir, portableEnv.explicitDataDir);
+      const quoteKeyring = options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile)
+        : portableEnv.quoteAcceptanceKeyring ?? await (await import('./quote-secret.ts')).resolvePersistedQuoteKeyring?.(portableEnv.dataDir, portableEnv.explicitDataDir);
       try {
         bindings = await composeNativeBindings(connectionString, originPolicy, config, quoteKeyring, publicationPassword, {
-          readinessJobs: true,
-          ...(requesterKey ? { requesterKey } : {}),
+          readinessJobs: true, ...(requesterKey ? { requesterKey } : {}),
           ...(portableEnv.explicitDataDir ? { captureDirectory: resolve(portableEnv.dataDir, 'captured-messages') } : {}),
           ...(portableEnv.otpSecret ? { otpSecret: portableEnv.otpSecret } : {}),
-          ...(portableEnv.oauthCookieSecret ? { oauthCookieSecret: portableEnv.oauthCookieSecret } : {}),
-          ...slotOptions,
-          ...resolvedTaxBindingOption,
-        });
+          ...(portableEnv.oauthCookieSecret ? { oauthCookieSecret: portableEnv.oauthCookieSecret } : {}), ...slotOptions, ...resolvedTaxBindingOption });
       } catch (error) {
         await defaultStaff.close();
         throw error;

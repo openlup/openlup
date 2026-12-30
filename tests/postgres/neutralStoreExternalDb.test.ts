@@ -133,8 +133,9 @@ it('installs qualified-admin installer-managed on empty PG16, refuses misdirecte
   await admin.query(`CREATE ROLE ext_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
   await admin.query('CREATE DATABASE ext_store_managed OWNER ext_migrator');
   await admin.query('CREATE DATABASE ext_foreign_nonempty OWNER ext_migrator');
+  await admin.query('CREATE DATABASE ext_foreign_objects OWNER ext_migrator');
 
-  // 2. Pre-write refusal on non-empty foreign DB (no marker or DDL written).
+  // 2. Pre-write refusals: (a) non-empty foreign table, (b) foreign non-relation schema/function, (c) ?options= query param.
   const foreignPool = new Pool({ connectionString: dbUrlFor('ext_migrator', 'ext_foreign_nonempty') });
   try {
     await foreignPool.query('CREATE TABLE public.unrelated_app (id integer primary key)');
@@ -155,17 +156,48 @@ it('installs qualified-admin installer-managed on empty PG16, refuses misdirecte
     await foreignPool.end();
   }
 
-  // 3. Fresh installer-managed install via CLI `./lifecycle install` + idempotent re-run.
+  const foreignObjPool = new Pool({ connectionString: dbUrlFor('ext_migrator', 'ext_foreign_objects') });
+  try {
+    await foreignObjPool.query('CREATE SCHEMA unrelated_schema');
+    await foreignObjPool.query('CREATE FUNCTION public.unrelated_fn() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$');
+    await expect(installExternalPostgres(primaryConfig, {
+      databaseUrl: dbUrlFor('ext_migrator', 'ext_foreign_objects'),
+      roleMode: 'installer-managed',
+      runtimeLogin: 'ext_runtime',
+      restoreLogin: 'ext_restore',
+      dataDir,
+    })).rejects.toMatchObject({ code: 'starter_external_database_not_empty' });
+    const objCheck = (await foreignObjPool.query(`SELECT
+      pg_catalog.shobj_description(d.oid, 'pg_database') AS marker,
+      pg_catalog.to_regclass('public.platform_schema_migrations') AS ledger
+      FROM pg_catalog.pg_database d WHERE d.datname = current_database()`)).rows[0];
+    expect(objCheck).toEqual({ marker: null, ledger: null });
+  } finally {
+    await foreignObjPool.end();
+  }
+
+  // ?options= startup parameter refuses BEFORE connecting or writing any database comment.
+  await expect(installExternalPostgres(primaryConfig, {
+    databaseUrl: dbUrlFor('ext_migrator', 'ext_store_managed', '?options=-c%20search_path=public'),
+    roleMode: 'installer-managed',
+    runtimeLogin: 'ext_runtime',
+    restoreLogin: 'ext_restore',
+    dataDir,
+  })).rejects.toMatchObject({ code: 'starter_external_database_url_invalid' });
+  const preCommentCheck = (await admin.query(`SELECT pg_catalog.shobj_description(oid, 'pg_database') AS marker
+    FROM pg_catalog.pg_database WHERE datname = 'ext_store_managed'`)).rows[0];
+  expect(preCommentCheck).toEqual({ marker: null });
+
+  // 3. Fresh installer-managed install via CLI `./lifecycle install` (with empty OPENLUP_INSTALL_ROLE_MODE fallback) + idempotent re-run.
   const migratorUrl = dbUrlFor('ext_migrator', 'ext_store_managed');
   const firstRun = await execFileAsync(process.execPath, [
     'lifecycle.mjs', 'install', '--json',
     '--configuration', primaryConfig.id,
     '--database-url', migratorUrl,
-    '--role-mode', 'installer-managed',
     '--runtime-login', 'ext_runtime',
     '--restore-login', 'ext_restore',
     '--data-dir', dataDir,
-  ], { cwd: starterRoot, env: { PATH: env.PATH ?? '' } });
+  ], { cwd: starterRoot, env: { PATH: env.PATH ?? '', OPENLUP_INSTALL_ROLE_MODE: '' } });
   expect(JSON.parse(firstRun.stdout)).toMatchObject({ state: 'satisfied', exitCode: 0, configuration: primaryConfig.id, findings: [] });
 
   let secondProgress = '';
@@ -200,13 +232,14 @@ it('installs qualified-admin installer-managed on empty PG16, refuses misdirecte
     dataDir,
   })).rejects.toMatchObject({ code: 'store_mode_mismatch' });
 
-  // 5. Superuser runtime connection is still strictly refused.
-  const superuserUrl = dbUrlFor('postgres', 'ext_store_managed');
-  await expect(composeNativeBindings(
-    superuserUrl,
-    createOriginPolicy({ publicOrigin: 'https://shop.example.test' }, 4319),
-    primaryConfig,
-  )).rejects.toThrow('starter_runtime_connection_required');
+  // 5. Superuser and DB-owner/CREATEROLE migrator runtime connections are strictly refused even without OPENLUP_RUNTIME_ROLE.
+  for (const privilegedUrl of [dbUrlFor('postgres', 'ext_store_managed'), migratorUrl]) {
+    await expect(composeNativeBindings(
+      privilegedUrl,
+      createOriginPolicy({ publicOrigin: 'https://shop.example.test' }, 4319),
+      primaryConfig,
+    )).rejects.toThrow('starter_runtime_connection_required');
+  }
 
   // 6. Boot live portable host with env vars, verify Host-agnostic /healthz, /api/config Host enforcement,
   //    and OTP + quote secret persistence across a full server restart.
@@ -367,6 +400,7 @@ it('installs qualified-admin installer-managed on empty PG16, refuses misdirecte
   // 7. Reset cluster roles on the SAME PG16 container and verify qualified-admin operator-provisioned install.
   await admin.query('DROP DATABASE ext_store_managed WITH (FORCE)');
   await admin.query('DROP DATABASE ext_foreign_nonempty WITH (FORCE)');
+  await admin.query('DROP DATABASE ext_foreign_objects WITH (FORCE)');
   for (const role of [...groupRoles, 'ext_migrator', 'ext_runtime', 'ext_restore']) {
     await admin.query(`DROP ROLE IF EXISTS ${role}`);
   }

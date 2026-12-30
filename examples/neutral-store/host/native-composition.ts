@@ -637,7 +637,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const configuredCaptureDirectory = options?.captureDirectory?.trim();
   const envDataDir = env.OPENLUP_DATA_DIR?.trim();
   const captureDirectory = resolve(configuredCaptureDirectory || (envDataDir ? resolve(envDataDir, 'captured-messages') : '.context/captured-messages'));
-  const privateCapture = configuredCaptureDirectory ? createPrivateCapture(captureDirectory) : undefined;
+  const privateCapture = configuredCaptureDirectory || envDataDir ? createPrivateCapture(captureDirectory) : undefined;
   const delivery = await composeStoreEmail(connectionString, pool, config, options?.email ?? { env });
   const identity = identityMail(config, delivery, captureDirectory);
   const challenges = (actor: 'customer' | 'operator') => createCapturedCustomerChallengeDelivery(async message => {
@@ -1493,6 +1493,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       return { ...issued, cookie: sessions.cookie(issued.accessToken) };
     },
   };
+  let healthInFlight: Promise<boolean> | null = null;
   return {
     personalData,
     authHandlers,
@@ -1523,14 +1524,14 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(options?.requesterKey !== undefined ? { requesterKey } : {}),
     actions,
     authenticate,
-    async checkHealth(timeoutMs = 2000) {
+    checkHealth(timeoutMs = 2000) {
+      if (healthInFlight) return healthInFlight;
       let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
-      try {
-        return await Promise.race([
-          pool.query('SELECT 1').then(() => true, () => false),
-          new Promise<boolean>(done => { timer = globalThis.setTimeout(() => done(false), timeoutMs); timer.unref?.(); }),
-        ]);
-      } finally { if (timer !== undefined) globalThis.clearTimeout(timer); }
+      healthInFlight = Promise.race([
+        pool.query('SELECT 1').then(() => true, () => false),
+        new Promise<boolean>(done => { timer = globalThis.setTimeout(() => done(false), timeoutMs); timer.unref?.(); }),
+      ]).finally(() => { if (timer !== undefined) globalThis.clearTimeout(timer); healthInFlight = null; });
+      return healthInFlight;
     },
     async close() { await Promise.resolve(sessions.close()); await Promise.all([closeReadiness && closeReadiness(), capabilities.close(),
       taxLane.close(), checkoutRecoveryTokenLane.close(), contacts.close(), operators.close(), customerOtpStore.close(), operatorOtpStore.close(), publication?.close(), options?.savedCartPool?.end(), pool.end()]); },

@@ -847,14 +847,15 @@ export interface ExternalPostgresInstallOptions {
   progress?: NodeJS.WritableStream;
 }
 
-/** Validate a PostgreSQL connection URL while preserving TLS query parameters (e.g. sslmode). */
+/** Validate a PostgreSQL connection URL while preserving TLS query parameters and refusing startup options. */
 export function assertPostgresConnectionUrl(raw: string): string {
   const url = raw.trim(), parsed = URL.parse(url);
-  if (!url || (parsed?.protocol !== 'postgresql:' && parsed?.protocol !== 'postgres:')) {
-    throw refusal('starter_runtime_connection_required', '--database-url', 'The supplied database connection string is not a valid PostgreSQL URL.',
-      'External installation requires a postgresql:// or postgres:// connection URL.',
-      'Supply a valid PostgreSQL URL via --database-url, OPENLUP_INSTALL_DATABASE_URL, or DATABASE_URL.', 'Repeat `./lifecycle install` with a valid PostgreSQL URL.');
-  }
+  if (!url || (parsed?.protocol !== 'postgresql:' && parsed?.protocol !== 'postgres:')
+    || [...parsed.searchParams.keys()].some(key => key.toLowerCase() === 'options'))
+    throw refusal('starter_external_database_url_invalid', '--database-url',
+      'The supplied database connection string is not a valid PostgreSQL URL or includes an options parameter.',
+      'External installation requires a postgresql:// or postgres:// URL without a startup options parameter.',
+      'Supply a valid PostgreSQL URL without `?options=...` via --database-url, OPENLUP_INSTALL_DATABASE_URL, or DATABASE_URL.', 'Repeat `./lifecycle install`.');
   return url;
 }
 
@@ -864,60 +865,60 @@ export async function bootstrapExternalPostgres(config: StoreConfig, options: Ex
   const roleMode = options.roleMode ?? 'installer-managed';
   const runtimeLogin = options.runtimeLogin?.trim() ?? '', restoreLogin = options.restoreLogin?.trim() ?? '';
   const operatorLogin = options.operatorLogin?.trim() || undefined, bootstrapOverride = options.bootstrapLogin?.trim() || undefined;
-  if ((roleMode !== 'installer-managed' && roleMode !== 'operator-provisioned') || !runtimeLogin || !restoreLogin
-    || (roleMode === 'operator-provisioned' && !operatorLogin) || (roleMode === 'installer-managed' && operatorLogin !== undefined)) {
+  if ((roleMode !== 'installer-managed' && roleMode !== 'operator-provisioned') || !runtimeLogin || !restoreLogin || runtimeLogin === restoreLogin
+    || (roleMode === 'operator-provisioned' && (!operatorLogin || operatorLogin === runtimeLogin || operatorLogin === restoreLogin))
+    || (roleMode === 'installer-managed' && operatorLogin !== undefined))
     throw refusal('starter_external_install_roles_required', '/arguments', 'External qualified-admin installation requires distinct runtime and restore logins.',
       'The qualified-admin profile binds explicit non-superuser database roles.',
-      'Pass --runtime-login <role> --restore-login <role> (and --operator-login <role> only with --role-mode operator-provisioned).', 'Repeat `./lifecycle install` with the required role options.');
-  }
+      'Pass --runtime-login <role> --restore-login <role> (and --operator-login <role> only with --role-mode operator-provisioned).', 'Repeat `./lifecycle install`.');
   const migrations = await import('@openlup/platform/migrations');
-  if (typeof migrations.createPlatformPostgresMigrationRunner !== 'function') {
+  if (typeof migrations.createPlatformPostgresMigrationRunner !== 'function')
     throw refusal('starter_installation_binding_required', 'installation/install.ts', 'The installed @openlup/platform package lacks the qualified migration runner.',
       'External installation requires createPlatformPostgresMigrationRunner from @openlup/platform/migrations.', 'Install the pinned @openlup/platform version, then retry.');
-  }
-  const { default: pg } = await import('pg');
-  const progress = options.progress ?? process.stdout;
-  const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
-  const configuredDataDir = options.dataDir?.trim() || env.OPENLUP_DATA_DIR?.trim();
+  const { default: pg } = await import('pg'), progress = options.progress ?? process.stdout;
+  const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url))), configuredDataDir = options.dataDir?.trim() || env.OPENLUP_DATA_DIR?.trim();
   const builds = resolve(configuredDataDir ? resolve(configuredDataDir) : resolve(basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir, '.context'), 'catalogue-builds');
-  let migrationLogin = '', resolvedBootstrapLogin = '', created = false;
+  let migrationLogin = '', resolvedBootstrapLogin = '', databaseName = '', created = false, needsMarker = false;
   const preflight = new pg.Client({ connectionString: databaseUrl, connectionTimeoutMillis: 10_000 });
   await withInstallationCleanup(async () => {
     await preflight.connect();
     const { rows: [facts] } = await preflight.query<{
       database_name: string; login: string; role: string; server_version_num: number;
-      bootstrap_login: string | null; marker: string | null; ledger_exists: boolean; user_relations: number;
+      bootstrap_login: string | null; marker: string | null; ledger_exists: boolean; foreign_objects: number;
     }>(`SELECT current_database() AS database_name, session_user::text AS login, current_user::text AS role,
       pg_catalog.current_setting('server_version_num')::int4 AS server_version_num,
       (SELECT rolname::text FROM pg_catalog.pg_roles WHERE oid = 10) AS bootstrap_login,
       pg_catalog.shobj_description(d.oid, 'pg_database') AS marker,
       pg_catalog.to_regclass('public.platform_schema_migrations') IS NOT NULL AS ledger_exists,
-      (SELECT count(*)::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE c.relkind IN ('r','p','f','m','v','S') AND n.nspname NOT IN ('pg_catalog','information_schema')
-          AND n.nspname NOT LIKE 'pg_toast%') AS user_relations
+      ((SELECT count(*)::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          WHERE c.relkind IN ('r','p','f','m','v','S') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%')
+        + (SELECT count(*)::int FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname NOT LIKE 'pg_%')
+        + (SELECT count(*)::int FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%')
+        + (SELECT count(*)::int FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+          WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+            AND t.typtype IN ('c','d','e','r','m') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid AND c.relkind IN ('r','p','v','m','f')))
+        + (SELECT count(*)::int FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql')) AS foreign_objects
       FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()`);
-    if (!facts || Math.trunc(Number(facts.server_version_num) / 10_000) !== 16) {
+    if (!facts || Math.trunc(Number(facts.server_version_num) / 10_000) !== 16)
       throw refusal('starter_external_postgres_version_unsupported', 'database', 'The target PostgreSQL server does not run major version 16.',
-        'The qualified-admin platform schema requires PostgreSQL 16.', 'Provision a PostgreSQL 16 database and point the installer at it.', 'Repeat `./lifecycle install` against a PostgreSQL 16 database.');
-    }
+        'The qualified-admin platform schema requires PostgreSQL 16.', 'Provision a PostgreSQL 16 database and point the installer at it.', 'Repeat `./lifecycle install`.');
     migrationLogin = String(facts.login ?? '');
-    if (!migrationLogin || migrationLogin !== facts.role || migrationLogin === runtimeLogin) throw installerRoleRequired();
+    if (!migrationLogin || migrationLogin !== facts.role || migrationLogin === runtimeLogin || migrationLogin === restoreLogin || migrationLogin === operatorLogin) throw installerRoleRequired();
     resolvedBootstrapLogin = bootstrapOverride ?? String(facts.bootstrap_login ?? '');
+    databaseName = String(facts.database_name);
     if (!facts.ledger_exists) {
       const notEmpty = (observed: string) => refusal('starter_external_database_not_empty', 'database', observed,
         'A fresh installation writes only to an empty unmarked database or one already marked for this store.',
         'Point the installer at a fresh empty PostgreSQL 16 database.', 'Repeat `./lifecycle install` against an empty database.');
-      if (Number(facts.user_relations) !== 0) throw notEmpty('The target database already contains user relations without a platform migration ledger.');
+      if (Number(facts.foreign_objects) !== 0) throw notEmpty('The target database already contains user objects without a platform migration ledger.');
       if (facts.marker !== null && facts.marker !== '' && facts.marker !== storeMarker(config)) {
         const markerRefusal = storeMarkerRefusal(facts.marker, config);
         throw markerRefusal?.code === 'store_mode_mismatch' ? markerRefusal : notEmpty('The target database carries an unrecognized database comment.');
       }
       created = true;
-      if (facts.marker !== storeMarker(config)) await preflight.query(`COMMENT ON DATABASE ${pg.escapeIdentifier(facts.database_name)} IS ${pg.escapeLiteral(storeMarker(config))}`);
-    } else {
-      assertInstallTarget(facts.marker, config);
-      await admitInstallation(preflight, config);
-    }
+      needsMarker = facts.marker !== storeMarker(config);
+    } else { assertInstallTarget(facts.marker, config); await admitInstallation(preflight, config); }
   }, () => preflight.end());
   const shared = { generation: 'qualified-admin' as const, migrationLogin, bootstrapLogin: resolvedBootstrapLogin, runtimeLogin, restoreLogin,
     ...(options.trustedControlPlane ? { trustedControlPlane: options.trustedControlPlane } : {}) };
@@ -929,13 +930,16 @@ export async function bootstrapExternalPostgres(config: StoreConfig, options: Ex
   try {
     await connection.connect();
     await admitInstallation(connection, config);
+    if (needsMarker) {
+      const { rows: [db] } = await connection.query<{ marker: string | null }>(`SELECT pg_catalog.shobj_description(oid, 'pg_database') AS marker FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()`);
+      if (db?.marker && db.marker !== storeMarker(config)) assertInstallTarget(db.marker, config);
+      if (db?.marker !== storeMarker(config)) await connection.query(`COMMENT ON DATABASE ${pg.escapeIdentifier(databaseName)} IS ${pg.escapeLiteral(storeMarker(config))}`);
+    }
     await installDemonstrationAlignment(config, created, () => new pg.Client({ connectionString: databaseUrl }), progress);
     await installManualFulfillmentPort(config, () => new pg.Client({ connectionString: databaseUrl }), progress);
     progress.write(JSON.stringify({ migrations: status.applied.length, newlyApplied: applied.applied.length }) + '\n');
     return { connection, installRole: migrationLogin, runtimeRole: runtimeLogin, catalogueBuildDirectory: builds, close: () => connection.end() };
-  } catch (error) {
-    return withInstallationCleanup(async () => { throw error; }, () => connection.end());
-  }
+  } catch (error) { return withInstallationCleanup(async () => { throw error; }, () => connection.end()); }
 }
 
 /** Migrate and seed an empty external PostgreSQL 16 database using the qualified-admin profile. */

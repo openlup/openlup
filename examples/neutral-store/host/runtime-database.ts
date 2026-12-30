@@ -70,14 +70,18 @@ export function expectedRuntimeRole(sourceEnv: Readonly<Record<string, string | 
   return configured || undefined;
 }
 
-/** Verify direct non-superuser, NOBYPASSRLS runtime identity without requiring a hardcoded demo role name outside Compose. */
+/** Verify direct non-superuser, non-owner, NOBYPASSRLS runtime identity without requiring a hardcoded demo role name outside Compose. */
 export async function assertRestrictedRuntimeRole(queryable: { query(text: string): Promise<{ rows: Record<string, unknown>[] }> },
   sourceEnv: Readonly<Record<string, string | undefined>> = env): Promise<boolean> {
   const expected = expectedRuntimeRole(sourceEnv);
-  const row = (await queryable.query(`SELECT session_user AS login, current_user AS role, rolsuper, rolbypassrls
-    FROM pg_roles WHERE rolname = current_user`)).rows[0];
+  const row = (await queryable.query(`SELECT session_user AS login, current_user AS role, rolsuper, rolbypassrls,
+    rolcreaterole, rolcreatedb, rolreplication, (d.datdba = r.oid) AS is_db_owner
+    FROM pg_catalog.pg_roles r, pg_catalog.pg_database d
+    WHERE r.rolname = current_user AND d.datname = pg_catalog.current_database()`)).rows[0];
   return Boolean(typeof row?.login === 'string' && row.login.length > 0 && row.role === row.login
-    && row.rolsuper === false && row.rolbypassrls === false && (expected === undefined || row.login === expected));
+    && row.rolsuper === false && row.rolbypassrls === false
+    && row.rolcreaterole === false && row.rolcreatedb === false && row.rolreplication === false && row.is_db_owner === false
+    && (expected === undefined || row.login === expected));
 }
 
 const within = (path: string, root: string) => path === root || path.startsWith(root + sep);
