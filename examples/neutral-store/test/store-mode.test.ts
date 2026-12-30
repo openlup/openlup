@@ -293,6 +293,17 @@ test('a test store labels each page and closes it to search engines', { timeout:
     const { port } = probe.address() as { port: number };
     await new Promise<void>(resolve => { probe.close(() => resolve()); });
     const select = 'data:text/javascript,' + encodeURIComponent(`
+      import fsSync from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { fileURLToPath } from 'node:url';
+      const ownedProof = fileURLToPath(${JSON.stringify(new URL('../owned/storefront-proof.json', import.meta.url).href)});
+      const origReadFileSync = fsSync.readFileSync;
+      fsSync.readFileSync = (...args) => {
+        const target = args[0] instanceof URL ? fileURLToPath(args[0]) : Buffer.isBuffer(args[0]) ? args[0].toString('utf8') : args[0];
+        if (target === ownedProof) return '{}';
+        return origReadFileSync(...args);
+      };
+      syncBuiltinESMExports();
       import { selectConfiguration } from ${JSON.stringify(new URL('../owned/store.config.ts', import.meta.url).href)};
       const config = selectConfiguration();
       config.mode = ${JSON.stringify(mode)}; delete config.legal.demoOnly; config.features.acquisition = false;`);

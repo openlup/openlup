@@ -71,12 +71,18 @@ const isCliHostInvocation = Boolean(process.argv[1]
 const hasHostFlags = rawHostArgs.length > 0 && hostArgumentFlags.has(rawHostArgs[0]!);
 const parsedArgs = isCliHostInvocation || hasHostFlags ? rawHostArgs : [];
 const { options, portable: portableEnv } = parsePortableHostArguments(parsedArgs, undefined, isCliHostInvocation && runtimeMounted(), isCliHostInvocation);
-const unit = readClientUnit();
+let unit = readClientUnit();
 if (unit && options.staticRoot) throw clientRefusal('starter_client_static_root_conflict', 'Both host.client and --static-root select a build.',
   'The host needs one source of client routing.', 'Remove --static-root to use the declared client.');
-const clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.staticRoot);
+let clientBuilds: Awaited<ReturnType<typeof inspectClientBuilds>>;
+try {
+  clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.staticRoot);
+} catch (error) {
+  if (isCliHostInvocation || hasHostFlags || (error as { code?: string })?.code !== 'starter_static_root_invalid') throw error;
+  clientBuilds = [];
+}
 const hostPolicy = await readHostPolicy(applicationRoot);
-const managedRoot = clientBuilds.find(build => build.name === 'managed')?.root ?? defaultStaticRoot;
+let managedRoot = clientBuilds.find(build => build.name === 'managed')?.root ?? defaultStaticRoot;
 const config = applyEnvPublicOrigin(selectConfiguration(portableEnv.configuration), portableEnv.rawPublicOrigin);
 try { assertConfig(config); }
 catch (error) { throw withGuidance(error); }
@@ -988,6 +994,13 @@ async function readManagedCutover(file: string): Promise<StarterCutover> {
 }
 
 export async function startHostApplication(attachViteDev?: ViteDevAttach) {
+  if (!isCliHostInvocation && !hasHostFlags) {
+    unit = readClientUnit();
+    if (unit && options.staticRoot) throw clientRefusal('starter_client_static_root_conflict', 'Both host.client and --static-root select a build.',
+      'The host needs one source of client routing.', 'Remove --static-root to use the declared client.');
+    clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.staticRoot);
+    managedRoot = clientBuilds.find(build => build.name === 'managed')?.root ?? defaultStaticRoot;
+  }
   const cutover = options.managedCutoverFile ? await readManagedCutover(options.managedCutoverFile) : undefined;
   if (cutover) {
     if (attachViteDev) throw new Error('starter_cutover_database_required');

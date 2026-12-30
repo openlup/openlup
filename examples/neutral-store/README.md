@@ -313,8 +313,11 @@ the doctype. Extraction refuses unexpected prefixes and CSS files that begin
 with a charset declaration.
 A manifest without the map uses the original extraction procedure.
 The committed released lockfile stays generated and outside upgrade snapshots;
-the upgrade CLI installs no dependencies. Install the exact public-registry set
-separately from its committed lockfile with `npm ci`.
+`./lifecycle upgrade --to <version>` updates managed files and `@openlup/*` pins
+in `package.json` without changing `package-lock.json` or installing dependencies.
+Use `npm ci` on a fresh extraction where `package.json` and `package-lock.json`
+already match; after `--to <version>`, run `./lifecycle upgrade --survival` (or
+`npm install`) to refresh `package-lock.json` and install the updated set.
 The extraction schema marker lives in the source-only extractor,
 and schema version 2 is recorded in the generated released identity.
 
@@ -524,6 +527,11 @@ valid code or token for the invited administrator.
 ```
 
 Enter only the matching token at the hidden prompt.
+
+Sign-in code issuance is rate-limited to 1 code per minute and 5 codes per hour per
+address while the HTTP endpoint always returns `202` to avoid account enumeration.
+Reuse an authenticated session or Playwright `storageState` across repeated local runs
+so you do not hit the hourly cap.
 
 ## Install-only fictional catalogue
 
@@ -1043,9 +1051,12 @@ outcomes. It sends no messages and enables no new provider or collection path.
 
 ### Recover one unpaid renewal
 
-1. In a disposable sandbox, enable renewal processing in
-   [the owned renewal configuration](owned/renewal.config.ts). For a rehearsal,
-   set `sandbox.initial` to `declined` and `sandbox.retry` to `succeeded`.
+1. In a disposable sandbox, enable renewal processing (`enabled: true`) in
+   [the owned renewal configuration](owned/renewal.config.ts). By default,
+   `sandbox.initial` is `'declined'` and `sandbox.retry` is `'succeeded'` so local
+   rehearsals exercise decline and retry recovery; set `sandbox.initial` to
+   `'succeeded'` alongside `enabled: true` when testing passing initial sandbox
+   renewals.
    Restart the host and schedule the [renewal pass](#private-paid-order-receipts)
    for the same configuration. The three entries in `retryBackoffHours` are
    delays after consecutive failures. With database policy authority, the

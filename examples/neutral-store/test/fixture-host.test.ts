@@ -697,7 +697,7 @@ test('supplied static roots require a client entry and keep credential files pri
   const build = join(directory, 'client');
   await mkdir(build);
   const startRefused = async (args: string[], code: string) => {
-    const result = await children.run(process.execPath, ['host/server.ts', ...args], { cwd: root });
+    const result = await children.run(process.execPath, [...useDemoStore, 'host/server.ts', ...args], { cwd: root });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, new RegExp(`Error: ${code}\\n`, 'u'));
     assert.equal(result.stdout, '');
@@ -733,7 +733,7 @@ test('host exits with its listen error when the requested port is occupied', { t
   await once(occupied, 'listening');
   const address = occupied.address();
   assert.ok(address && typeof address !== 'string');
-  const result = await children.run(process.execPath, ['host/server.ts', '--port', String(address.port)], { cwd: root });
+  const result = await children.run(process.execPath, [...useDemoStore, 'host/server.ts', '--port', String(address.port)], { cwd: root });
   assert.equal(result.status, 1, result.stderr);
   assert.equal(result.stderr, `listen EADDRINUSE: address already in use 127.0.0.1:${address.port}\n`);
   assert.equal(result.stdout, '');
@@ -1689,7 +1689,7 @@ test('CLI refuses incompatible origin and framing options before opening a liste
     [['--public-origin', 'http://preview.example.test'], 'starter_public_origin_tls_required'],
     [[...origin, ...origin], 'starter_argument_duplicate'],
   ] as const) {
-    const result = await children.run(process.execPath, ['host/server.ts', ...args], { cwd: root });
+    const result = await children.run(process.execPath, [...useDemoStore, 'host/server.ts', ...args], { cwd: root });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, new RegExp(code, 'u'));
     assert.equal(result.stdout, '');
@@ -2229,5 +2229,55 @@ test('planning projects fixture orders before generation and never silently spli
   assert.deepEqual((await preview()).options, []);
   cart.subscription.cadenceDays = -1;
   assert.deepEqual((await preview()).options, []);
+});
+
+test('library import of host/server.ts tolerates unbuilt host.client while CLI invocations still enforce build and conflict refusals', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
+  const directory = await mkdtemp(join(tmpdir(), 'openlup-unbuilt-client-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const staticDir = join(directory, 'static');
+  await mkdir(staticDir);
+  await writeFile(join(staticDir, 'index.html'), '<body>Static</body>');
+  const declaredProof = JSON.stringify({
+    ...demoStorefrontProof,
+    host: {
+      client: {
+        directory: 'owned/client',
+        buildCommand: 'vite build',
+        outputDirectory: 'dist-unbuilt-fixture',
+        paths: ['/'],
+      },
+    },
+  });
+  const stub = 'data:text/javascript,' + encodeURIComponent(`
+    import fsSync from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { fileURLToPath } from 'node:url';
+    const ownedProof = fileURLToPath(${JSON.stringify(new URL('../owned/storefront-proof.json', import.meta.url).href)});
+    const orig = fsSync.readFileSync;
+    fsSync.readFileSync = (...args) => {
+      const target = args[0] instanceof URL ? fileURLToPath(args[0]) : Buffer.isBuffer(args[0]) ? args[0].toString('utf8') : args[0];
+      if (target === ownedProof) return ${JSON.stringify(declaredProof)};
+      return orig(...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const libImport = await children.run(process.execPath, [
+    '--experimental-strip-types', '--import', stub, '--input-type=module', '-e',
+    "const mod = await import('./host/server.ts'); if (typeof mod.createApplication !== 'function') process.exit(2);",
+  ], { cwd: root });
+  assert.equal(libImport.status, 0, libImport.stderr);
+
+  const conflict = await children.run(process.execPath, [
+    '--experimental-strip-types', '--import', stub, 'host/server.ts', '--static-root', staticDir,
+  ], { cwd: root });
+  assert.equal(conflict.status, 1, conflict.stderr);
+  assert.match(conflict.stderr, /starter_client_static_root_conflict/u);
+
+  const missingBuild = await children.run(process.execPath, [
+    '--experimental-strip-types', '--import', stub, 'host/server.ts',
+  ], { cwd: root });
+  assert.equal(missingBuild.status, 1, missingBuild.stderr);
+  assert.match(missingBuild.stderr, /starter_static_root_invalid/u);
 });
 });

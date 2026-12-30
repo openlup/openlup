@@ -38,6 +38,13 @@ export function identityMail(config: StoreConfig, delivery: StoreEmailDelivery, 
       });
       return result.state === 'accepted' || result.state === 'captured';
     },
+    async recordNotIssued(actor: 'customer' | 'operator', email: string) {
+      if (delivery.mode !== 'capture') return false;
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      await appendFile(resolve(directory, 'identity-events.jsonl'),
+        JSON.stringify({ event: 'code_not_issued', actor, email, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
+      return true;
+    },
   };
 }
 

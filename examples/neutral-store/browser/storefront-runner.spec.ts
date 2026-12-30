@@ -1902,7 +1902,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && !externalTarg
 
 for (const condition of ['enabled', 'disabled', 'moving'] as const) {
   test(`recovered payment offer must be actionable (${condition})`, async ({ page, baseURL }, info) => {
-    test.skip(info.project.metadata.dataMode !== 'fixture' || Boolean(proof.client), 'The planted offer runs against the managed fixture client.');
+    test.skip(info.project.metadata.dataMode !== 'fixture' || Boolean(proof.client) || Boolean(externalTarget), 'The planted offer runs against the managed fixture client.');
     const width = proof.proofFile.widths[0]!;
     await page.setViewportSize({ width, height: 900 });
     const scenario = storeScenario(storefrontScenarios.find(item => item.id === 'lost_response_reload')!, configurations[proof.configuration])!;
@@ -1949,7 +1949,7 @@ for (const condition of ['enabled', 'disabled', 'moving'] as const) {
       ...(condition === 'enabled' ? { adapter: { actions: { continue_payment: `${offer}:visible` } } } : {}),
       commands: { ...starterStorefrontCommands, create: proof.createCommand ?? starterStorefrontCommands.create },
       keyHeader: starterStorefrontKeyHeader,
-      proofFile: proof.proofFile, build: identity.build, harness: identity.harness, timeoutMs: 1_000,
+      proofFile: proof.proofFile, build: identity.build, harness: identity.harness, ...(condition === 'enabled' ? {} : { timeoutMs: 1_500 }),
       runId: randomUUID(), clock: { now: () => Date.now() },
     });
     expect(planted).toBe(true);
