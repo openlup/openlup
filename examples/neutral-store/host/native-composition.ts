@@ -507,6 +507,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   publicationPassword?: string, options?: {
     onQuoteDiagnostic?: import('./quote-composition.ts').QuoteDiagnosticSink;
     readinessJobs?: boolean;
+    localStorefrontTrial?: true;
     savedCartPool?: pg.Pool;
     staff?: TrustedStaff;
     returnRefunds?: import('./renewal-review.ts').RecoveryReporting;
@@ -1507,6 +1508,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(paymentElement ? { paymentElement } : {}),
     ...(Object.keys(ownedSeams).length > 0 ? { ownedSeams } : {}),
     sandboxPayments: sandboxWrites,
+    ...(options?.localStorefrontTrial && sandboxWrites && !configuredPaymentAdapter && explicitLocalTax
+      && privateCapture && delivery.mode === 'capture' && Object.values(providerStatus).every(p => p.bound && p.localDefault)
+      ? { localStorefrontTrial: config } : {}),
     offlineMixedQuotes: exclusiveTax?.offline === true,
     scopedMixedQuotes: !!exclusiveTax && !!taxPosting && activePaymentRail?.mode === 'test' && channelKey === referenceCardProvider,
     resolveCatalogue: storefront.resolveCatalogue,

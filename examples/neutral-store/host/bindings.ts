@@ -105,6 +105,8 @@ export interface ApplicationBindings {
   };
   /** Native compositions declare sandbox write admission. A true value also opts the owned client in. */
   sandboxPayments?: boolean;
+  /** Exact local trial configuration, never emitted as part of the HTTP response. */
+  localStorefrontTrial?: StoreConfig;
   /** A controlled tax quote does not authorize opening a payment. */
   offlineMixedQuotes?: boolean;
   scopedMixedQuotes?: boolean;

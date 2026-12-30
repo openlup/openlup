@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
 import { quoteViewSchema, type QuoteView } from '@openlup/platform/storefront';
+import { checkoutQuoteTotal } from './transport.ts';
 import { statusWire } from './application-status.ts';
 import type { StoreOperationName } from './api.ts';
 import { isPurchaseSelection, isRecord, matchesExpectedTotal, unsupportedCartField, type PurchaseSelection } from './offer.ts';
@@ -295,7 +296,7 @@ const taxCurrencyIssue = { path: ['tax'] };
 const fixtureRead = fixtureOrder.refine(retainedAmounts, taxCurrencyIssue);
 const fixtureCreate = fixtureOrder.extend({ token: recoveryToken }).refine(retainedAmounts, taxCurrencyIssue);
 const createWire = z.union([nativeCreate.refine(retainedAmounts, taxCurrencyIssue), fixtureCreate]);
-const resumeWire = z.union([nativeCreate.extend({
+export const resumeWire = z.union([nativeCreate.extend({
   originalReviewAccepted: z.literal(true).optional(),
 }).refine(retainedAmounts, taxCurrencyIssue), fixtureCreate]);
 const terminalOrder = z.object({ orderRef: uuid, status: z.enum(['paid', 'cancelled', 'expired']),
@@ -330,7 +331,7 @@ const fixturePayment = z.union([
   z.object({ orderRef: fixtureOrderRef, attemptRef: fixtureOrderRef, state: id, methodKey: id, canInlineRetry: z.boolean(),
     canCardRetry: z.boolean().optional(), action: fixtureAction.optional() }),
 ]);
-const inspectPaymentWire = z.union([
+export const inspectPaymentWire = z.union([
   paymentInspection.extend({ readerAuthority: z.literal('customer'), canTokenPay: z.never().optional(),
     continuationAvailable: z.never().optional(), methodKey: z.never().optional(), canInlineRetry: z.never().optional() }),
   paymentInspection.extend({ readerAuthority: z.never().optional(), canTokenPay: z.boolean(), continuationAvailable: z.boolean(),
@@ -401,7 +402,7 @@ const accountWire = account.extend({
   accountEvents: z.array(z.object({ eventId: uuid, eventType: id, entityType: id,
     entityId: text.nullable(), occurredAt: date })).nullable(),
 });
-const accountRead = accountWire.extend({ saveOffer: z.never().optional() });
+export const accountRead = accountWire.extend({ saveOffer: z.never().optional() });
 // Strict v1 input keeps unrecognized metadata out of the host database.
 // V2 already rejects extra fields at every level, including bundle choices.
 const savedSelection = z.union([cartShape.strict().safeExtend({
@@ -611,14 +612,10 @@ export function checkoutQuoteReview(quote: {
   mode?: unknown; taxIncluded?: unknown; discountMinor?: unknown; renewalSchedule?: unknown; renewalNotice?: unknown;
   checkoutScope?: unknown; acquisitionTerms?: unknown; validUntil?: unknown; secondTotalMinor?: unknown; purchaseSelection?: unknown;
 }) {
-  const total = quote.expectedTotal;
-  if (!isRecord(total) || total.amountMinor !== quote.totalMinor || total.currency !== quote.currency) return;
+  const checked = checkoutQuoteTotal(quote);
+  if (!checked) return;
   const acceptance = quote.quoteAcceptance;
   const policy = quote.acquisitionTerms === undefined ? undefined : acquisitionTermsSchema.safeParse(quote.acquisitionTerms);
-  const validUntil = typeof quote.validUntil === 'string' && quote.validUntil.trim() !== ''
-    ? Date.parse(quote.validUntil)
-    : Date.now() + 15 * 60_000;
-  if (!Number.isFinite(validUntil) || validUntil <= Date.now()) return;
   if (policy) {
     if (!policy.success || typeof acceptance !== 'string' || !acceptance.trim()
       || typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0) return;
@@ -637,15 +634,11 @@ export function checkoutQuoteReview(quote: {
         : quote.taxIncluded !== false || !/^us-order-v1\.[a-f0-9]{64}$/.test(acceptance)) return;
     }
   }
-  return { acceptance: typeof acceptance === 'string' ? acceptance : null, validUntil,
-    terms: policy?.data, total: { amountMinor: quote.totalMinor, currency: quote.currency },
-    checkoutScope: typeof quote.checkoutScope === 'string' ? quote.checkoutScope : undefined };
+  return { acceptance: typeof acceptance === 'string' ? acceptance : null, validUntil: checked.validUntil,
+    terms: policy?.data, total: checked.total, checkoutScope: checked.checkoutScope };
 }
 
-export function checkoutPaymentTerms(reviewed: { total: { amountMinor: number; currency: string }; checkoutScope?: string | undefined }) {
-  return { expectedTotal: reviewed.total,
-    ...(reviewed.checkoutScope === undefined ? {} : { checkoutScope: reviewed.checkoutScope }) };
-}
+export { checkoutPaymentTerms } from './transport.ts';
 
 export function isOperationValue<K extends TypedOperation>(operation: K, value: unknown): value is OperationValue<K> {
   return managedOperations[operation].result.safeParse(value, { jitless: true }).success;

@@ -370,12 +370,14 @@ function referenceRows(root: string, host: string): string[] {
       `| \`${method} ${address}\` | ${note.purpose}${note.condition ? `. ${note.condition}.` : ""} | ${mounts.join("<br>")} |`).join("\n"));
 }
 
-function starterActionDispatch(source: string) {
-  const [, prefix, method, slicePrefix] = /if \(url\.pathname\.startsWith\('([^']+)'\)\) \{\s*if \(request\.method !== '([A-Z]+)'\) \{[^\n]+\}\s*const operation = url\.pathname\.slice\('([^']+)'\.length\);/u.exec(source) ?? [];
-  if (!prefix || !method || prefix !== slicePrefix) {
+function starterActionDispatch(root: string, source: string) {
+  const paths = read(root, `${starter}/shared/action-path.ts`);
+  const [, clientPrefix, version] = /const actionsRoot = '([^']+)';\s*export const storefrontV1Root = actionsRoot \+ '(v1\/)';/u.exec(paths) ?? [];
+  const [, prefix, method, slicePrefix] = /if \(url\.pathname\.startsWith\('([^']+)'\)\) \{\s*if \(request\.method !== '([A-Z]+)'\) \{[^\n]+\}\s*const versioned = url\.pathname\.startsWith\(storefrontV1Root\);\s*const operation = versioned \? url\.pathname\.slice\(storefrontV1Root\.length\) : url\.pathname\.slice\('([^']+)'\.length\);/u.exec(source) ?? [];
+  if (!prefix || !method || prefix !== slicePrefix || prefix !== clientPrefix || !version) {
     throw new Error(`HTTP catalogue starter action prefix, dispatch slice or method disagree in ${starterHost}`);
   }
-  return { prefix, method };
+  return { prefix, method, trialPrefix: prefix + version };
 }
 
 function starterRows(root: string, actionPrefix: string): string[] {
@@ -384,7 +386,7 @@ function starterRows(root: string, actionPrefix: string): string[] {
     .map(([, action, admission]) => ({ action: action!, admission: admission! }));
   const files = readdirSync(join(root, starter, "host")).filter((file) => file.endsWith(".ts")).sort()
     .map((file) => `${starter}/host/${file}`);
-  const producers = files.filter((file) => ![starterHost, starterFixture, `${starter}/host/fixture-actions.ts`].includes(file))
+  const producers = files.filter((file) => ![starterHost, starterFixture, `${starter}/host/storefront-v1.ts`, `${starter}/host/fixture-actions.ts`].includes(file))
     .map((file) => ({ file, source: read(root, file) }));
   const fixture = read(root, `${starter}/host/fixture-actions.ts`);
   return inventoryRows(declarations, (entry) => entry.action, actionNotes, ({ action, admission }, note) => {
@@ -693,7 +695,7 @@ export function renderHttpEndpointCatalogue(root: string): string {
   if (generated === undefined || after === undefined || current.split(start).length !== 2 || current.split(end).length !== 2)
     throw new Error(`Expected one HTTP catalogue region in ${HTTP_ENDPOINTS_PATH}`);
   const host = read(root, starterHost);
-  const { prefix: actionPrefix, method: actionMethod } = starterActionDispatch(host);
+  const { prefix: actionPrefix, method: actionMethod, trialPrefix } = starterActionDispatch(root, host);
   const actions = starterRows(root, actionPrefix);
   const referenceSource = read(root, referenceHost);
   const { sourceRows, adapterRows, adapterDigest } = sourceInventory(root);
@@ -716,6 +718,7 @@ export function renderHttpEndpointCatalogue(root: string): string {
     "### Other starter routes", "",
     "| Method and path | Purpose | Availability | Host |", "| --- | --- | --- | --- |",
     `| \`${actionMethod} ${actionPrefix}<operation>\` | Dispatch an adopter-supplied \`store.*\` operation | Declared in the adopter's \`owned/host-mount.ts\`. The mount selects public, customer or operator admission. | ${link(starterHost, "dispatch")} · ${link(`${starter}/docs/customization.md#add-a-store-operation`, "mount guide")} · ${link(`${starter}/host/store-operations.ts`, "mount and admission")} · ${link(`${starter}/test/store-operations.test.ts`, "test")} |`,
+    `| \`${actionMethod} ${trialPrefix}<operation>\` | Experimental storefront subset with resume and inspection only for continuation and payment | Explicit local US database Sandbox. Use the versioned status first. | ${link(`${starter}/host/storefront-v1.ts`, "allowed operations")} · ${link(`${starter}/docs/ownership.md#local-storefront-http-trial`, "trial conditions")} · ${link(`${starter}/test/store-brief.test.ts`, "test")} |`,
     ...starterWebhookRows(root, host),
     ...starterExtraRows(root, host),
     ...starterBrowserRows(root, host), "",

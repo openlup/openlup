@@ -218,6 +218,7 @@
     "host/auth-routes.ts",
     "host/store-jobs.ts",
     "host/store-operations.ts",
+    "host/storefront-v1.ts",
     "host/support.ts",
     "host/sessions.ts",
     "host/staff.ts",

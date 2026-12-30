@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { storefrontV1Root } from '../shared/action-path.ts';
+import { actionBound, trialAction, trialAvailable, inputs, values, trialStatus, discovery, checkoutScope as trialScope } from './storefront-v1.ts';
 import { addFixtureBanner } from '../shared/fixture-banner.ts';
 import { addStoreSign, storeSign } from '../shared/store-sign.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -660,13 +662,20 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
-    const operation = url.pathname.slice('/api/actions/'.length);
-    if (!isOperation(operation) || (isStoreOperation(operation) && !storeOperations.has(operation))) {
+    const versioned = url.pathname.startsWith(storefrontV1Root);
+    const operation = versioned ? url.pathname.slice(storefrontV1Root.length) : url.pathname.slice('/api/actions/'.length);
+    const selected = versioned && trialAction(operation) ? operation : undefined;
+    if ((versioned && (!selected || mode.dataMode !== 'database' || !testStore || !trialAvailable(bindings, activeConfig)))
+      || !isOperation(operation) || (isStoreOperation(operation) && !storeOperations.has(operation))) {
       sendJson(response, 404, { ok: false, code: 'starter_operation_unknown',
         fix: 'Choose a supported action name from the installed starter’s operation list.', docs: actionAdmissionDocs });
       return;
     }
     const commandKey = request.headers['idempotency-key'];
+    if (selected && !z.uuidv4().safeParse(commandKey).success) {
+      sendJson(response, 400, { ok: false, code: 'starter_command_identity_required' });
+      return;
+    }
     if (typeof commandKey !== 'string' || !/^[a-zA-Z0-9-]{16,100}$/.test(commandKey)) {
       sendJson(response, 400, { ok: false, code: 'starter_command_identity_required',
         fix: 'Supply an Idempotency-Key of 16–100 ASCII letters, digits or hyphens, and reuse it for the same intent.',
@@ -687,6 +696,11 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
         docs: actionAdmissionDocs }); return;
     }
+    if (selected && (!inputs[selected].safeParse(input).success
+      || (selected === 'checkout.create' && !trialScope.safeParse(request.headers[checkoutScopeHeader]).success))) {
+      sendJson(response, 400, { ok: false, code: 'starter_input_invalid' });
+      return;
+    }
     const ownedInput = mode.dataMode === 'fixture' && isStoreOperation(operation) ? storeOperations.parseSchemaInput(operation, input) : undefined;
     if (ownedInput && !ownedInput.ok) {
       sendJson(response, ownedInput.status, ownedInput);
@@ -699,20 +713,35 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     const sendActionSuccess = (result: Extract<ActionResult, { ok: true }>, actor?: ActionContext['actor']) => {
       if (response.writableEnded) return;
       const quoteCanScope = fixture?.hasCheckoutSession ?? Boolean(activeBindings.actions['offer.validate']);
-      const prepared = isStoreOperation(operation)
+      const prepared = selected === 'application.status'
+        ? prepareWireSuccess(operation, result, () => trialStatus)
+        : isStoreOperation(operation)
         ? prepareWireSuccess(operation, result, () => ownedResult!)
         : prepareActionSuccess(operation, result, input, quoteCanScope, actor && { commandKey, actor });
       if (!prepared.ok) {
         sendJson(response, 503, prepared.refusal);
         return;
       }
+      let bytes = prepared.bytes;
+      if (selected && selected !== 'application.status') {
+        const projected = values[selected].safeParse(prepared.wire.value);
+        if (!projected.success) {
+          sendJson(response, 503, malformedEnvelopeResponse(operation));
+          return;
+        }
+        bytes = JSON.stringify({ ...prepared.wire, value: projected.data });
+      }
       if (actionCookie !== undefined) response.setHeader('Set-Cookie', actionCookie);
-      sendJsonBytes(response, 200, prepared.bytes);
+      sendJsonBytes(response, 200, bytes);
     };
     if (operation === 'application.status') {
       const invalid = validateActionInput(operation, input);
       if (invalid) {
         sendJson(response, invalid.status ?? 400, invalid);
+        return;
+      }
+      if (selected) {
+        sendActionSuccess({ ok: true, value: discovery(activeConfig, activeBindings, await activeBindings.authenticate(request)) });
         return;
       }
       sendActionSuccess({ ok: true, value: {
@@ -721,7 +750,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         clients: clientBuilds.map(({ name, digest }) => ({ name, digest })),
         bindings: [
           ...operations.map(name => ({ operation: name, declared: true,
-            bound: name === 'application.status' || Boolean(activeBindings.actions[name]), checked: false })),
+            bound: actionBound(activeBindings, name), checked: false })),
           ...storeOperations.names.map(name => ({ operation: name, declared: true, bound: true, checked: false, path: storeMountPath })),
         ],
       } });

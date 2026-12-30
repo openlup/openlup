@@ -975,6 +975,36 @@ The continuation codec purpose-derives its signing key from the private
 keyring root supplied by `--quote-acceptance-key-file`. This composition uses
 the native order UUID for the opaque checkout journey.
 
+### Local storefront HTTP trial
+
+For a disposable US test store only, the local harness can pass
+`localStorefrontTrial: true` to `composeNativeBindings`. Use a database, the
+local test tax table, simulated payments, manual shipping and private message
+capture. Keep the public origin unset. The normal host leaves this trial off.
+This is an experimental interface with no release or Live support.
+
+Call `storefrontV1Path('application.status')` first. Use the same-origin
+action POST, cookies, starter request header and a UUIDv4 command key.
+Require `openlup.storefront/v1`, the expected configuration and database
+Sandbox mode. Stop on a redirect, mismatch or missing version.
+The existing unversioned paths remain available to existing clients.
+
+Read each fact separately. `supported` identifies an operation in this
+host profile and version. `bound` means the host connected an implementation.
+A provider refusal is unbound on both paths. `authorized` describes the
+current actor where the host can decide without a purchase. The host checks
+admission again for each action. `verified` needs current lifecycle evidence
+for the same scope and version. A legacy check cannot supply it.
+Treat `unknown` as missing evidence.
+
+Use `storefront.catalogue` and `offer.validate` with checkout scope requested
+on the quote. Show the returned total and renewal terms before acceptance.
+For `checkout.create`, send that scope in the checkout scope header. Keep the
+original command key and scope through uncertain results. Let the existing
+continuation controller own replay. `checkout.continuation` accepts only
+resume with the original scope. Use `checkout.payment` for inspection,
+`checkout.read` for order status and `account.read` for the signed-in buyer's
+subscriptions. The store owns login and simulation.
 
 ## Billing profiles and frozen invoice buyers
 

@@ -1,9 +1,13 @@
 import type { Operation } from './api.ts';
 
-/**
- * The request path of one starter action. Every client and command builds action paths here, and only here. This
- * module imports no package, so `./lifecycle` can use it before `npm ci`.
- */
+// Clients and lifecycle commands share this path owner, including before npm ci.
+const actionsRoot = '/api/actions/';
+export const storefrontV1Root = actionsRoot + 'v1/';
+
 export function actionPath(operation: Operation): string {
-  return `/api/actions/${operation}`;
+  return actionsRoot + operation;
+}
+
+export function storefrontV1Path(operation: Operation): string {
+  return storefrontV1Root + operation;
 }

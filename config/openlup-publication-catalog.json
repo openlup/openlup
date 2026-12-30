@@ -2482,6 +2482,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/storefront-v1.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/subscription-editors.ts",
       "class": "public-output"
     },

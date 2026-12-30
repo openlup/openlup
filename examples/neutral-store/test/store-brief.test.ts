@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -824,4 +825,75 @@ export function storeFromBrief(brief: StoreBrief, key: string, base: Omit<StoreI
     () => resolveEffectiveBriefProviders(legacyConfig, pathToFileURL(missingExportPath)),
     (error: unknown) => error instanceof Error && error.message.includes('starter_brief_providers_unreadable'),
   );
+});
+
+test('storefront v1 shares provider facts and rejects out-of-profile actions before dispatch', { skip }, async t => {
+  const { pendingBindings } = await import('../host/bindings.ts');
+  const { createApplication } = await import('../host/server.ts');
+  const { actionPath, storefrontV1Path } = await import('../shared/action-path.ts');
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), 'storefront-contract-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const brief = draft();
+  brief.tax.mode = 'us_exclusive_test_table';
+  brief.providers.tax = 'local-test-table';
+  writeFileSync(join(folder, 'hero.png'), png(4));
+  writeFileSync(join(folder, 'brief.json'), JSON.stringify({ ...brief, offer: { leadingMode: 'one_time' } }));
+  const { config } = await prepareBrief(root, join(folder, 'brief.json'));
+  const bindings = pendingBindings();
+  let calls = 0;
+  const refusal = async () => { calls++; return { ok: false as const, code: 'starter_provider_unbound' }; };
+  bindings.actions['checkout.create'] = Object.assign(refusal, { unboundProviderRefusal: true as const });
+  const server = createApplication(bindings, config, 0, { dataMode: 'database' }, []).listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const origin = `http://127.0.0.1:${address.port}`;
+  async function post(path: string, input: unknown = {}, headers: Record<string, string> = {}) {
+    const response = await fetch(origin + path, { method: 'POST', body: JSON.stringify(input), redirect: 'error',
+      headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1',
+        'idempotency-key': randomUUID(), ...headers } });
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return { status: response.status, body: await response.json() };
+  }
+  const legacy = () => post(actionPath('application.status'));
+  const status = () => post(storefrontV1Path('application.status'));
+  const legacyBound = async () => (await legacy()).body.value.bindings.find(
+    (item: { operation: string }) => item.operation === 'checkout.create').bound;
+  assert.equal(await legacyBound(), false);
+  assert.equal((await status()).status, 404);
+  Object.assign(bindings, { localStorefrontTrial: config, sandboxPayments: true, offlineMixedQuotes: true });
+  const first = await status();
+  assert.equal(first.status, 200);
+  assert.equal(first.body.value.contractVersion, 'openlup.storefront/v1');
+  assert.equal(first.body.value.configuration, config.id);
+  const operations = first.body.value.operations;
+  assert.equal(Object.keys(operations).length, 8);
+  assert.deepEqual(operations['checkout.create'], { supported: true, bound: false, authorized: 'unknown', verified: 'unknown' });
+  assert.equal(operations['account.read'].authorized, false);
+  bindings.authenticate = async () => ({ customerRef: 'buyer', operatorRef: null, principalRef: 'principal' });
+  assert.equal((await status()).body.value.operations['account.read'].authorized, true);
+  bindings.authenticate = pendingBindings().authenticate;
+  const denied = await post(storefrontV1Path('account.read'));
+  assert.equal(denied.body.code, 'customer_session_required');
+  for (const [operation, input, expected] of [
+    ['checkout.continuation', { action: 'abandon' }, 400], ['checkout.continuation', { action: 'resume' }, 400],
+    ['checkout.payment', { action: 'simulate' }, 400], ['checkout.payment', { action: 'inspect', outcome: 'captured' }, 400],
+    ['checkout.paymentSimulate', {}, 404], ['payment.simulate', {}, 404], ['checkout.recovery', {}, 404],
+    ['checkout.create', {}, 400], ['offer.validate', {}, 400], ['account.read', { saveOfferFor: 'another' }, 400],
+    ['operator.bundle', {}, 404], ['store.proposal', {}, 404], ['application.status', { extra: 1 }, 400],
+  ] as const) {
+    assert.equal((await post(storefrontV1Path(operation), input)).status, expected, operation);
+  }
+  const path = storefrontV1Path('application.status');
+  assert.equal((await post(path, {}, { 'idempotency-key': 'legacy-command-key' })).status, 400);
+  assert.equal((await post(path.replace('/v1/', '/v2/'))).status, 404);
+  assert.equal((await post(path, {}, { origin: 'https://other.example.test' })).status, 403);
+  bindings.actions['checkout.create'] = async () => { calls++; return { ok: false, code: 'starter_input_invalid' }; };
+  assert.equal(await legacyBound(), true);
+  assert.equal((await status()).body.value.operations['checkout.create'].bound, true);
+  bindings.sandboxPayments = false;
+  assert.equal((await status()).status, 404);
+  assert.equal((await post(storefrontV1Path('checkout.create'))).status, 404);
+  assert.equal(calls, 0);
 });
