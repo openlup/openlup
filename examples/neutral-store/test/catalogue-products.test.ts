@@ -5,7 +5,8 @@ import { CommerceQuoteError } from '@openlup/platform/pricing';
 import { market } from '../owned/market.config.ts';
 import { selectDemoConfiguration } from './fixtures/demo-store.ts';
 import { mapStarterPresentation } from '../shared/catalogue-presentation.ts';
-import { publishedToStarterProducts, readStarterProducts, selectCatalogueProduct } from '../shared/catalogue-products.ts';
+import { composeCatalogueStorefront, publishedToStarterProducts, readStarterProducts } from '../host/catalogue-storefront.ts';
+import { selectCatalogueProduct } from '../shared/catalogue-products.ts';
 import { smallestCart, validateCart, type Cart } from '../shared/offer.ts';
 import type { Product } from '../shared/config.ts';
 
@@ -149,7 +150,6 @@ test('published subscriptions use checkout cadence, line minimum and plan and st
 });
 
 test('the classic template matches one issued revision before projection and keeps its reference server-side', async () => {
-  const { composeCatalogueStorefront } = await import('../host/catalogue-storefront.ts');
   const { storefrontCatalogueResult } = await import('../shared/account-operation-schemas.ts');
   const { evaluateOffer } = await import('../shared/offer.ts');
   const product = raw.products[0]!, { productId } = product;
@@ -237,7 +237,6 @@ for (const [fixtures, internal] of [[internalCases, true], [globalCases, false]]
   });
 }
 test('a quote refusal means no offer, and a failure to read is named without hiding the other offer', async context => {
-  const { composeCatalogueStorefront } = await import('../host/catalogue-storefront.ts');
   const { quoteProduct } = await import('../host/quote-composition.ts');
   const [product] = config.offer.products, atTime = '2026-01-01T00:00:00.000Z', asked: (number | null)[] = [];
   assert.ok(product);
@@ -299,7 +298,6 @@ test('invalid identifier scheme, length and non-digit values are internal', () =
 });
 
 test('the native walk shares quote capacity, binds cursor and head, and counts off-offer rows', async () => {
-  const { composeCatalogueStorefront } = await import('../host/catalogue-storefront.ts');
   const { editorProducts } = await import('../host/editor-catalogue.ts');
   const { starterQuoteCatalogMaxItems } = await import('../shared/offer.ts');
   const budget = starterQuoteCatalogMaxItems - new Set(editorProducts(config).map(item => item.sku)).size;
