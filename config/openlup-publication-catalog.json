@@ -4214,6 +4214,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/api/subscription-limits.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/api/subscription.api.md",
       "class": "public-output"
     },
@@ -4767,6 +4771,10 @@
     },
     {
       "path": "packages/core/src/subscription/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/subscription/limits/index.ts",
       "class": "public-output"
     },
     {
@@ -9355,6 +9363,10 @@
     },
     {
       "path": "packages/platform/src/marketing/contracts/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/marketing/contracts/offer.ts",
       "class": "public-output"
     },
     {

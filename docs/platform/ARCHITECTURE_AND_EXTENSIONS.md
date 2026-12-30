@@ -226,10 +226,12 @@ The browser-safe `@openlup/platform/marketing` entry also owns JSON-LD
 serialization and graph construction, URL/hreflang derivation, ordered head data
 and plain contact/legal projections. Applications supply identity, origin,
 locale, images, routes, document wording and processor disclosures. The type-only
-`@openlup/platform/marketing/contracts` entry carries the shared organization and
-content-slot shapes without runtime initialization. Neither entry selects a head
-renderer, reads an environment or route manifest, or installs a provider client;
-the host owns document mutation and local content policy. Package browser proofs
+`@openlup/platform/marketing/contracts` entry carries organization, content slot and
+formatted offer types without runtime initialization. Import `ProductOfferFacts`
+there when only the type is needed. The marketing entry still exports that type.
+Use `@openlup/platform/catalog/contracts` for `CatalogQuantity`.
+The marketing entries leave rendering, environment and route configuration,
+provider clients, document mutation and content policy to the host. Package browser proofs
 and the cold installed consumer exercise these boundaries.
 
 Both privacy factories preserve structural compatibility with identity's
@@ -704,7 +706,9 @@ The storefront proof registry lives at `storefront/registry`. The platform
 module graph marks its nested entry `internal: true`, and the package boundary
 check requires it to stay outside the npm export map. Lifecycle and storefront
 test support reach it through its `index.ts` via their declared graph edges.
-The stable storefront browser entry is isolated from the registry.
+The registry owns the flow, capability and finding types. Lifecycle re-exports
+them for existing consumers. The registry depends only on the storefront anchor
+type. The stable storefront browser entry is isolated from the registry.
 
 The later foundation implementation must enforce these boundaries through
 existing ESLint and import-map tests, using ast-grep only for a gap those cannot

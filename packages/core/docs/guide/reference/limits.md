@@ -29,8 +29,10 @@ for the installation boundary.
 ## Subscription cadence representation
 
 Fresh platform quotes, order drafts and editor results accept **1 through 3660
-whole days** (ten years). `MAX_CADENCE_DAYS` is exported from
-`@openlup/core/subscription`. This admission limit avoids timestamp and settlement
+whole days** (ten years). Import `MAX_CADENCE_DAYS` from
+`@openlup/core/subscription/limits` to validate a form without loading the
+subscription engine. The original `@openlup/core/subscription` export remains
+available. This admission limit avoids timestamp and settlement
 integer overflows, with room for lateness. Applications choose offered cadences
 in owned configuration.
 
@@ -309,8 +311,8 @@ address tuple returns `starter_acquisition_seed_conflict` and rolls back.
 
 | Action | What happens | Refusal code |
 | --- | --- | --- |
-| Take real payments, set up a payment method or replace a card in the starter | The starter binds sandbox attempts only. The native provider store and method-setup lane require a complete installed database catalogue and explicit host composition; installing them does not enable these starter actions. | `native_prepared_attempt_store_unsupported` |
-| Use native cumulative refunds or absence reopening | These installed native capabilities are supported with the complete catalogue and explicit host/provider composition. Absence auto-reopen stays off by default. The starter remains sandbox-only; refund creation needs an adapter that supports it, and live-provider activation is separate. Refund evidence does not cancel subscription service. | —; host composition required |
+| Take real payments, set up a payment method or replace a card in the starter | The starter uses sandbox attempts by default. The opt-in [box and extra test](../how-to/build/bundles.md#test-a-one-time-box-and-one-extra) uses a test card account outside the US and cannot take live payments. The native provider store and method-setup lane require a complete installed database catalogue and explicit host composition; installing them does not enable these starter actions. | `native_prepared_attempt_store_unsupported` |
+| Use native cumulative refunds or absence reopening | These installed native capabilities are supported with the complete catalogue and explicit host/provider composition. Absence auto-reopen stays off by default. The default starter uses the sandbox. Refund creation needs an adapter that supports it, and live-provider activation is separate. Refund evidence does not cancel subscription service. | —; host composition required |
 | Add another native payment provider | The native rail supports the two reference payment providers through declarative provider profiles. A third provider needs a profile declaration plus its adapter. The supplied portable composition selects card provider only. | —; follow-up required |
 | Use an email address alone to access an existing purchase | Guest checkout is available, but existing-order access needs an owned customer session or an admitted recovery link. A recovery link grants no account or subscription-command access. | `customer_session_required` for account actions; `starter_recovery_unavailable` for unavailable recovery authority |
 | Change the address of a parcel already in flight through the customer action | The destination change applies from the next parcel; the parcel in flight keeps its address. | —; result `applied_from_next_parcel` |
@@ -901,7 +903,9 @@ live payment integration.
 
 Use [virtual bundles](../how-to/build/bundles.md#sell-a-virtual-bundle) for a
 priced kit or a constrained choice of physical SKUs. Enable the card in a
-tax-inclusive v2 sandbox with explicit prices. A subscription bundle
+tax-inclusive v2 sandbox with explicit prices. A non-US native host can
+also [test one box and one extra](../how-to/build/bundles.md#test-a-one-time-box-and-one-extra)
+with an explicitly bound test card account. A subscription bundle
 requires introductory offers to be off. The v1 [configurator](../how-to/build/own-the-client.md#quiz-to-cart-without-replacing-the-buyers-selection)
 can still select ordinary SKUs in one mode. It cannot accept a bundle code.
 

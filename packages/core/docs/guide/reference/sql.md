@@ -357,6 +357,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261227140015_renewal_sale_retry.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/sql/20261227140015_renewal_sale_retry.sql) |
 | [`20261227140016_renewal_dispatch_and_capture.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/sql/20261227140016_renewal_dispatch_and_capture.sql) |
 | [`20261227140018_return_contents_received_condition.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/sql/20261227140018_return_contents_received_condition.sql) |
+| [`20261227140020_gross_box_payment.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/sql/20261227140020_gross_box_payment.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |

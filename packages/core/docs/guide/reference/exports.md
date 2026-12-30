@@ -24,6 +24,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./shipping` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/shipping.api.md) |
 | `./standard-schema` | kernel | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/standard-schema.api.md) |
 | `./subscription` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/subscription.api.md) |
+| `./subscription/limits` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/subscription-limits.api.md) |
 | `./testing` | testing | testing | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/testing.api.md) |
 <!-- /generated:exports:core -->
 

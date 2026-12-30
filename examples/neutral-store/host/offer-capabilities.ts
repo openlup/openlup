@@ -3,7 +3,7 @@ import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from
 import { z } from 'zod';
 import { bundleCards, supportsDiscountCode } from '../shared/cart-draft.ts';
 import type { StoreConfig } from '../shared/config.ts';
-import { benefitRestriction, parseCheckoutCart, selectionPaymentRestriction, selectionRestriction, validateCheckoutCart } from '../shared/offer.ts';
+import { benefitRestriction, grossBoxAndExtra, parseCheckoutCart, selectionPaymentRestriction, selectionRestriction, validateCheckoutCart } from '../shared/offer.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import { declaredMixedChannel, referenceCardProvider } from './us-exclusive-tax.ts';
 
@@ -57,12 +57,17 @@ function cartDecisions(config: StoreConfig, input: z.infer<typeof proposal> | un
   const requirePayment = (verify: string) => decision(input.payment ? 'blocked' : 'unknown', 'payment_channel_required',
     'Identify the intended payment channel and verify its host binding.', verify, 'paymentChannel');
   if (selected && !net && !paymentUnknown) {
-    const restriction = selectionPaymentRestriction(config, input.payment === 'sandbox');
+    const restriction = selectionPaymentRestriction(config, input.payment === 'sandbox', selected, true);
     if (restriction) return cannotQuote(restriction, 'Use the sandbox for this selection or evaluate a separate V1 cart.', 'providerSelection');
   }
   const codes = operationTypes['offer.validate'].input.shape.promoCodes.safeParse(input.promoCodes, { jitless: true });
   if (!codes.success || (codes.data?.length && !supportsDiscountCode(selected ?? admitted.cart, config)))
     return cannotQuote('starter_promotion_codes_unsupported', 'Check one code on a gross one-time cart without bundles.');
+  if (selected && input.payment === 'provider' && grossBoxAndExtra(config, selected)) {
+    const binding = (verify: string) => decision('unknown', 'host_binding_required',
+      'Check the gross box test card account and installed checkout writer.', verify, 'grossBoxPayment');
+    return { display, quote: binding(checkQuote), purchase: binding(checkPurchase) };
+  }
   if (admitted.cart.mode === 'subscription') {
     if (input.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY)
       return cannotQuote('acquisition_terms_capability_required', 'Use a client that reviews subscription-acquisition.v1 terms.', 'acquisitionCapability');

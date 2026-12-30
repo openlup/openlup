@@ -3,7 +3,7 @@ import { isPolish } from './locales.ts';
 import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { estimateOffer } from './offer-estimate.ts';
-import type { ProductOfferFacts } from '@openlup/platform/marketing';
+import type { ProductOfferFacts } from '@openlup/platform/marketing/contracts';
 
 export interface ExpectedTotal {
   amountMinor: number;
@@ -380,9 +380,18 @@ export function benefitRestriction(config: StoreConfig, benefit: 'intro' | 'coup
 }
 
 /** Fresh native V2 quotes and purchases. A retained receipt keeps its original payment channel. */
-export function selectionPaymentRestriction(config: StoreConfig, sandboxWrites: boolean | undefined) {
+/** One single-purchase box and one separately priced item, in either order. */
+export function grossBoxAndExtra(config: StoreConfig, selection: PurchaseSelection): boolean {
+  return config.offer.purchaseSelectionVersion === 2 && config.purchase.taxBasis !== 'tax_exclusive'
+    && config.market.country !== 'US' && !selection.subscription && selection.lines.length === 2
+    && selection.lines.every(line => line.mode === 'one_time' && line.quantity === 1)
+    && selection.lines.filter(line => line.bundle).length === 1;
+}
+
+export function selectionPaymentRestriction(config: StoreConfig, sandboxWrites: boolean | undefined, selection?: PurchaseSelection, grossBoxBound?: boolean) {
   if (config.offer.purchaseSelectionVersion !== 2) return 'v2_disabled';
-  if (config.purchase.taxBasis !== 'tax_exclusive' && !sandboxWrites) return 'v2_sandbox_only';
+  if (config.purchase.taxBasis !== 'tax_exclusive' && !sandboxWrites
+    && !(grossBoxBound && selection && grossBoxAndExtra(config, selection))) return 'v2_sandbox_only';
   return null;
 }
 
