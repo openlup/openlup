@@ -316,6 +316,8 @@ describe("accounting HTTP client transport hardening", () => {
     for (const lookup of [false, true]) {
       await expect(send(row("-10.7999999999999999"), lookup)).rejects.toMatchObject(mismatch);
       await expect(send(row("-10.8000000000000001", false), lookup)).rejects.toMatchObject(mismatch);
+      const invalidId = row("-10.7999999999999999").replace('"id":42', '"id":{"toString":1}');
+      await expect(send(invalidId, lookup)).rejects.toMatchObject({ kind: "blocked", message: "accounting_correction_recovery_unknown" });
       await expect(send(row("-10800e-3"), lookup)).resolves.toMatchObject({ raw: { price_gross: -10.8 } });
     }
     fetchImpl.mockResolvedValueOnce(new Response(`[${row("-10.7999999999999999")}]`));

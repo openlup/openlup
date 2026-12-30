@@ -177,7 +177,8 @@ function checkCorrectionReceipt(
     || parents.some(key => !matchesId(raw[key], parent))) {
     correctionConflict("accounting_correction_parent_mismatch");
   }
-  if ((providerInvoiceId !== undefined && (!providerInvoiceId.trim() || providerInvoiceId === parent
+  if ((raw.id != null && typeof raw.id === "object")
+    || (providerInvoiceId !== undefined && (!providerInvoiceId.trim() || providerInvoiceId === parent
     || ("id" in raw && !matchesId(raw.id, providerInvoiceId))))
     || (oid !== undefined && (recovery || "oid" in raw) && raw.oid !== oid)) {
     correctionConflict("accounting_correction_recovery_unknown");

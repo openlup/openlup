@@ -91,7 +91,7 @@ export function createFakturowniaClient(
       ));
       if (matches.length === 0) throw Object.assign(new Error("fakturownia_invoice_lookup_oid_mismatch"), { kind: "blocked" });
       if (matches.length > 1) throw Object.assign(new Error("fakturownia_invoice_lookup_ambiguous"), { kind: "blocked" });
-      return mapInvoiceResult(matches[0]);
+      return mapInvoiceResult(matches[0], purpose);
     },
 
     async createCorrection(payload) {
@@ -99,7 +99,7 @@ export function createFakturowniaClient(
         method: "POST",
         body: JSON.stringify(withApiToken(payload, config.apiToken)),
       }, { correction: true });
-      return mapInvoiceResult(body);
+      return mapInvoiceResult(body, "correction");
     },
 
     // Delivers to the document's own buyer_email; a 2xx does not prove the
@@ -443,8 +443,11 @@ export class MissingInvoiceIdError extends Error {
   }
 }
 
-function mapInvoiceResult(body: unknown): FakturowniaInvoiceResult {
+function mapInvoiceResult(body: unknown, purpose?: "correction"): FakturowniaInvoiceResult {
   const invoice = body && typeof body === "object" ? body as Record<string, unknown> : {};
+  // An object ID can throw during coercion. Pass the receipt to the same
+  // correction checks as a missing ID before deciding whether lookup is safe.
+  if (purpose === "correction" && typeof invoice.id === "object") throw new MissingInvoiceIdError(invoice);
   const id = String(invoice.id ?? "");
   if (!id) throw new MissingInvoiceIdError(invoice);
   return {
