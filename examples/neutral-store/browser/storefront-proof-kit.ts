@@ -1283,7 +1283,7 @@ type StorefrontRunContext = StorefrontRunEntry & { configuration: string; tier: 
 
 /** Index complete manifest coordinates even when repeated entries make a verdict ineligible for credit. */
 export async function readStorefrontRunContexts(root: string, filenames: readonly string[]) {
-  const contexts = new Map<string, { runs: StorefrontRunContext[]; cause?: string }>();
+  const contexts = new Map<string, { runs: StorefrontRunContext[]; cause?: string; runFailure?: string }>();
   const filenameSet = new Set(filenames);
   for (const filename of filenames) {
     if (!filename.startsWith('run-') || !filename.endsWith('.json')) continue;
@@ -1319,7 +1319,7 @@ export async function readStorefrontRunContexts(root: string, filenames: readonl
         context.cause = 'The manifest record needs an explicit valid configuration and tier.';
       }
       if (previous) context.cause = 'More than one manifest record names this verdict.';
-      if (failedCause) context.cause = failedCause;
+      if (failedCause) context.runFailure = failedCause;
       contexts.set(basename, context);
     }
   }
