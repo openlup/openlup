@@ -1,9 +1,9 @@
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
-import type { ProductOfferFacts } from '@openlup/platform/marketing';
 import { captureRecoveryEntry } from '@starter/shared/account-client';
 import { captureCompletionEntry } from '@starter/shared/checkout-browser';
 import { selectCatalogueProduct } from '@starter/shared/cart-draft';
 import type { StarterCatalogueItem } from '@starter/shared/catalogue-products';
+import type { PageOffer } from '@starter/shared/offer';
 import { isPolish, matchesOwnedClientPrefix, resolveRoute, routes } from '@starter/shared/routes';
 import { configuration, storefrontCatalogue } from '@starter/shared/transport';
 import './style.css';
@@ -17,18 +17,16 @@ import { ConfiguratorView } from './configurator';
 import { CompletionView } from './recovery';
 import { CatalogView, HomeView, NotFoundView, ProductView, StoreHeader } from './storefront-views';
 
-function readSsrState(): {
+type SsrState = {
   catalogueProducts?: readonly StarterCatalogueItem[];
   catalogueError?: string | null;
-  offersBySku?: Readonly<Record<string, readonly ProductOfferFacts[]>>;
-} | null {
+  offersBySku?: Readonly<Record<string, readonly PageOffer[]>>;
+};
+
+function readSsrState(): SsrState | null {
   try {
     const raw = document.querySelector('script[data-openlup-ssr]')?.textContent;
-    return raw ? JSON.parse(raw) as {
-      catalogueProducts?: readonly StarterCatalogueItem[];
-      catalogueError?: string | null;
-      offersBySku?: Readonly<Record<string, readonly ProductOfferFacts[]>>;
-    } : null;
+    return raw ? JSON.parse(raw) as SsrState : null;
   } catch {
     return null;
   }
