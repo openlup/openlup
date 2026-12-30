@@ -1,5 +1,6 @@
 /** Browser-safe operational contracts, validation and operator projections. */
 export * from "./contracts/index.js";
+export { toolInputSchema } from "./validation.js";
 export * from "./schemas.js";
 export * from "./adminAlertsSchemas.js";
 export * from "./adminAlertsView.js";

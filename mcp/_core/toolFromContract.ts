@@ -1,5 +1,5 @@
 import type { ZodType } from "zod";
-import { toolInputSchema } from "@openlup/platform/operations/server";
+import { toolInputSchema } from "@openlup/platform/operations";
 import type { BffClient } from "./bffClient.js";
 
 export { toolInputSchema };

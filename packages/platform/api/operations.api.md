@@ -631,6 +631,7 @@ export declare class PlatformControlPlaneUnavailableError extends Error {
 ```ts
 /** Browser-safe operational contracts, validation and operator projections. */
 export * from "./contracts/index.js";
+export { toolInputSchema } from "./validation.js";
 export * from "./schemas.js";
 export * from "./adminAlertsSchemas.js";
 export * from "./adminAlertsView.js";
@@ -784,6 +785,8 @@ export declare const platformControlPlaneMutationResponseSchema: z.ZodObject<{
 ## dist/operations/validation.d.ts
 
 ```ts
-import { z } from "zod";
+import { z, type ZodType } from "zod";
 export { z };
+/** Project a tool contract as inline Draft 7 JSON Schema. */
+export declare function toolInputSchema(schema: ZodType, io?: "input" | "output"): Record<string, unknown>;
 ```

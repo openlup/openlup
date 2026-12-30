@@ -684,6 +684,9 @@ describe("package source boundary", () => {
 
 it("keeps the settings tool registry private and serves MCP through the command with an input stream", async () => {
   const operations = await import("@openlup/platform/operations/server");
+  const portable = await import("@openlup/platform/operations");
+  expect(portable.toolInputSchema).toBe(operations.toolInputSchema);
+  expect(portable).not.toHaveProperty("runSettingsCommand");
   for (const name of ["settingsReadTools", "listSettings", "showSetting", "explainSetting", "previewSetting",
     "invalidSettingsCommand", "refuseSettingsPreview", "settingsMcpTools", "callSettingsTool", "runSettingsMcp", "settingsMcpContext"]) {
     expect(operations).not.toHaveProperty(name);

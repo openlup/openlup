@@ -10,6 +10,30 @@ import {
 import { createToolRegistry } from "./registry.js";
 import type { McpToolDefinition } from "./toolFromContract.js";
 
+vi.mock("@openlup/platform/operations/server", () => {
+  throw new Error("Tool schema projection must work without the operations server");
+});
+
+it("projects inline Draft 7 inputs without loading the settings server", async () => {
+  const { toolInputSchema } = await import("./toolFromContract.js");
+  const shared = z.string().default("draft");
+  const contract = z.strictObject({ first: shared, second: shared });
+  const expected = {
+    $schema: "http://json-schema.org/draft-07/schema#",
+    type: "object",
+    properties: {
+      first: { type: "string", default: "draft" },
+      second: { type: "string", default: "draft" },
+    },
+    additionalProperties: false,
+  };
+  expect(toolInputSchema(contract)).toEqual(expected);
+  expect(toolInputSchema(contract, "output")).toEqual({ ...expected, required: ["first", "second"] });
+  const transformed = z.string().transform(Number);
+  expect(toolInputSchema(transformed)).toMatchObject({ type: "string" });
+  expect(() => toolInputSchema(transformed, "output")).toThrow(/transform/i);
+});
+
 const schema = z.object({ mode: z.enum(["commit", "dry_run"]).default("commit"), name: z.string() }).strict();
 
 function tool(overrides: Partial<McpToolDefinition> = {}): McpToolDefinition {
