@@ -306,6 +306,11 @@ const WORKFLOW_MANAGED_SERVICES_INPUTS = [
   'config/ci-images.json',
 ];
 const WORKFLOW_REFERENCE_BUILD_INPUTS = [
+  'examples/neutral-store/client/',
+  'examples/neutral-store/shared/',
+  'examples/neutral-store/templates/',
+  'examples/storefront-fixture-ui/',
+  'scripts/check-client-secret-boundary.ts',
   'src/',
   'server/',
   'api/',

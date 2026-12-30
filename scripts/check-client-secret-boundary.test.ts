@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkClientSecretBoundary } from "./check-client-secret-boundary.js";
+import { checkClientDistributionBoundary, checkClientSecretBoundary } from "./check-client-secret-boundary.js";
 
 const PROC_ENV = ["process", "env"].join(".");
 const META_ENV = ["import", "meta", "env"].join(".");
@@ -103,5 +103,55 @@ describe("checkClientSecretBoundary AST guard (MED-16)", () => {
     const findings = checkClientSecretBoundary(root);
     expect(findings.some((f) => f.file === "server/bad.ts" && f.message.includes("testSupport"))).toBe(true);
     expect(findings.some((f) => f.file === "src/badDynamic.ts" && f.message.includes("testSupport"))).toBe(true);
+  });
+});
+
+describe("direct client distribution imports", () => {
+  const catalog = "config/license-boundaries.json";
+  const template = "examples/neutral-store/templates/owned-client/unit/src/env.d.ts";
+  const shared = "examples/neutral-store/shared/config.mts";
+  function inventory(root: string, existingImports: string[][] = []) {
+    const baseline = JSON.parse(readFileSync(catalog, "utf8"));
+    writeSource(root, catalog, JSON.stringify({ ...baseline, existingImports }));
+  }
+
+  it("requires a valid inventory and rejects stale exceptions", () => {
+    const root = makeTempRoot();
+    expect(checkClientDistributionBoundary(root)[0]?.file).toBe(catalog);
+    writeSource(root, catalog, "{}");
+    expect(checkClientDistributionBoundary(root)[0]?.file).toBe(catalog);
+    inventory(root, [["src/old.ts", "type", "@openlup/core/payment"]]);
+    expect(checkClientDistributionBoundary(root)[0]?.message).toContain("stale");
+  });
+
+  it("keeps the existing type edge without permitting a runtime edge or a different caller", () => {
+    const root = makeTempRoot();
+    inventory(root, [[shared, "type", "@openlup/core/payment"]]);
+    writeSource(root, shared, 'import type { X } from "@openlup/core/payment";');
+    writeSource(root, template, 'type T = import("@openlup/platform/storefront").PaymentElementBinding;');
+    writeSource(root, "src/view.ts", 'export { view } from "./view-data"; import "@starter/shared/api";');
+    expect(checkClientDistributionBoundary(root)).toEqual([]);
+    writeSource(root, shared, 'import { X } from "@openlup/core/payment";');
+    writeSource(root, template, 'type T = import("@openlup/core/payment").X;');
+    expect(checkClientDistributionBoundary(root).map(f => f.file).sort()).toEqual([shared, template, catalog].sort());
+  });
+
+  it("refuses new engine, host, tool, test and unresolved imports at the source", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    for (const [file, text] of [
+      ["src/foo.ts", 'export * from "@openlup/outbox";'],
+      ["src/a.cts", 'import x = require("node:fs");'],
+      ["src/b.cjs", 'require("fs/promises")'],
+      ["src/c.ts", 'import "@/app/../app/renderStream.js";'],
+      ["src/d.mjs", 'import(target)'],
+      ["src/e.ts", 'import "../packages/core/src/index.ts";'],
+      ["packages/ui/src/index.ts", 'export type { A } from "@openlup/platform/commerce/server";'],
+      ["packages/platform/src/storefront/x.ts", 'import "./testing/index.js";'],
+      [shared, 'import("./../host/server.ts")'],
+      [template, 'type T = import("@starter/shared/selling-conditions").T;'],
+      ["examples/storefront-fixture-ui/blocks/src/tester.tsx", 'import "./entry-server";'],
+    ] as const) writeSource(root, file, text);
+    expect(checkClientDistributionBoundary(root)).toHaveLength(11);
   });
 });

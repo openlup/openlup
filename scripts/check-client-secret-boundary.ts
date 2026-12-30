@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { isBuiltin } from "node:module";
+import { join, posix, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { z } from "zod";
 
-const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx"]);
+const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"]);
 const SERVER_SECRET_IDENTIFIER = /\b(?!VITE_SUPABASE_ANON_KEY\b)(?!VITE_SUPABASE_PUBLISHABLE_KEY\b)(?!VITE_STRIPE_PUBLISHABLE_KEY\b)[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|SERVICE_ROLE|API_KEY)[A-Z0-9_]*\b/;
 const PUBLIC_SECRET_IDENTIFIER = /\bVITE_[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|SERVICE_ROLE|API_KEY)[A-Z0-9_]*\b/;
 const ALLOWED_CLIENT_IDENTIFIERS = new Set([
@@ -24,6 +26,7 @@ const CLIENT_EXCLUDED_PREFIXES = [
   `packages${sep}platform${sep}src${sep}storefront${sep}testing${sep}`,
   `examples${sep}storefront-fixture-ui${sep}exclusive-fixture-host.js`,
   `examples${sep}storefront-fixture-ui${sep}playwright.config.js`,
+  `examples${sep}storefront-fixture-ui${sep}blocks${sep}vite.config.mjs`,
 ];
 
 /**
@@ -144,7 +147,7 @@ function isSourceFile(path: string): boolean {
 }
 
 function isTestPath(path: string): boolean {
-  return /(?:^|[./])(?:test|spec)\.[tj]sx?$/.test(path) || path.includes(`${sep}tests${sep}`);
+  return /(?:^|[./])(?:test|spec)\.[cm]?[tj]sx?$/.test(path) || path.includes(`${sep}tests${sep}`);
 }
 
 function isExcludedClientPath(rel: string): boolean {
@@ -170,7 +173,7 @@ function listFiles(root: string): string[] {
 function scriptKindForPath(filePath: string): ts.ScriptKind {
   if (filePath.endsWith(".tsx")) return ts.ScriptKind.TSX;
   if (filePath.endsWith(".jsx")) return ts.ScriptKind.JSX;
-  if (filePath.endsWith(".js")) return ts.ScriptKind.JS;
+  if (/\.[cm]?js$/u.test(filePath)) return ts.ScriptKind.JS;
   return ts.ScriptKind.TS;
 }
 
@@ -224,7 +227,17 @@ function hasEnvDestructuringBinding(pattern: ts.BindingName): boolean {
   });
 }
 
+function isModuleCall(node: ts.CallExpression): boolean {
+  const callee = node.expression;
+  return callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require");
+}
+
 function extractModuleSpecifier(node: ts.Node): string | null {
+  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteralLike(node.argument.literal)) {
+    return node.argument.literal.text;
+  }
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)
+    && ts.isStringLiteralLike(node.moduleReference.expression)) return node.moduleReference.expression.text;
   if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
     return node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)
       ? node.moduleSpecifier.text
@@ -233,13 +246,7 @@ function extractModuleSpecifier(node: ts.Node): string | null {
   if (ts.isCallExpression(node) && node.arguments.length >= 1) {
     const firstArg = node.arguments[0]!;
     if (!ts.isStringLiteralLike(firstArg)) return null;
-    const callee = node.expression;
-    if (
-      callee.kind === ts.SyntaxKind.ImportKeyword
-      || (ts.isIdentifier(callee) && callee.text === "require")
-    ) {
-      return firstArg.text;
-    }
+    if (isModuleCall(node)) return firstArg.text;
   }
   return null;
 }
@@ -355,8 +362,119 @@ export function checkClientSecretBoundary(root = process.cwd()): BoundaryFinding
   return findings;
 }
 
+// File roles follow the shipped and copied entry points. A server or build
+// entry can live beside browser sources without becoming a browser import.
+const DISTRIBUTION_ROOTS = [
+  ...CLIENT_BOUNDARY_DIRS,
+  "examples/neutral-store/shared",
+  "examples/neutral-store/templates",
+] as const;
+const SERVER_FILES = [
+  "src/app/renderStream.ts",
+  "src/public-reference/entry-server.tsx",
+  "examples/neutral-store/templates/owned-client/unit/src/entry-server.tsx",
+  "examples/storefront-fixture-ui/blocks/src/entry-server.tsx",
+  "examples/storefront-fixture-ui/exclusive-fixture-host.js",
+] as const;
+const TOOL_FILES = [
+  "examples/neutral-store/shared/selling-conditions.ts",
+  "examples/neutral-store/templates/owned-client/unit/vite.config.mjs",
+  "examples/storefront-fixture-ui/blocks/vite.config.mjs",
+  "examples/storefront-fixture-ui/playwright.config.js",
+] as const;
+const TEST_ROOTS = ["src/test", "src/lib/testSupport", "packages/platform/src/storefront/testing"] as const;
+const inventoryFile = "config/license-boundaries.json";
+const inventorySchema = z.strictObject({
+  currentLicense: z.literal("Apache-2.0"),
+  surfaces: z.record(z.enum([...DISTRIBUTION_ROOTS, ...SERVER_FILES, ...TOOL_FILES, ...TEST_ROOTS]), z.strictObject({
+    owner: z.string().trim().min(1),
+    targetTier: z.enum(["browser", "copyable", "generated", "shared", "server", "tooling", "test"]),
+  })).refine(surfaces =>
+    SERVER_FILES.every(file => surfaces[file].targetTier === "server")
+    && TOOL_FILES.every(file => surfaces[file].targetTier === "tooling")
+    && TEST_ROOTS.every(file => surfaces[file].targetTier === "test")
+    && DISTRIBUTION_ROOTS.every(dir => ["browser", "copyable", "generated", "shared"].includes(surfaces[dir].targetTier)),
+  "Match browser, server, test and tooling roles to their entry points."),
+  existingImports: z.array(z.tuple([z.string(), z.enum(["type", "runtime"]), z.string()])),
+});
+
+function typeOnly(node: ts.Node): boolean {
+  if (ts.isImportTypeNode(node)) return true;
+  if (ts.isImportEqualsDeclaration(node)) return node.isTypeOnly;
+  if (ts.isExportDeclaration(node)) {
+    const clause = node.exportClause;
+    return node.isTypeOnly || !!(clause && ts.isNamedExports(clause) && clause.elements.length && clause.elements.every(e => e.isTypeOnly));
+  }
+  if (!ts.isImportDeclaration(node) || !node.importClause) return false;
+  const { isTypeOnly, name, namedBindings } = node.importClause;
+  return isTypeOnly || !!(!name && namedBindings && ts.isNamedImports(namedBindings)
+    && namedBindings.elements.length && namedBindings.elements.every(e => e.isTypeOnly));
+}
+
+function moduleStem(file: string): string {
+  return file.replace(/(?:\.d)?\.[cm]?[jt]sx?$/u, "");
+}
+
+const nonClientModules = new Set([...SERVER_FILES, ...TOOL_FILES].map(moduleStem));
+
+// Other Platform entries contain mixed runtime and persistence contracts.
+// Keep existing callers explicit until a portable entry replaces each edge.
+function restrictedImport(file: string, raw: string): boolean {
+  const name = raw.split(/[?#]/u, 1)[0]!;
+  if (isBuiltin(name) || /^(?:node:|pg(?:\/|$)|react-dom\/server(?:\.|$))/u.test(name)) return true;
+  if (name.startsWith("@openlup/")) {
+    return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|platform\/(?:storefront|[a-z-]+\/(?:contracts|read-contracts)|pricing\/browser))$/u.test(name);
+  }
+  const path = name.startsWith("@/") ? posix.join("src", name.slice(2))
+    : name.startsWith("@starter/shared/") ? posix.join("examples/neutral-store/shared", name.slice("@starter/shared/".length))
+    : name.startsWith(".") ? posix.join(posix.dirname(file), name)
+    : name.startsWith("/") ? posix.normalize(name).slice(1) : null;
+  if (path === null) return false;
+  return nonClientModules.has(moduleStem(path))
+    || path.startsWith("api/")
+    || /(?:^|\/)(?:server|host|scripts|testing|tests?|testSupport|__tests__)(?:\/|$)/u.test(path)
+    || /(?:^|\/)packages\/(?:core|outbox|platform(?!\/src\/storefront\/))(?:\/|$)/u.test(path)
+    || /(?:\.test|\.spec|\.server)$/u.test(moduleStem(path))
+    || path.startsWith("../");
+}
+
+export function checkClientDistributionBoundary(root = process.cwd()): BoundaryFinding[] {
+  let inventory: z.infer<typeof inventorySchema>;
+  try {
+    inventory = inventorySchema.parse(JSON.parse(readFileSync(join(root, inventoryFile), "utf8")));
+  } catch (error) {
+    return [{ file: inventoryFile, line: 1, message: "Restore the client distribution inventory. " + String(error) }];
+  }
+  const findings: BoundaryFinding[] = [];
+  const allowed = new Set(inventory.existingImports.map(edge => JSON.stringify(edge)));
+  if (allowed.size !== inventory.existingImports.length) {
+    return [{ file: inventoryFile, line: 1, message: "Remove duplicate client exceptions." }];
+  }
+  const stale = new Set(allowed);
+  for (const dir of DISTRIBUTION_ROOTS) for (const file of listFiles(join(root, dir))) {
+    const rel = relative(root, file).split(sep).join("/");
+    if (isTestPath(rel) || TEST_ROOTS.some(path => rel.startsWith(path + "/"))
+      || [...SERVER_FILES, ...TOOL_FILES].some(path => rel === path)) continue;
+    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, scriptKindForPath(file));
+    function visit(node: ts.Node): void {
+      const specifier = extractModuleSpecifier(node);
+      if (specifier === null && ts.isCallExpression(node) && isModuleCall(node)) {
+        findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a literal client import or move module loading to the host." });
+      } else if (specifier !== null && restrictedImport(rel, specifier)) {
+        const edge = JSON.stringify([rel, typeOnly(node) ? "type" : "runtime", specifier]);
+        if (allowed.has(edge)) stale.delete(edge);
+        else findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a browser contract or move this dependency to the host. " + edge });
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+  }
+  for (const edge of stale) findings.push({ file: inventoryFile, line: 1, message: "Remove stale client exception " + edge });
+  return findings;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const findings = checkClientSecretBoundary();
+  const findings = [...checkClientSecretBoundary(), ...checkClientDistributionBoundary()];
   for (const finding of findings) {
     console.error(`${finding.file}:${finding.line}: ${finding.message}`);
   }

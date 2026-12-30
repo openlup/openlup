@@ -770,6 +770,10 @@
       "class": "public-output"
     },
     {
+      "path": "config/license-boundaries.json",
+      "class": "public-output"
+    },
+    {
       "path": "config/managed-restore/hosted-supabase-v1.json",
       "class": "public-output"
     },

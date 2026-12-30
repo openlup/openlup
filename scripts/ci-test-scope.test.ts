@@ -1332,6 +1332,16 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_install_browser: true,
       run_install_pack: true,
     });
+    for (const path of ['examples/storefront-fixture-ui/main.jsx', 'examples/storefront-fixture-ui/storefront.spec.js']) {
+      expect(workflowScopeFromPaths([path]), path).toEqual({
+        ...allFalse, run_reference_build: true, run_install_browser: true, run_install_pack: true,
+      });
+    }
+    for (const path of ['examples/neutral-store/templates/owned-client/unit/src/env.d.ts',
+      'examples/neutral-store/shared/config.ts', 'examples/neutral-store/client/main.ts',
+      'config/license-boundaries.json', 'scripts/check-client-secret-boundary.ts']) {
+      expect(workflowScopeFromPaths([path]).run_reference_build, path).toBe(true);
+    }
     expect(workflowScopeFromPaths(['examples/neutral-store/host/server.ts'])).toEqual({
       run_pgtap: false,
       run_managed_services: false,
@@ -1350,8 +1360,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       run_install_browser: true,
       run_install_pack: true,
     });
-    for (const path of ['tests/postgres/m14ReleasedSchemaUpgrade.proof.ts', 'tests/postgres/m14ReleasedSchemaUpgradeChild.ts',
-      'examples/storefront-fixture-ui/main.jsx', 'examples/storefront-fixture-ui/storefront.spec.js']) {
+    for (const path of ['tests/postgres/m14ReleasedSchemaUpgrade.proof.ts', 'tests/postgres/m14ReleasedSchemaUpgradeChild.ts']) {
       expect(workflowScopeFromPaths([path]), path).toEqual({
         ...allFalse,
         run_install_browser: true,
