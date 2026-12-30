@@ -449,18 +449,16 @@ function restrictedPath(path: string): boolean {
 }
 
 function restrictedAlias(root: string, file: string, name: string): boolean {
-  // Current package imports are literal file mappings. Unknown mappings
-  // need a distribution decision before a browser entry can use them.
-  let dir = posix.dirname(file);
-  while (true) {
-    const manifest = join(root, dir, "package.json");
-    if (existsSync(manifest)) {
-      const target = JSON.parse(readFileSync(manifest, "utf8")).imports?.[name];
-      return typeof target !== "string" || !target.startsWith("./") || restrictedPath(posix.join(dir, target));
-    }
-    if (dir === ".") return true;
-    dir = posix.dirname(dir);
+  // Only the reference app keeps this package scope after distribution.
+  if (!file.startsWith("src/") || !/^#[\w-]+$/u.test(name)) return true;
+  for (let dir = posix.dirname(file); dir !== "."; dir = posix.dirname(dir)) {
+    if (existsSync(join(root, dir, "package.json"))) return true;
   }
+  const manifest = join(root, "package.json");
+  if (!existsSync(manifest)) return true;
+  const target = JSON.parse(readFileSync(manifest, "utf8")).imports?.[name];
+  return typeof target !== "string" || !/^\.\/src\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.[cm]?[jt]sx?$/u.test(target)
+    || restrictedPath(target.slice(2)) || !statSync(join(root, target), { throwIfNoEntry: false })?.isFile();
 }
 
 // Only the reference app composes the browser SDKs for its public keys.

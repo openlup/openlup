@@ -146,6 +146,7 @@ describe("direct client distribution imports", () => {
     writeSource(root, "packages/platform/package.json", JSON.stringify({ imports: {
       "#catalog-testing/projector": "./dist/catalog/testing/catalogExtensionConformance.js",
     } }));
+    writeSource(root, "src/lib/analytics/noop.ts", "export {};");
     writeSource(root, "src/view.ts", 'import "#deployment-analytics";');
     writeSource(root, shared, 'export type { X } from "@openlup/core/payment";');
     expect(checkClientDistributionBoundary(root)).toEqual([]);
@@ -230,6 +231,58 @@ describe("direct client distribution imports", () => {
     return [result].flat().flatMap(bundle => "output" in bundle ? bundle.output.flatMap(item =>
       item.type === "chunk" ? Object.keys(item.modules).map(path => path.split("/").at(-1)) : []) : []);
   }
+
+  it("uses only the reference app's literal source aliases without intervening package scopes", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const good = "./src/lib/analytics/noop.ts";
+    const denied = {
+      "#query": good + "?v=1", "#fragment": good + "#value", "#encoded": good.replace("noop", "%6Eoop"),
+      "#missing": "./src/missing.ts", "#conditional": { default: good }, "#other": "./examples/neutral-store/client/main.ts",
+      "#escape": "./src/../src/lib/analytics/noop.ts", "#test": "./src/spec.ts", "#pattern/*": good,
+    };
+    writeSource(root, "package.json", JSON.stringify({ imports: { "#deployment-analytics": good, ...denied } }));
+    writeSource(root, good, "export {};");
+    writeSource(root, "src/spec.ts", "export {};");
+    writeSource(root, "examples/neutral-store/client/main.ts", "export {};");
+    const nested = "src/sub/view.ts", caller = "src/view.ts";
+    writeSource(root, "src/sub/package.json", JSON.stringify({ imports: { "#deployment-analytics": "../lib/analytics/noop.ts",
+      "#local": "./file.ts" } }));
+    writeSource(root, "src/sub/file.ts", "export {};");
+    writeSource(root, nested, 'import "#deployment-analytics";\nimport "#local";');
+    writeSource(root, caller, [...Object.keys(denied), "#deployment-analytics"].map(key => 'import "' + key + '";').join("\n"));
+    expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line]).sort()).toEqual([
+      ...Object.keys(denied).map((_, i) => [caller, i + 1]), [nested, 1], [nested, 2],
+    ].sort());
+  });
+
+  it("rejects tool aliases at the caller before and after Vite receives the installed import map", async () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const fixture = "examples/storefront-fixture-ui", starter = "examples/neutral-store";
+    const main = fixture + "/main.jsx", client = starter + "/client/main.ts";
+    writeSource(root, "package.json", JSON.stringify({ imports: { "#deployment-analytics": "./src/lib/analytics/noop.ts" } }));
+    writeSource(root, "src/lib/analytics/noop.ts", "export {};");
+    for (const dir of [fixture, starter]) writeSource(root, dir + "/index.html", readFileSync(dir + "/index.html", "utf8"));
+    const manifest = JSON.stringify({ ...JSON.parse(readFileSync(fixture + "/package.template.json", "utf8")),
+      imports: { "#deployment-analytics": "./storefront-adapter.js" } });
+    writeSource(root, fixture + "/package.template.json", manifest);
+    writeSource(root, fixture + "/storefront-adapter.js", "export const keyHeader = 'adapter';");
+    writeSource(root, main, 'import {keyHeader} from "#deployment-analytics"; console.log(keyHeader);');
+    writeSource(root, starter + "/package.json", JSON.stringify({ imports: {
+      "#query": "./shared/selling-conditions.ts?v=1", "#fragment": "./shared/selling-conditions.ts#marker",
+    } }));
+    writeSource(root, starter + "/shared/selling-conditions.ts", "export function simulatedPayments() { return globalThis.location; }");
+    writeSource(root, client, 'import {simulatedPayments} from "#query";\nimport "#fragment";\nconsole.log(simulatedPayments);');
+    const findings = () => checkClientDistributionBoundary(root).map(f => [f.file, f.line]).sort();
+    const before = findings();
+    writeSource(root, fixture + "/package.json", manifest);
+    expect(await bundleFixture(root, fixture)).toContain("storefront-adapter.js");
+    expect(await bundleFixture(root, starter)).toEqual(expect.arrayContaining([expect.stringContaining("selling-conditions.ts")]));
+    const targets = [[main, 1], [client, 1], [client, 2]].sort();
+    expect(before).toEqual(targets);
+    expect(findings()).toEqual(targets);
+  });
 
   it("blocks the proof dependencies Vite includes through HTML and extensionless JS imports", async () => {
     const root = makeTempRoot();

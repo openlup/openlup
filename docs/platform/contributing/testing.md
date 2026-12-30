@@ -156,6 +156,10 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   Review a new browser dependency at its exact entry point in `browserEntries`.
   Only the reference app may use the browser SDK roots declared in its runtime
   dependencies for a registered public build key. This excludes sibling subpaths.
+  Keep `#` imports in the reference app's root package scope. Map each name
+  directly to an existing browser source file under `./src/` without a query
+  or fragment. Copied clients can have a different package manifest and Vite
+  root. Use relative imports for siblings, such as `./cart.tsx`.
   Check type dependencies in JSDoc and triple-slash directives too. In the React
   fixture, keep the Playwright adapter and proof files outside browser imports.
   Both starter layouts generate declarations from owned files. Their inclusion

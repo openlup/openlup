@@ -1345,6 +1345,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       'examples/neutral-store/client-unit.mjs', 'examples/neutral-store/skeleton-extract.mjs',
       'examples/neutral-store/fixture-browser/payment-element.ts', 'examples/neutral-store/owned/brief.ts',
       'examples/neutral-store/owned/operation-types.ts', 'examples/neutral-store/owned/host-mount.ts',
+      'src/sub/package.json', 'examples/storefront-fixture-ui/package.template.json',
       'examples/neutral-store/package.json', 'packages/platform/package.json', 'package.json',
       'config/license-boundaries.json', 'scripts/check-client-secret-boundary.ts']) {
       expect(workflowScopeFromPaths([path]).run_reference_build, path).toBe(true);

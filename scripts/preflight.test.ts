@@ -1316,6 +1316,8 @@ describe("shift-left preflight guards and --affected discovery", () => {
       "examples/neutral-store/owned/brief.ts",
       "examples/neutral-store/owned/operation-types.ts",
       "examples/neutral-store/owned/host-mount.ts",
+      "src/sub/package.json",
+      "examples/storefront-fixture-ui/package.template.json",
       "examples/neutral-store/package.json",
       "packages/platform/package.json",
       "package.json",
