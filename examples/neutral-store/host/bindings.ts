@@ -79,6 +79,8 @@ export interface ApplicationBindings {
   personalData?: PersonalDataContributorRegistry<PgQueryExecutor>;
   /** Asked by an authenticated `/api/cron/<instanceKey>` call before its job runs. */
   admitJob?(definitionId: string): Promise<StoreJobAdmission>;
+  /** Asked before processing provider webhook ingress (`paymentWebhook` and `providerWebhookRoutes`). */
+  admitWebhook?(): Promise<StoreJobAdmission>;
   /** Optional provider webhook ingress routed before same-origin browser admission. */
   paymentWebhook?: PaymentWebhookBinding;
   /** Optional Payment Element CSP directive additions when an interactive card rail is mounted. */

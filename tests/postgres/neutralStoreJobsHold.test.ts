@@ -1136,3 +1136,90 @@ describe('held-jobs retry eligibility, frozen amounts, and prepared escalations'
     ]));
   }, 120_000);
 });
+
+describe('webhook recovery-hold fence', () => {
+  afterEach(async () => {
+    await owner.query("DELETE FROM public.commerce_settings WHERE key='starter_jobs_hold'; UPDATE public.platform_job_controls SET paused_until=NULL");
+  });
+
+  async function hostWithWebhooks() {
+    const server: Server = createServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as { port: number }, base = `http://127.0.0.1:${port}`;
+    const bindings = await composeNativeBindings(address(name, 'starter_runtime'), createOriginPolicy(config, port), config, keyring, publicationPassword,
+      { captureDirectory: join(directory, 'mail'), paymentAdapter: adapter, paymentRailMode: 'test' as const });
+    let customHits = 0;
+    const mount = {
+      storeOperations: [],
+      providerWebhookRoutes: [{ path: '/api/webhooks/custom-provider', handle: async () => { customHits++; return { status: 200, body: { ok: true, handled: customHits } }; } }],
+    };
+    server.on('request', createApplication(bindings, config, port, undefined, mount).listeners('request')[0] as Parameters<Server['on']>[1]);
+    return {
+      base,
+      customHits: () => customHits,
+      async buyOneTime() {
+        const details = { email: `fence-${randomUUID()}@example.test`, locale: config.market.defaultLocale, configuration: config.id,
+          country: config.market.country, termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer', phone: '000000000',
+          line1: '1 Example Lane', city: 'Example City', postalCode: '00-001',
+          cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time', lines: [{ sku: config.offer.products[0]!.sku, quantity: Math.max(1, config.offer.minUnits) }] } };
+        const act = async (operation: string, data: unknown) => await (await fetch(`${base}/api/actions/${operation}`, { method: 'POST', body: JSON.stringify(data),
+          headers: { Origin: base, 'content-type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() } })).json() as { ok: boolean; value: Record<string, unknown> };
+        const quote = await act('offer.validate', details);
+        const order = await act('checkout.create', { ...details, quoteAcceptance: quote.value.quoteAcceptance, expectedTotal: quote.value.expectedTotal });
+        if (!order.ok) throw new Error(JSON.stringify([quote, order]));
+        return String((order.value.paymentHandoff as { clientSecret: string }).clientSecret).slice('secret_'.length);
+      },
+      postPayment: (event: { body: string; headers: Record<string, string> }) => fetch(`${base}/api/webhooks/card-form`, { method: 'POST', ...event }),
+      postCustom: () => fetch(`${base}/api/webhooks/custom-provider`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }),
+      async close() { server.closeAllConnections(); await new Promise(done => server.close(done)); await bindings.close(); },
+    };
+  }
+
+  it('fences both paymentWebhook and providerWebhookRoutes with 503 Retry-After across restart and resumes on release', async () => {
+    const firstHost = await hostWithWebhooks();
+    let paymentId = '';
+    try {
+      paymentId = await firstHost.buyOneTime();
+      await holdStoreJobs(client, config, { reason: 'transfer', backupAt: new Date().toISOString(), fenceWebhooks: true });
+      const shown = await readHeldJobs(client, config, null);
+      expect(shown).toMatchObject({ held: true, reason: 'transfer', fenceWebhooks: true, previousDatabases: 'No source for changes after the backup.' });
+    } finally {
+      await firstHost.close();
+    }
+
+    // Restart fresh host: transfer hold persists in PG16 and fences BOTH webhook routes.
+    const restarted = await hostWithWebhooks();
+    try {
+      const paymentEvent = provider.settle(paymentId);
+      const fencedPayment = await restarted.postPayment(paymentEvent);
+      expect(fencedPayment.status).toBe(503);
+      expect(fencedPayment.headers.get('retry-after')).toBe('60');
+      expect(await fencedPayment.json()).toEqual({ ok: false, code });
+
+      const fencedCustom = await restarted.postCustom();
+      expect(fencedCustom.status).toBe(503);
+      expect(fencedCustom.headers.get('retry-after')).toBe('60');
+      expect(await fencedCustom.json()).toEqual({ ok: false, code });
+      expect(restarted.customHits()).toBe(0);
+
+      // Corrupting starter_jobs_hold fails closed on both webhook routes.
+      const saved = (await record())!;
+      await owner.query("UPDATE public.commerce_settings SET value_text='{not-json' WHERE key='starter_jobs_hold'");
+      try {
+        expect((await restarted.postPayment(paymentEvent)).status).toBe(503);
+        expect((await restarted.postCustom()).status).toBe(503);
+      } finally {
+        await owner.query("UPDATE public.commerce_settings SET value_text=$1 WHERE key='starter_jobs_hold'", [saved]);
+      }
+
+      // Release hold and verify both webhook routes immediately resume 200 processing.
+      expect(await releaseStoreJobs(client, config, await heldAt(), null)).toMatchObject({ released: true });
+      expect((await restarted.postPayment(paymentEvent)).status).toBe(200);
+      const resumedCustom = await restarted.postCustom();
+      expect(resumedCustom.status).toBe(200);
+      expect(await resumedCustom.json()).toEqual({ ok: true, handled: 1 });
+    } finally {
+      await restarted.close();
+    }
+  }, 90_000);
+});

@@ -530,6 +530,15 @@ function labelPage(html: string, config: StoreConfig, path: string, owned: boole
   return signed !== undefined && fixture ? addFixtureBanner(signed) : signed;
 }
 
+async function admitWebhookRequest(bindings: ApplicationBindings, response: ServerResponse): Promise<boolean> {
+  if (!bindings.admitWebhook) return true;
+  const admission = await bindings.admitWebhook().catch(() => ({ admitted: false as const, code: 'starter_jobs_held' }));
+  if (admission.admitted) return true;
+  response.setHeader('Retry-After', '60');
+  sendJson(response, 503, { ok: false, code: admission.code });
+  return false;
+}
+
 async function readWebhookBuffer(request: IncomingMessage, response: ServerResponse): Promise<Buffer | undefined> {
   if (request.method !== 'POST') {
     sendJson(response, 405, { ok: false, code: 'method_not_allowed' });
@@ -589,6 +598,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (customWebhook) {
     const rawBody = await readWebhookBuffer(request, response);
     if (rawBody === undefined) return;
+    if (!await admitWebhookRequest(bindings, response)) return;
     const result = await customWebhook.handle({ rawBody, headers: request.headers, receivedAt: new Date().toISOString() });
     sendJson(response, result.status, result.body ?? { ok: result.status < 400 });
     return;
@@ -596,6 +606,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (bindings.paymentWebhook && parsedUrl.pathname === bindings.paymentWebhook.path) {
     const rawBody = await readWebhookBuffer(request, response);
     if (rawBody === undefined) return;
+    if (!await admitWebhookRequest(bindings, response)) return;
     const result = await bindings.paymentWebhook.receive({
       rawBody,
       headers: request.headers,

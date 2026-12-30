@@ -61,13 +61,14 @@ export const orderOwner = (order: string) => `coalesce(
   ${purchaseOwner(order)})`;
 
 /** What the restore writes. `paused` holds the time until which each job was paused before. */
-export interface JobsHold { backupAt: string; heldAt: string; reason: 'restored' | 'replaced'; paused: Record<string, string | null> }
+export interface JobsHold { backupAt: string; heldAt: string; reason: 'restored' | 'replaced' | 'transfer'; paused: Record<string, string | null>; fenceWebhooks?: boolean | undefined }
 export const jobsHoldKey = 'starter_jobs_hold';
 /** They act on no buyer, so a hold leaves them out. */
 export const upkeepJobs = ['promotion-claim-sweep', 'platform-watchdog'];
-const holdRecord: z.ZodType<JobsHold> = z.object({ backupAt: z.iso.datetime(), heldAt: z.iso.datetime(), reason: z.enum(['restored', 'replaced']),
+const holdRecord: z.ZodType<JobsHold> = z.object({ backupAt: z.iso.datetime(), heldAt: z.iso.datetime(), reason: z.enum(['restored', 'replaced', 'transfer']),
   // PostgreSQL would read a word such as `now` as a time, and the release would end the pause.
-  paused: z.record(z.string(), z.string().refine(until => until === 'infinity' || Number.isFinite(Date.parse(until))).nullable()) });
+  paused: z.record(z.string(), z.string().refine(until => until === 'infinity' || Number.isFinite(Date.parse(until))).nullable()),
+  fenceWebhooks: z.boolean().optional() });
 
 export async function readJobsHold(db: Reader): Promise<JobsHold | 'unreadable' | undefined> {
   const { rows: [row] } = await db.query('SELECT value_text FROM public.commerce_settings WHERE key=$1', [jobsHoldKey]);
@@ -82,6 +83,16 @@ export async function admitStoreJobs(db: Reader, work: StoreWork): Promise<Store
   // An answer that does not come is no permission.
   const hold = await readJobsHold(db).catch(() => 'unreadable' as const);
   return hold ? { admitted: false, ...jobsHeldGuidance(hold) } : { admitted: true };
+}
+
+/** Provider webhooks are fenced during transfer/recovery holds and fail closed when hold state is unreadable. */
+export async function admitStoreWebhook(db: Reader): Promise<StoreJobAdmission> {
+  const hold = await readJobsHold(db).catch(() => 'unreadable' as const);
+  if (!hold) return { admitted: true };
+  if (hold === 'unreadable' || hold.fenceWebhooks === true || hold.reason === 'transfer') {
+    return { admitted: false, ...jobsHeldGuidance(hold) };
+  }
+  return { admitted: true };
 }
 
 /** The result of a job that did not start. */
