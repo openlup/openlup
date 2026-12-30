@@ -1,4 +1,4 @@
-import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -204,6 +204,56 @@ describe("direct client distribution imports", () => {
     expect(checkClientDistributionBoundary(root).map(f => f.file).sort()).toEqual(
       [shared, prefix + full.include[1], prefix + projected.include[1]].sort(),
     );
+  });
+
+  it("uses the fixture's real browser and proof inputs as separate targets", () => {
+    const dir = "examples/storefront-fixture-ui";
+    const root = makeTempRoot();
+    inventory(root);
+    // A new top-level executable in the mixed directory needs a caller decision.
+    const browser = ["checkout.js", "main.jsx"];
+    const other = ["exclusive-fixture-host.js", "playwright.config.js", "storefront-adapter.js",
+      "storefront-adapter.test.js", "storefront.spec.js"];
+    expect(readdirSync(dir).filter(path => /\.[cm]?[jt]sx?$/u.test(path)).sort()).toEqual([...browser, ...other].sort());
+    const blocked = [...other, "blocks/../storefront-adapter.js", "storefront-proof.json", "package.template.json", "blocks/tsconfig.json"];
+    writeSource(root, dir + "/main.jsx", [...blocked, "checkout.js", "blocks/src/main.tsx"]
+      .map(path => 'export * from "./' + path + '";').join("\n"));
+    expect(checkClientDistributionBoundary(root).map(f => f.line)).toEqual(blocked.map((_, i) => i + 1));
+  });
+
+  it("checks compiler type and path references on declarations, preserving browser type imports", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const file = "examples/neutral-store/owned/operation-types.ts";
+    writeSource(root, file, [
+      '/// <reference types="@openlup/core/subscription" preserve="true" />',
+      '/// <reference types="node" />',
+      '/// <reference types="vitest/globals" />',
+      '/// <reference path="host-mount.ts" />',
+      '/// <reference path="../host/server.ts" />',
+      '/// <reference path="../shared/api.ts" />',
+      '/// <reference types="vite/client" />',
+    ].join("\n"));
+    expect(checkClientDistributionBoundary(root).map(f => f.line)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("finds JSDoc import tags, typedefs and inline types including adjacent comments", () => {
+    const root = makeTempRoot();
+    const js = "examples/storefront-fixture-ui/checkout.js";
+    const jsx = "examples/storefront-fixture-ui/main.jsx";
+    inventory(root, [[js, "type", "@openlup/core/payment"]]);
+    writeSource(root, js, [
+      '/** @typedef {import("@openlup/core/subscription").SubscriptionRecordStatus} EngineStatus */',
+      '/** @typedef {import("@openlup/core/payment").Payment} Payment */',
+      'export const value = /** @type {import("node:fs").Stats} */(null);',
+      'import "@openlup/core/payment";',
+    ].join("\n"));
+    writeSource(root, jsx, [
+      '/** @import { Foo } from "@openlup/core/subscription" */',
+      '/** @import { Good } from "@openlup/platform/storefront" */',
+      'export const view = <section />;',
+    ].join("\n"));
+    expect(checkClientDistributionBoundary(root).map(f => [f.file, f.line])).toEqual([[js, 1], [js, 3], [js, 4], [jsx, 1]]);
   });
 
   it("keeps registered browser adapters on their exact reference application entries", () => {

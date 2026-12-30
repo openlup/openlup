@@ -1309,6 +1309,8 @@ describe("shift-left preflight guards and --affected discovery", () => {
       "config/license-boundaries.json",
       "examples/neutral-store/fixture-browser/payment-element.ts",
       "examples/neutral-store/owned/brief.ts",
+      "examples/neutral-store/owned/operation-types.ts",
+      "examples/neutral-store/owned/host-mount.ts",
       "examples/neutral-store/package.json",
       "packages/platform/package.json",
       "package.json",
@@ -1321,7 +1323,8 @@ describe("shift-left preflight guards and --affected discovery", () => {
     ]) {
       expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(true);
     }
-    for (const path of ["packages/core/src/index.ts", "docs/platform/README.md", "examples/neutral-store/host/server.ts"]) {
+    for (const path of ["packages/core/src/index.ts", "docs/platform/README.md", "examples/neutral-store/host/server.ts",
+      "examples/neutral-store/owned/email-transport.ts", "examples/neutral-store/owned/invoice-provider.ts"]) {
       expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(false);
     }
 

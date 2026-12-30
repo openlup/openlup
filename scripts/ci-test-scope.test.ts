@@ -1342,9 +1342,13 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       'examples/neutral-store/tsconfig.json', 'examples/neutral-store/tsconfig.client-types.json',
       'examples/neutral-store/client-unit.mjs', 'examples/neutral-store/skeleton-extract.mjs',
       'examples/neutral-store/fixture-browser/payment-element.ts', 'examples/neutral-store/owned/brief.ts',
+      'examples/neutral-store/owned/operation-types.ts', 'examples/neutral-store/owned/host-mount.ts',
       'examples/neutral-store/package.json', 'packages/platform/package.json', 'package.json',
       'config/license-boundaries.json', 'scripts/check-client-secret-boundary.ts']) {
       expect(workflowScopeFromPaths([path]).run_reference_build, path).toBe(true);
+    }
+    for (const name of ['email-transport.ts', 'invoice-provider.ts']) {
+      expect(workflowScopeFromPaths(['examples/neutral-store/owned/' + name]).run_reference_build, name).toBe(false);
     }
     expect(workflowScopeFromPaths(['examples/neutral-store/host/server.ts'])).toEqual({
       run_pgtap: false,

@@ -305,7 +305,30 @@ const WORKFLOW_MANAGED_SERVICES_INPUTS = [
   'scripts/public-ci-managed-services.mjs',
   'config/ci-images.json',
 ];
+// These owned modules are read by the managed client or exposed to the copied unit.
+export const OWNED_FILES = /** @type {const} */ ([
+  'examples/neutral-store/owned/acquisition-addresses.ts',
+  'examples/neutral-store/owned/brief.ts',
+  'examples/neutral-store/owned/brief-store.ts',
+  'examples/neutral-store/owned/copy.ts',
+  'examples/neutral-store/owned/editor-copy.ts',
+  'examples/neutral-store/owned/fragments.ts',
+  'examples/neutral-store/owned/market.config.ts',
+  'examples/neutral-store/owned/quote-copy.ts',
+  'examples/neutral-store/owned/quote.config.ts',
+  'examples/neutral-store/owned/renewal-copy.ts',
+  'examples/neutral-store/owned/renewal.config.ts',
+  'examples/neutral-store/owned/store.config.ts',
+  'examples/neutral-store/owned/subscription-editing.ts',
+]);
+// These augment the generated declarations but are not browser entry points.
+export const DECLARATION_INPUTS = /** @type {const} */ ([
+  'examples/neutral-store/owned/operation-types.ts',
+  'examples/neutral-store/owned/host-mount.ts',
+]);
 export const CLIENT_DECLARATION_INPUTS = [
+  ...OWNED_FILES, ...DECLARATION_INPUTS,
+  'scripts/ci-test-scope.mjs',
   'examples/neutral-store/tsconfig.json',
   'examples/neutral-store/tsconfig.client-types.json',
   'examples/neutral-store/skeleton-extract.mjs',
@@ -314,7 +337,6 @@ export const CLIENT_DECLARATION_INPUTS = [
 const WORKFLOW_REFERENCE_BUILD_INPUTS = [
   ...CLIENT_DECLARATION_INPUTS,
   'examples/neutral-store/fixture-browser/',
-  'examples/neutral-store/owned/',
   'examples/neutral-store/package.json',
   'examples/neutral-store/client/',
   'examples/neutral-store/shared/',

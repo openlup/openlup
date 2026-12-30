@@ -5,6 +5,7 @@ import { join, posix, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { z } from "zod";
+import { DECLARATION_INPUTS, OWNED_FILES } from "./ci-test-scope.mjs";
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"]);
 const SERVER_SECRET_IDENTIFIER = /\b(?!VITE_SUPABASE_ANON_KEY\b)(?!VITE_SUPABASE_PUBLISHABLE_KEY\b)(?!VITE_STRIPE_PUBLISHABLE_KEY\b)[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|SERVICE_ROLE|API_KEY)[A-Z0-9_]*\b/;
@@ -243,7 +244,7 @@ function extractModuleSpecifier(node: ts.Node): string | null {
   }
   if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)
     && ts.isStringLiteralLike(node.moduleReference.expression)) return node.moduleReference.expression.text;
-  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isJSDocImportTag(node)) {
     return node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)
       ? node.moduleSpecifier.text
       : null;
@@ -375,22 +376,6 @@ const DISTRIBUTION_ROOTS = [
   "examples/neutral-store/shared",
   "examples/neutral-store/templates",
 ] as const;
-// These owned modules are read by the managed client or exposed to the copied unit.
-const OWNED_FILES = [
-  "examples/neutral-store/owned/acquisition-addresses.ts",
-  "examples/neutral-store/owned/brief.ts",
-  "examples/neutral-store/owned/brief-store.ts",
-  "examples/neutral-store/owned/copy.ts",
-  "examples/neutral-store/owned/editor-copy.ts",
-  "examples/neutral-store/owned/fragments.ts",
-  "examples/neutral-store/owned/market.config.ts",
-  "examples/neutral-store/owned/quote-copy.ts",
-  "examples/neutral-store/owned/quote.config.ts",
-  "examples/neutral-store/owned/renewal-copy.ts",
-  "examples/neutral-store/owned/renewal.config.ts",
-  "examples/neutral-store/owned/store.config.ts",
-  "examples/neutral-store/owned/subscription-editing.ts",
-] as const;
 const SERVER_FILES = [
   "src/app/renderStream.ts",
   "src/public-reference/entry-server.tsx",
@@ -399,17 +384,18 @@ const SERVER_FILES = [
   "examples/storefront-fixture-ui/exclusive-fixture-host.js",
 ] as const;
 const TOOL_FILES = [
+  "examples/neutral-store/templates/owned-client/manifest.json",
+  "examples/neutral-store/templates/owned-client/unit/tsconfig.json",
+  "examples/storefront-fixture-ui/blocks/tsconfig.json",
+  "examples/storefront-fixture-ui/package.template.json",
   "examples/neutral-store/shared/selling-conditions.ts",
   "examples/neutral-store/templates/owned-client/unit/vite.config.mjs",
   "examples/storefront-fixture-ui/blocks/vite.config.mjs",
   "examples/storefront-fixture-ui/playwright.config.js",
 ] as const;
-// These augment the generated declarations but are not browser entry points.
-const DECLARATION_INPUTS = [
-  "examples/neutral-store/owned/operation-types.ts",
-  "examples/neutral-store/owned/host-mount.ts",
-] as const;
 const TEST_ROOTS = [
+  "examples/storefront-fixture-ui/storefront-adapter.js",
+  "examples/storefront-fixture-ui/storefront-proof.json",
   "src/domains/commerce/omsClient.fixtures.ts",
   "src/domains/commerce/outboxEventEquivalence.fixture.json",
   "src/domains/subscription/subscriptionEngineTestHelpers.ts",
@@ -437,7 +423,7 @@ const inventorySchema = z.strictObject({
 // An inline "type" modifier can still emit import {} or export {} under
 // verbatimModuleSyntax. Only a declaration-level type edge is erased.
 function typeOnly(node: ts.Node): boolean {
-  if (ts.isImportTypeNode(node)) return true;
+  if (ts.isImportTypeNode(node) || ts.isJSDocImportTag(node)) return true;
   if (ts.isImportEqualsDeclaration(node) || ts.isExportDeclaration(node)) return node.isTypeOnly;
   return ts.isImportDeclaration(node) && node.importClause?.isTypeOnly === true;
 }
@@ -544,16 +530,25 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
     if (isTestPath(rel) || TEST_ROOTS.some(path => rel === path || rel.startsWith(path + "/"))
       || [...SERVER_FILES, ...TOOL_FILES].some(path => rel === path)) continue;
     const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, scriptKindForPath(file));
+    function check(specifier: string, erased: boolean, pos: number) {
+      if (!restrictedImport(root, rel, specifier, entries)) return;
+      const edge = JSON.stringify([rel, erased ? "type" : "runtime", specifier]);
+      if (allowed.has(edge)) stale.delete(edge);
+      else findings.push({ file: rel, line: source.getLineAndCharacterOfPosition(pos).line + 1,
+        message: "Use a browser contract, move this dependency to the host, or review its exact entry in config/license-boundaries.json. " + edge });
+    }
+    for (const ref of source.typeReferenceDirectives) check(ref.fileName, true, ref.pos);
+    for (const ref of source.referencedFiles) {
+      // A reference path is relative to the source even without a leading dot.
+      check(ref.fileName.startsWith("/") ? ref.fileName : "./" + ref.fileName, true, ref.pos);
+    }
     function visit(node: ts.Node): void {
       const specifier = extractModuleSpecifier(node);
       if (specifier === null && ts.isCallExpression(node) && isModuleCall(node)) {
         findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a literal client import or move module loading to the host." });
-      } else if (specifier !== null && restrictedImport(root, rel, specifier, entries)) {
-        const edge = JSON.stringify([rel, typeOnly(node) ? "type" : "runtime", specifier]);
-        if (allowed.has(edge)) stale.delete(edge);
-        else findings.push({ file: rel, line: lineNumberOf(source, node), message: "Use a browser contract, move this dependency to the host, or review its exact entry in config/license-boundaries.json. " + edge });
-      }
-      ts.forEachChild(node, visit);
+      } else if (specifier !== null) check(specifier, typeOnly(node), node.getStart(source));
+      // forEachChild skips JSDoc, including adjacent @import and inline import types.
+      for (const child of node.getChildren(source)) visit(child);
     }
     visit(source);
   }
