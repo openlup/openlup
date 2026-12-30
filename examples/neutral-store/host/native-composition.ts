@@ -39,7 +39,7 @@ import pg from 'pg';
 import { storeMode, type StoreConfig } from '../shared/config.ts';
 import { completeRefusal, storeRefusal, unboundProviderRefusal } from '../shared/refusals.ts';
 import { storeMailSigns } from '../shared/store-sign.ts';
-import { warnLegacyStore } from './demonstration-marker.ts';
+import { assertStoreDatabase, warnLegacyStore } from './demonstration-marker.ts';
 import type { StoreProviderBindings } from './store-operations.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { assertReminderSchedule } from './checkout-reminders.ts';
@@ -532,6 +532,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     oauthCookieSecret?: string;
     oauthProviders?: readonly ConfiguredOauthProvider[];
   }): Promise<ApplicationBindings> {
+  const localStorefrontTrial = options?.localStorefrontTrial === true;
   const requesterKey = options?.requesterKey === undefined ? requesterKeyFor : checkedRequesterKey(options.requesterKey);
   const readinessPrincipal = options?.readinessJobs === true && isRecord(config) ? catalogueWatchdogPrincipalId(config) : undefined;
   if (!isRecord(config) || !isRecord(config.inventory) || !isRecord(config.inventory.renewalProtection) || !isRecord(config.checkoutRecoveryReminders)) {
@@ -584,6 +585,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     return createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString: url.href });
   })();
   try {
+    // Direct trial composition bypasses the normal server startup check.
+    if (localStorefrontTrial) await assertStoreDatabase(pool, config);
     if (publication) {
       if (!/^[a-f0-9]{64}$/u.test(publicationPassword!)) throw new Error('starter_catalogue_publication_password_invalid');
       await publication.run(async db => {
@@ -1508,7 +1511,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     ...(paymentElement ? { paymentElement } : {}),
     ...(Object.keys(ownedSeams).length > 0 ? { ownedSeams } : {}),
     sandboxPayments: sandboxWrites,
-    ...(options?.localStorefrontTrial === true && sandboxWrites && !configuredPaymentAdapter && explicitLocalTax
+    ...(localStorefrontTrial && sandboxWrites && !configuredPaymentAdapter && explicitLocalTax
       && privateCapture && delivery.mode === 'capture' && Object.values(providerStatus).every(p => p.bound && p.localDefault)
       ? { localStorefrontTrial: config } : {}),
     offlineMixedQuotes: exclusiveTax?.offline === true,

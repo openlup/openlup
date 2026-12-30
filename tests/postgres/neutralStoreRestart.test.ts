@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { Pool } from 'pg';
+import { Client, Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createDirectOperatorInvitationStore, createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
@@ -18,7 +18,7 @@ import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } 
 import { readSubscriptionRescheduleTimeZonePolicy } from '@openlup/platform/subscriptions';
 import { dispatchAction, type ApplicationBindings } from '../../examples/neutral-store/host/bindings.ts';
 import { reminderCapabilities } from '../../examples/neutral-store/host/checkout-reminders.ts';
-import { storeMarker } from '../../examples/neutral-store/host/demonstration-marker.ts';
+import { demonstrationMarkerQuery, storeMarker } from '../../examples/neutral-store/host/demonstration-marker.ts';
 import { demoIdentifier } from '../../examples/neutral-store/host/editor-catalogue.ts';
 import { resolveDatabasePolicyConfig, resolveSizedPolicy, starterTermsAdmission } from '../../examples/neutral-store/host/editor-ports.ts';
 import { composeNativeBindings, resolveProviderBindingStatus } from '../../examples/neutral-store/host/native-composition.ts';
@@ -394,6 +394,16 @@ it('shares a subscription receipt across legacy and v1 HTTP and reads the buyer 
   try {
     const port = await reservePort();
     const policy = createOriginPolicy(config, port);
+    // Same store name and policies, different brief. Nothing else may query this database.
+    const foreign = { ...config, soleStore: '0000000000000002' };
+    const queries = vi.spyOn(Client.prototype, 'query');
+    try {
+      await expect(composeNativeBindings(db.runtimeUrl, policy, foreign, acceptanceKey, 'invalid',
+        { captureDirectory, localStorefrontTrial: true })).rejects.toMatchObject({ code: 'store_mode_mismatch' });
+      expect(queries.mock.calls.map(args => args[0])).toEqual([demonstrationMarkerQuery]);
+    } finally {
+      queries.mockRestore();
+    }
     for (const optIn of [undefined, 'false']) {
       const options = { captureDirectory };
       // Exercise an untyped harness passing a string instead of the literal boolean.

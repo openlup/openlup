@@ -849,9 +849,9 @@ test('storefront v1 shares provider facts and rejects out-of-profile actions bef
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const origin = `http://127.0.0.1:${address.port}`;
-  async function post(path: string, input: unknown = {}, headers: Record<string, string> = {}) {
-    const response = await fetch(origin + path, { method: 'POST', body: JSON.stringify(input), redirect: 'error',
-      headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1',
+  async function post(path: string, input: unknown = {}, headers: Record<string, string> = {}, target = origin) {
+    const response = await fetch(target + path, { method: 'POST', body: JSON.stringify(input), redirect: 'error',
+      headers: { origin: target, 'content-type': 'application/json', 'x-starter-request': '1',
         'idempotency-key': randomUUID(), ...headers } });
     assert.equal(response.headers.get('cache-control'), 'no-store');
     return { status: response.status, body: await response.json() };
@@ -865,6 +865,12 @@ test('storefront v1 shares provider facts and rejects out-of-profile actions bef
   Object.assign(bindings, { sandboxPayments: true, offlineMixedQuotes: true });
   assert.equal((await status()).status, 404);
   bindings.localStorefrontTrial = config;
+  const preview = createApplication(bindings, config, 0).listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>(resolve => preview.close(() => resolve())));
+  await once(preview, 'listening');
+  const previewAddress = preview.address();
+  assert.ok(previewAddress && typeof previewAddress !== 'string');
+  assert.equal((await post(storefrontV1Path('application.status'), {}, {}, 'http://127.0.0.1:' + previewAddress.port)).status, 404);
   const first = await status();
   assert.equal(first.status, 200);
   assert.equal(first.body.value.contractVersion, 'openlup.storefront/v1');
