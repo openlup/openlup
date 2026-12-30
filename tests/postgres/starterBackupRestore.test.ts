@@ -106,6 +106,8 @@ it("moves a store to a new server with the file and the store directory", () => 
   cpSync(old.directory, copied.directory, { recursive: true });
   refuse(copied, ["backup"], "starter_runtime_project_other_store");
   refuse(copied, ["restore", file], "starter_runtime_project_other_store");
-  refuse(old, ["backup", "--database-url", "postgresql://db.example.test/store"], "starter_backup_external_database");
+  refuse(old, ["backup", "--database-url", "http://db.example.test/store"], "starter_external_database_url_invalid");
+  refuse(old, ["backup", "--database-url", "postgresql://db.example.test/store?options=-c%20search_path=public"], "starter_external_database_url_invalid");
+  refuse(old, ["backup", "--database-url", "postgresql://user:pw@127.0.0.1:1/store"], "starter_backup_failed");
   expect(existsSync(join(copied.directory, ".context/compose-project"))).toBe(true);
 }, 400_000);

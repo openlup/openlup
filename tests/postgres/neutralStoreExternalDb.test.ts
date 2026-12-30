@@ -1,8 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { request as httpRequest } from 'node:http';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -11,10 +11,12 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { createPlatformPostgresMigrationRunner } from '@openlup/platform/migrations';
 import { smallestCart } from '../../examples/neutral-store/shared/offer.ts';
-import { installExternalPostgres } from '../../examples/neutral-store/installation/install.ts';
+import { demonstrationMarker, installExternalPostgres } from '../../examples/neutral-store/installation/install.ts';
 import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
 import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
+import { createApplication } from '../../examples/neutral-store/host/server.ts';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
@@ -446,3 +448,225 @@ it('installs qualified-admin installer-managed on empty PG16, refuses misdirecte
     await opBindings.close();
   }
 }, 120_000);
+
+it('isolates dual external PG16 stores, transfers Store A across DBs with webhook hold fence, refuses misdirected restore into Store B, and resumes cleanly after release', async () => {
+  const configList = Object.values(configurations);
+  const configA = structuredClone(configList[0]!);
+  const configB = structuredClone(configList[1]!);
+  const dirA = await mkdtemp(join(tmpdir(), 'openlup-dual-a-'));
+  const dirB = await mkdtemp(join(tmpdir(), 'openlup-dual-b-'));
+  const dirTransfer = await mkdtemp(join(tmpdir(), 'openlup-dual-a-transfer-'));
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-dual-archives-'));
+  tempDirs.push(dirA, dirB, dirTransfer, scratch);
+
+  // Provision a clean migrated qualified-admin template on the SAME PG16 container, clone into Store A and Store B DBs,
+  // seed each store independently via installExternalPostgres, and isolate each store with its own per-store runtime role.
+  await admin.query('DROP DATABASE IF EXISTS ext_store_operator WITH (FORCE)');
+  await admin.query('CREATE DATABASE dual_store_template OWNER op_migrator');
+  const templateRunner = createPlatformPostgresMigrationRunner(
+    { connectionString: dbUrlFor('op_migrator', 'dual_store_template', '?sslmode=disable') },
+    { installation: { generation: 'qualified-admin', roleMode: 'operator-provisioned', bootstrapLogin: 'postgres',
+      operatorLogin: 'op_operator', migrationLogin: 'op_migrator', runtimeLogin: 'op_runtime', restoreLogin: 'op_restore' } },
+  );
+  await templateRunner.apply();
+  await admin.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'dual_store_template' AND pid <> pg_backend_pid()");
+  await admin.query('CREATE DATABASE dual_store_a TEMPLATE dual_store_template OWNER op_migrator');
+  await admin.query('CREATE DATABASE dual_store_b TEMPLATE dual_store_template OWNER op_migrator');
+  await admin.query(`COMMENT ON DATABASE dual_store_a IS '${demonstrationMarker}'`);
+  await admin.query(`COMMENT ON DATABASE dual_store_b IS '${demonstrationMarker}'`);
+  await admin.query('DROP DATABASE dual_store_template WITH (FORCE)');
+  await admin.query('CREATE DATABASE dual_store_a_transfer OWNER op_migrator');
+
+  const urlAMigrator = dbUrlFor('op_migrator', 'dual_store_a', '?sslmode=disable');
+  const urlBMigrator = dbUrlFor('op_migrator', 'dual_store_b', '?sslmode=disable');
+  const urlXMigrator = dbUrlFor('op_migrator', 'dual_store_a_transfer', '?sslmode=disable');
+
+  await installExternalPostgres(configA, {
+    databaseUrl: urlAMigrator, roleMode: 'operator-provisioned', operatorLogin: 'op_operator',
+    runtimeLogin: 'op_runtime', restoreLogin: 'op_restore', dataDir: dirA,
+  });
+  await installExternalPostgres(configB, {
+    databaseUrl: urlBMigrator, roleMode: 'operator-provisioned', operatorLogin: 'op_operator',
+    runtimeLogin: 'op_runtime', restoreLogin: 'op_restore', dataDir: dirB,
+  });
+
+  const operatorPool = new Pool({ connectionString: dbUrlFor('op_operator', 'postgres') });
+  try {
+    for (const [role, dbName] of [['dual_a_runtime', 'dual_store_a'], ['dual_b_runtime', 'dual_store_b'], ['dual_x_runtime', 'dual_store_a_transfer']] as const) {
+      await admin.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+      await admin.query(`REVOKE CONNECT ON DATABASE ${dbName} FROM PUBLIC`);
+      await admin.query(`GRANT CONNECT ON DATABASE ${dbName} TO op_migrator, ${role}`);
+      for (const group of ['anon', 'authenticated', 'service_role', 'platform_acquisition_runtime'] as const) {
+        await operatorPool.query(`GRANT ${group} TO ${role} WITH ADMIN FALSE, INHERIT ${group === 'service_role' ? 'TRUE' : 'FALSE'}, SET TRUE GRANTED BY op_operator`);
+      }
+    }
+  } finally {
+    await operatorPool.end();
+  }
+  const urlARuntime = dbUrlFor('dual_a_runtime', 'dual_store_a', '?sslmode=disable');
+  const urlBRuntime = dbUrlFor('dual_b_runtime', 'dual_store_b', '?sslmode=disable');
+  const urlXRuntime = dbUrlFor('dual_x_runtime', 'dual_store_a_transfer', '?sslmode=disable');
+
+  // Verify DB-level runtime role isolation: Store A runtime role cannot connect to Store B DB.
+  const crossCheck = new Pool({ connectionString: dbUrlFor('dual_a_runtime', 'dual_store_b', '?sslmode=disable') });
+  try { await expect(crossCheck.query('SELECT 1')).rejects.toThrow(/permission denied/iu); } finally { await crossCheck.end(); }
+
+  // Add non-secret media plus secret/ephemeral files that backup MUST strictly exclude.
+  await mkdir(join(dirA, 'media'), { recursive: true });
+  await writeFile(join(dirA, 'media/logo.txt'), 'store-a-media-v1\n');
+  await mkdir(join(dirA, 'captured-messages'), { recursive: true });
+  await writeFile(join(dirA, 'captured-messages/identity.jsonl'), '{"email":"secret@example.test","code":"999999"}\n');
+  await writeFile(join(dirA, 'quote-acceptance-keyring.json'), '{"current":"super-secret-keyring-value"}\n');
+  await writeFile(join(dirA, 'scratch.tmp'), 'ephemeral-temp\n');
+  await writeFile(join(dirA, 'catalogue-builds/.publication-password'), 'top-secret-pub-pw\n');
+
+  const secretA = randomBytes(24).toString('hex');
+  const secretB = randomBytes(24).toString('hex');
+  const makeHostEnv = (cfgId: string, origin: string, runtimeUrl: string, runtimeRole: string, dataDir: string, secret: string) => ({
+    DATABASE_URL: runtimeUrl,
+    OPENLUP_CONFIGURATION: cfgId,
+    OPENLUP_PUBLIC_ORIGIN: origin,
+    OPENLUP_TRUSTED_PROXY: 'private-cidr',
+    OPENLUP_RUNTIME_ROLE: runtimeRole,
+    OPENLUP_OTP_SECRET: secret,
+    OPENLUP_OAUTH_COOKIE_SECRET: secret,
+    OPENLUP_QUOTE_ACCEPTANCE_KEY: secret,
+    OPENLUP_DATA_DIR: dataDir,
+  });
+
+  const placeOrder = async (port: number, hostHeader: string, cfg: typeof configA, email: string, key: string) => {
+    const product = cfg.offer.products[0]!;
+    const cartEstimate = smallestCart(cfg, product, 'one_time');
+    expect(cartEstimate.ok).toBe(true);
+    const body = {
+      locale: cfg.market.locales[0]!, configuration: cfg.id, country: cfg.market.country,
+      termsRevision: cfg.legal.revision, email, firstName: 'Dual', lastName: 'Buyer',
+      phone: '00000', line1: '10 Isolation Way', city: 'Warsaw', postalCode: '00-001',
+      cart: cartEstimate.ok ? cartEstimate.cart : undefined,
+    };
+    const headers = { Host: hostHeader, Origin: `https://${hostHeader}`, 'X-Starter-Request': '1', 'Content-Type': 'application/json' };
+    const quoteRes = await rawHttp(port, 'POST', '/api/actions/offer.validate', { ...headers, 'Idempotency-Key': `${key}-q` }, JSON.stringify(body));
+    expect(quoteRes.status, quoteRes.body).toBe(200);
+    const quoteVal = JSON.parse(quoteRes.body).value;
+    const orderRes = await rawHttp(port, 'POST', '/api/actions/checkout.create', { ...headers, 'Idempotency-Key': `${key}-o` },
+      JSON.stringify({ ...body, termsAccepted: true, quoteAcceptance: quoteVal.quoteAcceptance, expectedTotal: quoteVal.expectedTotal }));
+    expect(orderRes.status, orderRes.body).toBe(200);
+    return String(JSON.parse(orderRes.body).value.orderRef);
+  };
+
+  // 1. Run Store A and Store B simultaneously; confirm order isolation across distinct DBs/origins/data dirs.
+  const hostA = await startPortableHost(makeHostEnv(configA.id, 'https://store-a.example.test', urlARuntime, 'dual_a_runtime', dirA, secretA));
+  const hostB = await startPortableHost(makeHostEnv(configB.id, 'https://store-b.example.test', urlBRuntime, 'dual_b_runtime', dirB, secretB));
+  let orderA = '', orderB = '';
+  try {
+    orderA = await placeOrder(hostA.port, 'store-a.example.test', configA, 'buyer-a@example.test', 'dual-store-a-order-01');
+    orderB = await placeOrder(hostB.port, 'store-b.example.test', configB, 'buyer-b@example.test', 'dual-store-b-order-01');
+    expect(orderA).not.toBe(orderB);
+  } finally {
+    await hostA.stop();
+    await hostB.stop();
+  }
+
+  const runCli = (args: string[], extraEnv: Record<string, string> = {}) =>
+    execFileAsync(process.execPath, ['lifecycle.mjs', ...args], { cwd: starterRoot, env: { PATH: env.PATH ?? '', ...extraEnv } });
+
+  // 2. Verify external `./lifecycle jobs hold|status|release` CLI directly on Store A.
+  const holdOut = JSON.parse((await runCli(['jobs', 'hold', '--database-url', urlAMigrator, '--configuration', configA.id, '--fence-webhooks'])).stdout);
+  expect(holdOut).toMatchObject({ held: true, reason: 'transfer', fenceWebhooks: true });
+  const statusHeld = JSON.parse((await runCli(['jobs', 'status', '--database-url', urlAMigrator, '--configuration', configA.id])).stdout);
+  expect(statusHeld).toMatchObject({ held: true, reason: 'transfer', fenceWebhooks: true, previousDatabases: 'No source for changes after the backup.' });
+  const relOut = JSON.parse((await runCli(['jobs', 'release', holdOut.heldAt, '--database-url', urlAMigrator, '--configuration', configA.id])).stdout);
+  expect(relOut).toMatchObject({ released: true });
+  expect(JSON.parse((await runCli(['jobs', 'status', '--database-url', urlAMigrator, '--configuration', configA.id])).stdout)).toMatchObject({ held: false });
+
+  // 3. Portable external backup of Store A -> verify manifest, permissions, non-secret media, and zero leaked secrets.
+  const archiveA = join(scratch, 'store-a-transfer.tar');
+  const backupRun = await runCli(['backup', '--database-url', urlAMigrator, '--data-dir', dirA, '--configuration', configA.id, '--out', archiveA]);
+  expect(backupRun.stdout.trim()).toBe(archiveA);
+  expect((await stat(archiveA)).mode & 0o777).toBe(0o600);
+  const manifest = JSON.parse((await execFileAsync('tar', ['-xOf', archiveA, 'manifest.json'])).stdout);
+  expect(manifest).toMatchObject({ kind: 'openlup-store-backup', formatVersion: 1, storeId: configA.id, configuration: configA.id });
+  const buildEntries = (await execFileAsync('sh', ['-c', `tar -xOf '${archiveA}' catalogue-builds.tar | tar -tf -`])).stdout;
+  expect(buildEntries).not.toContain('publication-password');
+  const mediaEntries = (await execFileAsync('sh', ['-c', `tar -xOf '${archiveA}' media-data.tar | tar -tf -`])).stdout;
+  expect(mediaEntries).toContain('media/logo.txt');
+  expect(mediaEntries).not.toMatch(/keyring|captured-messages|\.tmp|password/iu);
+
+  // 4. Misdirected restore of Store A archive into Store B's occupied DB MUST be refused pre-write, leaving Store B untouched.
+  for (const cfgId of [configA.id, configB.id]) {
+    await expect(runCli(['restore', archiveA, '--database-url', urlBMigrator, '--data-dir', dirB, '--configuration', cfgId]))
+      .rejects.toMatchObject({ stderr: expect.stringContaining('starter_restore_other_store') });
+  }
+  const poolB = new Pool({ connectionString: urlBMigrator });
+  try {
+    expect((await poolB.query('SELECT id FROM public.commerce_orders')).rows.map(row => row.id)).toEqual([orderB]);
+    expect((await poolB.query("SELECT key FROM public.commerce_settings WHERE key='starter_jobs_hold'")).rows).toEqual([]);
+  } finally { await poolB.end(); }
+
+  // 5. Corrupted archive MUST be refused pre-write, leaving clean target DB completely empty.
+  const corrupted = join(scratch, 'corrupted.tar');
+  const rawArchive = Buffer.from(await readFile(archiveA));
+  rawArchive[rawArchive.indexOf('PGDMP') + 128]! ^= 0xff;
+  await writeFile(corrupted, rawArchive);
+  await expect(runCli(['restore', corrupted, '--database-url', urlXMigrator, '--data-dir', dirTransfer, '--configuration', configA.id]))
+    .rejects.toMatchObject({ stderr: expect.stringContaining('starter_restore_file_invalid') });
+  const poolX = new Pool({ connectionString: urlXMigrator });
+  try {
+    expect((await poolX.query("SELECT to_regclass('public.platform_schema_migrations') AS ledger, shobj_description(oid, 'pg_database') AS marker FROM pg_database WHERE datname = current_database()")).rows[0])
+      .toEqual({ ledger: null, marker: null });
+  } finally { await poolX.end(); }
+
+  // 6. Clean cross-DB transfer restore of Store A into Store A' (dual_store_a_transfer).
+  await runCli(['restore', archiveA, '--database-url', urlXMigrator, '--data-dir', dirTransfer, '--configuration', configA.id]);
+  expect(await readFile(join(dirTransfer, 'media/logo.txt'), 'utf8')).toBe('store-a-media-v1\n');
+  const transferStatus = JSON.parse((await runCli(['jobs', 'status', '--database-url', urlXMigrator, '--configuration', configA.id])).stdout);
+  expect(transferStatus).toMatchObject({ held: true, reason: 'transfer', fenceWebhooks: true });
+
+  // Verify Store A' order transferred AND webhook fence persists across restart with 503 Retry-After: 60 until released.
+  const checkWebhookFence = async (expectedStatus: number) => {
+    const server = createHttpServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as { port: number }).port;
+    const transferConfig = { ...configA, publicOrigin: 'https://store-a-transfer.example.test' };
+    const bindings = await composeNativeBindings(urlXRuntime, createOriginPolicy(transferConfig, port), transferConfig, { current: secretA });
+    server.on('request', createApplication(bindings, transferConfig, port, undefined, {
+      storeOperations: [],
+      providerWebhookRoutes: [{ path: '/api/webhooks/transfer-check', handle: async () => ({ status: 200, body: { ok: true } }) }],
+    }).listeners('request')[0] as Parameters<typeof server.on>[1]);
+    try {
+      const res = await rawHttp(port, 'POST', '/api/webhooks/transfer-check', { Host: 'store-a-transfer.example.test', 'Content-Type': 'application/json' }, '{}');
+      expect(res.status, res.body).toBe(expectedStatus);
+      if (expectedStatus === 503) {
+        expect(res.headers['retry-after']).toBe('60');
+        expect(JSON.parse(res.body)).toEqual({ ok: false, code: 'starter_jobs_held' });
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise(done => server.close(done));
+      await bindings.close();
+    }
+  };
+  await checkWebhookFence(503);
+  await checkWebhookFence(503); // Fresh restarted instance stays fenced!
+
+  // 7. Release transfer hold on Store A' and verify normal operations resume while Store B remains untouched.
+  const releaseTransfer = JSON.parse((await runCli(['jobs', 'release', transferStatus.heldAt, '--database-url', urlXMigrator, '--configuration', configA.id])).stdout);
+  expect(releaseTransfer).toMatchObject({ released: true });
+  expect(JSON.parse((await runCli(['jobs', 'status', '--database-url', urlXMigrator, '--configuration', configA.id])).stdout)).toMatchObject({ held: false });
+  await checkWebhookFence(200);
+
+  const hostX = await startPortableHost(makeHostEnv(configA.id, 'https://store-a-transfer.example.test', urlXRuntime, 'dual_x_runtime', dirTransfer, secretA));
+  try {
+    const newOrderX = await placeOrder(hostX.port, 'store-a-transfer.example.test', configA, 'buyer-x@example.test', 'dual-store-x-order-02');
+    const checkPoolX = new Pool({ connectionString: urlXMigrator });
+    try {
+      expect((await checkPoolX.query('SELECT id FROM public.commerce_orders ORDER BY created_at')).rows.map(row => row.id)).toEqual([orderA, newOrderX]);
+    } finally { await checkPoolX.end(); }
+  } finally { await hostX.stop(); }
+
+  // Final isolation check: Store B still has ONLY orderB.
+  const finalPoolB = new Pool({ connectionString: urlBMigrator });
+  try {
+    expect((await finalPoolB.query('SELECT id FROM public.commerce_orders')).rows.map(row => row.id)).toEqual([orderB]);
+  } finally { await finalPoolB.end(); }
+}, 180_000);

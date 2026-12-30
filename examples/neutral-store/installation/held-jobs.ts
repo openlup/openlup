@@ -47,7 +47,8 @@ const write = (db: Db, { value_minor, value_text, updated_at }: NonNullable<Jobs
 
 /** Hold every recurring job of the store. It returns what was there before, for `putBackStoreJobs`. A second hold keeps
  * the older backup time and the pauses from before the first one, except those that an operator has changed since. */
-export async function holdStoreJobs(db: Db, config: StoreConfig, { reason, backupAt }: Pick<JobsHold, 'reason' | 'backupAt'>): Promise<JobsHoldState> {
+export async function holdStoreJobs(db: Db, config: StoreConfig,
+  { reason, backupAt, fenceWebhooks }: Pick<JobsHold, 'reason' | 'backupAt' | 'fenceWebhooks'>): Promise<JobsHoldState> {
   const since = new Date(backupAt).toISOString();
   return change(db, async () => {
     const { rows: [record = null] } = await db.query('SELECT value_minor,value_text,updated_at::text FROM public.commerce_settings WHERE key=$1', [jobsHoldKey]);
@@ -64,8 +65,9 @@ export async function holdStoreJobs(db: Db, config: StoreConfig, { reason, backu
     const paused = Object.fromEntries(jobs.filter(job => !upkeepJobs.includes(job.name))
       .map(job => [job.name, job.held ? before?.paused[job.name] ?? null : job.until]));
     await db.query('UPDATE public.platform_job_controls SET paused_until=$1 WHERE job_name=ANY($2::text[])', [forever, Object.keys(paused)]);
+    const fence = fenceWebhooks ?? (reason === 'transfer' ? true : before?.fenceWebhooks);
     const hold: JobsHold = { backupAt: before && Date.parse(before.backupAt) < Date.parse(since) ? before.backupAt : since,
-      heldAt: new Date().toISOString(), reason, paused };
+      heldAt: new Date().toISOString(), reason, paused, ...(fence ? { fenceWebhooks: true } : {}) };
     await write(db, { value_minor: null, value_text: JSON.stringify(hold), updated_at: hold.heldAt });
     return { record, pauses };
   });
@@ -152,7 +154,8 @@ function compareStores(here: Store, there: Store) {
 }
 
 /** Compare with every database that a restore put aside since the backup. */
-async function compareWithPrevious(db: Db, hold: JobsHold, connect: typeof connectInstaller) {
+async function compareWithPrevious(db: Db, hold: JobsHold, connect: typeof connectInstaller | null) {
+  if (!connect) return [];
   const here = await readStore(db), compared: ({ database: string; unreadable: string } | { database: string } & ReturnType<typeof compareStores>)[] = [];
   const { rows } = await db.query(String.raw`SELECT datname AS name FROM pg_database WHERE datname ~ '^neutral_store_before_\d{8}_\d{6}$' ORDER BY datname`);
   for (const name of rows.map(row => String(row.name))) {
@@ -232,7 +235,7 @@ async function openPayments(db: Db, config: StoreConfig, hold: JobsHold) {
 }
 
 /** `./lifecycle jobs`: everything that a person needs before the release. It changes nothing. */
-export async function readHeldJobs(db: Db, config: StoreConfig, connect = connectInstaller) {
+export async function readHeldJobs(db: Db, config: StoreConfig, connect: typeof connectInstaller | null = connectInstaller) {
   const hold = await readJobsHold(db);
   if (!hold) return { held: false as const, observed: 'Nothing is held.' };
   if (hold === 'unreadable') return { held: true as const, ...jobsHeldGuidance(hold) };
@@ -322,8 +325,8 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
     [['commerce.order.paid.email', 'commerce.order.cancelled', 'commerce.checkout.expired', 'commerce.payment.failed', ...Object.keys(subjects)]]);
   const tax = config.purchase.taxBasis === 'tax_exclusive' ? await postPendingSales(db as unknown as pg.Pool, async () => undefined, otherStores(config)) : undefined;
   const previous = await compareWithPrevious(db, hold, connect);
-  const { backupAt, heldAt, reason } = hold;
-  return { held: true as const, backupAt, heldAt, reason, ...jobsHeldGuidance(hold),
+  const { backupAt, heldAt, reason, fenceWebhooks } = hold;
+  return { held: true as const, backupAt, heldAt, reason, ...(fenceWebhooks ? { fenceWebhooks: true } : {}), ...jobsHeldGuidance(hold),
     release: { command: `./lifecycle jobs release ${heldAt}`, renewalsChargedAtOnce: dueRenewals.length, ...(ofOtherStore ? { dueRenewalsOfOtherStore: ofOtherStore } : {}), totalMinor: totals,
       ...(config.renewal.enabled ? {} : { renewalsAreOff: true }), renewalsWithoutSentNotice: dueRenewals.filter(row => !row.noticeSent).length,
       waitingMails: mails[0]!.waiting, waitingTaxPostings: tax ? tax.unposted.length + tax.uncorrected.length : 0 },
@@ -333,7 +336,7 @@ export async function readHeldJobs(db: Db, config: StoreConfig, connect = connec
 }
 
 /** `./lifecycle jobs release <heldAt>`. It releases in one transaction, so a failed step leaves the store held. */
-export async function releaseStoreJobs(db: Db, config: StoreConfig, heldAt: string, connect = connectInstaller) {
+export async function releaseStoreJobs(db: Db, config: StoreConfig, heldAt: string, connect: typeof connectInstaller | null = connectInstaller) {
   return change(db, async () => {
     const hold = await readJobsHold(db);
     if (!hold) return { released: false as const, observed: 'Nothing is held.' };

@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { basename, resolve, sep } from 'node:path';
+import { basename, dirname, resolve, sep } from 'node:path';
 import process, { env, umask } from 'node:process';
 import { pipeline } from 'node:stream/promises';
 import { storeMarkerRefusal } from './host/demonstration-marker.ts';
@@ -21,7 +21,29 @@ const previous = 'neutral_store_before_';
 const projectName = /^[a-z0-9][a-z0-9_-]*$/u;
 const configurationName = /^[a-z0-9][a-z0-9_-]{0,63}$/iu;
 const versionName = /^(\d+)\.(\d+)\.(\d+)(?:-[a-zA-Z0-9.-]+)?$/u;
-const usage = { backup: './lifecycle backup [--stop]', restore: './lifecycle restore <file> [--from <store>]' };
+const usage = {
+  backup: './lifecycle backup [--stop] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--out <file>]',
+  restore: './lifecycle restore <file> [--from <store>] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--fence-webhooks]',
+};
+const externalBuildExcludes = [
+  '.publication-password', '.publication-*', '.pending-*', 'packs/.pending-*',
+  '.incoming*', '.before-*', 'quote-acceptance-keyring.json', 'captured-messages',
+  '*.tmp', '*.key', '*.pem', '*secret*', '*password*', 'backups',
+].flatMap(pattern => ['--exclude', pattern]);
+const ignoredDataEntries = /^(?:\.|backups$|catalogue-builds$|captured-messages$|quote-acceptance-keyring\.json$|running-configuration$|.*(?:secret|password).*|.*\.(?:tmp|key|pem)$)/iu;
+const externalDbFactsQuery = `SELECT current_database() AS database_name, current_user::text AS login_role,
+  (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS is_superuser,
+  EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid=m.roleid JOIN pg_catalog.pg_roles u ON u.oid=m.member WHERE r.rolname='platform_acquisition_owner' AND u.rolname=current_user AND m.admin_option)
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid=m.roleid JOIN pg_catalog.pg_roles u ON u.oid=m.member WHERE r.rolname='platform_acquisition_owner' AND u.rolname=current_user AND m.inherit_option) AS grant_acq_owner,
+  pg_catalog.current_setting('server_version') AS server_version, pg_catalog.current_setting('server_version_num')::int4 AS server_version_num,
+  pg_catalog.pg_database_size(current_database())::bigint AS database_bytes, pg_catalog.shobj_description(d.oid, 'pg_database') AS marker,
+  pg_catalog.to_regclass('public.platform_schema_migrations') IS NOT NULL AS ledger_exists,
+  ((SELECT count(*)::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','f','m','v','S') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%')
+    + (SELECT count(*)::int FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname NOT LIKE 'pg_%')
+    + (SELECT count(*)::int FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%')
+    + (SELECT count(*)::int FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND t.typtype IN ('c','d','e','r','m') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid=t.typrelid AND c.relkind IN ('r','p','v','m','f')))
+    + (SELECT count(*)::int FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql')) AS foreign_objects
+  FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()`;
 const say = line => process.stderr.write(line + '\n');
 const sqlText = value => `'${value.replaceAll("'", "''")}'`;
 
@@ -35,17 +57,23 @@ function storeRequired(observed) {
     `Run \`./lifecycle up\` here with the store's usual configuration, project name and port. For your own database: ${generalSteps}`, 'Repeat the command.');
 }
 function parse(command, argv) {
-  const options = {};
+  const options = {}, valued = { '--database-url': 'databaseUrl', '--data-dir': 'dataDir', '--configuration': 'configuration', ...(command === 'backup' ? { '--out': 'out' } : {}) };
+  let hasExternal = false;
   for (let index = 0; index < argv.length; index++) {
-    const value = argv[index];
-    if (value === '--database-url' || value.startsWith('--database-url=')) throw externalDatabase();
-    if (command === 'backup' && value === '--stop' && !options.stop) options.stop = true;
+    const value = argv[index], eq = value.indexOf('='), flag = eq > 0 ? value.slice(0, eq) : value;
+    if (Object.hasOwn(valued, flag)) {
+      const key = valued[flag], got = eq > 0 ? value.slice(eq + 1) : argv[++index];
+      if (options[key] !== undefined || !got || (eq < 0 && got.startsWith('--'))) throw invalidArguments(command);
+      options[key] = got; hasExternal = true;
+    } else if (command === 'restore' && value === '--fence-webhooks' && !options.fenceWebhooks) { options.fenceWebhooks = true; hasExternal = true; }
+    else if (command === 'backup' && value === '--stop' && !options.stop) options.stop = true;
     else if (command === 'restore' && value === '--from' && !options.from && projectName.test(argv[index + 1] ?? '')) options.from = argv[++index];
     else if (command === 'restore' && !value.startsWith('-') && !options.file) options.file = value;
     else throw invalidArguments(command);
   }
-  if (command === 'restore' && !options.file) throw invalidArguments(command);
-  return options;
+  if ((command === 'restore' && !options.file) || (hasExternal && (options.stop || options.from))) throw invalidArguments(command);
+  if (!hasExternal && !options.stop && !options.from && env.DATABASE_URL?.trim()) { options.databaseUrl = env.DATABASE_URL.trim(); hasExternal = true; }
+  return { ...options, external: hasExternal };
 }
 const upCommand = ({ project, port }, configuration) =>
   `COMPOSE_PROJECT_NAME=${project} OPENLUP_STARTER_PORT=${port ?? 4319} ./lifecycle up --configuration ${configuration}`;
@@ -158,13 +186,15 @@ function readManifest(file) {
   let manifest;
   try { manifest = JSON.parse(read.stdout); } catch { return; }
   const file_ = name => /^[a-f0-9]{64}$/u.test(manifest.files?.[name]?.sha256) && Number.isSafeInteger(manifest.files[name].bytes);
+  const allFilesValid = manifest?.files && typeof manifest.files === 'object' && !Array.isArray(manifest.files)
+    && Object.keys(manifest.files).every(name => /^[a-z0-9._-]+$/u.test(name) && file_(name));
   if (read.status === 0 && manifest?.kind === kind && manifest.formatVersion === 1 && projectName.test(manifest.store)
     && configurationName.test(manifest.configuration) && versionName.test(manifest.openlupVersion)
     && Number.isSafeInteger(manifest.databaseBytes) && typeof manifest.databaseMarker === 'string'
-    && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(manifest.createdAt) && members.every(file_)) return manifest;
+    && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(manifest.createdAt) && members.every(file_) && allFilesValid) return manifest;
 }
 async function verifyMembers(file, manifest) {
-  for (const name of members) {
+  for (const name of Object.keys(manifest.files)) {
     const { sha256, bytes } = await memberDigest(file, name);
     if (sha256 !== manifest.files[name].sha256 || bytes !== manifest.files[name].bytes) throw new Error(`${name} differs`);
   }
@@ -173,9 +203,135 @@ const stamp = date => date.toISOString().replace(/[-:]/gu, '').replace(/\.\d{3}Z
 const describe = ({ store, configuration, openlupVersion, createdAt }) =>
   `store ${store}, configuration ${configuration}, OpenLup ${openlupVersion}, ${createdAt}`;
 
+function parseExternalDbUrl(raw) {
+  const trimmed = String(raw ?? '').trim(), parsed = URL.parse(trimmed);
+  const database = parsed?.pathname.replace(/^\/+/u, '') ?? '';
+  if (!trimmed || (parsed?.protocol !== 'postgresql:' && parsed?.protocol !== 'postgres:')
+    || !parsed.hostname || !database || [...parsed.searchParams.keys()].some(key => key.toLowerCase() === 'options')) {
+    throw refusal('starter_external_database_url_invalid', '--database-url',
+      'The supplied database connection string is not a valid PostgreSQL URL or includes an options parameter.',
+      'External backup and restore require a postgresql:// or postgres:// URL with host and database and without `?options=...`.',
+      'Supply a valid PostgreSQL URL via --database-url or DATABASE_URL without an options query parameter.',
+      'Repeat the command with a valid --database-url.');
+  }
+  const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
+  parsed.password = '';
+  return { connectionString: trimmed, safeUrl: parsed.toString(), database,
+    pgEnv: { ...env, COPYFILE_DISABLE: '1', ...(password !== undefined ? { PGPASSWORD: password } : {}) } };
+}
+function checkPgTools(names) {
+  const missing = names.filter(name => spawnSync(name, ['--version'], { stdio: 'ignore' }).status !== 0);
+  if (missing.length) throw refusal('starter_backup_tools_missing', '/backup',
+    `Required PostgreSQL client tool${missing.length > 1 ? 's are' : ' is'} unavailable: ${missing.join(', ')}.`,
+    'Portable external backup and restore invoke local pg_dump and pg_restore binaries.',
+    'Install PostgreSQL 16+ client tools (pg_dump and pg_restore) on PATH and retry.', 'Repeat the command.');
+}
+async function readOpenlupVersion(root) {
+  for (const path of [resolve(root, 'node_modules/@openlup/platform/package.json'), resolve(root, '../../packages/platform/package.json')]) {
+    try { const version = JSON.parse(await readFile(path, 'utf8')).version; if (versionName.test(version ?? '')) return version; } catch { /* Try next. */ }
+  }
+  try {
+    const version = JSON.parse(await readFile(resolve(root, 'package-lock.json'), 'utf8')).packages?.['node_modules/@openlup/platform']?.version;
+    if (versionName.test(version ?? '')) return version;
+  } catch { /* Handled by caller. */ }
+}
+async function swapDirectory(parent, name, staged) {
+  const target = resolve(parent, name), prior = resolve(parent, `.before-${name}-${stamp(new Date())}`);
+  const existed = await lstat(target).then(() => true, () => false);
+  if (existed) await rename(target, prior);
+  try { await rename(staged, target); }
+  catch (error) { if (existed) await rename(prior, target).catch(() => {}); throw error; }
+  if (existed) await rm(prior, { recursive: true, force: true }).catch(() => {});
+}
+async function withExternalPg16(dbInfo, onError, again, work) {
+  const { default: pg } = await import('pg');
+  const db = new pg.Client({ connectionString: dbInfo.connectionString, connectionTimeoutMillis: 10_000 });
+  try {
+    await db.connect();
+    const facts = (await db.query(externalDbFactsQuery)).rows[0];
+    if (!facts || Math.trunc(Number(facts.server_version_num) / 10_000) !== 16)
+      throw refusal('starter_external_postgres_version_unsupported', 'database', 'The target PostgreSQL server does not run major version 16.',
+        'The qualified-admin platform schema requires PostgreSQL 16.', 'Provision a PostgreSQL 16 database and point --database-url at it.', again);
+    return await work(db, facts, pg);
+  } catch (error) {
+    if (error?.code && typeof error.observed === 'string') throw error;
+    throw onError();
+  } finally { await db.end().catch(() => {}); }
+}
+async function writeExternalBackup(options, tools) {
+  const dbInfo = parseExternalDbUrl(options.databaseUrl);
+  checkPgTools(['pg_dump', 'pg_restore']);
+  const again = `Run \`${usage.backup}\` again.`;
+  const failed = observed => refusal('starter_backup_failed', '/backup', observed,
+    'The new file was not kept. Earlier backups are unchanged.', 'Check the printed output, free disk space and database connectivity, then retry.', again);
+  const config = await tools.selectConfiguration(options.configuration ?? (env.OPENLUP_CONFIGURATION?.trim() || undefined));
+  const dataDir = resolve(tools.root, options.dataDir ?? (env.OPENLUP_DATA_DIR?.trim() || '.context'));
+  const openlupVersion = await readOpenlupVersion(tools.root);
+  if (!versionName.test(openlupVersion ?? '')) throw failed('The OpenLup version of this store could not be read.');
+  await withExternalPg16(dbInfo, () => failed('The external PostgreSQL database could not be read.'), again, async (db, facts, pg) => {
+    const mismatch = storeMarkerRefusal(facts.marker ?? '', config);
+    if (mismatch) throw mismatch;
+    const { otherInstalledStore } = await import('./host/job-admission.ts');
+    const other = await otherInstalledStore(db, config);
+    if (other) throw refusal('starter_other_store_installed', '--configuration', `The database contains store \`${other}\`, not \`${config.id}\`.`,
+      'Each store backup must match its installed configuration.', `Pass \`--configuration ${other}\` or point --database-url at the database for \`${config.id}\`.`, again);
+    umask(0o077);
+    const at = new Date(), lower = config.id.toLowerCase(), storeSlug = projectName.test(lower) ? lower : `store-${lower.replace(/[^a-z0-9_-]/gu, '-')}`;
+    const target = options.out ? resolve(tools.root, options.out) : resolve(dataDir, 'backups', `${storeSlug}-${stamp(at)}.tar`), directory = dirname(target);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    if (!options.out) await chmod(directory, 0o700);
+    if (await lstat(target).then(() => true, () => false)) throw failed('A backup file already exists at the target path.');
+    const work = await mkdtemp(resolve(directory, '.partial-'));
+    const step = async (observed, action) => { try { return await action(); } catch (error) { if (error.tail) tools.composeOutput(error.tail); throw failed(observed); } };
+    const tempAcqGrant = !facts.is_superuser && facts.grant_acq_owner === true, roleIdent = tempAcqGrant ? pg.escapeIdentifier(String(facts.login_role)) : '';
+    const childOpts = { cwd: tools.root, env: dbInfo.pgEnv };
+    try {
+      await safePoint(failed);
+      if (tempAcqGrant) await db.query(`GRANT platform_acquisition_owner TO ${roleIdent} WITH ADMIN FALSE, INHERIT TRUE, SET FALSE GRANTED BY ${roleIdent}`);
+      try { await step('PostgreSQL did not complete the dump.', () => toFile(resolve(work, 'database.dump'), 'pg_dump', ['-Fc', `--dbname=${dbInfo.safeUrl}`], childOpts)); }
+      finally { if (tempAcqGrant) await db.query(`REVOKE platform_acquisition_owner FROM ${roleIdent} GRANTED BY ${roleIdent}`).catch(() => {}); }
+      const buildsDir = resolve(dataDir, 'catalogue-builds'), emptyDir = resolve(work, '.empty-builds');
+      const hasBuilds = await stat(buildsDir).then(entry => entry.isDirectory(), () => false);
+      if (!hasBuilds) await mkdir(emptyDir, { mode: 0o700 });
+      await step('The catalogue builds could not be archived.', () => toFile(resolve(work, 'catalogue-builds.tar'), 'tar',
+        ['-C', hasBuilds ? buildsDir : emptyDir, ...externalBuildExcludes, '-cf', '-', '.'], childOpts));
+      const archiveMembers = [...members], dataEntries = await readdir(dataDir).then(entries => entries.filter(name => !ignoredDataEntries.test(name)), () => []);
+      if (dataEntries.length) {
+        await step('The store data files could not be archived.', () => toFile(resolve(work, 'media-data.tar'), 'tar', ['-C', dataDir, ...externalBuildExcludes, '-cf', '-', ...dataEntries], childOpts));
+        archiveMembers.push('media-data.tar');
+      }
+      const manifest = { kind, formatVersion: 1, store: storeSlug, storeId: config.id, configuration: config.id, openlupVersion,
+        postgresVersion: String(facts.server_version), databaseBytes: Number(facts.database_bytes), databaseMarker: String(facts.marker ?? ''), createdAt: at.toISOString(), files: {} };
+      for (const name of archiveMembers) {
+        const hash = createHash('sha256'), path = resolve(work, name), handle = await open(path);
+        try { await pipeline(handle.createReadStream({ autoClose: false }), hash); } finally { await handle.close(); }
+        manifest.files[name] = { sha256: hash.digest('hex'), bytes: (await stat(path)).size };
+      }
+      await writeFile(resolve(work, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
+      const pending = resolve(work, 'backup.tar');
+      await step('The backup file could not be written.', () => toFile(pending, 'tar', ['-cf', '-', '-C', work, 'manifest.json', ...archiveMembers], childOpts));
+      await step('The backup file did not pass the read-back check.', async () => {
+        const kept = readManifest(pending);
+        if (!kept) throw new Error('manifest differs');
+        await verifyMembers(pending, kept);
+        await fromMember(pending, 'database.dump', 'pg_restore', ['-l'], childOpts);
+        await fromMember(pending, 'database.dump', 'pg_restore', ['-f', '/dev/null'], childOpts);
+      });
+      await safePoint(failed);
+      await rename(pending, target);
+      const parent = await open(directory);
+      try { await parent.sync(); } finally { await parent.close(); }
+      say(`Backup of ${describe(manifest)}`);
+      process.stdout.write(target + '\n');
+    } finally { await rm(work, { recursive: true, force: true }); }
+  });
+}
+
 export const backup = (argv, tools) => uninterrupted(() => writeBackup(argv, tools));
 async function writeBackup(argv, tools) {
-  const { stop } = parse('backup', argv);
+  const parsed = parse('backup', argv);
+  if (parsed.external) return writeExternalBackup(parsed, tools);
+  const { stop } = parsed;
   await tools.admitProjectState();
   const unlock = await tools.lockProjectOperation();
   let work, stopped;
@@ -313,9 +469,97 @@ function occupied(port) {
   });
 }
 
+async function* stripPg17Timeout(source) {
+  let carry = '', header = true;
+  for await (const chunk of source) {
+    if (!header) { yield chunk; continue; }
+    const lines = (carry + chunk.toString('utf8')).split('\n');
+    carry = lines.pop() ?? '';
+    for (const line of lines) {
+      if (line.trim() === 'SET transaction_timeout = 0;') { header = false; continue; }
+      yield line + '\n';
+    }
+    if (!header && carry) { yield carry; carry = ''; }
+  }
+  if (carry && (!header || carry.trim() !== 'SET transaction_timeout = 0;')) yield carry;
+}
+async function restoreExternalDump(file, dbInfo, targetIsEmpty, tools) {
+  const baseArgs = ['--no-owner', '--no-comments', ...(targetIsEmpty ? [] : ['--clean', '--if-exists'])], opts = { cwd: tools.root, env: dbInfo.pgEnv };
+  const major = Number(/\b(\d+)\./u.exec(spawnSync('pg_restore', ['--version'], { encoding: 'utf8' }).stdout ?? '')?.[1] ?? 0);
+  if (major <= 16 || spawnSync('psql', ['--version'], { stdio: 'ignore' }).status !== 0)
+    return fromMember(file, 'database.dump', 'pg_restore', ['--exit-on-error', ...baseArgs, `--dbname=${dbInfo.safeUrl}`], opts);
+  const source = spawn('tar', ['-xOf', file, 'database.dump'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const restore = spawn('pg_restore', [...baseArgs, '-f', '-'], { ...opts, stdio: ['pipe', 'pipe', 'pipe'] });
+  const psql = spawn('psql', ['-X', '-q', '-v', 'ON_ERROR_STOP=1', `--dbname=${dbInfo.safeUrl}`], { ...opts, stdio: ['pipe', 'ignore', 'pipe'] });
+  const broken = (await Promise.allSettled([finished(psql, 'psql'), finished(restore, 'pg_restore'), finished(source, 'tar'),
+    pipeline(source.stdout, restore.stdin), pipeline(restore.stdout, stripPg17Timeout, psql.stdin)])).find(result => result.status === 'rejected');
+  if (broken) throw broken.reason;
+}
+async function loadExternalBackup(options, tools) {
+  const dbInfo = parseExternalDbUrl(options.databaseUrl);
+  checkPgTools(['pg_restore']);
+  const file = resolve(tools.root, options.file), again = `Run \`${usage.restore}\` again.`;
+  const invalid = observed => refusal('starter_restore_file_invalid', '/file', observed, 'The file is incomplete, changed or not a backup of this command. Nothing was changed.',
+    `Use a complete file that \`./lifecycle backup\` wrote. For a plain dump: ${generalSteps}`, again);
+  if (!await stat(file).then(found => found.isFile(), () => false)) throw invalid('The backup file was not found.');
+  const manifest = readManifest(file);
+  if (!manifest) throw invalid('The file has no readable backup description.');
+  const here = await realpath(tools.root), real = await realpath(file);
+  if (real.startsWith(here + sep) && !real.startsWith(resolve(here, '.context') + sep)) throw refusal('starter_restore_file_invalid', '/file',
+    'The backup file is inside the store directory.', 'The store image and the repository would copy the customer data in it. Nothing was changed.',
+    'Move the file out of the store directory or into its .context/backups.', again);
+  const selectedId = options.configuration ?? (env.OPENLUP_CONFIGURATION?.trim() || manifest.configuration);
+  if (selectedId !== manifest.configuration) throw refusal('starter_restore_other_store', '/file', `The backup holds configuration ${manifest.configuration}, not ${selectedId}.`,
+    'A restore must match the store configuration. Nothing was changed.', `Pass \`--configuration ${manifest.configuration}\` or choose a backup of ${selectedId}.`, again);
+  const configuration = await tools.selectConfiguration(manifest.configuration);
+  const manifestMarkerRefusal = storeMarkerRefusal(manifest.databaseMarker, configuration);
+  if (manifestMarkerRefusal) throw refusal('starter_restore_other_store', '/file', `The backup does not fit the configuration here. ${manifestMarkerRefusal.observed}`,
+    'A demo and each test store use separate databases. Nothing was changed.', 'Restore into a matching store configuration and database.', again);
+  const localVersion = await readOpenlupVersion(tools.root);
+  if (!versionName.test(localVersion ?? '') || newer(manifest.openlupVersion, localVersion)) throw refusal('starter_restore_version_newer', '/file',
+    `The backup comes from OpenLup ${manifest.openlupVersion}, and this directory has ${localVersion ?? 'no readable version'}.`,
+    'An older version cannot run a newer database. Nothing was changed.', `Use a store directory with OpenLup ${manifest.openlupVersion} or newer.`, again);
+  const untouched = observed => refusal('starter_restore_failed', '/restore', observed, 'The restore stopped before modifying the target database.', 'Check the printed output and target database connectivity, then retry.', again);
+  say('Checking the backup file.');
+  try { await verifyMembers(file, manifest); } catch { await safePoint(untouched); throw invalid('The file does not match its own checksums.'); }
+  const { otherInstalledStore } = await import('./host/job-admission.ts'), { holdStoreJobs } = await import('./installation/held-jobs.ts');
+  await withExternalPg16(dbInfo, () => untouched('The external PostgreSQL restore could not complete.'), again, async (db, facts, pg) => {
+    const databaseName = String(facts.database_name), currentMarker = String(facts.marker ?? ''), otherDbFix = 'Point --database-url at an empty database or the matching store database.';
+    const targetIsEmpty = !facts.ledger_exists;
+    if (targetIsEmpty && Number(facts.foreign_objects) !== 0) throw refusal('starter_external_database_not_empty', 'database',
+      'The target database already contains user objects without a platform migration ledger.', 'External restore writes only to an empty database or one already installed for the same store.', 'Point --database-url at an empty PostgreSQL 16 database.', again);
+    if ((targetIsEmpty ? currentMarker : true) && currentMarker !== manifest.databaseMarker) {
+      const mismatch = storeMarkerRefusal(currentMarker, configuration);
+      throw (!targetIsEmpty || mismatch?.code === 'store_mode_mismatch') && mismatch ? mismatch : refusal('starter_restore_other_store', 'database', 'The target database carries a different store marker.', 'Nothing was changed.', otherDbFix, again);
+    }
+    const otherStore = !targetIsEmpty ? await otherInstalledStore(db, configuration) : undefined;
+    if (otherStore) throw refusal('starter_restore_other_store', 'database', `The target database belongs to store \`${otherStore}\`, not \`${configuration.id}\`.`, 'A restore replaces the orders and products of the target database. Nothing was changed.', otherDbFix, again);
+    await safePoint(untouched);
+    committed = true;
+    try { await restoreExternalDump(file, dbInfo, targetIsEmpty, tools); }
+    catch (error) { if (error.tail) tools.composeOutput(error.tail); throw refusal('starter_restore_failed', '/restore', 'PostgreSQL could not load the backup.', 'Check the printed output and target database privileges.', 'Verify the target database and repeat the restore.', again); }
+    if (targetIsEmpty || currentMarker !== manifest.databaseMarker) await db.query(`COMMENT ON DATABASE ${pg.escapeIdentifier(databaseName)} IS ${pg.escapeLiteral(manifest.databaseMarker)}`);
+    const dataDir = resolve(tools.root, options.dataDir ?? (env.OPENLUP_DATA_DIR?.trim() || '.context')), childOpts = { cwd: tools.root, env: dbInfo.pgEnv };
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const stageExtract = async (member, onStaged) => {
+      const staged = await mkdtemp(resolve(dataDir, '.restore-'));
+      try { await fromMember(file, member, 'tar', ['-xf', '-', '-C', staged], childOpts); await onStaged(staged); }
+      finally { await rm(staged, { recursive: true, force: true }); }
+    };
+    await stageExtract('catalogue-builds.tar', staged => swapDirectory(dataDir, 'catalogue-builds', staged));
+    if (Object.hasOwn(manifest.files, 'media-data.tar')) {
+      await stageExtract('media-data.tar', async staged => { for (const entry of await readdir(staged)) if (!ignoredDataEntries.test(entry)) await swapDirectory(dataDir, entry, resolve(staged, entry)); });
+    }
+    await holdStoreJobs(db, configuration, { reason: 'transfer', backupAt: manifest.createdAt, fenceWebhooks: true });
+    say(`Restored ${basename(file)} into database ${databaseName}. Recurring jobs and provider webhooks are held until released with \`./lifecycle jobs release\`.`);
+  });
+}
+
 export const restore = (argv, tools) => uninterrupted(() => loadBackup(argv, tools));
 async function loadBackup(argv, tools) {
-  const { file: given, from } = parse('restore', argv);
+  const parsed = parse('restore', argv);
+  if (parsed.external) return loadExternalBackup(parsed, tools);
+  const { file: given, from } = parsed;
   const file = resolve(tools.root, given);
   const invalid = observed => refusal('starter_restore_file_invalid', '/file', observed, 'The file is incomplete, changed or not a backup of this command. Nothing was changed.',
     `Use a complete file that \`./lifecycle backup\` wrote. For a plain dump: ${generalSteps}`, `Run \`${usage.restore}\` again.`);

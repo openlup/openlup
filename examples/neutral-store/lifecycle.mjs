@@ -32,8 +32,8 @@ const lifecycleHelp = [
   'Setup & Lifecycle:\n  candidate <core.tgz> <outbox.tgz> <platform.tgz>  |  down\n  up [--brief <file> | --configuration <id>] [--operator <e-mail>] [--json]\n  operator <e-mail>  |  sign-in-code <e-mail>\n  scaffold client [--list --json]  |  scaffold skeleton <empty-directory>',
   'Configuration & Settings:\n  settings <list|show|explain|check|diff|preview> [args...]\n  catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json]\n  delivery [preview <mode> | apply <mode> <revision>] --configuration <id>\n  ownership  |  origin  |  refusals [--json]',
   `Readiness & Proof:\n  readiness [--configuration <id>] [--target <name>] [--checkout <selection.json>] [--json]\n  verify [--checkout <selection.json>] [--json]\n  proof [--checkout] [--scenario <id>] [--json]  |  proof fixture [--scenario <id> [--width <pixels>]] [--target-url <url>] [--json]\n  ${proofUsage} [--json]  |  ${markDisposableUsage}\n  preview --states --json  |  browser [Playwright selection flags]`,
-  'Operations & Jobs:\n  jobs [release <held-since>] [--configuration <id>] [--json]\n  order-evidence <order-uuid> --configuration <id>  |  activation-gaps --configuration <id> [--cursor <position>]  |  repair-activation <order-uuid> --configuration <id>\n  checkout-recovery --configuration <id> --database-url <runtime-url>  |  checkout-recovery --configuration <id> --preview\n  care|renewal|mail-status|mail-reconcile --configuration <id> --database-url <runtime-url>\n  renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text>',
-  'Backup & Upgrade:\n  backup [--stop]  |  restore <file> [--from <store>]  |  upgrade --to <version> [--plan | --rehearse]  |  upgrade --survival',
+  'Operations & Jobs:\n  jobs [status | hold | release <held-since>] [--database-url <url>] [--configuration <id>] [--reason transfer|restored] [--fence-webhooks] [--json]\n  order-evidence <order-uuid> --configuration <id>  |  activation-gaps --configuration <id> [--cursor <position>]  |  repair-activation <order-uuid> --configuration <id>\n  checkout-recovery --configuration <id> --database-url <runtime-url>  |  checkout-recovery --configuration <id> --preview\n  care|renewal|mail-status|mail-reconcile --configuration <id> --database-url <runtime-url>\n  renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text>',
+  'Backup & Upgrade:\n  backup [--stop] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--out <file>]\n  restore <file> [--from <store>] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--fence-webhooks]\n  upgrade --to <version> [--plan | --rehearse]  |  upgrade --survival',
 ].join('\n\n') + '\n';
 
 function run(executable, argv, input, toStderr = false) {
@@ -979,20 +979,60 @@ if (command === 'refusals') {
   let handoff, unlock;
   try {
     const delivery = command === 'delivery';
-    const release = delivery ? args[0] === 'apply' : args[0] === 'release';
-    const rest = delivery && release ? args.slice(3) : release || (delivery && args[0] === 'preview') ? args.slice(2) : args;
-    if (delivery && (!rest.includes('--configuration') || (release && !/^[0-9a-f]{64}$/u.test(args[2] ?? ''))))
-      throw starterDiagnostic('starter_argument_value_required');
-    if (release && (!args[1] || args[1].startsWith('--'))) throw starterDiagnostic('starter_argument_value_required');
-    const selected = lifecycleOptions(rest);
-    if (runtimeMounted()) {
-      // Internal entry inside the installation container. Only its socket reaches the databases as the installer.
+    let jobsAction = 'status', heldAt, jobsDatabaseUrl, holdReason, fenceWebhooks = false, rest;
+    if (delivery) {
+      const release = args[0] === 'apply';
+      rest = release ? args.slice(3) : args[0] === 'preview' ? args.slice(2) : args;
+      if (!rest.includes('--configuration') || (release && !/^[0-9a-f]{64}$/u.test(args[2] ?? '')))
+        throw starterDiagnostic('starter_argument_value_required');
+      if (release && (!args[1] || args[1].startsWith('--'))) throw starterDiagnostic('starter_argument_value_required');
+    } else {
+      if (args[0] === 'release') {
+        jobsAction = 'release';
+        heldAt = args[1];
+        if (!heldAt || heldAt.startsWith('--')) throw starterDiagnostic('starter_argument_value_required');
+        rest = args.slice(2);
+      } else if (args[0] === 'hold' || args[0] === 'status') {
+        jobsAction = args[0];
+        rest = args.slice(1);
+      } else rest = args;
+      const filtered = [];
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i];
+        if (arg === '--database-url' || arg.startsWith('--database-url=')) {
+          if (jobsDatabaseUrl !== undefined) throw starterDiagnostic('starter_argument_duplicate');
+          const value = arg.startsWith('--database-url=') ? arg.slice('--database-url='.length) : rest[++i];
+          if (!value || value.startsWith('--')) throw starterDiagnostic('starter_argument_value_required');
+          jobsDatabaseUrl = value;
+        } else if (arg === '--reason' || arg.startsWith('--reason=')) {
+          if (jobsAction !== 'hold') throw starterDiagnostic('starter_argument_unknown');
+          if (holdReason !== undefined) throw starterDiagnostic('starter_argument_duplicate');
+          const value = arg.startsWith('--reason=') ? arg.slice('--reason='.length) : rest[++i];
+          if (!value || value.startsWith('--')) throw starterDiagnostic('starter_argument_value_required');
+          if (!['transfer', 'restored', 'replaced'].includes(value)) throw starterDiagnostic('starter_argument_unknown');
+          holdReason = value;
+        } else if (arg === '--fence-webhooks') {
+          if (jobsAction !== 'hold') throw starterDiagnostic('starter_argument_unknown');
+          if (fenceWebhooks) throw starterDiagnostic('starter_argument_duplicate');
+          fenceWebhooks = true;
+        } else filtered.push(arg);
+      }
+      rest = filtered;
+    }
+    const externalUrl = !delivery ? (jobsDatabaseUrl ?? (!runtimeMounted() ? env.DATABASE_URL?.trim() || undefined : undefined)) : undefined;
+    const selected = lifecycleOptions(rest) ?? (externalUrl ? env.OPENLUP_CONFIGURATION?.trim() || undefined : undefined);
+    if (runtimeMounted() || externalUrl !== undefined) {
       const { configurations, selectConfiguration } = await import('./owned/store.config.ts');
       const { assertStoreDatabase } = await import('./host/demonstration-marker.ts');
-      const { connectInstaller, readHeldJobs, releaseStoreJobs } = await import('./installation/held-jobs.ts');
+      const { connectInstaller, holdStoreJobs, readHeldJobs, releaseStoreJobs } = await import('./installation/held-jobs.ts');
       const config = selectConfiguration(selected);
-      const db = await connectInstaller('neutral_store').catch(error => {
-        throw ['ENOENT', 'ECONNREFUSED', '57P03'].includes(error.code) ? starterDiagnostic('starter_store_not_running') : error;
+      let connectionString;
+      if (externalUrl !== undefined) {
+        const { assertPostgresConnectionUrl } = await import('./installation/install.ts');
+        connectionString = assertPostgresConnectionUrl(externalUrl);
+      }
+      const db = await (connectionString ? connectInstaller('', { connectionString }) : connectInstaller('neutral_store')).catch(error => {
+        throw !connectionString && ['ENOENT', 'ECONNREFUSED', '57P03'].includes(error.code) ? starterDiagnostic('starter_store_not_running') : error;
       });
       try {
         await assertStoreDatabase(db, config);
@@ -1002,13 +1042,25 @@ if (command === 'refusals') {
           const request = deliveryRequest(args);
           if (!request) throw starterDiagnostic('starter_argument_unknown');
           result = await configureDelivery(db, Object.values(configurations), request);
-        } else result = release ? await releaseStoreJobs(db, config, args[1]) : await readHeldJobs(db, config);
+        } else if (jobsAction === 'hold') {
+          const reason = holdReason ?? (fenceWebhooks ? 'transfer' : 'restored');
+          await holdStoreJobs(db, config, { reason, backupAt: new Date().toISOString(), ...(fenceWebhooks ? { fenceWebhooks: true } : {}) });
+          const { readJobsHold } = await import('./host/job-admission.ts');
+          const current = await readJobsHold(db);
+          result = current && current !== 'unreadable'
+            ? { held: true, backupAt: current.backupAt, heldAt: current.heldAt, reason: current.reason,
+              ...(current.fenceWebhooks ? { fenceWebhooks: true } : {}), release: { command: `./lifecycle jobs release ${current.heldAt}` } }
+            : await readHeldJobs(db, config, connectionString ? null : connectInstaller);
+        } else {
+          const compare = connectionString ? null : connectInstaller;
+          result = jobsAction === 'release' ? await releaseStoreJobs(db, config, heldAt, compare) : await readHeldJobs(db, config, compare);
+        }
         await new Promise((done, fail) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', error => error ? fail(error) : done()));
         if (result.kind === 'refused') process.exitCode = 1;
       } finally { await db.end(); }
     } else {
       checkDocker(dockerPrerequisites);
-      if (release) { await admitProjectState(); unlock = await lockProjectOperation(); }
+      if (delivery ? args[0] === 'apply' : jobsAction === 'release' || jobsAction === 'hold') { await admitProjectState(); unlock = await lockProjectOperation(); }
       const project = await recordedProject();
       if (!project) throw starterDiagnostic('starter_store_not_running');
       assertProjectFolder(project, true);
@@ -1106,7 +1158,7 @@ if (command === 'refusals') {
     await commands[command](args, { root, admitProjectState, lockProjectOperation, recordedProject, recordProject, composeOutput, assertProjectFolder, assertDatabaseStorage,
       async selectConfiguration(id) {
         const owner = await import('./owned/store.config.ts');
-        if (owner.configurations && !Object.hasOwn(owner.configurations, id)) throw starterDiagnostic('starter_configuration_unknown');
+        if (id !== undefined && owner.configurations && !Object.hasOwn(owner.configurations, id)) throw starterDiagnostic('starter_configuration_unknown');
         return owner.selectConfiguration(id);
       } });
   } catch (error) {

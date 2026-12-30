@@ -18,7 +18,7 @@ const root = new URL('../', import.meta.url).pathname;
 async function fixture(origin?: unknown, insecure?: boolean) {
   await mkdir(resolve(root, '.context'), { recursive: true });
   const directory = await mkdtemp(resolve(root, '.context/origin-'));
-  for (const path of ['host', 'shared', 'owned', 'installation', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs'])
+  for (const path of ['host', 'shared', 'owned', 'installation', 'lifecycle.mjs', 'lifecycle-backup.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs'])
     await cp(resolve(root, path), resolve(directory, path), { recursive: true });
   await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
   const config = structuredClone(Object.values(configurations)[0]!);
@@ -356,5 +356,100 @@ test('host refuses OPENLUP_DATA_DIR inside default static root and lifecycle val
     ], { cwd: directory, env: { PATH: env.PATH ?? '', OPENLUP_INSTALL_ROLE_MODE: '' } });
     assert.notEqual(emptyRoleMode.status, 0);
     assert.match(emptyRoleMode.stderr, /starter_external_database_url_invalid/u);
+
+    for (const cliArgs of [
+      ['lifecycle.mjs', 'backup', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db?options=-c%20search_path=public'],
+      ['lifecycle.mjs', 'restore', 'missing.tar', '--database-url', 'http://bad.example.test/db'],
+      ['lifecycle.mjs', 'jobs', 'status', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db?options=-c%20search_path=public'],
+    ]) {
+      const badUrl = await children.run(process.execPath, cliArgs, { cwd: directory, env: { PATH: env.PATH ?? '' } });
+      assert.notEqual(badUrl.status, 0, cliArgs.join(' '));
+      assert.match(badUrl.stderr, /starter_external_database_url_invalid/u, cliArgs.join(' '));
+    }
+
+    const noPgTools = await children.run(process.execPath, [
+      'lifecycle.mjs', 'backup', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db',
+    ], { cwd: directory, env: { PATH: '/nonexistent-pg-bin' } });
+    assert.notEqual(noPgTools.status, 0);
+    assert.match(noPgTools.stderr, /starter_backup_tools_missing/u);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('webhook recovery-hold fence refuses paymentWebhook and providerWebhookRoutes with 503 Retry-After and fails closed', async () => {
+  const { admitStoreWebhook } = await import('../host/job-admission.ts');
+  const fakeDb = (valueText?: string, fail = false) => ({
+    query: async () => {
+      if (fail) throw new Error('db_down');
+      return { rows: valueText === undefined ? [] : [{ value_text: valueText }] };
+    },
+  });
+  const baseHold = { backupAt: '2020-01-01T00:00:00.000Z', heldAt: '2020-01-02T00:00:00.000Z', paused: {} };
+  assert.deepEqual(await admitStoreWebhook(fakeDb(undefined)), { admitted: true });
+  assert.deepEqual(await admitStoreWebhook(fakeDb(JSON.stringify({ ...baseHold, reason: 'restored' }))), { admitted: true });
+  assert.equal((await admitStoreWebhook(fakeDb(JSON.stringify({ ...baseHold, reason: 'transfer' })))).admitted, false);
+  assert.equal((await admitStoreWebhook(fakeDb(JSON.stringify({ ...baseHold, reason: 'restored', fenceWebhooks: true })))).admitted, false);
+  assert.equal((await admitStoreWebhook(fakeDb('{corrupt'))).admitted, false);
+  assert.equal((await admitStoreWebhook(fakeDb(undefined, true))).admitted, false);
+
+  let mode: 'admit' | 'held' | 'throw' = 'held';
+  let paymentHits = 0, customHits = 0;
+  const base = pendingBindings();
+  const bindings = {
+    ...base,
+    admitWebhook: async () => {
+      if (mode === 'throw') throw new Error('pool_unavailable');
+      return mode === 'admit' ? { admitted: true as const }
+        : { admitted: false as const, code: 'starter_jobs_held', observed: 'held', fix: 'release' };
+    },
+    paymentWebhook: {
+      path: '/api/webhooks/card',
+      receive: async () => { paymentHits++; return { status: 200, data: { ok: true, kind: 'payment' } }; },
+    },
+  };
+  const baseConfig = structuredClone(Object.values(configurations)[0]!);
+  const server = createApplication(bindings, baseConfig, 0, undefined, {
+    storeOperations: [],
+    providerWebhookRoutes: [{ path: '/api/webhooks/custom', handle: async () => { customHits++; return { status: 200, body: { ok: true, kind: 'custom' } }; } }],
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  const postWebhook = (path: string) => new Promise<{ status: number; headers: string; body: string }>((done, fail) => {
+    const socket = connect({ host: '127.0.0.1', port });
+    const chunks: Buffer[] = [];
+    socket.on('connect', () => {
+      socket.end(`POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`);
+    });
+    socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+    socket.on('error', fail);
+    socket.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8');
+      const [headers = '', body = ''] = text.split('\r\n\r\n');
+      done({ status: Number(headers.split(' ')[1]), headers, body });
+    });
+  });
+  try {
+    for (const currentMode of ['held', 'throw'] as const) {
+      mode = currentMode;
+      for (const path of ['/api/webhooks/card', '/api/webhooks/custom']) {
+        const res = await postWebhook(path);
+        assert.equal(res.status, 503, `${currentMode} ${path}`);
+        assert.match(res.headers, /\r\nRetry-After: 60\r\n/iu, `${currentMode} ${path}`);
+        assert.deepEqual(JSON.parse(res.body), { ok: false, code: 'starter_jobs_held' });
+      }
+    }
+    assert.deepEqual([paymentHits, customHits], [0, 0]);
+    const getRefused = await rawHttp(port, 'GET', '/api/webhooks/card', [`Host: 127.0.0.1:${port}`]);
+    assert.equal(getRefused.status, 405);
+
+    mode = 'admit';
+    for (const path of ['/api/webhooks/card', '/api/webhooks/custom']) {
+      const res = await postWebhook(path);
+      assert.equal(res.status, 200, path);
+    }
+    assert.deepEqual([paymentHits, customHits], [1, 1]);
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
 });
