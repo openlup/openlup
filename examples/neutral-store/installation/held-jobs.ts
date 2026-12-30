@@ -65,7 +65,7 @@ export async function holdStoreJobs(db: Db, config: StoreConfig,
     const paused = Object.fromEntries(jobs.filter(job => !upkeepJobs.includes(job.name))
       .map(job => [job.name, job.held ? before?.paused[job.name] ?? null : job.until]));
     await db.query('UPDATE public.platform_job_controls SET paused_until=$1 WHERE job_name=ANY($2::text[])', [forever, Object.keys(paused)]);
-    const fence = fenceWebhooks ?? (reason === 'transfer' ? true : before?.fenceWebhooks);
+    const fence = fenceWebhooks ?? (reason === 'transfer' || before?.fenceWebhooks || before?.reason === 'transfer' ? true : undefined);
     const hold: JobsHold = { backupAt: before && Date.parse(before.backupAt) < Date.parse(since) ? before.backupAt : since,
       heldAt: new Date().toISOString(), reason, paused, ...(fence ? { fenceWebhooks: true } : {}) };
     await write(db, { value_minor: null, value_text: JSON.stringify(hold), updated_at: hold.heldAt });

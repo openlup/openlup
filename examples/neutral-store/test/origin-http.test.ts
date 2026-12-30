@@ -359,6 +359,7 @@ test('host refuses OPENLUP_DATA_DIR inside default static root and lifecycle val
 
     for (const cliArgs of [
       ['lifecycle.mjs', 'backup', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db?options=-c%20search_path=public'],
+      ['lifecycle.mjs', 'backup', '--database-url', 'postgresql://m:%ZZ@127.0.0.1:5432/db'],
       ['lifecycle.mjs', 'restore', 'missing.tar', '--database-url', 'http://bad.example.test/db'],
       ['lifecycle.mjs', 'jobs', 'status', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db?options=-c%20search_path=public'],
     ]) {
@@ -367,11 +368,29 @@ test('host refuses OPENLUP_DATA_DIR inside default static root and lifecycle val
       assert.match(badUrl.stderr, /starter_external_database_url_invalid/u, cliArgs.join(' '));
     }
 
-    const noPgTools = await children.run(process.execPath, [
-      'lifecycle.mjs', 'backup', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db',
-    ], { cwd: directory, env: { PATH: '/nonexistent-pg-bin' } });
-    assert.notEqual(noPgTools.status, 0);
-    assert.match(noPgTools.stderr, /starter_backup_tools_missing/u);
+    // DATABASE_URL env fallback works even when other external flags (--data-dir/--out/--fence-webhooks) are supplied.
+    for (const cliArgs of [
+      ['lifecycle.mjs', 'backup', '--data-dir', resolve(directory, '.context'), '--out', resolve(directory, '.context/out.tar')],
+      ['lifecycle.mjs', 'restore', 'missing.tar', '--fence-webhooks'],
+    ]) {
+      const envFallback = await children.run(process.execPath, cliArgs, {
+        cwd: directory,
+        env: { PATH: env.PATH ?? '', DATABASE_URL: 'postgresql://m:pw@127.0.0.1:5432/db?options=-c%20search_path=public' },
+      });
+      assert.notEqual(envFallback.status, 0, cliArgs.join(' '));
+      assert.match(envFallback.stderr, /starter_external_database_url_invalid/u, cliArgs.join(' '));
+    }
+
+    // Missing pg_dump/pg_restore/psql fails closed pre-write with starter_backup_tools_missing (and never leaks ?password=).
+    for (const cliArgs of [
+      ['lifecycle.mjs', 'backup', '--database-url', 'postgresql://m@127.0.0.1:5432/db?password=leak-sentinel-pw'],
+      ['lifecycle.mjs', 'restore', 'missing.tar', '--database-url', 'postgresql://m@127.0.0.1:5432/db?password=leak-sentinel-pw'],
+    ]) {
+      const noPgTools = await children.run(process.execPath, cliArgs, { cwd: directory, env: { PATH: '/nonexistent-pg-bin' } });
+      assert.notEqual(noPgTools.status, 0, cliArgs.join(' '));
+      assert.match(noPgTools.stderr, /starter_backup_tools_missing/u, cliArgs.join(' '));
+      assert.doesNotMatch(noPgTools.stderr, /leak-sentinel-pw/u, cliArgs.join(' '));
+    }
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

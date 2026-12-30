@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -459,9 +459,25 @@ it('isolates dual external PG16 stores, transfers Store A across DBs with webhoo
   const scratch = await mkdtemp(join(tmpdir(), 'openlup-dual-archives-'));
   tempDirs.push(dirA, dirB, dirTransfer, scratch);
 
-  // Provision a clean migrated qualified-admin template on the SAME PG16 container, clone into Store A and Store B DBs,
-  // seed each store independently via installExternalPostgres, and isolate each store with its own per-store runtime role.
+  // Ensure operator-provisioned cluster roles exist so this test is self-contained even under `vitest -t`.
   await admin.query('DROP DATABASE IF EXISTS ext_store_operator WITH (FORCE)');
+  if (!(await admin.query("SELECT 1 FROM pg_roles WHERE rolname = 'op_operator'")).rows.length) {
+    await admin.query(`CREATE ROLE op_operator LOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+    for (const role of ['op_migrator', 'op_runtime', 'op_restore']) {
+      await admin.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+    }
+    const initOp = new Pool({ connectionString: dbUrlFor('op_operator', 'postgres') });
+    try {
+      for (const group of groupRoles) {
+        await admin.query(`CREATE ROLE ${group} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS`);
+        await admin.query(`GRANT ${group} TO op_operator WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`);
+        await initOp.query(`GRANT ${group} TO op_migrator WITH ADMIN TRUE, INHERIT FALSE, SET FALSE GRANTED BY op_operator`);
+        if (['anon', 'authenticated', 'service_role', 'platform_acquisition_runtime'].includes(group)) {
+          await initOp.query(`GRANT ${group} TO op_runtime WITH ADMIN FALSE, INHERIT ${group === 'service_role' ? 'TRUE' : 'FALSE'}, SET TRUE GRANTED BY op_operator`);
+        }
+      }
+    } finally { await initOp.end(); }
+  }
   await admin.query('CREATE DATABASE dual_store_template OWNER op_migrator');
   const templateRunner = createPlatformPostgresMigrationRunner(
     { connectionString: dbUrlFor('op_migrator', 'dual_store_template', '?sslmode=disable') },
@@ -616,11 +632,49 @@ it('isolates dual external PG16 stores, transfers Store A across DBs with webhoo
       .toEqual({ ledger: null, marker: null });
   } finally { await poolX.end(); }
 
-  // 6. Clean cross-DB transfer restore of Store A into Store A' (dual_store_a_transfer).
-  await runCli(['restore', archiveA, '--database-url', urlXMigrator, '--data-dir', dirTransfer, '--configuration', configA.id]);
+  // 5b. Crafted inner tar with a symlink (valid manifest SHA-256!) MUST be refused pre-write leaving target DB untouched.
+  const evilDir = await mkdtemp(join(scratch, 'evil-pack-'));
+  await execFileAsync('tar', ['-xf', archiveA, '-C', evilDir]);
+  const badBuildsSrc = join(evilDir, 'bad-builds');
+  await mkdir(badBuildsSrc, { recursive: true });
+  await symlink('/etc/passwd', join(badBuildsSrc, 'escape-link'));
+  await execFileAsync('tar', ['-C', badBuildsSrc, '-cf', join(evilDir, 'catalogue-builds.tar'), '.']);
+  const evilManifest = JSON.parse(await readFile(join(evilDir, 'manifest.json'), 'utf8'));
+  const badBuildsBytes = await readFile(join(evilDir, 'catalogue-builds.tar'));
+  evilManifest.files['catalogue-builds.tar'] = { sha256: createHash('sha256').update(badBuildsBytes).digest('hex'), bytes: badBuildsBytes.length };
+  await writeFile(join(evilDir, 'manifest.json'), JSON.stringify(evilManifest, null, 2) + '\n');
+  const evilArchive = join(scratch, 'evil-symlink.tar');
+  await execFileAsync('tar', ['-C', evilDir, '-cf', evilArchive, 'manifest.json', 'database.dump', 'catalogue-builds.tar', ...(Object.hasOwn(evilManifest.files, 'media-data.tar') ? ['media-data.tar'] : [])]);
+  await expect(runCli(['restore', evilArchive, '--database-url', urlXMigrator, '--data-dir', dirTransfer, '--configuration', configA.id]))
+    .rejects.toMatchObject({ stderr: expect.stringContaining('starter_restore_file_invalid') });
+  const poolXAfterEvil = new Pool({ connectionString: urlXMigrator });
+  try {
+    expect((await poolXAfterEvil.query("SELECT to_regclass('public.platform_schema_migrations') AS ledger, shobj_description(oid, 'pg_database') AS marker FROM pg_database WHERE datname = current_database()")).rows[0])
+      .toEqual({ ledger: null, marker: null });
+  } finally { await poolXAfterEvil.end(); }
+
+  // 6. Clean cross-DB transfer restore of Store A into Store A' (dual_store_a_transfer) using DATABASE_URL env fallback.
+  await runCli(['restore', archiveA, '--data-dir', dirTransfer, '--configuration', configA.id, '--fence-webhooks'], { DATABASE_URL: urlXMigrator });
   expect(await readFile(join(dirTransfer, 'media/logo.txt'), 'utf8')).toBe('store-a-media-v1\n');
   const transferStatus = JSON.parse((await runCli(['jobs', 'status', '--database-url', urlXMigrator, '--configuration', configA.id])).stdout);
   expect(transferStatus).toMatchObject({ held: true, reason: 'transfer', fenceWebhooks: true });
+
+  // Verify qualified-admin reserved ownership (platform_acquisition_owner & openlup_retained_import_owner) and revoked temp grants!
+  const ownerCheckPool = new Pool({ connectionString: urlXMigrator });
+  try {
+    const owners = (await ownerCheckPool.query(`SELECT
+      (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'acquisition_private') AS acq_schema_owner,
+      (SELECT pg_get_userbyid(relowner) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='acquisition_private' AND c.relname='cases') AS acq_table_owner,
+      (SELECT pg_get_userbyid(proowner) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname='client_import_retained_row') AS import_fn_owner,
+      (SELECT count(*)::int FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid JOIN pg_roles u ON u.oid=m.member
+        WHERE r.rolname IN ('platform_acquisition_owner','openlup_retained_import_owner') AND u.rolname='op_migrator' AND m.grantor=u.oid) AS leftover_self_grants`)).rows[0];
+    expect(owners).toEqual({
+      acq_schema_owner: 'platform_acquisition_owner',
+      acq_table_owner: 'platform_acquisition_owner',
+      import_fn_owner: 'openlup_retained_import_owner',
+      leftover_self_grants: 0,
+    });
+  } finally { await ownerCheckPool.end(); }
 
   // Verify Store A' order transferred AND webhook fence persists across restart with 503 Retry-After: 60 until released.
   const checkWebhookFence = async (expectedStatus: number) => {
@@ -663,6 +717,34 @@ it('isolates dual external PG16 stores, transfers Store A across DBs with webhoo
       expect((await checkPoolX.query('SELECT id FROM public.commerce_orders ORDER BY created_at')).rows.map(row => row.id)).toEqual([orderA, newOrderX]);
     } finally { await checkPoolX.end(); }
   } finally { await hostX.stop(); }
+
+  // 8. In-place same-store external restore (targetIsEmpty === false) atomically rolls back newOrderX to [orderA],
+  //    preserves reserved owners, and re-fences jobs/webhooks.
+  await runCli(['restore', archiveA, '--database-url', urlXMigrator, '--data-dir', dirTransfer, '--configuration', configA.id]);
+  const inPlaceStatus = JSON.parse((await runCli(['jobs', 'status', '--database-url', urlXMigrator, '--configuration', configA.id])).stdout);
+  expect(inPlaceStatus).toMatchObject({ held: true, reason: 'transfer', fenceWebhooks: true });
+  const inPlacePool = new Pool({ connectionString: urlXMigrator });
+  try {
+    expect((await inPlacePool.query('SELECT id FROM public.commerce_orders ORDER BY created_at')).rows.map(row => row.id)).toEqual([orderA]);
+    expect((await inPlacePool.query("SELECT pg_get_userbyid(proowner) AS owner FROM pg_proc WHERE proname='client_import_retained_row'")).rows[0]?.owner)
+      .toBe('openlup_retained_import_owner');
+  } finally { await inPlacePool.end(); }
+
+  // 9. Remove per-store test runtime roles and prove the restored DB passes full qualified-admin migration runner status/apply!
+  for (const role of ['dual_a_runtime', 'dual_b_runtime', 'dual_x_runtime']) {
+    await admin.query(`REVOKE CONNECT ON DATABASE dual_store_a, dual_store_b, dual_store_a_transfer FROM ${role}`);
+    await admin.query(`DROP ROLE ${role}`);
+  }
+  const restoredRunner = createPlatformPostgresMigrationRunner(
+    { connectionString: urlXMigrator },
+    { installation: { generation: 'qualified-admin', roleMode: 'operator-provisioned', bootstrapLogin: 'postgres',
+      operatorLogin: 'op_operator', migrationLogin: 'op_migrator', runtimeLogin: 'op_runtime', restoreLogin: 'op_restore' } },
+  );
+  expect((await restoredRunner.status()).pending).toEqual([]);
+  await installExternalPostgres(configA, {
+    databaseUrl: urlXMigrator, roleMode: 'operator-provisioned', operatorLogin: 'op_operator',
+    runtimeLogin: 'op_runtime', restoreLogin: 'op_restore', dataDir: dirTransfer,
+  });
 
   // Final isolation check: Store B still has ONLY orderB.
   const finalPoolB = new Pool({ connectionString: urlBMigrator });
