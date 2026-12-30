@@ -12,7 +12,6 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { env as processEnvironment } from 'node:process';
 import { isDeepStrictEqual, promisify, stripVTControlCharacters } from 'node:util';
-import pg from 'pg';
 import { runPostgresContainer, waitForPostgresTcpReady } from '../tests/helpers/postgresContainer.ts';
 import { imageIo, imageReference, pullWithRetry, readCiImage } from './ci-image-pull.mjs';
 import { accountCareGroupIndex, catalogueProductsGroupIndex, browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
@@ -220,6 +219,7 @@ export async function withCleanup(work) {
 // listener Node exits outside withCleanup. Guarded connections record the loss, and the run
 // fails after its cleanup, including a loss during cleanup.
 export async function withConnectionCleanup(work) {
+  const { default: pg } = await import('pg');
   const losses = [];
   const recordLoss = code => { losses.push(code); };
   const lost = () => recordLoss('starter_browser_database_connection_lost');
@@ -1423,6 +1423,7 @@ export function proveIncompleteStarterLock(application, prepare, run) {
 }
 
 export async function runStarterBrowser(options) {
+  const { default: pg } = await import('pg');
   const started = performance.now(), outputs = [], privateValues = [];
   let phase = 'inputs', image, failure;
   const cancellation = new AbortController();

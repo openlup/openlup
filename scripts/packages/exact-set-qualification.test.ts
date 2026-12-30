@@ -385,7 +385,7 @@ describe("published target test reuse", () => {
     expect(b.receipt).not.toHaveProperty("reusedPublishedChecks");
   });
 
-  it("loads --schema-upgrade runner without bare dependencies before application pg resolution", () => {
+  it("loads schema and image canary runners without checkout dependencies", () => {
     const result = execFileSync(process.execPath, [
       "--input-type=module",
       "-e",
@@ -399,6 +399,13 @@ describe("published target test reuse", () => {
           return next(specifier, context);
         },
       });
+      const { default: assert } = await import("node:assert/strict");
+      const { runStarterImageCanary } = await import("./scripts/starter-browser-ci.mjs");
+      const calls = [];
+      await assert.rejects(runStarterImageCanary("app", "archive", "wrong-digest", {}, {
+        command(file, args) { calls.push([file, ...args]); return "{}"; },
+      }), { message: "starter_canary_archive_mismatch" });
+      assert.deepEqual(calls, [["skopeo", "inspect", "--raw", "oci-archive:archive"]]);
       const { runReleasedPair } = await import("./scripts/packages/released-pair-schema-upgrade.mjs");
       let message = "";
       try {
