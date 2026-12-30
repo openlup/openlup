@@ -148,6 +148,8 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   `config/license-boundaries.json` records client surfaces and existing exceptions by
   file, use and target. Remove an exception when its last caller goes away.
   Review a new browser dependency at its exact entry point in `browserEntries`.
+  Only the reference app may use the browser SDK roots declared in its runtime
+  dependencies for a registered public build key. This excludes sibling subpaths.
   Both starter layouts generate declarations from owned files. Their inclusion
   in the declaration build does not make them browser runtime dependencies.
   [CLIENT_SECRET_BOUNDARY_TRIGGER](../../../scripts/preflight/checks.ts) covers

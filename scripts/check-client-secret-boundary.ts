@@ -474,6 +474,25 @@ function restrictedAlias(root: string, file: string, name: string): boolean {
   }
 }
 
+// Only the reference app composes the browser SDKs for its public keys.
+// Match an exact installed dependency root, never its server or test subpaths.
+function referenceEntries(root: string, browser: ReadonlySet<string>): ReadonlySet<string> {
+  const manifest = join(root, "package.json"), registry = join(root, ENV_REGISTRY_RELATIVE_PATH);
+  if (!existsSync(manifest) || !existsSync(registry)) return browser;
+  const dependencies = JSON.parse(readFileSync(manifest, "utf8")).dependencies ?? {};
+  const variables: RegisteredVariable[] = JSON.parse(readFileSync(registry, "utf8")).variables ?? [];
+  const entries = new Set(browser);
+  for (const variable of variables) {
+    if (variable.category !== "public-build" || variable.secret !== false || typeof variable.name !== "string") continue;
+    const provider = /^VITE_([A-Z0-9]+)_PUBLISHABLE_KEY$/u.exec(variable.name)?.[1]?.toLowerCase();
+    if (!provider) continue;
+    for (const entry of [`@${provider}/${provider}-js`, `@${provider}/react-${provider}-js`]) {
+      if (Object.hasOwn(dependencies, entry)) entries.add(entry);
+    }
+  }
+  return entries;
+}
+
 // Other Platform entries contain mixed runtime and persistence contracts.
 // Keep existing callers explicit until a portable entry replaces each edge.
 function restrictedImport(root: string, file: string, raw: string, entries: ReadonlySet<string>): boolean {
@@ -514,12 +533,14 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   if (allowed.size !== inventory.existingImports.length) {
     return [{ file: inventoryFile, line: 1, message: "Remove duplicate client exceptions." }];
   }
-  const entries = new Set(inventory.browserEntries);
+  const browser = new Set(inventory.browserEntries);
+  const reference = referenceEntries(root, browser);
   const stale = new Set(allowed);
   const files = DISTRIBUTION_ROOTS.flatMap(dir => listFiles(join(root, dir)));
   for (const path of [...OWNED_FILES, ...DECLARATION_INPUTS]) if (existsSync(join(root, path))) files.push(join(root, path));
   for (const file of files) {
     const rel = relative(root, file).split(sep).join("/");
+    const entries = rel.startsWith("src/") ? reference : browser;
     if (isTestPath(rel) || TEST_ROOTS.some(path => rel === path || rel.startsWith(path + "/"))
       || [...SERVER_FILES, ...TOOL_FILES].some(path => rel === path)) continue;
     const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, scriptKindForPath(file));

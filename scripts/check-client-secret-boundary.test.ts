@@ -206,6 +206,22 @@ describe("direct client distribution imports", () => {
     );
   });
 
+  it("keeps registered browser adapters on their exact reference application entries", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const file = "src/view.ts", entry = "@sample/sample-js";
+    writeSource(root, file, 'import "@sample/sample-js";');
+    writeSource(root, "package.json", JSON.stringify({ dependencies: { [entry]: "1.0.0" } }));
+    expect(checkClientDistributionBoundary(root)).toHaveLength(1);
+    writeSource(root, "config/environment-variables.json", JSON.stringify({
+      variables: [{ name: "VITE_SAMPLE_PUBLISHABLE_KEY", category: "public-build", secret: false }],
+    }));
+    expect(checkClientDistributionBoundary(root)).toEqual([]);
+    writeSource(root, file, 'import "@sample/sample-js/server"; import "@sample/react-sample-js";');
+    writeSource(root, shared, 'import "@sample/sample-js";');
+    expect(checkClientDistributionBoundary(root).map(f => f.file).sort()).toEqual([file, file, shared].sort());
+  });
+
   it("classifies local fixtures and exact browser package entries without granting sibling subpaths", () => {
     const root = makeTempRoot();
     inventory(root);
