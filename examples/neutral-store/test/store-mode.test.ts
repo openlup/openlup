@@ -187,6 +187,7 @@ const databaseOpeners: Record<string, string> = {
   'host/worker.ts': 'started by the host after its check, and each job checks again before its work',
   'installation/held-jobs.ts': 'called by the jobs command after its check; it only reads the databases that a restore put aside',
   'installation/install.ts': 'the installer checks or writes the marker',
+  'lifecycle-backup.mjs': 'checks the database marker before external backup or restore and writes the store marker after restore',
   'lifecycle.mjs': 'commands check first; mark-disposable and the proof recipe write the marker',
 };
 const opensDatabase = (source: string) => /new\s+(?:pg\s*\.\s*)?(?:Pool|Client)\s*\(|\bconnectionString\s*[:,}]/u.test(source);

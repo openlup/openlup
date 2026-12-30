@@ -352,7 +352,6 @@ async function writeExternalBackup(options, tools) {
       await step('The backup file did not pass the read-back check.', async () => {
         const kept = readManifest(pending); if (!kept) throw new Error('manifest differs');
         await verifyMembers(pending, kept);
-        await fromMember(pending, 'database.dump', 'pg_restore', ['-l'], childOpts);
         await fromMember(pending, 'database.dump', 'pg_restore', ['-f', '/dev/null'], childOpts);
       });
       await safePoint(failed); await rename(pending, target);
