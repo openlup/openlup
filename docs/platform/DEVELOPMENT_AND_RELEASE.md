@@ -505,7 +505,10 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    In a clean detached checkout of C repeat the cold pack and candidate
    qualification above. Keep one reviewed record directory outside the checkout
    with `notes.md`, `packs/packages-manifest.json` and its tarballs,
-   the adjacent and schema upgrade receipt `qualification.json` and `candidate.json` shaped as follows.
+   the adjacent upgrade receipt `qualification.json` and `candidate.json` shaped as follows.
+   Use the documented `--candidate <packs>/packages-manifest.json` command.
+   If a separate schema proof is included, it must pass for the same adjacent
+   pair, including package digests.
    Replace placeholders and include every publishable name at C.
 
    ```json

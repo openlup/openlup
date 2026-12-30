@@ -18,6 +18,7 @@ import type { GithubFetch } from "../source-preview-release.ts";
 import * as policy from "./package-manifest-policy.ts";
 import * as check from "./packages-check.ts";
 import * as bump from "./release-bump.ts";
+import { qualificationReceipt } from "./exact-set-qualification.mjs";
 import * as release from "./package-release.ts";
 import { readCurrentPackManifest } from "./pack-manifest-input.ts";
 
@@ -535,9 +536,9 @@ describe("set release controls", () => {
     const save = (path: string, value: unknown) => writeFileSync(join(directory, path), json(value));
     const candidate = { target, version, preparationPR: 42, previousTag, notesSha256: sha(notes),
       packages: Object.fromEntries(packages.map((pack) => [pack.name, pack.sha256])) };
-    const identity = { result: "PASS", setVersion: version, tagCommit: target, tag: "openlup-core-v" + version };
-    const proof = { ...identity, mode: "candidate", schemaUpgrade: { result: "PASS" }, upgrade: {
-      result: "PASS", from: { result: "PASS", tag: previousTag, tagCommit: a }, to: { ...identity, packages },
+    const identity = { ...qualificationReceipt("openlup-core-v" + version, target), result: "PASS", mode: "candidate" };
+    const proof = { ...identity, upgrade: {
+      result: "PASS", from: { ...qualificationReceipt(previousTag, a), result: "PASS" }, to: { ...identity, packages },
     } };
     save("candidate.json", candidate);
     save("qualification.json", proof);
@@ -581,8 +582,15 @@ describe("set release controls", () => {
     save("candidate.json", candidate);
     save("qualification.json", { ...proof, tagCommit: b });
     expect(check).toThrow(/qualification/u);
-    save("qualification.json", { ...proof, schemaUpgrade: { result: "FAIL" } });
-    expect(check).toThrow(/qualification/u);
+    const { from, to } = proof.upgrade;
+    const schema = { result: "PASS", from, to };
+    save("qualification.json", { ...proof, schemaUpgrade: schema });
+    expect(check()).toEqual(expected);
+    for (const mismatch of [{ result: "FAIL" }, { from: undefined }, { from: { ...from, tagCommit: b } },
+      { to: { ...to, tagCommit: b } }, { to: { ...to, packages: [] } }]) {
+      save("qualification.json", { ...proof, schemaUpgrade: { ...schema, ...mismatch } });
+      expect(check).toThrow(/schema qualification/u);
+    }
     save("qualification.json", proof);
     save("packs/packages-manifest.json", { ...manifest, commit: b });
     expect(check).toThrow(/identity/u);

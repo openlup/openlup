@@ -29,6 +29,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { readCurrentPackManifest } from "./pack-manifest-input.ts";
 import { SYSTEM_GIT } from "./system-git.ts";
@@ -526,8 +527,14 @@ export function candidateDispatch(root: string, directory: string) {
   const pair = record(receipt.upgrade, "adjacent upgrade");
   const from = record(pair.from, "previous set"), to = record(pair.to, "candidate set");
   const tag = `openlup-core-v${version}`;
-  if (receipt.mode !== "candidate" || receipt.result !== "PASS" || receipt.tagCommit !== target || receipt.tag !== tag
-    || record(receipt.schemaUpgrade, "schema upgrade").result !== "PASS"
+  if (receipt.schemaUpgrade !== undefined) {
+    const schema = record(receipt.schemaUpgrade, "schema upgrade");
+    if (schema.result !== "PASS" || !isDeepStrictEqual(schema.from, from) || !isDeepStrictEqual(schema.to, to)) {
+      throw new Error("schema qualification differs from the adjacent pair");
+    }
+  }
+  if (receipt.schemaVersion !== 1 || receipt.mode !== "candidate" || receipt.result !== "PASS" || receipt.tagCommit !== target || receipt.tag !== tag
+    || from.setVersion !== previous.version || to.mode !== "candidate"
     || receipt.setVersion !== version || pair.result !== "PASS" || from.result !== "PASS" || from.tag !== previousTag
     || from.tagCommit !== previousCommit || to.result !== "PASS" || to.tagCommit !== target || to.tag !== tag
     || to.setVersion !== version || !Array.isArray(to.packages)) throw new Error("candidate qualification mismatch");
