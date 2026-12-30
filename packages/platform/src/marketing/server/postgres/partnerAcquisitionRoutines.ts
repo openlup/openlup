@@ -5,10 +5,10 @@ import {
   PARTNER_ACQUISITION_CONTRACT_VERSION,
   partnerAcquisitionCaseSchema,
   partnerAcquisitionListResponseSchema,
-  type PartnerAcquisitionCase,
-  type PartnerAcquisitionListRequest,
 } from "../../partnerAcquisitionSchemas.js";
 import type {
+  PartnerAcquisitionCase,
+  PartnerAcquisitionListRequest,
   PartnerAcquisitionFailureKind,
   PartnerAcquisitionPort,
   PartnerAcquisitionResult,
