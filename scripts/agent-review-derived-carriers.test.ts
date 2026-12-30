@@ -562,6 +562,36 @@ it('resolves a clean pg-suite-closures union during landingMerge while refusing 
   } finally { f.restoreDerivedFixture(); }
 }, 60000);
 
+it('refuses tracked output of a fourth package before a verify-only build can remove it', async () => {
+  const link = join(f.root, 'node_modules/@openlup/fourth');
+  try {
+    f.checkout(f.base);
+    const path = 'config/openlup-packages.json';
+    const catalog = JSON.parse(f.read(path));
+    const directory = 'packages/fourth', name = '@openlup/fourth';
+    catalog.packages.push({ directory, name, publish: true });
+    f.write(path, json(catalog));
+    f.write(directory + '/package.json', json({ name }));
+    f.write(directory + '/release-gates.json', json({ packageSurface: {} }));
+    symlinkSync('../../' + directory, link, 'dir');
+    const base = f.commit();
+    f.write('README.md', f.read('README.md') + '\nVerify without carriers.\n');
+    const left = f.commit();
+    f.checkout(base);
+    const orphan = directory + '/dist/orphan.js';
+    f.write(orphan, 'export {};\n');
+    f.git('add', '-f', orphan);
+    f.setMain(f.commit());
+    f.checkout(left);
+    await expect(landingMerge(f.root, { verify: true, runCommand: f.fixtureCommand }))
+      .rejects.toThrow('tracked path ' + orphan);
+    f.expectRestoredHead(left);
+  } finally {
+    rmSync(link, { force: true });
+    f.restoreDerivedFixture();
+  }
+}, 60000);
+
 it('runs post-commit build and typecheck after the merge commit when verify is enabled', async () => {
   try {
     f.checkout(f.base);
