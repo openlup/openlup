@@ -115,8 +115,6 @@
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "node:process"],
     ["examples/neutral-store/shared/selling-conditions.ts", "type", "@openlup/platform/lifecycle"],
     ["packages/platform/src/storefront/bindings.ts", "type", "@openlup/core/payment"],
-    ["packages/platform/src/storefront/registry/index.ts", "type", "../../lifecycle/index.js"],
-    ["packages/platform/src/storefront/registry/types.ts", "type", "../../lifecycle/index.js"],
     ["src/checkout/machine/checkoutRecoveryGuidance.ts", "runtime", "@openlup/core/payment"],
     ["src/checkout/machine/purchaseAnalytics.ts", "runtime", "@openlup/platform/marketing"],
     ["src/checkout/machine/useCheckoutRecoveryGuidance.ts", "runtime", "@openlup/core/payment"],

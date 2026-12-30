@@ -1,11 +1,10 @@
 import { storefrontRegistryDefinition } from "./definition.js";
 import { controlIdentity, effectiveControl, POLICIES } from "./scenarioControl.js";
-import type { StorefrontFlowDescriptor } from "../../lifecycle/index.js";
-import type { StorefrontFixtureState, StorefrontRegistryDefinition, StorefrontScenario } from "./types.js";
+import type { StorefrontFixtureState, StorefrontFlowDescriptor, StorefrontRegistryDefinition, StorefrontScenario } from "./types.js";
 
 export { controlIdentity, effectiveControl, POLICIES, progressOf, type EffectiveControl } from "./scenarioControl.js";
 export { isName, isRecord, OPEN_SET_PATTERN, scenarioProblem } from "./scenarioValidation.js";
-export type { StorefrontFixtureState, StorefrontScenario } from "./types.js";
+export type { Finding, StorefrontCapability, StorefrontFixtureState, StorefrontFlowDescriptor, StorefrontScenario } from "./types.js";
 
 type ScenarioControl = ReturnType<typeof controlIdentity>;
 type ScenarioControls = {
