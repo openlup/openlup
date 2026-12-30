@@ -109,7 +109,6 @@
     ["examples/neutral-store/shared/intake-operation-schemas.ts", "runtime", "@openlup/platform/marketing"],
     ["examples/neutral-store/shared/offer.ts", "type", "@openlup/platform/marketing"],
     ["examples/neutral-store/shared/operator-operation-schemas.ts", "runtime", "@openlup/platform/commerce"],
-    ["examples/neutral-store/shared/renewal-config.ts", "type", "@openlup/platform/subscriptions"],
     ["examples/neutral-store/shared/seed-physical.ts", "type", "@openlup/core/catalog"],
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "import(file.href)"],
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "node:fs"],

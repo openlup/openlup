@@ -3764,7 +3764,7 @@ for the fingerprint dialect, transaction boundaries and recovery limits.
 
 The `./subscriptions` entry exposes hosted renewal mechanisms and
 an explicit native capability descriptor and the sized parcel lever value;
-`./subscriptions/contracts` is browser-safe and type-only. The [subscription architecture and recipe](https://github.com/openlup/openlup/blob/main/docs/platform/ARCHITECTURE_AND_EXTENSIONS.md#subscription-contracts)
+`./subscriptions/contracts` is browser-safe and type-only. Use `SubscriptionLifecycleMessagePolicy` for dispatch, recovery and notice settings. The host supplies the database session and delivery functions in `NativeLifecycleMessagesOptions`. The [subscription architecture and recipe](https://github.com/openlup/openlup/blob/main/docs/platform/ARCHITECTURE_AND_EXTENSIONS.md#subscription-contracts)
 owns the concrete ports, continuity rules, capability refusals and witnesses.
 These entries do not install a store or activate a runner.
 
