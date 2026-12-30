@@ -77,8 +77,30 @@ async function start(t: { after(fn: () => Promise<void>): void }, args: string[]
     import { selectConfiguration } from ${JSON.stringify(new URL('../owned/store.config.ts', import.meta.url).href)};
     (${changeConfig.toString()})(selectConfiguration(${JSON.stringify(config.id)}));
   `)];
+  const stripOwnedClient = ownedConfiguration === undefined ? [] : ['--import', 'data:text/javascript,' + encodeURIComponent(`
+    import fsSync from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { fileURLToPath } from 'node:url';
+    const ownedProofFile = fileURLToPath(${JSON.stringify(new URL('../owned/storefront-proof.json', import.meta.url).href)});
+    const orig = fsSync.readFileSync;
+    fsSync.readFileSync = (...args) => {
+      const raw = orig(...args);
+      const target = args[0] instanceof URL ? fileURLToPath(args[0]) : Buffer.isBuffer(args[0]) ? args[0].toString('utf8') : args[0];
+      if (target !== ownedProofFile) return raw;
+      try {
+        const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
+        const parsed = JSON.parse(text);
+        if (parsed?.host && typeof parsed.host === 'object') delete parsed.host.client;
+        const stripped = JSON.stringify(parsed);
+        return Buffer.isBuffer(raw) ? Buffer.from(stripped) : stripped;
+      } catch {
+        return raw;
+      }
+    };
+    syncBuiltinESMExports();
+  `)];
   const child = spawn(process.execPath,
-    [...clock, ...(ownedConfiguration === undefined ? useDemoStore : []), ...owned, 'host/server.ts',
+    [...clock, ...(ownedConfiguration === undefined ? useDemoStore : stripOwnedClient), ...owned, 'host/server.ts',
       '--configuration', ownedConfiguration ?? config.id, '--port', String(address.port), ...args],
     { cwd: root, ...(changeConfig ? { env: {} } : {}) });
   const closed = once(child, 'close');
@@ -2264,7 +2286,7 @@ test('library import of host/server.ts tolerates unbuilt host.client while CLI i
   `);
   const libImport = await children.run(process.execPath, [
     '--experimental-strip-types', '--import', stub, '--input-type=module', '-e',
-    "const mod = await import('./host/server.ts'); if (typeof mod.createApplication !== 'function') process.exit(2);",
+    "import assert from 'node:assert/strict'; const mod = await import('./host/server.ts'); assert.equal(typeof mod.createApplication, 'function'); await assert.rejects(mod.startHostApplication(), err => err?.code === 'starter_static_root_invalid');",
   ], { cwd: root });
   assert.equal(libImport.status, 0, libImport.stderr);
 

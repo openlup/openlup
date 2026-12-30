@@ -41,6 +41,7 @@ test('physical findings precede Docker, bootstrap, runtime connection and key pr
   try {
     for (const path of ['lifecycle', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs', 'host', 'shared', 'owned', 'installation'])
       cpSync(join(root, path), join(app, path), { recursive: true });
+    rmSync(join(app, 'owned/storefront-proof.json'), { force: true });
     writeFileSync(join(app, 'package.json'), '{"type":"module"}');
     writeFileSync(join(app, 'docker'), '#!/bin/sh\nprintf "docker\\n" >> io\nexit 70\n', { mode: 0o755 });
     const install = join(app, 'installation/install.ts');
