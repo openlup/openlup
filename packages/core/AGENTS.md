@@ -63,6 +63,7 @@ establish complete coverage. Core supplies the executable. See
 | `./shipping` | kernel | stable |
 | `./standard-schema` | kernel | experimental |
 | `./subscription` | kernel | stable |
+| `./subscription/limits` | kernel | stable |
 | `./testing` | testing | testing |
 <!-- /generated:maturity:core -->
 

@@ -1,7 +1,4 @@
-/** Maximum whole-day subscription cadence for finite date arithmetic; adopters choose their offered cadences.
- * @beta
- */
-export const MAX_CADENCE_DAYS = 3660;
+export { MAX_CADENCE_DAYS } from "./limits/index.js";
 
 /** @beta */
 export const SUBSCRIPTION_STATUSES = ["active", "paused", "cancelled", "completed"] as const;
