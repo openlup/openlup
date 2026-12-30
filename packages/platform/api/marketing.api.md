@@ -697,6 +697,26 @@ export interface ConversionEventPort {
     sendBatch?(payloads: readonly ConversionEventPayload[]): Promise<ConversionEventBatchResult>;
 }
 ```
+## dist/marketing/contracts/offer.d.ts
+
+```ts
+/**
+ * Pre-formatted server quote offer facts for Schema.org `Offer` structured data.
+ * Callers pass formatted strings derived from the server quote/view so marketing SEO
+ * helpers remain pure and free of pricing math.
+ */
+export interface ProductOfferFacts {
+    mode: "one_time" | "subscription";
+    price: string;
+    priceCurrency: string;
+    availability: "InStock" | "OutOfStock" | "PreOrder";
+    url: string;
+    recurringPrice?: string;
+    billingDurationDays?: number;
+    shippingDetailsId?: string;
+    returnPolicyId?: string;
+}
+```
 ## dist/marketing/contracts/partnerAcquisition.d.ts
 
 ```ts
@@ -1163,7 +1183,9 @@ export type PrelaunchAcquisitionDetailResponse = z.infer<typeof prelaunchAcquisi
 ## dist/marketing/seo/jsonLd.d.ts
 
 ```ts
+import type { ProductOfferFacts } from "../contracts/offer.js";
 import type { OrganizationFacts } from "../contracts/contactLegal.js";
+export type { ProductOfferFacts } from "../contracts/offer.js";
 export type JsonLdNode = Record<string, unknown> & {
     "@context"?: string;
     "@id"?: string;
@@ -1290,22 +1312,6 @@ export declare function productLd(origin: string, product: ProductFacts): {
         "@id": string;
     };
 };
-/**
- * Pre-formatted server quote offer facts for Schema.org `Offer` structured data.
- * Callers pass formatted strings derived from the server quote/view so marketing SEO
- * helpers remain pure and free of pricing math.
- */
-export interface ProductOfferFacts {
-    mode: "one_time" | "subscription";
-    price: string;
-    priceCurrency: string;
-    availability: "InStock" | "OutOfStock" | "PreOrder";
-    url: string;
-    recurringPrice?: string;
-    billingDurationDays?: number;
-    shippingDetailsId?: string;
-    returnPolicyId?: string;
-}
 /**
  * Schema.org `UnitPriceSpecification` node emitted for subscription offer pricing.
  */
