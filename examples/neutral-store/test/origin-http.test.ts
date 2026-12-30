@@ -1,11 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { once } from 'node:events';
 import { createServer, connect } from 'node:net';
 import { configurations } from './fixtures/demo-mode.ts';
 import { childScope, childTestTimeoutMs, type ChildScope } from './child-signal.ts';
+import { createApplication } from '../host/server.ts';
+import { pendingBindings } from '../host/bindings.ts';
+import { applyEnvPublicOrigin, resolvePortableHostEnv } from '../host/origin-policy.ts';
+import { readQuoteAcceptanceKeyringFromEnv, resolvePersistedQuoteKeyring } from '../host/quote-secret.ts';
+import { assertRestrictedRuntimeRole } from '../host/runtime-database.ts';
+import { parseHostArguments } from '../shared/config.ts';
 
 const root = new URL('../', import.meta.url).pathname;
 async function fixture(origin?: unknown, insecure?: boolean) {
@@ -140,4 +146,143 @@ test('a development proxy preserves the declared loopback authority and origin',
       assert.equal((await http(server.port, 'POST', action, write('localhost:4322', 'http://localhost:4322'))).status, 403);
     } finally { await server.close(); }
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+function rawHttp(port: number, method: string, path: string, headers: string[]) {
+  return new Promise<{ status: number; headers: string; body: string }>((resolveReq, rejectReq) => {
+    const socket = connect(port, '127.0.0.1');
+    let bytes = '';
+    socket.setTimeout(10_000, () => socket.destroy(new Error('HTTP timeout')));
+    socket.on('error', rejectReq);
+    socket.on('data', chunk => { bytes += String(chunk); });
+    socket.on('end', () => {
+      const split = bytes.indexOf('\r\n\r\n');
+      resolveReq({ status: Number(bytes.split(' ')[1]), headers: bytes.slice(0, split), body: bytes.slice(split + 4) });
+    });
+    socket.on('connect', () => socket.end(`${method} ${path} HTTP/1.1\r\n${headers.join('\r\n')}\r\nConnection: close\r\n\r\n`));
+  });
+}
+
+test('Host-agnostic /healthz succeeds for GET/HEAD, rejects other methods, enforces /api/config Host, and leaks no secrets on 503', async () => {
+  let healthy = true;
+  const baseConfig = { ...structuredClone(Object.values(configurations)[0]!), publicOrigin: 'https://shop.example.test' };
+  const bindings = {
+    ...pendingBindings(),
+    async checkHealth() {
+      if (!healthy) throw new Error('postgresql://app_user:topsecret@db.example.test:5432/store?sslmode=require');
+      return true;
+    },
+  };
+  const server = createApplication(bindings, baseConfig, 0, { dataMode: 'database' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  try {
+    const okGet = await rawHttp(port, 'GET', '/healthz', ['Host: internal.paas.local']);
+    assert.equal(okGet.status, 200);
+    assert.equal(okGet.body, '{"ok":true}');
+    assert.doesNotMatch(okGet.headers, /set-cookie/iu);
+
+    const okHead = await rawHttp(port, 'HEAD', '/healthz', ['Host: arbitrary.internal:8080']);
+    assert.equal(okHead.status, 200);
+    assert.equal(okHead.body, '');
+
+    const dupHost = await rawHttp(port, 'GET', '/healthz', ['Host: one.local', 'Host: two.local']);
+    assert.equal(dupHost.status, 200);
+    assert.equal(dupHost.body, '{"ok":true}');
+
+    const postRefused = await rawHttp(port, 'POST', '/healthz', ['Host: internal.paas.local']);
+    assert.equal(postRefused.status, 405);
+    assert.deepEqual(JSON.parse(postRefused.body), { ok: false, code: 'method_not_allowed' });
+
+    for (const bypass of ['/healthz/extra', '/healthz/../api/config', '/api/config']) {
+      const refused = await rawHttp(port, 'GET', bypass, ['Host: internal.paas.local']);
+      assert.equal(refused.status, 403, bypass);
+      assert.equal((JSON.parse(refused.body) as { code: string }).code, 'starter_local_host_required');
+    }
+
+    healthy = false;
+    const unhealthy = await rawHttp(port, 'GET', '/healthz', ['Host: internal.paas.local']);
+    assert.equal(unhealthy.status, 503);
+    assert.equal(unhealthy.body, '{"ok":false}');
+    assert.doesNotMatch(unhealthy.body + unhealthy.headers, /topsecret|app_user|sslmode|db\.example\.test/iu);
+  } finally {
+    await new Promise<void>(done => server.close(() => done()));
+  }
+});
+
+test('portable host env resolves PORT, TLS DATABASE_URL, OPENLUP_PUBLIC_ORIGIN, secrets, persisted keyring, and restricted role checks', async () => {
+  const parsedDefault = parseHostArguments([], true, false);
+  const resolved = resolvePortableHostEnv(parsedDefault, [], {
+    PORT: '8080',
+    OPENLUP_CONFIGURATION: 'supplements',
+    DATABASE_URL: 'postgresql://app_rt:pw@db.example.test:5432/shop?sslmode=verify-full',
+    OPENLUP_PUBLIC_ORIGIN: 'https://shop.example.test',
+    OPENLUP_TRUSTED_PROXY: 'private-cidr',
+    OPENLUP_OTP_SECRET: 'o'.repeat(32),
+    OPENLUP_OAUTH_COOKIE_SECRET: 'c'.repeat(32),
+    OPENLUP_QUOTE_ACCEPTANCE_KEY: 'q'.repeat(32),
+    OPENLUP_CATALOGUE_PUBLICATION_PASSWORD: 'a'.repeat(64),
+  }, false);
+  assert.equal(resolved.port, 8080);
+  assert.equal(resolved.configuration, 'supplements');
+  assert.equal(resolved.databaseUrl, 'postgresql://app_rt:pw@db.example.test:5432/shop?sslmode=verify-full');
+  assert.equal(resolved.rawPublicOrigin, 'https://shop.example.test');
+  assert.equal(resolved.trustedProxy, 'private-cidr');
+  assert.equal(resolved.otpSecret, 'o'.repeat(32));
+  assert.equal(resolved.oauthCookieSecret, 'c'.repeat(32));
+  assert.deepEqual(resolved.quoteAcceptanceKeyring, { current: 'q'.repeat(32) });
+
+  // CLI --port overrides PORT
+  const cliPort = parseHostArguments(['--port', '4325'], true, false);
+  assert.equal(resolvePortableHostEnv(cliPort, ['--port', '4325'], { PORT: '99999' }, false).port, 4325);
+
+  for (const badPort of ['0', '65536', 'abc', '08080', '-1']) {
+    assert.throws(() => resolvePortableHostEnv(parsedDefault, [], { PORT: badPort }, false), /starter_port_invalid/);
+  }
+  assert.throws(
+    () => resolvePortableHostEnv(parsedDefault, [], { DATABASE_URL: 'http://user:secretpw@host/db' }, false),
+    (error: Error) => /starter_runtime_connection_required/.test(error.message) && !error.message.includes('secretpw'),
+  );
+  assert.throws(() => resolvePortableHostEnv(parsedDefault, [], { OPENLUP_OTP_SECRET: 'short' }, false), /starter_otp_secret_invalid/);
+  assert.throws(() => resolvePortableHostEnv(parsedDefault, [], { OPENLUP_OAUTH_COOKIE_SECRET: 'short' }, false), /starter_oauth_cookie_secret_invalid/);
+  assert.throws(() => readQuoteAcceptanceKeyringFromEnv({ OPENLUP_QUOTE_ACCEPTANCE_KEY: 'short' }), /starter_quote_acceptance_key_invalid/);
+  assert.throws(() => readQuoteAcceptanceKeyringFromEnv({
+    OPENLUP_QUOTE_ACCEPTANCE_KEY: 'q'.repeat(32),
+    OPENLUP_QUOTE_ACCEPTANCE_KEYRING: JSON.stringify({ current: 'r'.repeat(32) }),
+  }), /starter_quote_acceptance_key_invalid/);
+  assert.deepEqual(
+    readQuoteAcceptanceKeyringFromEnv({ OPENLUP_QUOTE_ACCEPTANCE_KEYRING: JSON.stringify({ current: 'a'.repeat(32), previous: 'b'.repeat(32) }) }),
+    { current: 'a'.repeat(32), previous: 'b'.repeat(32) },
+  );
+
+  // OPENLUP_PUBLIC_ORIGIN enforces HTTPS on test_store even when allowInsecurePublicOrigin is true
+  const testStoreConfig = { ...structuredClone(Object.values(configurations)[0]!), mode: 'test_store' as const, allowInsecurePublicOrigin: true };
+  delete (testStoreConfig.legal as Record<string, unknown>).demoOnly;
+  assert.throws(() => applyEnvPublicOrigin(testStoreConfig, 'http://shop.example.test'), /starter_public_origin_tls_required/);
+  assert.equal(applyEnvPublicOrigin(testStoreConfig, 'https://shop.example.test/').publicOrigin, 'https://shop.example.test');
+
+  // Persisted quote keyring in OPENLUP_DATA_DIR survives across calls with 0600 permissions
+  await mkdir(resolve(root, '.context'), { recursive: true });
+  const dataDir = await mkdtemp(resolve(root, '.context/keyring-dir-'));
+  try {
+    const first = await resolvePersistedQuoteKeyring(dataDir, true);
+    const second = await resolvePersistedQuoteKeyring(dataDir, true);
+    assert.ok(first && first.current.length >= 32);
+    assert.deepEqual(second, first);
+    const fileMode = (await stat(resolve(dataDir, 'quote-acceptance-keyring.json'))).mode & 0o777;
+    assert.equal(fileMode, 0o600);
+  } finally { await rm(dataDir, { recursive: true, force: true }); }
+
+  // Role-name agnostic restricted runtime check
+  const fakeDb = (row: Record<string, unknown>) => ({ query: async () => ({ rows: [row] }) });
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb({ login: 'app_rt', role: 'app_rt', rolsuper: false, rolbypassrls: false }), {}), true);
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb({ login: 'app_rt', role: 'app_rt', rolsuper: false, rolbypassrls: false }), { OPENLUP_RUNTIME_ROLE: 'app_rt' }), true);
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb({ login: 'app_rt', role: 'app_rt', rolsuper: false, rolbypassrls: false }), { OPENLUP_RUNTIME_ROLE: 'other_rt' }), false);
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb({ login: 'app_rt', role: 'app_rt', rolsuper: false, rolbypassrls: false }), { OPENLUP_STARTER_RUNTIME_CREDENTIAL: '1' }), false);
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb({ login: 'postgres', role: 'postgres', rolsuper: true, rolbypassrls: false }), {}), false);
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb({ login: 'app_rt', role: 'app_rt', rolsuper: false, rolbypassrls: true }), {}), false);
+  assert.equal(await assertRestrictedRuntimeRole(fakeDb({ login: 'app_rt', role: 'other', rolsuper: false, rolbypassrls: false }), {}), false);
 });

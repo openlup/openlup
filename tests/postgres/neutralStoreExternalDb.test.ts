@@ -1,0 +1,414 @@
+import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { env } from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { smallestCart } from '../../examples/neutral-store/shared/offer.ts';
+import { installExternalPostgres } from '../../examples/neutral-store/installation/install.ts';
+import { composeNativeBindings } from '../../examples/neutral-store/host/native-composition.ts';
+import { createOriginPolicy } from '../../examples/neutral-store/host/origin-policy.ts';
+import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
+import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
+  waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
+
+const execFileAsync = promisify(execFile);
+const starterRoot = fileURLToPath(new URL('../../examples/neutral-store/', import.meta.url));
+const password = 'synthetic-external-pg16-pw';
+const groupRoles = ['anon', 'authenticated', 'service_role', 'platform_acquisition_owner', 'platform_acquisition_runtime', 'openlup_retained_import_owner'] as const;
+
+let container: PostgresContainer | undefined;
+let admin: Pool;
+const tempDirs: string[] = [];
+
+const dbUrlFor = (role: string, database: string, query = '') => {
+  const url = new URL(container!.connectionString);
+  url.username = role;
+  url.password = password;
+  url.pathname = `/${database}`;
+  if (query) url.search = query;
+  return url.toString();
+};
+
+async function freePort(): Promise<number> {
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = probe.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  await new Promise<void>((done, fail) => probe.close(err => err ? fail(err) : done()));
+  return port;
+}
+
+function rawHttp(port: number, method: string, path: string, headers: Record<string, string>, body?: string) {
+  return new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }>((resolveReq, rejectReq) => {
+    const req = httpRequest({
+      hostname: '127.0.0.1',
+      port,
+      method,
+      path,
+      headers: {
+        ...headers,
+        ...(body === undefined ? {} : { 'Content-Length': String(Buffer.byteLength(body)) }),
+      },
+      timeout: 15_000,
+    }, res => {
+      const chunks: Buffer[] = [];
+      res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      res.on('end', () => resolveReq({
+        status: res.statusCode ?? 0,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    req.on('error', rejectReq);
+    req.on('timeout', () => req.destroy(new Error('HTTP timeout')));
+    req.end(body);
+  });
+}
+
+async function startPortableHost(envVars: Record<string, string>) {
+  const port = await freePort();
+  const child = spawn(process.execPath, ['--experimental-strip-types', 'host/server.ts'], {
+    cwd: starterRoot,
+    env: { PATH: env.PATH ?? '', ...envVars, PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '', stderr = '';
+  child.stdout?.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr?.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const deadline = Date.now() + 20_000;
+  let ready = false;
+  while (Date.now() < deadline && child.exitCode === null) {
+    if (stdout.includes(`Neutral store local candidate: http://127.0.0.1:${port}`)) {
+      ready = true;
+      break;
+    }
+    await new Promise(done => setTimeout(done, 100));
+  }
+  if (!ready) {
+    child.kill('SIGKILL');
+    throw new Error(`Portable host did not listen (exit=${child.exitCode}): stdout=${stdout} stderr=${stderr}`);
+  }
+  return {
+    port,
+    async stop() {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM');
+        await Promise.race([once(child, 'exit'), new Promise(done => setTimeout(done, 5_000))]);
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }
+    },
+  };
+}
+
+beforeAll(async () => {
+  if (!await dockerAvailable()) throw new Error('External PG16 suite requires Docker PostgreSQL');
+  container = await runPostgresContainer({ name: `starter-ext-pg16-${process.pid}`, password });
+  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('External PG16 container unavailable');
+  admin = new Pool({ connectionString: container.connectionString });
+}, postgresSetupTimeoutMs);
+
+afterAll(async () => {
+  await Promise.all(tempDirs.map(dir => rm(dir, { recursive: true, force: true })));
+  await closePostgres(container, admin ? [admin] : []);
+}, postgresTeardownTimeoutMs);
+
+it('installs qualified-admin installer-managed on empty PG16, refuses misdirected DBs pre-write, boots portable host across restart, and supports operator-provisioned', async () => {
+  const configList = Object.values(configurations);
+  const primaryConfig = structuredClone(configList[0]!);
+  const secondaryConfig = structuredClone(configList[1]!);
+  const dataDir = await mkdtemp(join(tmpdir(), 'openlup-ext-data-'));
+  tempDirs.push(dataDir);
+
+  // 1. Provision non-superuser qualified-admin (installer-managed) roles with non-demo names.
+  await admin.query(`CREATE ROLE ext_migrator LOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE ext_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE ext_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query('CREATE DATABASE ext_store_managed OWNER ext_migrator');
+  await admin.query('CREATE DATABASE ext_foreign_nonempty OWNER ext_migrator');
+
+  // 2. Pre-write refusal on non-empty foreign DB (no marker or DDL written).
+  const foreignPool = new Pool({ connectionString: dbUrlFor('ext_migrator', 'ext_foreign_nonempty') });
+  try {
+    await foreignPool.query('CREATE TABLE public.unrelated_app (id integer primary key)');
+    await expect(installExternalPostgres(primaryConfig, {
+      databaseUrl: dbUrlFor('ext_migrator', 'ext_foreign_nonempty'),
+      roleMode: 'installer-managed',
+      runtimeLogin: 'ext_runtime',
+      restoreLogin: 'ext_restore',
+      dataDir,
+    })).rejects.toMatchObject({ code: 'starter_external_database_not_empty' });
+    const foreignCheck = (await foreignPool.query(`SELECT
+      pg_catalog.shobj_description(d.oid, 'pg_database') AS marker,
+      pg_catalog.to_regclass('public.platform_schema_migrations') AS ledger,
+      pg_catalog.to_regclass('public.unrelated_app') IS NOT NULL AS preserved
+      FROM pg_catalog.pg_database d WHERE d.datname = current_database()`)).rows[0];
+    expect(foreignCheck).toEqual({ marker: null, ledger: null, preserved: true });
+  } finally {
+    await foreignPool.end();
+  }
+
+  // 3. Fresh installer-managed install via CLI `./lifecycle install` + idempotent re-run.
+  const migratorUrl = dbUrlFor('ext_migrator', 'ext_store_managed');
+  const firstRun = await execFileAsync(process.execPath, [
+    'lifecycle.mjs', 'install', '--json',
+    '--configuration', primaryConfig.id,
+    '--database-url', migratorUrl,
+    '--role-mode', 'installer-managed',
+    '--runtime-login', 'ext_runtime',
+    '--restore-login', 'ext_restore',
+    '--data-dir', dataDir,
+  ], { cwd: starterRoot, env: { PATH: env.PATH ?? '' } });
+  expect(JSON.parse(firstRun.stdout)).toMatchObject({ state: 'satisfied', exitCode: 0, configuration: primaryConfig.id, findings: [] });
+
+  let secondProgress = '';
+  const captureProgress = { write(chunk: string) { secondProgress += chunk; return true; } } as unknown as NodeJS.WritableStream;
+  await installExternalPostgres(primaryConfig, {
+    databaseUrl: migratorUrl,
+    roleMode: 'installer-managed',
+    runtimeLogin: 'ext_runtime',
+    restoreLogin: 'ext_restore',
+    dataDir,
+    progress: captureProgress,
+  });
+  expect(secondProgress).toContain('"newlyApplied":0');
+
+  // 4. Pre-write refusal on already-installed different store (demo config & test_store mode).
+  await expect(installExternalPostgres(secondaryConfig, {
+    databaseUrl: migratorUrl,
+    roleMode: 'installer-managed',
+    runtimeLogin: 'ext_runtime',
+    restoreLogin: 'ext_restore',
+    dataDir,
+  })).rejects.toMatchObject({ code: 'starter_other_store_installed' });
+
+  const testStoreConfig = { ...structuredClone(primaryConfig), mode: 'test_store' as const };
+  testStoreConfig.features.acquisition = false;
+  delete (testStoreConfig.legal as Record<string, unknown>).demoOnly;
+  await expect(installExternalPostgres(testStoreConfig, {
+    databaseUrl: migratorUrl,
+    roleMode: 'installer-managed',
+    runtimeLogin: 'ext_runtime',
+    restoreLogin: 'ext_restore',
+    dataDir,
+  })).rejects.toMatchObject({ code: 'store_mode_mismatch' });
+
+  // 5. Superuser runtime connection is still strictly refused.
+  const superuserUrl = dbUrlFor('postgres', 'ext_store_managed');
+  await expect(composeNativeBindings(
+    superuserUrl,
+    createOriginPolicy({ publicOrigin: 'https://shop.example.test' }, 4319),
+    primaryConfig,
+  )).rejects.toThrow('starter_runtime_connection_required');
+
+  // 6. Boot live portable host with env vars, verify Host-agnostic /healthz, /api/config Host enforcement,
+  //    and OTP + quote secret persistence across a full server restart.
+  const runtimeUrl = dbUrlFor('ext_runtime', 'ext_store_managed', '?sslmode=disable');
+  const otpSecret = randomBytes(24).toString('hex');
+  const oauthSecret = randomBytes(24).toString('hex');
+  const quoteSecret = randomBytes(24).toString('hex');
+  const portableEnv = {
+    DATABASE_URL: runtimeUrl,
+    OPENLUP_CONFIGURATION: primaryConfig.id,
+    OPENLUP_PUBLIC_ORIGIN: 'https://shop.example.test',
+    OPENLUP_TRUSTED_PROXY: 'private-cidr',
+    OPENLUP_RUNTIME_ROLE: 'ext_runtime',
+    OPENLUP_OTP_SECRET: otpSecret,
+    OPENLUP_OAUTH_COOKIE_SECRET: oauthSecret,
+    OPENLUP_QUOTE_ACCEPTANCE_KEY: quoteSecret,
+    OPENLUP_DATA_DIR: dataDir,
+    OPENLUP_INITIAL_ADMIN_EMAIL: 'admin@example.test',
+  };
+  const host1 = await startPortableHost(portableEnv);
+  let otpCode = '';
+  let quoteAcceptance = '';
+  let quoteExpectedTotal: unknown;
+  let quoteRenewalNotice: Record<string, unknown> | undefined;
+  try {
+    const health = await rawHttp(host1.port, 'GET', '/healthz', { Host: 'internal.railway.local' });
+    expect(health.status).toBe(200);
+    expect(health.body).toBe('{"ok":true}');
+
+    const headHealth = await rawHttp(host1.port, 'HEAD', '/healthz', { Host: 'internal.railway.local' });
+    expect(headHealth.status).toBe(200);
+    expect(headHealth.body).toBe('');
+
+    const badConfigHost = await rawHttp(host1.port, 'GET', '/api/config', { Host: 'internal.railway.local' });
+    expect(badConfigHost.status).toBe(403);
+    expect(JSON.parse(badConfigHost.body)).toMatchObject({ ok: false, code: 'starter_local_host_required' });
+
+    const goodConfig = await rawHttp(host1.port, 'GET', '/api/config', { Host: 'shop.example.test' });
+    expect(goodConfig.status).toBe(200);
+    expect(JSON.parse(goodConfig.body).config.publicOrigin).toBe('https://shop.example.test');
+
+    // Request an operator OTP code before restart (persisted to OPENLUP_DATA_DIR/captured-messages).
+    const otpReq = await rawHttp(host1.port, 'POST', '/api/auth/operator/otp/request', {
+      Host: 'shop.example.test',
+      Origin: 'https://shop.example.test',
+      'X-Starter-Request': '1',
+      'Content-Type': 'application/json',
+    }, JSON.stringify({ email: 'admin@example.test' }));
+    expect(otpReq.status).toBe(202);
+    const captured = await readFile(resolve(dataDir, 'captured-messages/identity.jsonl'), 'utf8');
+    const lines = captured.trim().split('\n').map(line => JSON.parse(line) as { email?: string; code?: string });
+    otpCode = lines.filter(row => row.email === 'admin@example.test' && row.code).at(-1)?.code ?? '';
+    expect(otpCode).toMatch(/^\d{6}$/u);
+
+    // Issue a signed quote acceptance token before restart (subscription mode triggers promotion quote acceptance).
+    const product = primaryConfig.offer.products[0]!;
+    const cartEstimate = smallestCart(primaryConfig, product, 'subscription');
+    expect(cartEstimate.ok).toBe(true);
+    const subscriptionCart = cartEstimate.ok ? cartEstimate.cart : undefined;
+    const sharedBuyerFields = {
+      locale: primaryConfig.market.locales[0]!,
+      configuration: primaryConfig.id,
+      country: primaryConfig.market.country,
+      termsRevision: primaryConfig.legal.revision,
+      email: 'buyer@example.test',
+      firstName: 'Test',
+      lastName: 'Buyer',
+      phone: '00000',
+      line1: '100 Main St',
+      city: 'Warsaw',
+      postalCode: '00-001',
+      cart: subscriptionCart,
+      acquisitionCapability: 'subscription-acquisition.v1',
+    };
+    const quoteRes = await rawHttp(host1.port, 'POST', '/api/actions/offer.validate', {
+      Host: 'shop.example.test',
+      Origin: 'https://shop.example.test',
+      'X-Starter-Request': '1',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'ext-pg16-quote-validate-0001',
+    }, JSON.stringify(sharedBuyerFields));
+    expect(quoteRes.status, quoteRes.body).toBe(200);
+    const quotePayload = JSON.parse(quoteRes.body);
+    expect(quotePayload.ok).toBe(true);
+    quoteAcceptance = quotePayload.value?.quoteAcceptance ?? '';
+    quoteExpectedTotal = quotePayload.value?.expectedTotal;
+    quoteRenewalNotice = quotePayload.value?.renewalNotice;
+    expect(typeof quoteAcceptance).toBe('string');
+    expect(quoteAcceptance.length).toBeGreaterThan(20);
+    expect(quoteExpectedTotal).toBeDefined();
+  } finally {
+    await host1.stop();
+  }
+
+  // Restart a fresh host process with the same persisted secrets and verify OTP + quote acceptance continuity.
+  const host2 = await startPortableHost(portableEnv);
+  try {
+    const verifyRes = await rawHttp(host2.port, 'POST', '/api/auth/operator/otp/verify', {
+      Host: 'shop.example.test',
+      Origin: 'https://shop.example.test',
+      'X-Starter-Request': '1',
+      'Content-Type': 'application/json',
+    }, JSON.stringify({ email: 'admin@example.test', code: otpCode }));
+    expect(verifyRes.status, verifyRes.body).toBe(200);
+    expect(JSON.parse(verifyRes.body)).toMatchObject({ ok: true });
+    const setCookies = [verifyRes.headers['set-cookie']].flat().filter(Boolean).join('; ');
+    expect(setCookies).toContain('starter_session=');
+
+    // Submit checkout.create on the restarted host using the quoteAcceptance token issued BEFORE restart.
+    const product = primaryConfig.offer.products[0]!;
+    const cartEstimate = smallestCart(primaryConfig, product, 'subscription');
+    const subscriptionCart = cartEstimate.ok ? cartEstimate.cart : undefined;
+    const checkoutBody = {
+      locale: primaryConfig.market.locales[0]!,
+      configuration: primaryConfig.id,
+      country: primaryConfig.market.country,
+      termsAccepted: true,
+      termsRevision: primaryConfig.legal.revision,
+      email: 'buyer@example.test',
+      firstName: 'Test',
+      lastName: 'Buyer',
+      phone: '00000',
+      line1: '100 Main St',
+      city: 'Warsaw',
+      postalCode: '00-001',
+      cart: subscriptionCart,
+      acquisitionCapability: 'subscription-acquisition.v1',
+      quoteAcceptance,
+      expectedTotal: quoteExpectedTotal,
+      ...(typeof quoteRenewalNotice?.disclosureVersion === 'string' && typeof quoteRenewalNotice?.renderedDisclosure === 'string'
+        ? { disclosureVersion: quoteRenewalNotice.disclosureVersion, renderedDisclosure: quoteRenewalNotice.renderedDisclosure }
+        : {}),
+    };
+    const checkoutRes = await rawHttp(host2.port, 'POST', '/api/actions/checkout.create', {
+      Host: 'shop.example.test',
+      Origin: 'https://shop.example.test',
+      'X-Starter-Request': '1',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'ext-pg16-checkout-after-restart-01',
+    }, JSON.stringify(checkoutBody));
+    expect(checkoutRes.status, checkoutRes.body).toBe(200);
+    expect(JSON.parse(checkoutRes.body)).toMatchObject({ ok: true });
+
+    // Negative control: tampered quoteAcceptance token is refused after restart.
+    const tamperedRes = await rawHttp(host2.port, 'POST', '/api/actions/checkout.create', {
+      Host: 'shop.example.test',
+      Origin: 'https://shop.example.test',
+      'X-Starter-Request': '1',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'ext-pg16-checkout-tampered-0001',
+    }, JSON.stringify({ ...checkoutBody, quoteAcceptance: `${quoteAcceptance.slice(0, -4)}0000` }));
+    expect(tamperedRes.status).toBe(409);
+    expect(JSON.parse(tamperedRes.body)).toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
+  } finally {
+    await host2.stop();
+  }
+
+  // 7. Reset cluster roles on the SAME PG16 container and verify qualified-admin operator-provisioned install.
+  await admin.query('DROP DATABASE ext_store_managed WITH (FORCE)');
+  await admin.query('DROP DATABASE ext_foreign_nonempty WITH (FORCE)');
+  for (const role of [...groupRoles, 'ext_migrator', 'ext_runtime', 'ext_restore']) {
+    await admin.query(`DROP ROLE IF EXISTS ${role}`);
+  }
+  await admin.query(`CREATE ROLE op_operator LOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE op_migrator LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE op_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE op_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  const operatorPool = new Pool({ connectionString: dbUrlFor('op_operator', 'postgres') });
+  try {
+    for (const group of groupRoles) {
+      await admin.query(`CREATE ROLE ${group} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS`);
+      await admin.query(`GRANT ${group} TO op_operator WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`);
+      await operatorPool.query(`GRANT ${group} TO op_migrator WITH ADMIN TRUE, INHERIT FALSE, SET FALSE GRANTED BY op_operator`);
+      if (['anon', 'authenticated', 'service_role', 'platform_acquisition_runtime'].includes(group)) {
+        await operatorPool.query(`GRANT ${group} TO op_runtime WITH ADMIN FALSE, INHERIT ${group === 'service_role' ? 'TRUE' : 'FALSE'}, SET TRUE GRANTED BY op_operator`);
+      }
+    }
+  } finally {
+    await operatorPool.end();
+  }
+  await admin.query('CREATE DATABASE ext_store_operator OWNER op_migrator');
+
+  const opDataDir = await mkdtemp(join(tmpdir(), 'openlup-ext-op-data-'));
+  tempDirs.push(opDataDir);
+  await installExternalPostgres(primaryConfig, {
+    databaseUrl: dbUrlFor('op_migrator', 'ext_store_operator'),
+    roleMode: 'operator-provisioned',
+    runtimeLogin: 'op_runtime',
+    restoreLogin: 'op_restore',
+    operatorLogin: 'op_operator',
+    dataDir: opDataDir,
+  });
+
+  const opBindings = await composeNativeBindings(
+    dbUrlFor('op_runtime', 'ext_store_operator'),
+    createOriginPolicy({ publicOrigin: 'https://shop.example.test' }, 4319),
+    primaryConfig,
+    { current: quoteSecret },
+  );
+  try {
+    expect(await opBindings.checkHealth?.()).toBe(true);
+  } finally {
+    await opBindings.close();
+  }
+}, 120_000);

@@ -669,14 +669,23 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else if (command === 'install') {
-  // Internal one-shot Compose entry; no install connection reaches the HTTP host.
+  // One-shot installation entry; no install connection reaches the HTTP host.
   const installEntry = Symbol.for('openlup.neutral-store.install-entry');
   // This one-shot process has its own catalogue admission before the host import.
   Reflect.set(globalThis, installEntry, true);
   let configuration = '', stage = '/arguments';
   let final;
   try {
-    const selected = lifecycleOptions(args);
+    let rest = args;
+    const take = flag => { const taken = takeOption(rest, flag); rest = taken.rest; return taken.value; };
+    const ext = {
+      databaseUrl: take('--database-url'), roleMode: take('--role-mode'), runtimeLogin: take('--runtime-login'),
+      restoreLogin: take('--restore-login'), operatorLogin: take('--operator-login'), bootstrapLogin: take('--bootstrap-login'),
+      trustedControlPlane: take('--trusted-control-plane'), dataDir: take('--data-dir'),
+    };
+    const envInstallUrl = env.OPENLUP_INSTALL_DATABASE_URL?.trim() || (!runtimeMounted() ? env.DATABASE_URL?.trim() : undefined);
+    const externalInstall = Object.values(ext).some(v => v !== undefined) || Boolean(envInstallUrl);
+    const selected = lifecycleOptions(rest) ?? (externalInstall ? env.OPENLUP_CONFIGURATION?.trim() || undefined : undefined);
     stage = '/configuration';
     const [installation, owner] = await Promise.all([
       import('./installation/install.ts'), import('./owned/store.config.ts'),
@@ -693,7 +702,19 @@ if (command === 'refusals') {
       assertConfig(config);
     }
     stage = '/installation';
-    const packs = await installation.installDemonstration(config, installation.bootstrapDemonstration, json ? process.stderr : process.stdout);
+    const progress = json ? process.stderr : process.stdout;
+    let packs;
+    if (externalInstall) {
+      const rawTrusted = ext.trustedControlPlane ?? env.OPENLUP_TRUSTED_CONTROL_PLANE?.trim();
+      const trustedRoles = rawTrusted ? rawTrusted.split(',').map(name => name.trim()).filter(Boolean) : undefined;
+      const operatorLogin = ext.operatorLogin ?? env.OPENLUP_OPERATOR_ROLE?.trim(), bootstrapLogin = ext.bootstrapLogin ?? env.OPENLUP_BOOTSTRAP_ROLE?.trim(), dataDir = ext.dataDir ?? env.OPENLUP_DATA_DIR?.trim();
+      packs = await installation.installExternalPostgres(config, {
+        databaseUrl: ext.databaseUrl ?? envInstallUrl ?? '', roleMode: ext.roleMode ?? env.OPENLUP_INSTALL_ROLE_MODE?.trim() ?? 'installer-managed',
+        runtimeLogin: ext.runtimeLogin ?? env.OPENLUP_RUNTIME_ROLE?.trim() ?? '', restoreLogin: ext.restoreLogin ?? env.OPENLUP_RESTORE_ROLE?.trim() ?? '',
+        ...(operatorLogin ? { operatorLogin } : {}), ...(bootstrapLogin ? { bootstrapLogin } : {}),
+        ...(trustedRoles?.length ? { trustedControlPlane: { roleNames: trustedRoles } } : {}), ...(dataDir ? { dataDir } : {}), progress,
+      });
+    } else packs = await installation.installDemonstration(config, installation.bootstrapDemonstration, progress);
     if (json) final = installReport(configuration, packs);
   } catch (error) {
     if (json) final = installReport(configuration, [], commandRefusal(error, stage, stage !== '/installation'));

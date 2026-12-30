@@ -63,6 +63,23 @@ export async function assertRuntimeIdentity(client: Pick<import('pg').Client, 'q
   if (result.rows[0]?.allowed !== true) throw starterDiagnostic(runtimeAuthFailed);
 }
 
+/** Resolve the expected runtime role name: Compose pins `starter_runtime`; external runs honor optional OPENLUP_RUNTIME_ROLE. */
+export function expectedRuntimeRole(sourceEnv: Readonly<Record<string, string | undefined>> = env): string | undefined {
+  if (sourceEnv.OPENLUP_STARTER_RUNTIME_CREDENTIAL === '1') return 'starter_runtime';
+  const configured = sourceEnv.OPENLUP_RUNTIME_ROLE?.trim();
+  return configured || undefined;
+}
+
+/** Verify direct non-superuser, NOBYPASSRLS runtime identity without requiring a hardcoded demo role name outside Compose. */
+export async function assertRestrictedRuntimeRole(queryable: { query(text: string): Promise<{ rows: Record<string, unknown>[] }> },
+  sourceEnv: Readonly<Record<string, string | undefined>> = env): Promise<boolean> {
+  const expected = expectedRuntimeRole(sourceEnv);
+  const row = (await queryable.query(`SELECT session_user AS login, current_user AS role, rolsuper, rolbypassrls
+    FROM pg_roles WHERE rolname = current_user`)).rows[0];
+  return Boolean(typeof row?.login === 'string' && row.login.length > 0 && row.role === row.login
+    && row.rolsuper === false && row.rolbypassrls === false && (expected === undefined || row.login === expected));
+}
+
 const within = (path: string, root: string) => path === root || path.startsWith(root + sep);
 export function assertRuntimeSourceOutside(source: string, roots: readonly string[]) {
   if (roots.map(root => realpathSync(root)).some(root => within(source, root) || within(root, source)))

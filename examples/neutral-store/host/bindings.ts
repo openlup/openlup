@@ -126,6 +126,8 @@ export interface ApplicationBindings {
     /** Specific to the native intake binding, whose quota uses request metadata. */
     publicAcquisition?: { action: ActionBinding; requester(request: IncomingMessage): VerifiedActor };
   };
+  /** Lightweight database liveness check for Host-agnostic `/healthz`. Must never leak secrets or errors. */
+  checkHealth?(timeoutMs?: number): Promise<boolean>;
   close(): Promise<void>;
 }
 

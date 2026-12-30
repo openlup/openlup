@@ -1,5 +1,19 @@
-import { assertPublicOrigin, fixtureRefusal, fixtureStartupError, type parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { basename, dirname, resolve } from 'node:path';
+import { env } from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { assertPublicOrigin, fixtureRefusal, fixtureStartupError, storeMode, type parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { starterDiagnosticCode } from '../shared/refusals.ts';
+import * as quoteSecret from './quote-secret.ts';
+import { runtimeMounted } from './runtime-database.ts';
+
+const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const starterBaseDir = basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir;
+
+/** Resolve the writable runtime data directory, honoring OPENLUP_DATA_DIR when set. */
+export function resolveDataDirectory(sourceEnv: Readonly<Record<string, string | undefined>> = env): string {
+  const configured = sourceEnv.OPENLUP_DATA_DIR?.trim();
+  return configured ? resolve(configured) : resolve(starterBaseDir, '.context');
+}
 
 export interface OriginPolicy {
   originFor(authority: string): string | null;
@@ -14,6 +28,68 @@ type Admission = { ok: true; origin: string } | { ok: false; code: string; fix: 
 const sameOriginRequired = { ok: false, code: 'starter_same_origin_required',
   fix: 'Open the configured store origin in your browser and send the action with shared/transport.ts act().',
   docs: actionAdmissionDocs } as const;
+
+const nonEmptyEnv = (value: string | undefined): string | undefined => value?.trim() || undefined;
+
+function parseRuntimeSecretEnv(raw: string | undefined, code: 'starter_otp_secret_invalid' | 'starter_oauth_cookie_secret_invalid', name: string): string | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  if (raw.length < 32 || raw.length > 4096 || raw.trim() !== raw || /[\p{Cc}\p{Cf}]/u.test(raw)) {
+    throw fixtureStartupError(fixtureRefusal(code, `${name} is invalid or shorter than 32 characters.`,
+      `${name} must be a trimmed secret string of at least 32 characters.`, `Set ${name} to a strong secret of at least 32 characters, or unset it.`));
+  }
+  return raw;
+}
+
+/** Resolve portable environment configuration with CLI flags taking precedence. */
+export function resolvePortableHostEnv(parsed: ReturnType<typeof parseHostArguments>, rawArgs: readonly string[],
+  sourceEnv: Readonly<Record<string, string | undefined>> = env, mounted = runtimeMounted()) {
+  let port = parsed.port;
+  if (!rawArgs.includes('--port') && sourceEnv.PORT !== undefined && sourceEnv.PORT !== '') {
+    const rawPort = sourceEnv.PORT, numeric = Number(rawPort);
+    if (!/^[1-9]\d{0,4}$/u.test(rawPort) || numeric < 1 || numeric > 65535) {
+      throw fixtureStartupError(fixtureRefusal('starter_port_invalid', 'The PORT environment variable is invalid.',
+        'PORT must be an integer from 1 to 65535.', 'Set PORT to an integer from 1 to 65535, or unset it.'));
+    }
+    port = numeric;
+  }
+  const configuration = parsed.configuration ?? (!rawArgs.includes('--configuration') ? nonEmptyEnv(sourceEnv.OPENLUP_CONFIGURATION) : undefined);
+  let databaseUrl: string | undefined;
+  if (parsed.dataMode !== 'fixture' && parsed.databaseUrl === undefined && parsed.databaseUrlFile === undefined && !mounted
+    && sourceEnv.DATABASE_URL !== undefined && sourceEnv.DATABASE_URL !== '') {
+    const trimmed = sourceEnv.DATABASE_URL.trim(), parsedDb = URL.parse(trimmed);
+    if (parsedDb?.protocol !== 'postgresql:' && parsedDb?.protocol !== 'postgres:') {
+      throw fixtureStartupError(fixtureRefusal('starter_runtime_connection_required', 'DATABASE_URL does not contain a valid PostgreSQL URL.',
+        'The host requires a postgresql:// or postgres:// runtime connection URL.', 'Set DATABASE_URL to a valid PostgreSQL runtime connection URL.'));
+    }
+    databaseUrl = trimmed;
+  }
+  const rawPublicOrigin = !parsed.publicOrigins?.length && sourceEnv.OPENLUP_PUBLIC_ORIGIN !== undefined && sourceEnv.OPENLUP_PUBLIC_ORIGIN !== ''
+    ? sourceEnv.OPENLUP_PUBLIC_ORIGIN : undefined;
+  return {
+    port, configuration, databaseUrl, rawPublicOrigin,
+    trustedProxy: parsed.trustedProxy ?? nonEmptyEnv(sourceEnv.OPENLUP_TRUSTED_PROXY) ?? nonEmptyEnv(sourceEnv.OPENLUP_STARTER_TRUSTED_PROXY),
+    explicitDataDir: Boolean(nonEmptyEnv(sourceEnv.OPENLUP_DATA_DIR)),
+    dataDir: resolveDataDirectory(sourceEnv),
+    otpSecret: parseRuntimeSecretEnv(sourceEnv.OPENLUP_OTP_SECRET, 'starter_otp_secret_invalid', 'OPENLUP_OTP_SECRET'),
+    oauthCookieSecret: parseRuntimeSecretEnv(sourceEnv.OPENLUP_OAUTH_COOKIE_SECRET, 'starter_oauth_cookie_secret_invalid', 'OPENLUP_OAUTH_COOKIE_SECRET'),
+    quoteAcceptanceKeyring: parsed.quoteAcceptanceKeyFile === undefined ? quoteSecret.readQuoteAcceptanceKeyringFromEnv?.(sourceEnv) : undefined,
+    publicationPassword: parsed.cataloguePublicationPasswordFile === undefined ? nonEmptyEnv(sourceEnv.OPENLUP_CATALOGUE_PUBLICATION_PASSWORD) : undefined,
+  };
+}
+
+/** Validate and apply OPENLUP_PUBLIC_ORIGIN, preserving test_store HTTPS enforcement. */
+export function applyEnvPublicOrigin(baseConfig: StoreConfig, rawPublicOrigin: string | undefined): StoreConfig {
+  if (rawPublicOrigin === undefined) return baseConfig;
+  const candidate = { publicOrigin: rawPublicOrigin, allowInsecurePublicOrigin: storeMode(baseConfig).mode === 'test_store' ? false : baseConfig.allowInsecurePublicOrigin === true };
+  try { assertPublicOrigin(candidate); }
+  catch (error) {
+    const code = starterDiagnosticCode(error);
+    if (!code) throw error;
+    throw fixtureStartupError(fixtureRefusal(code, 'OPENLUP_PUBLIC_ORIGIN failed validation.',
+      'OPENLUP_PUBLIC_ORIGIN uses the store public origin and TLS rules.', 'Set OPENLUP_PUBLIC_ORIGIN to a canonical origin and use HTTPS for non-loopback hosts.'));
+  }
+  return { ...baseConfig, publicOrigin: candidate.publicOrigin };
+}
 
 export function previewOriginOptions(config: StoreConfig, options: ReturnType<typeof parseHostArguments>) {
   const origins = options.publicOrigins?.map(publicOrigin => {
