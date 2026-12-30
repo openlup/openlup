@@ -101,6 +101,12 @@ BEGIN
        (context,p_draft->'lines',p_draft->'discounts',p_draft->'currency',p_draft->'taxIncluded') THEN
     RAISE EXCEPTION 'commerce_order_draft_invalid_purchase_selection' USING ERRCODE='22023';
   END IF;
+  IF p_draft->'taxIncluded' = 'true'::jsonb AND context ? 'paymentScope' AND (
+    jsonb_typeof(p_draft->'discounts') IS DISTINCT FROM 'array'
+    OR EXISTS (SELECT FROM jsonb_array_elements(p_draft->'discounts') d WHERE d->>'code' IS NOT NULL)
+  ) THEN
+    RAISE EXCEPTION 'commerce_order_draft_invalid_purchase_selection' USING ERRCODE='22023';
+  END IF;
   FOREACH component IN ARRAY ARRAY['subtotalGross','discountTotalGross','shippingGross','shippingDiscountGross',
                                     'totalGross','netTotal','taxTotal'] LOOP
     IF quote->component IS DISTINCT FROM p_draft->'totals'->component THEN
@@ -173,6 +179,7 @@ DECLARE
   selection jsonb:=p_draft#>'{context,purchaseSelection,lines}';
   result text[];
   batch record;
+  promotion_id_input text;
   offer public.catalog_bundles;
   price public.catalog_bundle_prices;
   rules jsonb;
@@ -310,6 +317,18 @@ BEGIN
       RAISE EXCEPTION 'commerce_order_draft_catalog_price_changed' USING ERRCODE='22023';
     END IF;
   END LOOP;
+  -- A coupon ID alone must not qualify as a code-free adjustment. Lock in
+  -- host order on fresh admission only. Replay uses the original reservation.
+  IF p_draft->'taxIncluded' = 'true'::jsonb AND p_draft->'context' ? 'paymentScope' THEN
+    FOR promotion_id_input IN SELECT d->>'promotionId' FROM jsonb_array_elements(p_draft->'discounts') d
+      ORDER BY (d->>'promotionId') COLLATE "C"
+    LOOP
+      IF NOT EXISTS (SELECT FROM public.commerce_promotion_lock_definition(promotion_id_input) promo
+        WHERE promo.definition->>'trigger_type' IN ('automatic','referral') AND promo.definition->>'code' IS NULL) THEN
+        RAISE EXCEPTION 'commerce_order_draft_invalid_purchase_selection' USING ERRCODE='22023';
+      END IF;
+    END LOOP;
+  END IF;
   RETURN result;
 END;
 $$;

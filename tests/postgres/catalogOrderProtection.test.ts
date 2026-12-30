@@ -2557,6 +2557,23 @@ it.each([
     const single = addProduct(config,emptyCart(config),product,1);
     const bundle = addBundle(config,emptyCart(config),card,"one_time",[])!;
     const carts = [single,editableCart(config,single),addProduct(config,bundle,product,1)];
+    async function scheduleCoupon() {
+      const [actor,promotionId] = [randomUUID(),randomUUID()];
+      await starter.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)",[actor,`${actor}@example.invalid`]);
+      await starter.owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+        VALUES($1,'admin','active','legacy',statement_timestamp())`,[actor]);
+      const panel = await starter.owner.connect();
+      try {
+        await panel.query("SELECT set_config('request.jwt.claims',$1,false)",[JSON.stringify({ sub:actor,role:"authenticated" })]);
+        await panel.query("SET ROLE authenticated");
+        const schedule = createPostgresPromotionSchedule({ query: (sql,args) => panel.query(sql,args as unknown[]) });
+        const input = { promotionId,action:"schedule",validFrom:await fromYesterday(starter.owner),validTo:"2099-01-01T00:00:00.000Z",
+          coupon:{ code:"SAVE10",region:config.market.country,discountBps:1000,limit:5 } } as const;
+        const review = await schedule.preview(input,"a".repeat(64));
+        expect(await schedule.apply(input,"a".repeat(64),review.reviewKey)).toMatchObject({ active:true });
+      } finally { panel.release(true); }
+      return promotionId;
+    }
     if (mode === "provider_box") {
       const { id, buyer, acceptanceDigest, retry } = purchase(carts[2],undefined,undefined,{ box: true });
       expect(acceptanceDigest).toMatch(/^[0-9a-f]{64}$/u);
@@ -2611,6 +2628,38 @@ it.each([
         if (change === "choice-match") expect((await write).rows[0].result.orderDraft).toMatchObject({ replayed: false });
         else await refuses(write,"commerce_order_draft_invalid_purchase_selection","22023");
       },change.startsWith("choice-") ? starter.owner : starter.runtime);
+      // An empty request list does not make an adjustment automatic. Exercise
+      // both the frozen discount and the definition used for the claim.
+      const coupon = await scheduleCoupon();
+      const auto = `demo-bundle:${config.id}`;
+      for (const [promotionId,code] of [[coupon,"SAVE10"],[coupon,undefined],[auto,"SAVE10"],[auto,null]] as const) {
+        await edit(async db => {
+          const { snapshot, draft } = structuredClone(original);
+          const amountOffMinor = promotionId === coupon ? 1169 : 584;
+          if (promotionId === auto) await db.query(`UPDATE public.commerce_promotion_definitions
+            SET definition=jsonb_set(definition,'{eligibility,min_cart_minor}','10000') WHERE promotion_id=$1`,[auto]);
+          const discounts = [{ promotionId,code,appliesTo:"order_total",amountOffMinor,reasonCode:"promotion_v2:legacy_parity_floor" }];
+          snapshot.quote.discounts = draft.discounts = discounts;
+          for (const totals of [snapshot.quote,draft.totals]) {
+            totals.discountTotalGross.amountMinor = amountOffMinor;
+            totals.netTotal.amountMinor = totals.totalGross.amountMinor = 11699 - amountOffMinor;
+          }
+          await db.query("SET LOCAL ROLE starter_runtime");
+          const key = randomUUID();
+          const write = () => db.query("SELECT public.commerce_create_promoted_order_draft_with_outbox($1,$2,$3,$4) AS result",
+            [key,snapshot,draft,buyer.id]);
+          if (promotionId === auto && code === null) {
+            const order = (await write()).rows[0].result.orderDraft;
+            expect(order.replayed).toBe(false);
+            await db.query("RESET ROLE");
+            expect(await val(db,`SELECT amount_off_minor::int AS value FROM public.commerce_promotion_claims
+              WHERE promotion_id=$1 AND order_id=$2 AND status='reserved'`,[auto,order.orderId.slice(6)])).toBe(amountOffMinor);
+            await db.query("UPDATE public.commerce_promotion_definitions SET active=false WHERE promotion_id=$1",[auto]);
+            await db.query("SET LOCAL ROLE starter_runtime");
+            expect((await write()).rows[0].result.orderDraft).toMatchObject({ orderId: order.orderId, replayed: true });
+          } else await refuses(write(),"commerce_order_draft_invalid_purchase_selection","22023");
+        },starter.owner);
+      }
       // The restarted host sees the original order but the attempt now names a different installation.
       const alter = await starter.owner.connect();
       try {
@@ -2731,20 +2780,7 @@ it.each([
       },starter.owner);
     }
     // The same simple cart with a code from the Promotions panel carries a signed review and no selection.
-    const [actor,promotionId] = [randomUUID(),randomUUID()];
-    await starter.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)",[actor,`${actor}@example.invalid`]);
-    await starter.owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
-      VALUES($1,'admin','active','legacy',statement_timestamp())`,[actor]);
-    const panel = await starter.owner.connect();
-    try {
-      await panel.query("SELECT set_config('request.jwt.claims',$1,false)",[JSON.stringify({ sub:actor,role:"authenticated" })]);
-      await panel.query("SET ROLE authenticated");
-      const schedule = createPostgresPromotionSchedule({ query: (sql,args) => panel.query(sql,args as unknown[]) });
-      const input = { promotionId,action:"schedule",validFrom:await fromYesterday(starter.owner),validTo:"2099-01-01T00:00:00.000Z",
-        coupon:{ code:"SAVE10",region:config.market.country,discountBps:1000,limit:5 } } as const;
-      const review = await schedule.preview(input,"a".repeat(64));
-      expect(await schedule.apply(input,"a".repeat(64),review.reviewKey)).toMatchObject({ active:true });
-    } finally { panel.release(true); }
+    const promotionId = await scheduleCoupon();
     const { id, acceptanceDigest } = purchase(single,undefined,["SAVE10"]);
     const { rows: [{ quote, draft, submit }] } = await starter.owner.query(`SELECT metadata#>'{quoteSnapshot,quote}' AS quote,
       metadata->'orderDraftSnapshot' AS draft,(metadata->'catalogAdmissionSubmit')-'legacyReviewEvidence' AS submit

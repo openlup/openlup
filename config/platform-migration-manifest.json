@@ -1327,10 +1327,10 @@
     },
     {
       "file": "db/platform/migrations/20261227140020_gross_box_payment.sql",
-      "sha256": "cd74c0447353401ffa463a7137ce210f359176169512a0b322600c7e3b2b65ba"
+      "sha256": "504acc00daff75e317103c8659814a40d596d0013d149890ef853770ee4ca1f0"
     }
   ],
-  "objectInventorySha256": "0e84f687f6dad6fe88ce889ef6371eb7aa01455766bcaea173d5b40d740a1422",
+  "objectInventorySha256": "859ca57afd653ad24d0a2e04a7562a1926a5ebdbdd89e9ea53c0a20405bdb5e8",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2683,15 +2683,15 @@
       },
       {
         "file": "db/platform/migrations/20261227140020_gross_box_payment.sql",
-        "sha256": "cd74c0447353401ffa463a7137ce210f359176169512a0b322600c7e3b2b65ba"
+        "sha256": "504acc00daff75e317103c8659814a40d596d0013d149890ef853770ee4ca1f0"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "52edf67a1048d11e84c867214276b95439ff63318c943613c008eb45c20fb343"
+        "withRestore": "3c18729533ac6a8ac23812be69320818818e2912080555b0be0a10b83a3b4ce2"
       },
       "separateMigrator": {
-        "withRestore": "dce5eff52995ce150ac2bc501a9e32f0a7f644cc5f76cd1ba8aaa92f246a7f4d"
+        "withRestore": "1ff255f335af3e196daa68ded4d29a1c6f7cb135707e710b0b2745e549b48cc8"
       }
     }
   },
@@ -4039,12 +4039,12 @@
       },
       {
         "file": "db/platform/migrations/20261227140020_gross_box_payment.sql",
-        "sha256": "cd74c0447353401ffa463a7137ce210f359176169512a0b322600c7e3b2b65ba"
+        "sha256": "504acc00daff75e317103c8659814a40d596d0013d149890ef853770ee4ca1f0"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "2f0d9fb2c589a5fb66852f89eb89ad09cd125f949da15ee93d60f6a81d7ed661",
-      "operatorProvisioned": "0634d321ed4e41da499e905f845fa6f8341bcffac3d6d9a7001a3532e64a3866"
+      "installerManaged": "0458f18318c72ad23ae7cd179c1221897982c92d740f130bb6eb36cecc91c743",
+      "operatorProvisioned": "550cc741158373cf023b012dc8932d58c80e6cd79c3a7f19d0f51c650cc56c65"
     }
   }
 }

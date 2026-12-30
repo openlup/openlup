@@ -20026,17 +20026,17 @@
     },
     {
       "path": "db/platform/migrations/20261227140020_gross_box_payment.sql",
-      "sha256": "cd74c0447353401ffa463a7137ce210f359176169512a0b322600c7e3b2b65ba",
+      "sha256": "504acc00daff75e317103c8659814a40d596d0013d149890ef853770ee4ca1f0",
       "functions": [
         {
           "signature": "public.commerce_validate_bundle_allocations(jsonb)",
           "beforeSha256": "b90429be8d04e3dbbd8c347cb2c920c2fee2b55247f23505bdbf6917654fc5e6",
-          "afterSha256": "9278a978e934f3ad65fd7ed32bdd0b1697aea50cfc434c467fd1e1d335848344"
+          "afterSha256": "0e3ca31f8642d40af224d511a0b12d0f4cf096ddb0a9fc6c4629fe854a886fe4"
         },
         {
           "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
           "beforeSha256": "67a689d51ca1866f3f121f041fb151af3f98ca059974283ae5189ddd8b165af5",
-          "afterSha256": "1a722a8eb85199ce4bbbb3a3bf984c3f13f58039f6154775a64f2610f00923e7"
+          "afterSha256": "82ce8be199fea11ecc0dcef1ed87f81abd18dbf193de37d3cda96d575feb4f33"
         },
         {
           "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
