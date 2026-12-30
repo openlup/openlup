@@ -79,9 +79,33 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.invoicing_managed_full_evidence(public.accounting_invoices,text,jsonb,boolean) FROM PUBLIC, anon, authenticated;
 
+-- Only credit receipts carry a negative gross. Neither a caller-selected
+-- reason nor a positive original issue receipt selects this check.
+CREATE FUNCTION public.invoicing_managed_receipt_clear(parent public.accounting_invoices, body jsonb, credit text)
+RETURNS boolean LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE gross text := body->>'price_gross';
+BEGIN
+  IF jsonb_typeof(body) IS DISTINCT FROM 'object'
+    OR (body ? 'kind' AND body->>'kind' IS DISTINCT FROM 'correction')
+    OR EXISTS (SELECT 1 FROM jsonb_each(body) p WHERE p.key IN ('from_invoice_id','invoice_id')
+      AND (jsonb_typeof(p.value) NOT IN ('string','number') OR body->>p.key IS DISTINCT FROM parent.provider_invoice_id))
+    OR (body ? 'id' AND (jsonb_typeof(body->'id') NOT IN ('string','number')
+      OR nullif(btrim(body->>'id'),'') IS NULL OR body->>'id'=parent.provider_invoice_id
+      OR (credit IS NOT NULL AND body->>'id' IS DISTINCT FROM credit)))
+  THEN RETURN false; END IF;
+  IF NOT body ? 'price_gross' THEN RETURN true; END IF;
+  -- Compare minor units as digits. Never round or cast untrusted text.
+  RETURN jsonb_typeof(body->'price_gross') IN ('string','number')
+    AND gross ~ '^-[0-9]+([.][0-9]{1,2}0*)?$'
+    AND ltrim(substr(split_part(gross,'.',1),2)||rpad(split_part(gross,'.',2),2,'0'),'0')
+      IS NOT DISTINCT FROM ltrim(parent.total_gross_cents::text,'0');
+END;
+$$;
+REVOKE ALL ON FUNCTION public.invoicing_managed_receipt_clear(public.accounting_invoices,jsonb,text) FROM PUBLIC, anon, authenticated;
+
 -- Both synchronization writers record the event and its operation together.
 -- A surviving receipt without its exact source is not proof of absence.
-CREATE FUNCTION public.invoicing_managed_sync_clear(parent public.accounting_invoices, fresh boolean)
+CREATE FUNCTION public.invoicing_managed_sync_clear(parent public.accounting_invoices, fresh boolean, credit text DEFAULT NULL)
 RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT NOT EXISTS (SELECT 1 FROM public.accounting_invoice_operations op WHERE op.invoice_id=parent.id
       AND op.operation='provider_sync_event_recorded'
@@ -97,9 +121,12 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
       AND e.event_type IN ('correction.requested','correction.issued','correction.accepted')
       AND ((fresh AND e.event_type IN ('correction.issued','correction.accepted'))
         OR e.provider_kind IS DISTINCT FROM parent.provider_kind
-        OR NOT public.invoicing_managed_full_evidence(parent,'sync',e.payload)))
+        OR NOT public.invoicing_managed_full_evidence(parent,'sync',e.payload)
+        OR NOT public.invoicing_managed_receipt_clear(parent,e.payload,coalesce(credit,parent.metadata->>'correctionProviderInvoiceId'))))
+    AND (SELECT count(DISTINCT e.payload->>'id')<=1 FROM public.accounting_provider_sync_events e
+      WHERE e.invoice_id=parent.id AND e.event_type IN ('correction.requested','correction.issued','correction.accepted'))
 $$;
-REVOKE ALL ON FUNCTION public.invoicing_managed_sync_clear(public.accounting_invoices,boolean) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.invoicing_managed_sync_clear(public.accounting_invoices,boolean,text) FROM PUBLIC, anon, authenticated;
 
 -- Prior commands could overwrite the visible amount on the first duty.
 -- Always inspect retained authorizations, even for a completed correction.
@@ -127,6 +154,10 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
       WHERE op.invoice_id=parent.id
         AND op.operation IN ('reversal_requested','correction_requested_scaffold','correction_issued')
         AND (op.provider_kind IS DISTINCT FROM parent.provider_kind
+          OR (op.operation='correction_issued' AND (
+            nullif(btrim(op.provider_ref),'') IS NULL OR op.provider_ref=parent.provider_invoice_id
+            OR op.provider_ref IS DISTINCT FROM parent.metadata->>'correctionProviderInvoiceId'
+            OR NOT public.invoicing_managed_receipt_clear(parent,op.payload,op.provider_ref)))
           OR NOT public.invoicing_managed_full_evidence(parent,
             CASE WHEN op.operation='correction_issued' THEN NULL
               WHEN unsettled AND op.payload->>'reason'='order_refunded'
@@ -290,14 +321,14 @@ REVOKE ALL ON FUNCTION public.invoicing_managed_failures_clear(public.accounting
 
 -- Call under the base invoice lock. A new snapshot is necessary even when
 -- candidate selection saw only one obligation. Never choose a historical winner.
-CREATE FUNCTION public.invoicing_managed_correction_clear(p_invoice uuid,p_id uuid,p_provider text,p_claim boolean DEFAULT false)
+CREATE FUNCTION public.invoicing_managed_correction_clear(p_invoice uuid,p_id uuid,p_provider text,p_claim boolean DEFAULT false,credit text DEFAULT NULL)
 RETURNS boolean LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
   SELECT current_setting('transaction_isolation') NOT IN ('repeatable read','serializable')
     AND EXISTS (SELECT 1 FROM public.accounting_invoices i WHERE i.id=p_invoice AND i.correction_of_invoice_id IS NULL
       AND i.provider_kind=p_provider AND nullif(btrim(i.provider_invoice_id),'') IS NOT NULL
       AND (NOT p_claim OR (i.status='correction_requested' AND NOT i.metadata ? 'correctionProviderInvoiceId'
         AND NOT EXISTS (SELECT 1 FROM public.accounting_invoice_operations op WHERE op.invoice_id=i.id AND op.operation='correction_issued')))
-      AND public.invoicing_managed_sync_clear(i,p_claim OR p_id IS NULL)
+      AND public.invoicing_managed_sync_clear(i,p_claim OR p_id IS NULL,credit)
       -- Manual review can precede a first authorization. It creates no job.
       AND (p_id IS NOT NULL OR (NOT i.metadata ? 'reversalIdempotencyKey' AND (
         NOT i.metadata ? 'correctionReason' OR EXISTS (
@@ -345,7 +376,7 @@ RETURNS boolean LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $
           OR NOT EXISTS (SELECT 1 FROM public.accounting_invoice_correction_outbox c WHERE c.id=p_id AND c.status='succeeded')
         ELSE d.status IN ('processing','uncertain') END))
 $$;
-REVOKE ALL ON FUNCTION public.invoicing_managed_correction_clear(uuid,uuid,text,boolean) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.invoicing_managed_correction_clear(uuid,uuid,text,boolean,text) FROM PUBLIC, anon, authenticated;
 
 CREATE FUNCTION public.invoicing_managed_full_correction(
   p_key text, p_order uuid, p_invoice uuid, p_provider text, p_reason text, p_body jsonb, p_seller boolean
@@ -681,7 +712,8 @@ BEGIN
   ELSIF nullif(btrim(p_provider_invoice_id), '') IS NULL OR p_provider_invoice_id = v_invoice.provider_invoice_id THEN
     v_code := 'accounting_invoice_correction_claim_provider_identity_invalid';
   ELSIF NOT public.invoicing_managed_full_evidence(v_invoice,NULL,coalesce(p_provider_raw,'{}'::jsonb))
-     OR NOT public.invoicing_managed_correction_clear(v_invoice.id,v_outbox.id,v_outbox.provider_kind) THEN
+     OR NOT public.invoicing_managed_receipt_clear(v_invoice,coalesce(p_provider_raw,'{}'::jsonb),p_provider_invoice_id)
+     OR NOT public.invoicing_managed_correction_clear(v_invoice.id,v_outbox.id,v_outbox.provider_kind,credit=>p_provider_invoice_id) THEN
     v_code := 'accounting_invoice_correction_claim_inactive';
   ELSIF v_outbox.status = 'succeeded' THEN
     IF v_invoice.metadata->>'correctionOutboxId' = v_outbox.id::text

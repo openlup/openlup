@@ -499,6 +499,72 @@ it("keeps the first authorization during a lease, a parked failure and a differe
   }
 }, "accepted"));
 
+it.each(["direct", "history", "sync"] as const)("checks signed credit evidence at %s settlement", async edge => seeded(async db => {
+  const port = managedPort(db);
+  const raw = { id: 42, kind: "correction", from_invoice_id: "parent", currency: "XTS", price_gross: "-5.00" };
+  if (edge !== "history") await applyCorrectionUpgrade(db);
+  const [work] = await claim(db);
+  const credit = { outboxId: work.outboxId, claimAttemptCount: 1, providerInvoiceId: "42", providerInvoiceNumber: "K/1" };
+  const settle = (providerRaw: Record<string, unknown>) => port.markInvoiceCorrectionSucceeded({ ...credit, providerRaw });
+  if (edge === "history") {
+    await settle(raw);
+    await applyCorrectionUpgrade(db);
+  } else if (edge === "sync") {
+    await db.query(`SELECT public.accounting_record_provider_sync_event(
+      'signed-credit',$1,'test_provider','signed-credit','correction.accepted',
+      NULL,NULL,NULL,NULL,'provider_webhook',NULL,NULL,now(),'signed-credit-hash',$2)`, [ids.invoice, raw]);
+  }
+  const before = await correctionState(db);
+  await expect(settle(edge === "direct" ? raw : {})).rejects.toMatchObject({ causeCode: "accounting_invoice_correction_claim_inactive" });
+  expect(await correctionState(db)).toEqual(before);
+  if (edge === "history") {
+    await expect(port.requestCorrectionScaffold({ invoiceId: ids.invoice, providerKind: "test_provider", reason: "full", payload: {} }))
+      .rejects.toMatchObject({ code: "23505" });
+  } else {
+    expect((await db.query("SELECT id FROM public.accounting_invoice_delivery_outbox")).rows).toEqual([]);
+  }
+}));
+
+it.each(["direct", "history", "sync"] as const)("accepts exact full credit at %s and replays without another delivery", async edge => seeded(async db => {
+  const port = managedPort(db);
+  const raw = { id: 42, kind: "correction", invoice_id: "parent", from_invoice_id: "parent", price_gross: "-10.8000" };
+  if (edge !== "history") await applyCorrectionUpgrade(db);
+  const [work] = await claim(db);
+  const settle = (providerRaw: Record<string, unknown>) => port.markInvoiceCorrectionSucceeded({
+    outboxId: work.outboxId, claimAttemptCount: 1, providerInvoiceId: "42", providerInvoiceNumber: "K/1", providerRaw,
+  });
+  const refuse = async (conflict: Record<string, unknown>) => {
+    const before = await correctionState(db);
+    await expect(settle(conflict)).rejects.toMatchObject({ causeCode: "accounting_invoice_correction_claim_inactive" });
+    expect(await correctionState(db)).toEqual(before);
+  };
+  if (edge === "direct") {
+    for (const price_gross of [null, {}, "bad", 10.8, "-10.801", "-10.79", "-10.81", "-" + "1".repeat(200)]) {
+      await refuse({ price_gross });
+    }
+    for (const conflict of [{ id: 43 }, { kind: "invoice" }, { from_invoice_id: "other" }, { invoice_id: null }]) {
+      await refuse({ ...raw, ...conflict });
+    }
+  } else if (edge === "sync") {
+    const sync = (id: number) => db.query(`SELECT public.accounting_record_provider_sync_event(
+      'full-credit',$1,'test_provider','full-credit','correction.accepted',
+      NULL,NULL,NULL,NULL,'provider_webhook',NULL,NULL,now(),'full-credit-hash',$2)`, [ids.invoice, { ...raw, id }]);
+    await db.query("SAVEPOINT conflicting_sync");
+    await sync(43);
+    await refuse({});
+    await db.query("ROLLBACK TO conflicting_sync");
+    await sync(42);
+  }
+  await settle(raw);
+  if (edge === "history") await applyCorrectionUpgrade(db);
+  const settled = await correctionState(db);
+  await refuse({ price_gross: "-5.00" });
+  await settle({ price_gross: -10.8 });
+  await settle({});
+  expect(await correctionState(db)).toEqual(settled);
+  expect((await db.query("SELECT id FROM public.accounting_invoice_delivery_outbox")).rows).toHaveLength(1);
+}));
+
 it("reuses automatic work for a later scaffold and settles a sync-first lease once", async () => seeded(async db => {
   await db.query("DELETE FROM public.accounting_invoice_correction_outbox");
   await applyCorrectionUpgrade(db);

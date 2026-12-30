@@ -279,6 +279,36 @@ describe("accounting HTTP client transport hardening", () => {
     await expect(send({ price_gross: -10.8 })).resolves.toMatchObject({ providerInvoiceId: "42" });
   });
 
+  it.each([false, true])("retains a partial credit without an ID before sparse recovery (lookup %s)", async recoveryLookupRequired => {
+    const row = { oid: "short", kind: "correction", from_invoice_id: "fv-1" };
+    const partial = { ...row, price_gross: "-5.00" };
+    const fetchImpl = vi.fn(async () => Response.json([]))
+      .mockResolvedValueOnce(Response.json(recoveryLookupRequired ? [partial] : partial))
+      .mockResolvedValueOnce(Response.json([{ ...row, id: 42 }]));
+    const provider = createFakturowniaAccountingDocumentProvider(createAccountingHttpClient(config, fetchImpl));
+    const send = (lookup: boolean) => provider.correctionRecovery!.createFullCorrection(invoiceSnapshot(), {
+      correctionReason: "full", correctedProviderInvoiceId: "fv-1", correctionRef: "original",
+      correctionOid: "short", recoveryLookupRequired: lookup,
+    });
+    await expect(send(recoveryLookupRequired)).rejects.toMatchObject({ kind: "blocked", message: "accounting_correction_amount_mismatch" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("distinguishes a missing ID alone from conflicting facts without leaking the receipt", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(Response.json({ price_gross: "-10.800" }))
+      .mockResolvedValueOnce(Response.json({ from_invoice_id: "other" }))
+      .mockResolvedValueOnce(Response.json({ price_gross: "-5.00" }));
+    const provider = createFakturowniaAccountingDocumentProvider(createAccountingHttpClient(config, fetchImpl));
+    const create = () => provider.createFullCorrection!(invoiceSnapshot(), { correctionReason: "full", correctedProviderInvoiceId: "fv-1" });
+    await expect(create()).rejects.toThrow("invoice_response_invalid");
+    await expect(create()).rejects.toMatchObject({ kind: "blocked", message: "accounting_correction_parent_mismatch" });
+    const error = await provider.createInvoice(invoiceSnapshot(), { recoveryLookupRequired: false }).catch(value => value);
+    expect(error.message).toContain("invoice_response_invalid");
+    expect(error.kind).toBeUndefined();
+    expect(JSON.stringify(error)).toBe("{}");
+  });
+
   it("holds multiple exact matches without a second lookup or create", async () => {
     const row = { id: 1, oid: "short", kind: "correction", invoice_id: "parent" };
     const fetchImpl = vi.fn(async () => Response.json([row, { ...row, id: 2 }]));

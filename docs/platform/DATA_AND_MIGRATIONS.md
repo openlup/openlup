@@ -2713,7 +2713,12 @@ Compare the gross of every stored position, including delivery, with the
 original invoice total. A missing position must be reconciled before issuing
 a credit. For a disputed response, retain both references, each supplied
 parent ID, the currency and the signed gross. A partial credit cannot settle
-the full invoice, even if a later lookup omits the amount.
+the full invoice, even if a later lookup omits the amount. The worker parks
+a contradictory receipt even when the response lacks a credit ID. A missing
+ID alone still allows lookup. A refused direct callback leaves the lease
+unchanged. Send conflicting evidence to finance before retrying. Check
+stored issue and synchronization receipts during upgrade too. When supplied,
+the signed credit must exactly reverse the original gross without rounding.
 
 Before resuming, group `accounting_invoice_correction_outbox` by invoice.
 For multiple rows, an existing child correction, a mismatched provider or a

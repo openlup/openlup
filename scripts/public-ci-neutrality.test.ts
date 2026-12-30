@@ -1363,7 +1363,7 @@ it("admits only the reviewed managed renewal pause dunning hardening forward and
 
 it("binds the managed full correction to its payment reader and two legacy defaults", () => {
   const bytes = readFileSync(join(sourceRoot, fullCorrectionForward));
-  expect(hash(bytes)).toBe("f927ad68d5cae178c1701e088dd162aed49b874dc77fab07656f2afec9e7b45b");
+  expect(hash(bytes)).toBe("f156ca4b8c75100586fa2b52c3edbf684c3e768ca0c97ccd23ecb7c49c157b97");
   const exact = new Map([[fullCorrectionForward, bytes]]);
   const path = hash(fullCorrectionForward);
   expect(scanSnapshots(exact).rows).toEqual({ [path]: { "ui-13": 1, "ui-17": 2 } });

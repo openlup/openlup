@@ -8,7 +8,7 @@ import {
   buildFakturowniaCorrectionRequest,
   type FakturowniaInvoiceSnapshot,
 } from "../../infra/fakturownia/invoiceMapper.js";
-import type { FakturowniaClient } from "../../infra/fakturownia/client.js";
+import { MissingInvoiceIdError, type FakturowniaClient, type FakturowniaInvoiceResult } from "../../infra/fakturownia/client.js";
 
 const FAKTUROWNIA_MAX_OID_LENGTH = 40;
 
@@ -31,9 +31,10 @@ export function createFakturowniaAccountingDocumentProvider(client: FakturowniaC
           const lookupRefs = shortOid === options.correctionRef ? [shortOid] : [shortOid, options.correctionRef];
           let recovered: Awaited<ReturnType<typeof client.findInvoiceByOid>> = null;
           for (const oid of lookupRefs) {
-            const existing = await client.findInvoiceByOid(oid);
+            const existing = await checkedCorrection(
+              client.findInvoiceByOid(oid), snapshot, options.correctedProviderInvoiceId, oid, true,
+            );
             if (existing) {
-              checkCorrectionReceipt(existing, snapshot, options.correctedProviderInvoiceId, oid, true);
               if (recovered && (recovered.providerInvoiceId !== existing.providerInvoiceId
                 || recovered.providerInvoiceNumber !== existing.providerInvoiceNumber)) {
                 correctionConflict("accounting_correction_recovery_unknown");
@@ -115,9 +116,7 @@ async function createCorrection(
       vatRate: line.vatRate,
     })),
   });
-  const result = await client.createCorrection(payload);
-  checkCorrectionReceipt(result, snapshot, options.correctedProviderInvoiceId, options.oid, false);
-  return result;
+  return checkedCorrection(client.createCorrection(payload), snapshot, options.correctedProviderInvoiceId, options.oid, false);
 }
 
 function lineGrossMinor(line: AccountingDocumentProviderInvoiceSnapshot["lines"][number]) {
@@ -133,8 +132,31 @@ function correctionConflict(message: string): never {
   throw Object.assign(new Error(message), { kind: "blocked" });
 }
 
+async function checkedCorrection<T extends FakturowniaInvoiceResult | null>(
+  pending: Promise<T>,
+  snapshot: AccountingDocumentProviderInvoiceSnapshot,
+  parent: string,
+  oid: string | undefined,
+  recovery: boolean,
+): Promise<T> {
+  let result: T;
+  try {
+    result = await pending;
+  } catch (error) {
+    // Missing identity alone allows lookup. A known contradiction must
+    // survive even if the next lookup omits the conflicting field.
+    if (error instanceof MissingInvoiceIdError) {
+      checkCorrectionReceipt(error.receipt, undefined, snapshot, parent, oid, false);
+    }
+    throw error;
+  }
+  if (result) checkCorrectionReceipt(result.raw, result.providerInvoiceId, snapshot, parent, oid, recovery);
+  return result;
+}
+
 function checkCorrectionReceipt(
-  { raw, providerInvoiceId }: Awaited<ReturnType<FakturowniaClient["createCorrection"]>>,
+  raw: Record<string, unknown>,
+  providerInvoiceId: string | undefined,
   snapshot: AccountingDocumentProviderInvoiceSnapshot,
   parent: string,
   oid: string | undefined,
@@ -148,8 +170,8 @@ function checkCorrectionReceipt(
     || parents.some(key => !matchesId(raw[key], parent))) {
     correctionConflict("accounting_correction_parent_mismatch");
   }
-  if (!providerInvoiceId.trim() || providerInvoiceId === parent
-    || ("id" in raw && !matchesId(raw.id, providerInvoiceId))
+  if ((providerInvoiceId !== undefined && (!providerInvoiceId.trim() || providerInvoiceId === parent
+    || ("id" in raw && !matchesId(raw.id, providerInvoiceId))))
     || (oid !== undefined && (recovery || "oid" in raw) && raw.oid !== oid)) {
     correctionConflict("accounting_correction_recovery_unknown");
   }
