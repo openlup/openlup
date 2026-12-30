@@ -596,7 +596,7 @@ describe("HTTP endpoint catalogue", () => {
     const root = mkdtempSync(join(tmpdir(), "openlup-http-catalogue-"));
     roots.push(root);
     for (const file of [
-      HTTP_ENDPOINTS_PATH, "examples/neutral-store/shared/operation-types.ts",
+      HTTP_ENDPOINTS_PATH, "examples/neutral-store/shared/operation-types.ts", "examples/neutral-store/shared/action-path.ts",
       starterClientUnit, "examples/neutral-store/host", "server/runtime/public-reference",
       identityPolicy, "server/ops/cronAudit.ts", "server/ops/platformWatchdog.ts", adapterWebhookOwner,
       capabilityManifest, siteManifest, "api",
@@ -619,7 +619,7 @@ describe("HTTP endpoint catalogue", () => {
     for (const address of [
       "GET /healthz", "HEAD /healthz", "GET /", "HEAD /", "GET /items/field-notes", "HEAD /items/field-notes",
       "GET /admin", "HEAD /admin", "GET /subscribe", "HEAD /subscribe", "GET /admin/communications", "HEAD /admin/communications",
-      "POST /api/actions/<operation>", "POST /api/webhooks/<provider>", "/api/cron/subscription-sweep", "/api/actions/operator.hold",
+      "POST /api/actions/<operation>", "POST /api/actions/v1/<operation>", "POST /api/webhooks/<provider>", "/api/cron/subscription-sweep", "/api/actions/operator.hold",
       "/api/actions/offer.validate", "/api/actions/tracking.read", "GET /api/bff/admin/platform/pipeline",
     ]) {
       expect(catalogue).toContain(`\`${address}\``);
@@ -654,6 +654,8 @@ describe("HTTP endpoint catalogue", () => {
     [referenceHost, 'pathname === "/api/bff/admin/platform/alerts"', 'pathname === "/api/bff/admin/platform/health"', "operations paths, method predicate or Allow disagree"],
     [referenceHost, "identity && IDENTITY_PAGES.has(pathname)", "identity && SUBSCRIPTION_PAGES.has(pathname)", "Missing HTTP catalogue mount for IDENTITY_PAGES"],
     [starterHost, "startsWith('/api/actions/')", "startsWith('/api/commands/')", "starter action prefix, dispatch slice or method disagree"],
+    [starterHost, "slice(storefrontV1Root.length)", "slice(1)", "starter action prefix, dispatch slice or method disagree"],
+    ["examples/neutral-store/shared/action-path.ts", "actionsRoot + 'v1/'", "actionsRoot + 'v2/'", "starter action prefix, dispatch slice or method disagree"],
     [starterHost, "slice('/api/actions/'.length)", "slice('/api/commands/'.length)", "starter action prefix, dispatch slice or method disagree"],
     [starterHost, "clientForPath(unit, path);", "'managed';", "Missing HTTP catalogue browser method guard or client selection"],
     [starterClientBuilds, "clientServes(unit, path) || (unit && matchesClientPrefix(path, ownedAssetPrefix))",
@@ -722,10 +724,13 @@ describe("HTTP endpoint catalogue", () => {
     const root = catalogueFixture();
     const original = renderHttpEndpointCatalogue(root);
     replace(root, starterHost, "'/api/actions/'", "'/api/commands/'");
+    expect(() => renderHttpEndpointCatalogue(root)).toThrow("starter action prefix, dispatch slice or method disagree");
+    replace(root, "examples/neutral-store/shared/action-path.ts", "'/api/actions/'", "'/api/commands/'");
     const catalogue = renderHttpEndpointCatalogue(root);
     expect(catalogue).toEqual(original.replaceAll("/api/actions/", "/api/commands/"));
     expect(catalogue).toContain("`/api/commands/operator.returnDecideStock`");
     expect(catalogue).toContain("`POST /api/commands/<operation>`");
+    expect(catalogue).toContain("`POST /api/commands/v1/<operation>`");
     expect(catalogue).not.toMatch(/^\| `(?:POST )?\/api\/actions\//mu);
   });
 

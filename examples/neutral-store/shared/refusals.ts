@@ -36,6 +36,11 @@ export function refusal(code: string, path: string, observed: string, causeText:
 const databaseFix = 'Use the database that belongs to this configuration. For a local store, start it under a separate Compose project name, or reset a disposable demonstration with the installed starter guide. If you did not expect that database, check COMPOSE_PROJECT_NAME: a value exported in the shell wins over `.env`.';
 /** Shared by the errors and by the refusal catalogue of the lifecycle command. */
 export const storeGuidance = {
+  starter_trial_local_database_required: {
+    cause: 'This storefront trial requires a disposable local database.',
+    fix: 'Use a loopback PostgreSQL URL or the bundled Compose database without query or fragment.',
+    recheck: 'Restart the local trial and repeat application.status.',
+  },
   store_marker_missing: {
     cause: 'The database does not carry the marker that the local installer writes for this configuration.',
     fix: databaseFix, recheck: up,

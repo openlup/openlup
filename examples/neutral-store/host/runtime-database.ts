@@ -36,6 +36,19 @@ export function mountedRuntimeLine() {
   catch { throw starterDiagnostic(runtimeReadFailed); }
 }
 
+/** Trial only. A matching store marker does not establish a local destination.
+ * pg also accepts connection settings in the query, including another host. */
+export function localTrialDatabase(databaseUrl: string): boolean {
+  if (typeof databaseUrl !== 'string' || /[?#\s]/u.test(databaseUrl)) return false;
+  const url = URL.parse(databaseUrl);
+  if (!url || !['postgres:', 'postgresql:'].includes(url.protocol) || url.pathname.length < 2) return false;
+  if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) return true;
+  url.protocol = 'postgresql:';
+  url.password = '';
+  url.port ||= '5432';
+  return url.href === runtimeUrl;
+}
+
 export function runtimeConnectionString(explicit?: string) {
   if (!runtimeMounted()) return explicit;
   const url = new URL(runtimeUrl);

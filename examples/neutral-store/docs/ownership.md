@@ -984,6 +984,58 @@ The continuation codec purpose-derives its signing key from the private
 keyring root supplied by `--quote-acceptance-key-file`. This composition uses
 the native order UUID for the opaque checkout journey.
 
+### Local storefront HTTP trial
+
+Use a disposable US test store with the `one_time_with_subscriptions`
+commercial profile, USD and locale `en`. The local harness can pass
+`localStorefrontTrial: true` to `composeNativeBindings`. Before connecting,
+the trial checks for a PostgreSQL URL naming a database on `127.0.0.1`,
+`localhost` or `[::1]`, or the bundled Compose runtime target. Use no query
+or fragment. For `starter_trial_local_database_required`, correct the URL,
+restart the local trial and repeat discovery. The first database query
+checks the store marker against the selected configuration. Use the database installed
+for this brief, the local test tax table, simulated payments, manual shipping
+and private message capture. Keep the public origin unset. Use the simulator
+alone. Remove payment adapters and Live mode from owned configuration,
+composition options and the application mount. Select the trial before
+creating the application. The normal host leaves this trial off.
+
+For `payment_test_key_required`, remove only the declarations reported by the
+trial. Check `options` in the sixth argument to `composeNativeBindings`,
+`providerBindings` on the mount supplied to `createApplication`, or
+`ownedPaymentAdapters` in `owned/payment-rail.ts`, as indicated.
+Restart the same local trial harness and repeat discovery.
+This is an experimental interface with no release or Live support.
+
+Call `storefrontV1Path('application.status')` first. Use the same-origin
+JSON POST with cookies, `Content-Type: application/json` and `X-Starter-Request: 1`.
+For a new command, send a UUIDv4 in `Idempotency-Key`. Reuse the original
+key for the same intent. Stop if the original key is missing after an
+uncertain result. Never switch to the unversioned route for recovery.
+Require `openlup.storefront/v1`, the expected configuration and database
+Sandbox mode. Stop on a redirect, mismatch or missing version.
+The existing unversioned paths remain available to existing clients.
+
+Read each fact separately. `supported` identifies an operation in this
+host profile and version. `bound` means the host connected an implementation.
+A provider refusal is unbound on both paths. `authorized` describes the
+current actor where the host can decide without a purchase. The host checks
+admission again for each action. `verified` needs current lifecycle evidence
+for the same scope and version. A legacy check cannot supply it.
+Treat `unknown` as missing evidence.
+
+Use `storefront.catalogue` and `offer.validate` with checkout scope requested
+on the quote (`checkoutScope: true`). If `taxIncluded` is false and `taxMinor` is absent, the amount
+is an estimate even when the response includes `expectedTotal` and a scope.
+Supply the full address and request a new quote. Show the final total and
+renewal terms before acceptance.
+For `checkout.create`, send that scope in the `x-starter-checkout-scope` header. Keep the
+original command key and scope through uncertain results. Let the existing
+continuation controller own replay. `checkout.continuation` accepts only
+resume with the original scope, command key and discovered locale (`en`).
+Use `checkout.payment` for inspection,
+`checkout.read` for order status and `account.read` for the signed-in buyer's
+subscriptions. The store owns login and simulation.
 
 ## Billing profiles and frozen invoice buyers
 

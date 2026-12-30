@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { storefrontV1Root } from '../shared/action-path.ts';
+import { actionBound, trialAction, trialAvailable, trialGuide, inputFix, inputs, values, trialStatus, discovery, checkoutScope as trialScope } from './storefront-v1.ts';
 import { addFixtureBanner } from '../shared/fixture-banner.ts';
 import { addStoreSign, storeSign } from '../shared/store-sign.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -26,7 +28,7 @@ import type { ActionResult } from '../shared/api.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { checkedRequesterKey, dispatchAction, inspectActionEnvelope, isHostFailure, malformedEnvelopeResponse, pendingBindings, prepareActionSuccess, prepareWireRefusal,
   prepareWireSuccess, requesterKeyFor, validateActionInput, type ActionContext, type ApplicationBindings } from './bindings.ts';
-import { composeStoreOperations, loadStoreMount, refuseUnusedProviderSeams, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
+import { composeStoreOperations, loadStoreMount, mountedPaymentRefusal, refuseUnusedProviderSeams, resolveStoreMountInput, storeMountPath, type ProviderWebhookRoute } from './store-operations.ts';
 import { normalizeStoreJobsMount, createStarterCronRoutes, type StarterCronRoute } from './store-jobs.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, applyEnvPublicOrigin, createOriginPolicy, admitHost, admitRequest, parsePortableHostArguments, previewOriginOptions } from './origin-policy.ts';
@@ -302,6 +304,11 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
   const { operations: mountOperations, providerBindings, providerWebhookRoutes, storeJobs } = resolveStoreMountInput(mount);
+  const trialSelected = mode.dataMode === 'database' && activeBindings.localStorefrontTrial === activeConfig;
+  if (trialSelected) {
+    const refusal = mountedPaymentRefusal(providerBindings, false, 'createApplication');
+    if (refusal) throw refusal;
+  }
   if (mode.dataMode !== 'fixture' && providerBindings) {
     refuseUnusedProviderSeams({
       fulfillment: Boolean(providerBindings.fulfillmentAdapters?.length),
@@ -356,7 +363,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const overridden = overrideConfig || overridePort !== undefined;
   let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort, undefined, undefined, Boolean(allowedFrame)) : originPolicy;
   const server = createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes, activeRequesterKey).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, trialSelected, storeOperations, modulePath, viteDevSlot?.current, providerWebhookRoutes, cronRoutes, activeRequesterKey).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       process.stderr.write(error instanceof Error && error.message.startsWith('OPENLUP_E_') ? `${error.message}\n` : unexpectedFailure(request.url, error));
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -563,7 +570,7 @@ async function readWebhookBuffer(request: IncomingMessage, response: ServerRespo
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
-  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode,
+  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode, trialSelected: boolean,
   storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined, viteDev?: ViteDevHandle,
   providerWebhookRoutes: readonly ProviderWebhookRoute[] = [],
   cronRoutes: readonly StarterCronRoute[] = [],
@@ -634,7 +641,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   const admission = admitRequest(activeOriginPolicy, request.method ?? '', request.rawHeaders);
   if (!admission.ok) {
-    sendJson(response, 403, admission);
+    sendJson(response, 403, parsedUrl.pathname.startsWith(storefrontV1Root) ? { ...admission, docs: trialGuide,
+      fix: 'Use a same-origin JSON POST with cookies, Content-Type application/json and X-Starter-Request: 1.' } : admission);
     return;
   }
   const origin = admission.origin;
@@ -677,13 +685,24 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
-    const operation = url.pathname.slice('/api/actions/'.length);
-    if (!isOperation(operation) || (isStoreOperation(operation) && !storeOperations.has(operation))) {
+    const versioned = url.pathname.startsWith(storefrontV1Root);
+    const operation = versioned ? url.pathname.slice(storefrontV1Root.length) : url.pathname.slice('/api/actions/'.length);
+    const selected = versioned && trialAction(operation) ? operation : undefined;
+    if ((versioned && (!selected || !trialSelected || mode.dataMode !== 'database' || !testStore || !trialAvailable(bindings, activeConfig)))
+      || !isOperation(operation) || (isStoreOperation(operation) && !storeOperations.has(operation))) {
       sendJson(response, 404, { ok: false, code: 'starter_operation_unknown',
-        fix: 'Choose a supported action name from the installed starter’s operation list.', docs: actionAdmissionDocs });
+        fix: versioned ? 'Check v1 application.status on the local trial host. Stop if the version or operation is unavailable.'
+          : 'Choose a supported action name from the installed starter’s operation list.',
+        docs: versioned ? trialGuide : actionAdmissionDocs });
       return;
     }
     const commandKey = request.headers['idempotency-key'];
+    if (selected && !z.uuidv4().safeParse(commandKey).success) {
+      sendJson(response, 400, { ok: false, code: 'starter_command_identity_required',
+        fix: 'Supply an Idempotency-Key in UUIDv4 format. Reuse the original key for the same intent. Stop if it is lost.',
+        docs: trialGuide });
+      return;
+    }
     if (typeof commandKey !== 'string' || !/^[a-zA-Z0-9-]{16,100}$/.test(commandKey)) {
       sendJson(response, 400, { ok: false, code: 'starter_command_identity_required',
         fix: 'Supply an Idempotency-Key of 16–100 ASCII letters, digits or hyphens, and reuse it for the same intent.',
@@ -701,8 +720,19 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     if (!isRecord(input)) {
       sendJson(response, 400, { ok: false, code: 'starter_input_invalid',
-        fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
-        docs: actionAdmissionDocs }); return;
+        fix: selected ? 'Send a JSON object matching the v1 operation input.'
+          : 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
+        docs: selected ? trialGuide : actionAdmissionDocs }); return;
+    }
+    if (selected && !inputs[selected].safeParse(input).success) {
+      sendJson(response, 400, { ok: false, code: 'starter_input_invalid', fix: inputFix[selected], docs: trialGuide });
+      return;
+    }
+    if (selected === 'checkout.create' && !trialScope.safeParse(request.headers[checkoutScopeHeader]).success) {
+      sendJson(response, 400, { ok: false, code: 'starter_input_invalid',
+        fix: `Send the accepted quote’s original checkoutScope in the ${checkoutScopeHeader} header. Keep the original key.`,
+        docs: trialGuide });
+      return;
     }
     const ownedInput = mode.dataMode === 'fixture' && isStoreOperation(operation) ? storeOperations.parseSchemaInput(operation, input) : undefined;
     if (ownedInput && !ownedInput.ok) {
@@ -711,25 +741,47 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     const fixture = mode.dataMode === 'fixture' ? mode.fixture.selection(request, origin) : undefined;
     const activeBindings = fixture?.bindings ?? bindings;
+    const publicActor = (name: typeof operation) => {
+      const binding = name === 'storefront.catalogue' ? activeBindings.authenticate.publicCatalogue
+        : name === 'acquisition.submit' ? activeBindings.authenticate.publicAcquisition : undefined;
+      return binding && !isStoreOperation(name) && binding.action === activeBindings.actions[name]
+        ? binding.requester(request) : undefined;
+    };
     let actionCookie: string | undefined;
     const ownedResult = isStoreOperation(operation) ? storeOperations.resultSchema(operation) : undefined;
     const sendActionSuccess = (result: Extract<ActionResult, { ok: true }>, actor?: ActionContext['actor']) => {
       if (response.writableEnded) return;
       const quoteCanScope = fixture?.hasCheckoutSession ?? Boolean(activeBindings.actions['offer.validate']);
-      const prepared = isStoreOperation(operation)
+      const prepared = selected === 'application.status'
+        ? prepareWireSuccess(operation, result, () => trialStatus)
+        : isStoreOperation(operation)
         ? prepareWireSuccess(operation, result, () => ownedResult!)
         : prepareActionSuccess(operation, result, input, quoteCanScope, actor && { commandKey, actor });
       if (!prepared.ok) {
         sendJson(response, 503, prepared.refusal);
         return;
       }
+      let bytes = prepared.bytes;
+      if (selected && selected !== 'application.status') {
+        const projected = values[selected].safeParse(prepared.wire.value);
+        if (!projected.success) {
+          sendJson(response, 503, malformedEnvelopeResponse(operation));
+          return;
+        }
+        bytes = JSON.stringify({ ...prepared.wire, value: projected.data });
+      }
       if (actionCookie !== undefined) response.setHeader('Set-Cookie', actionCookie);
-      sendJsonBytes(response, 200, prepared.bytes);
+      sendJsonBytes(response, 200, bytes);
     };
     if (operation === 'application.status') {
       const invalid = validateActionInput(operation, input);
       if (invalid) {
         sendJson(response, invalid.status ?? 400, invalid);
+        return;
+      }
+      if (selected) {
+        const buyer = await activeBindings.authenticate(request);
+        sendActionSuccess({ ok: true, value: discovery(activeConfig, activeBindings, buyer, publicActor('storefront.catalogue') ?? buyer) });
         return;
       }
       sendActionSuccess({ ok: true, value: {
@@ -738,17 +790,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         clients: clientBuilds.map(({ name, digest }) => ({ name, digest })),
         bindings: [
           ...operations.map(name => ({ operation: name, declared: true,
-            bound: name === 'application.status' || Boolean(activeBindings.actions[name]), checked: false })),
+            bound: actionBound(activeBindings, name), checked: false })),
           ...storeOperations.names.map(name => ({ operation: name, declared: true, bound: true, checked: false, path: storeMountPath })),
         ],
       } });
       return;
     }
-    const publicBinding = operation === 'storefront.catalogue' ? activeBindings.authenticate.publicCatalogue
-      : operation === 'acquisition.submit' ? activeBindings.authenticate.publicAcquisition : undefined;
-    const actor = publicBinding && !isStoreOperation(operation) && publicBinding.action === activeBindings.actions[operation]
-      ? publicBinding.requester(request)
-      : await activeBindings.authenticate(request);
+    const actor = publicActor(operation) ?? await activeBindings.authenticate(request);
     const scope = request.headers[checkoutScopeHeader];
     const checkedOperation = !isStoreOperation(operation) || ownedResult !== undefined;
     const context: ActionContext = { actor, commandKey, receivedAt, config: activeConfig,

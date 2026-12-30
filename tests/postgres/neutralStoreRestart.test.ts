@@ -1,12 +1,13 @@
 /** `./lifecycle up` runs the demonstration seed again. It must keep what an operator changed and refuse what somebody altered by hand. */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { Pool } from 'pg';
+import { Client, Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createDirectOperatorInvitationStore, createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
@@ -17,7 +18,7 @@ import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } 
 import { readSubscriptionRescheduleTimeZonePolicy } from '@openlup/platform/subscriptions';
 import { dispatchAction, type ApplicationBindings } from '../../examples/neutral-store/host/bindings.ts';
 import { reminderCapabilities } from '../../examples/neutral-store/host/checkout-reminders.ts';
-import { storeMarker } from '../../examples/neutral-store/host/demonstration-marker.ts';
+import { demonstrationMarkerQuery, storeMarker } from '../../examples/neutral-store/host/demonstration-marker.ts';
 import { demoIdentifier } from '../../examples/neutral-store/host/editor-catalogue.ts';
 import { resolveDatabasePolicyConfig, resolveSizedPolicy, starterTermsAdmission } from '../../examples/neutral-store/host/editor-ports.ts';
 import { composeNativeBindings, resolveProviderBindingStatus } from '../../examples/neutral-store/host/native-composition.ts';
@@ -35,9 +36,11 @@ import { checkoutWavePolicy } from '../../examples/neutral-store/owned/acquisiti
 import { buildDemoSeed } from '../../examples/neutral-store/owned/demo-seed.ts';
 import { configurationFromBrief, selectConfiguration } from '../../examples/neutral-store/owned/store.config.ts';
 import { assertConfig, type StoreConfig } from '../../examples/neutral-store/shared/config.ts';
-import { validateCart } from '../../examples/neutral-store/shared/offer.ts';
+import { actionPath, storefrontV1Path } from '../../examples/neutral-store/shared/action-path.ts';
+import { checkoutScopeHeader } from '../../examples/neutral-store/shared/route-table.ts';
+import { isRecord, validateCart } from '../../examples/neutral-store/shared/offer.ts';
 import { closePostgres, dockerAvailable, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
-  waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
+  reservePort, waitForPostgresTcpReady, type PostgresContainer } from '../helpers/postgresContainer.js';
 
 const customQuoteShipping = vi.hoisted(() => ({
   resolver: null as null | ((input: { subtotalGrossMinor: number; currency: string }) => Promise<{
@@ -309,8 +312,7 @@ function anonContext(config: StoreConfig) {
   } as never;
 }
 
-async function buyCart(
-  bindings: ApplicationBindings,
+function cartInput(
   config: StoreConfig,
   options: {
     sku: string;
@@ -322,7 +324,7 @@ async function buyCart(
   },
 ) {
   const email = options.email ?? `${randomUUID()}@example.test`;
-  const input = {
+  return {
     locale: config.market.locales[0] ?? 'en',
     email,
     configuration: config.id,
@@ -347,6 +349,11 @@ async function buyCart(
       lines: [{ sku: options.sku, quantity: 1 }],
     },
   };
+}
+
+async function buyCart(bindings: ApplicationBindings, config: StoreConfig, options: Parameters<typeof cartInput>[1]) {
+  const input = cartInput(config, options);
+  const { email } = input;
   const quote = await dispatchAction(bindings, 'offer.validate', input, anonContext(config));
   if (!quote.ok) throw new Error(`offer.validate failed: ${JSON.stringify(quote)}`);
   const qv = quote.value as { expectedTotal: unknown; renewalNotice?: object; quoteAcceptance?: string };
@@ -374,6 +381,137 @@ beforeAll(async () => {
 afterAll(async () => {
   await briefAdmin?.end();
 }, postgresTeardownTimeoutMs);
+
+it('shares a subscription receipt across legacy and v1 HTTP and reads the buyer agreement after OTP', async () => {
+  const config = await checkedConfig(baseBrief({
+    tax: { mode: 'us_exclusive_test_table' }, offer: { leadingMode: 'one_time' },
+    providers: { payments: 'simulator', email: 'capture', tax: 'local-test-table', shipping: 'manual' },
+  }), '0000000000000001');
+  const db = await createStoreDatabase(config);
+  const captureDirectory = mkdtempSync(join(tmpdir(), 'local-checkout-'));
+  let bindings: ApplicationBindings | undefined;
+  let server: ReturnType<typeof createApplication> | undefined;
+  try {
+    const port = await reservePort();
+    const policy = createOriginPolicy(config, port);
+    // Same store name and policies, different brief. Nothing else may query this database.
+    const foreign = { ...config, soleStore: '0000000000000002' };
+    const queries = vi.spyOn(Client.prototype, 'query');
+    try {
+      await expect(composeNativeBindings(db.runtimeUrl, policy, foreign, acceptanceKey, 'invalid',
+        { captureDirectory, localStorefrontTrial: true })).rejects.toMatchObject({ code: 'store_mode_mismatch' });
+      expect(queries.mock.calls.map(args => args[0])).toEqual([demonstrationMarkerQuery]);
+    } finally {
+      queries.mockRestore();
+    }
+    for (const optIn of [undefined, 'false']) {
+      const options = { captureDirectory };
+      // Exercise an untyped harness passing a string instead of the literal boolean.
+      if (optIn !== undefined) Reflect.set(options, 'localStorefrontTrial', optIn);
+      const off = await composeNativeBindings(db.runtimeUrl, policy, config, acceptanceKey, undefined, options);
+      try {
+        expect(off.localStorefrontTrial).toBeUndefined();
+      } finally {
+        await off.close();
+      }
+    }
+    for (const declaration of [{ paymentRailMode: 'live' }, { paymentAdapter: {} }]) {
+      const trial = { captureDirectory, localStorefrontTrial: true as const };
+      Object.assign(trial, declaration);
+      const refused = await composeNativeBindings(db.runtimeUrl, policy, config, acceptanceKey, undefined, trial)
+        .then(async unexpected => { await unexpected.close(); return null; }, error => error);
+      const path = 'options.' + Object.keys(declaration)[0];
+      expect(refused).toMatchObject({ code: 'payment_test_key_required', path, observed: expect.stringContaining(path),
+        fix: expect.stringContaining('composeNativeBindings'), recheck: expect.stringContaining('application.status') });
+      expect(refused.fix).toContain(path);
+      expect(refused.message).not.toMatch(/providerBindings|owned\/|lifecycle up/u);
+    }
+    bindings = await composeNativeBindings(db.runtimeUrl, policy, config, acceptanceKey,
+      undefined, { captureDirectory, localStorefrontTrial: true, paymentRailMode: 'test' });
+    expect(bindings.localStorefrontTrial).toBe(config);
+    server = createApplication(bindings, config, port, { dataMode: 'database' }).listen(port, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('test_port_required');
+    const origin = 'http://127.0.0.1:' + address.port;
+    let cookie: string | undefined;
+    async function post(path: string, input: unknown, key = randomUUID(), scope?: string) {
+      const response = await fetch(origin + path, { method: 'POST', redirect: 'error', body: JSON.stringify(input),
+        headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': key,
+          ...(scope ? { [checkoutScopeHeader]: scope } : {}), ...(cookie ? { cookie } : {}) } });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const body = await response.json() as { ok: boolean; value: Record<string, unknown>; code?: string; replayed?: boolean; fix?: string; docs?: string };
+      if (!response.ok || !body.ok) {
+        throw Object.assign(new Error(path + ' refused ' + (body.code ?? String(response.status))), { fix: body.fix, docs: body.docs });
+      }
+      cookie = response.headers.get('set-cookie')?.split(';')[0] ?? cookie;
+      return body;
+    }
+    const status = async () => (await post(storefrontV1Path('application.status'), {})).value;
+    expect(await status()).toMatchObject({ contractVersion: 'openlup.storefront/v1', configuration: config.id,
+      operations: { 'checkout.create': { supported: true, bound: true, verified: 'unknown' },
+        'storefront.catalogue': { bound: true, authorized: true }, 'account.read': { authorized: false } } });
+    expect((await post(storefrontV1Path('storefront.catalogue'), {})).value.products).toHaveLength(1);
+    const { termsAccepted, ...input } = cartInput(config, { sku: 'JAR-01', mode: 'subscription' });
+    await expect(post(storefrontV1Path('offer.validate'), input)).rejects.toThrow('starter_input_invalid');
+    const { value: quote } = await post(storefrontV1Path('offer.validate'), { ...input, checkoutScope: true });
+    if (typeof quote.checkoutScope !== 'string' || !isRecord(quote.renewalNotice)) throw new Error('review_required');
+    const body = { ...input, termsAccepted, ...quote.renewalNotice, expectedTotal: quote.expectedTotal,
+      ...(typeof quote.quoteAcceptance === 'string' ? { quoteAcceptance: quote.quoteAcceptance } : {}) };
+    const key = randomUUID();
+    const otherScope = (quote.checkoutScope.startsWith('0') ? '1' : '0') + quote.checkoutScope.slice(1);
+    const orders = async () => (await db.owner.query('SELECT count(*) FROM public.commerce_orders')).rows[0].count;
+    const before = await orders();
+    for (const scope of [undefined, 'invalid']) {
+      await expect(post(storefrontV1Path('checkout.create'), body, key, scope)).rejects.toMatchObject({
+        message: expect.stringContaining('starter_input_invalid'), fix: expect.stringContaining(checkoutScopeHeader),
+        docs: expect.stringMatching(/ownership\.md#local-storefront-http-trial$/u),
+      });
+    }
+    await expect(post(storefrontV1Path('checkout.create'), body, key, otherScope)).rejects.toThrow('starter_checkout_review_session_changed');
+    expect(await orders()).toBe(before);
+    const { value: created } = await post(actionPath('checkout.create'), body, key, quote.checkoutScope);
+    const orderRef = created.orderRef;
+    const intents = async () => (await db.owner.query('SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1', [orderRef])).rows;
+    const initial = await intents();
+    expect(initial).toHaveLength(1);
+    const replay = await post(storefrontV1Path('checkout.create'), body, key, quote.checkoutScope);
+    expect(replay).toMatchObject({ replayed: true, value: { orderRef, total: quote.expectedTotal } });
+    const resume = () => post(storefrontV1Path('checkout.continuation'), { action: 'resume', checkoutScope: quote.checkoutScope, locale: 'en' }, key);
+    await expect(post(storefrontV1Path('checkout.continuation'),
+      { action: 'resume', checkoutScope: otherScope, locale: 'en' }, key)).rejects.toThrow('starter_checkout_session_changed');
+    const { value: resumed } = await resume();
+    expect(resumed).toMatchObject({ orderRef, total: quote.expectedTotal });
+    const ref = { orderRef, token: resumed.token };
+    expect((await post(storefrontV1Path('checkout.payment'), { action: 'inspect', ...ref })).value.orderRef).toBe(orderRef);
+    expect((await db.owner.query("SELECT 1 FROM public.fulfillment_inventory_reservations WHERE purchase_order_id=$1 AND status='held'", [orderRef])).rowCount).toBe(1);
+    await post(actionPath('payment.simulate'), { ...ref, outcome: 'captured' });
+    expect((await resume()).value).toMatchObject({ orderRef, status: 'paid' });
+    expect(await intents()).toEqual(initial);
+    const paid = await db.owner.query(`SELECT a.subscription_id FROM public.subscription_activations a
+      JOIN public.commerce_settlement_intents i ON i.order_id=a.order_id
+      JOIN public.payment_simulator_attempts p ON p.settlement_intent_id=i.id
+      WHERE a.order_id=$1 AND a.state='active' AND i.status='settled'`, [orderRef]);
+    expect(paid.rows).toHaveLength(1);
+    const email = input.email;
+    await post('/api/auth/customer/otp/request', { email });
+    const delivery = readFileSync(join(captureDirectory, 'identity.jsonl'), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line) as { email: string; kind: string; code: string })
+      .find(row => row.email === email && row.kind === 'customer_otp');
+    if (!delivery || !/^\d{6}$/u.test(delivery.code)) throw new Error('customer_code_missing');
+    await post('/api/auth/customer/otp/verify', { email, code: delivery.code });
+    expect(await status()).toMatchObject({ operations: { 'account.read': { authorized: true, verified: 'unknown' } } });
+    const account = await post(storefrontV1Path('account.read'), {});
+    expect(Object.keys(account.value)).toEqual(['renewal']);
+    expect(account.value).toMatchObject({ renewal: { subscriptions: [{ subscriptionId: paid.rows[0].subscription_id }] } });
+    expect((await post(storefrontV1Path('checkout.read'), { orderRef })).value.orderRef).toBe(orderRef);
+  } finally {
+    if (server?.listening) await new Promise<void>(resolve => server!.close(() => resolve()));
+    await bindings?.close();
+    await db.close();
+    rmSync(captureDirectory, { recursive: true, force: true });
+  }
+}, 60_000);
 
 it('calculates exact US tax-exclusive cents by shipping state on initial purchase and recurring renewal', async () => {
   const config = await checkedConfig(baseBrief({
