@@ -979,10 +979,15 @@ test('native bundle acceptance binds the revision and the physical allocations a
   assert.ok(checkQuoteResponseParity(quotes.public(boxed), boxAndExtra).ok);
   assert.deepEqual(boxed.projection.lines.map(line => line.bundleLineKey ?? line.lineKey), ['pair', 'pair', 'extra']);
   assert.equal(boxed.projection.renewalSchedule, undefined);
-  // The local quote is real, but a fresh external order is still unsupported.
+  // A proposal cannot verify the host's card account or installed writer.
   const external = offerCapabilities(owned, { cart: boxAndExtra, payment: 'provider' });
-  assert.equal(external.quote.reason, 'v2_sandbox_only');
-  assert.equal(external.purchase.eligibility, 'blocked');
+  assert.equal(external.quote.eligibility, 'unknown');
+  assert.equal(external.purchase.runtime, 'unknown');
+  assert.equal(external.purchase.missingBinding, 'grossBoxPayment');
+  for (const lines of [selection.lines, [{ ...boxAndExtra.lines[0]!, quantity: 2 }, boxAndExtra.lines[1]!],
+    [boxAndExtra.lines[0]!, { ...boxAndExtra.lines[1]!, quantity: 2 }]]) {
+    assert.equal(offerCapabilities(owned, { cart: { ...selection, lines }, payment: 'provider' }).purchase.reason, 'v2_sandbox_only');
+  }
   const net = structuredClone(owned);
   Object.assign(net.market, { country: 'US', currency: 'USD' });
   Object.assign(net.purchase, { taxBasis: 'tax_exclusive', taxExclusive: { mode: 'test' } });

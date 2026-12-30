@@ -226,7 +226,7 @@ export async function readActiveCardHandoff(
 }
 
 /** Existing request admission precedes each action; ownership is derived here. */
-export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactClientRegistrar, checkRateLimit: CheckoutRateLimit | undefined, recovery: PurchaseRecovery, quoteOptions: { onQuoteDiagnostic?: QuoteDiagnosticSink; predecessors?: AcquisitionPredecessors; keyring?: PromotionAcceptanceKeyring; renewal?: AcquisitionRenewalBinding; exclusiveTax?: UsExclusiveQuoteBindings; channelKey?: string; paymentRail?: PostgresProviderPaymentRail; sandboxWrites?: boolean; offlineMixedCard?: boolean; bindContact?(session: PoolClient): PostgresContactClientRegistrar } = {}): ApplicationBindings['actions'] {
+export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactClientRegistrar, checkRateLimit: CheckoutRateLimit | undefined, recovery: PurchaseRecovery, quoteOptions: { onQuoteDiagnostic?: QuoteDiagnosticSink; predecessors?: AcquisitionPredecessors; keyring?: PromotionAcceptanceKeyring; renewal?: AcquisitionRenewalBinding; exclusiveTax?: UsExclusiveQuoteBindings; channelKey?: string; paymentRail?: PostgresProviderPaymentRail; sandboxWrites?: boolean; offlineMixedCard?: boolean; grossBoxPayment?: { installationRef: string; accountRef: string }; bindContact?(session: PoolClient): PostgresContactClientRegistrar } = {}): ApplicationBindings['actions'] {
   let attemptBindings: ReturnType<typeof createCheckoutAttemptBindings> | undefined;
   const channelKey = quoteOptions.channelKey ?? quoteOptions.paymentRail?.provider ?? 'sandbox';
   const paymentRail = quoteOptions.paymentRail;
@@ -237,10 +237,30 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     paymentChannel: channelKey, paymentScope: mixedPaymentScope(config),
   }) => channelKey === referenceCardProvider && paymentRail?.provider === channelKey && paymentRail.mode === 'test'
     && matchesMixedPaymentScope(context, config, paymentRail.adapter);
+  const grossBoxScope = (config: ActionContext['config']) => {
+    const binding = quoteOptions.grossBoxPayment;
+    if (typeof binding?.installationRef !== 'string' || !binding.installationRef.trim()
+      || typeof binding.accountRef !== 'string' || !binding.accountRef.trim() || quoteOptions.sandboxWrites !== false
+      || !quoteOptions.keyring || config.purchase.taxBasis === 'tax_exclusive' || config.market.country === 'US'
+      || channelKey !== referenceCardProvider || paymentRail?.provider !== channelKey || paymentRail.mode !== 'test') return;
+    const { adapter } = paymentRail;
+    if (adapter.accountScope?.mode !== 'test' || adapter.accountScope.accountRef !== binding.accountRef
+      || adapter.capabilities.providerKind !== channelKey || !adapter.capabilities.supportedCurrencies?.includes(config.market.currency)
+      || adapter.capabilities.readback !== 'supported' || typeof adapter.readbackPort?.readPayment !== 'function'
+      || typeof adapter.verifyPort?.verifyAndNormalize !== 'function') return;
+    return { installationRef: binding.installationRef, accountRef: binding.accountRef, currency: config.market.currency,
+      mode: 'test', channelKey, providerKey: channelKey, methodKey: 'card' } as const;
+  };
+  const reviewedCard = (config: ActionContext['config'], context: Record<string, unknown>, inclusive: boolean) => {
+    if (!inclusive) return stripeReady(config, context) ? mixedPaymentScope(config) : undefined;
+    const scope = grossBoxScope(config);
+    return scope && context.paymentChannel === scope.channelKey && context.paymentScope
+      && canonicalCatalogDraftJson(scope) === canonicalCatalogDraftJson(context.paymentScope) ? scope : undefined;
+  };
   type Receipt = { selection_channel: SelectionChannel; snapshot: QuoteSnapshot };
   const matchesReceipt = (order: Receipt, config: ActionContext['config']) => {
     const channel = order.selection_channel;
-    if (channel === referenceCardProvider) return stripeReady(config, { ...order.snapshot.quote.context });
+    if (channel === referenceCardProvider) return !!reviewedCard(config, { ...order.snapshot.quote.context }, isInclusiveQuoteSnapshot(order.snapshot));
     return channel === offlineCardProvider ? offlineCard : !channel || quoteOptions.sandboxWrites;
   };
   const receiptRail = (order: Receipt, config: ActionContext['config']) =>
@@ -250,7 +270,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   const predecessors = quoteOptions.predecessors ?? installedAcquisitionPredecessors();
   const renewal = quoteOptions.renewal ?? createAcquisitionRenewalBinding(db);
   const activation = createInitialPurchaseActivation(db, renewal);
-  const quotes = createNativeQuoteService(db, predecessors, quoteOptions.keyring, quoteOptions.exclusiveTax);
+  const quotes = createNativeQuoteService(db, predecessors, quoteOptions.keyring, quoteOptions.exclusiveTax, grossBoxScope);
   const checkoutHost = createPostgresNativeCheckoutHostPort(db);
   const subscriptionHost = createPostgresNativeCheckoutSubscriptionPort(db);
   const readOrder = async (id: unknown) => {
@@ -352,6 +372,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       const parsed = parseCheckoutCart(context.config.id, payload.cart);
       if (parsed.ok && parsed.cart.mode === 'subscription' && context.config.purchase.deliveryAlignment === 'auto_align'
         && !await automaticAlignmentAvailable(db)) return refused('purchase_mode_unavailable');
+      if (parsed.ok && parsed.selection && quoteOptions.sandboxWrites === false
+        && selectionPaymentRestriction(context.config, false, parsed.selection, !!grossBoxScope(context.config))) return refused('purchase_mode_unavailable');
       if (parsed.ok && parsed.selection && context.config.purchase.taxExclusive?.channelKey === referenceCardProvider
         && (!stripeReady(context.config) || !quoteOptions.keyring || !quoteOptions.exclusiveTax || !await stripeInstalled(db))) {
         return refused('purchase_mode_unavailable');
@@ -398,7 +420,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     key = command(context, 'checkout');
     draftSession = await db.connect();
     await draftSession.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key]);
-    const boundQuotes = createNativeQuoteService(draftSession, predecessors, quoteOptions.keyring, quoteOptions.exclusiveTax);
+    const boundQuotes = createNativeQuoteService(draftSession, predecessors, quoteOptions.keyring, quoteOptions.exclusiveTax, grossBoxScope);
     const priorOrder = await readOwnedDraft(draftSession, key, context.actor.customerRef, email, channelKey);
     // A late fresh create could otherwise follow a caller that has already moved on.
     if (!priorOrder && performance.now() - received > checkoutLateCreateMs) return refused('starter_checkout_request_stale');
@@ -458,7 +480,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       } else {
         if (requireAlignment && !await automaticAlignmentAvailable(draftSession)) return refused('purchase_mode_unavailable');
         if (offer.selection) {
-          if (selectionPaymentRestriction(context.config, quoteOptions.sandboxWrites)) return refused('purchase_mode_unavailable');
+          if (selectionPaymentRestriction(context.config, quoteOptions.sandboxWrites, offer.selection, !!grossBoxScope(context.config))) return refused('purchase_mode_unavailable');
           if (context.config.purchase.taxBasis === 'tax_exclusive') {
             if (!quoteOptions.keyring || !quoteOptions.exclusiveTax
               || declaredMixedChannel(context.config) !== channelKey) return refused('purchase_mode_unavailable');
@@ -544,7 +566,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           ...success({
             ...present(priorOrder),
             token: issued.token,
-            ...(paymentHandoff ? { paymentHandoff } : {}),
+            ...(paymentHandoff && matchesReceipt(priorOrder, context.config) ? { paymentHandoff } : {}),
           }),
           replayed: true,
         };
@@ -654,8 +676,10 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     // the same context in the quote, draft, receipt and creation event.
     if (!priorOrder && expectedTotal && offer.selection && offer.cart.mode === 'one_time'
       && isInclusiveQuoteSnapshot(quoteSnapshot) && quoteSnapshot.quote.context && submit.acceptanceTokenDigest) {
-      const selectionFacts = Object.fromEntries(Object.entries(quoteSnapshot.quote.context)
-        .filter(([key]) => ['purchaseSelection', 'bundleSelection', 'bundleAllocations'].includes(key)));
+      const facts = quoteSnapshot.quote.context;
+      const selectionFacts = Object.fromEntries(Object.entries(facts)
+        .filter(([key]) => ['purchaseSelection', 'bundleSelection', 'bundleAllocations'].includes(key)
+          || ('paymentScope' in facts && (key === 'paymentChannel' || key === 'paymentScope'))));
       const selectionAcceptanceDigest = checkoutDigest(['selection-acceptance.v1', submit, selectionFacts]);
       const reviewed = { ...quoteSnapshot.quote.context, selectionAcceptanceDigest };
       quoteSnapshot.quote.context = reviewed;
@@ -780,10 +804,14 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (quote.mode === 'subscription') await createPostgresNativeCheckoutSubscriptionPort(session).declareProvisionalActivation({
         idempotencyKey: `${key}:declare`, orderId, cadenceDays: quote.cadenceDays!, now: new Date().toISOString() });
       let paymentHandoff: { kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | undefined;
+      const inclusive = isInclusiveQuoteSnapshot(quoteSnapshot);
+      const scoped = quoteContext?.purchaseSelection && (inclusive || quoteContext.paymentChannel === referenceCardProvider);
+      const currentScope = () => quoteContext && reviewedCard(context.config, quoteContext, inclusive);
       if (paymentRail && current.status === 'pending_payment') {
-        const scoped = quoteContext?.paymentChannel === referenceCardProvider && quoteContext.purchaseSelection;
-        if (scoped && !stripeReady(context.config, quoteContext)) return refused('purchase_mode_unavailable');
-        const paymentScope = scoped ? mixedPaymentScope(context.config) : undefined;
+        const paymentScope = scoped ? currentScope() : undefined;
+        if (scoped && !paymentScope) {
+          return refused('purchase_mode_unavailable');
+        }
         const openedIntent = await paymentRail.controlFor(session).createIntent({
           idempotencyKey: `${key}:intent`,
           targetKind: 'one_time_order',
@@ -796,6 +824,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         });
         await releaseDraftSession();
         const priorAttempt = await paymentRail.readAttempt(openedIntent.id);
+        if (scoped && !currentScope()) return refused('purchase_mode_unavailable');
         if (!priorAttempt) {
           const { execution, attempt } = await paymentRail.execute({
             attemptRef: `${key}:attempt`,
@@ -856,7 +885,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       return { ...success({
         ...present(current),
         ...(recoveryToken ? { token: recoveryToken } : {}),
-        ...(paymentHandoff ? { paymentHandoff } : {}),
+        ...(paymentHandoff && (!scoped || currentScope()) ? { paymentHandoff } : {}),
       }), replayed: !created.fresh };
     } catch (error) {
       // Never cancel the canonical order on a changed-input replay, or any error carrying
@@ -945,7 +974,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         ...success({
           ...present(order),
           token: issued.token,
-          ...(paymentHandoff ? { paymentHandoff, originalReviewAccepted: true } : {}),
+          ...(paymentHandoff && matchesReceipt(order, context.config) ? { paymentHandoff, originalReviewAccepted: true } : {}),
         }),
         replayed: true,
       };

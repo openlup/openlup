@@ -12882,6 +12882,35 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "gross-box-payment",
+        "path": "db/platform/migrations/20261227140020_gross_box_payment.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "67a689d51ca1866f3f121f041fb151af3f98ca059974283ae5189ddd8b165af5"
+          },
+          {
+            "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "596c403a2d00342af7ecbf12fce986b4f3a748cf77c2294735620cb102238864"
+          },
+          {
+            "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "35622a8bf4f64fa7ac24acb72e8d63cb6e8a779d5544da84ecd27974e14e01d6"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.commerce_checkout_gross_box_v1(jsonb,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -19987,6 +20016,32 @@
           "signature": "public.commerce_return_contents(uuid)",
           "beforeSha256": "ec67be8cf5289a7134e4960858dd7a430b0baec0f9641b93231d6969b7da16bb",
           "afterSha256": "8634948d818debf6e51b91e474ca4260d4366211d809cbc97d8b93744dd932ec"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261227140020_gross_box_payment.sql",
+      "sha256": "6ef68bf6c7d1396715f3cf9fb5084a951ad3e9742cf97a9339593ddd367442c3",
+      "functions": [
+        {
+          "signature": "public.commerce_checkout_purchase_selection_v2(jsonb,jsonb)",
+          "beforeSha256": "67a689d51ca1866f3f121f041fb151af3f98ca059974283ae5189ddd8b165af5",
+          "afterSha256": "1a722a8eb85199ce4bbbb3a3bf984c3f13f58039f6154775a64f2610f00923e7"
+        },
+        {
+          "signature": "public.catalog_price_setup_provider_capture_verified(uuid)",
+          "beforeSha256": "596c403a2d00342af7ecbf12fce986b4f3a748cf77c2294735620cb102238864",
+          "afterSha256": "6bddd50d1d289e5ae709a778b12775d8c6a7bf9b976f721304fc55d2bb41a03e"
+        },
+        {
+          "signature": "public.catalog_price_setup_order_protection_verified(uuid,jsonb,jsonb,jsonb)",
+          "beforeSha256": "35622a8bf4f64fa7ac24acb72e8d63cb6e8a779d5544da84ecd27974e14e01d6",
+          "afterSha256": "ec5265032d4df986715ca1a6916bc03eb4ddbd16869cd929fb6d1e4c1945f107"
+        },
+        {
+          "signature": "public.commerce_checkout_gross_box_v1(jsonb,text)",
+          "beforeSha256": null,
+          "afterSha256": "7dcdb8000edf98426ddcf410d18dc829fda81dcb757a16428dda2b1ccee4cde9"
         }
       ]
     }

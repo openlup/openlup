@@ -134,6 +134,27 @@ card to charge the selected components at their current prices. The card
 controls presentation. The server resolves the composition and price
 again when the buyer confirms.
 
+### Test a one-time box and one extra
+
+Outside the US, a native host with tax-inclusive prices can test a V2
+selection of one box and one loose unit. Give each line its own key and
+set both modes to `one_time` and both quantities to `1`. The loose SKU
+may also appear in the box. Omit promotion codes.
+
+Apply the current native migrations. Pass `grossBoxPayment` with
+`installationRef` and `accountRef` to `composeNativeBindings` alongside
+the reference card rail in test mode and the quote signing keyring.
+The account must match the adapter. The rail must support the store
+currency, readback and verified events. Keep those references on the host.
+
+Submit the reviewed total and quote acceptance together. If a response
+is lost, repeat the same command with the original binding. A different
+account cannot resume the card handoff. Refund by the original order
+position, even if a component and the extra share a SKU. The sandbox
+remains the default. This check does not qualify live payments.
+
+### Combine recurring and one-time lines
+
 For a recurring box and a single extra, send these lines in the
 [v2 cart](../../concepts/checkout.md#try-two-purchase-modes-in-one-sandbox-order)
 with a supported cadence. Use your own SKUs and unique line keys.

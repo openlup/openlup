@@ -618,7 +618,7 @@ it("refunds the received items of a return once and shows the return as settled"
 
 // The reference card's signed running totals over an in-memory provider. Its transport test proves the adapter's own refund calls.
 type HeldRefund = Extract<PaymentRefundLookupResult, { kind: "found" }> & { key?: string };
-async function cardPurchase(work: (shop: {
+type CardWork = (shop: {
   orderId: string;
   clientId: string;
   total: number;
@@ -632,7 +632,8 @@ async function cardPurchase(work: (shop: {
   ledger: ReturnType<typeof createPostgresOrderRefunds>;
   /** The signed payment event. Without an amount the provider names none. */
   pay: (captured?: number) => Promise<{ status: number }>;
-}) => Promise<void>, options: Parameters<typeof purchaseDraft>[1] = { threshold: 1001, shipping: 50 }, paid = true) {
+}) => Promise<void>;
+async function cardPurchase(work: CardWork, options: Parameters<typeof purchaseDraft>[1] = { threshold: 1001, shipping: 50 }, paid = true) {
   const order = await purchaseDraft(f, options);
   const { id: orderId, clientId, at } = order;
   const account = "acct_fixture", amountMinor = order.quote.totalGross.amountMinor, provider = stripePaymentCapabilities.providerKind;
@@ -643,15 +644,22 @@ async function cardPurchase(work: (shop: {
     providerIdempotencyKey: "provider:" + orderId, providerRequestFingerprint: digest(orderId), providerFlow: "one_time_payment" as const,
     requestPayload: { clientId, orderRef: orderId, purpose: "initial", orderMode: "one_time", mode: "test", amountMinor, currency: "XXX" } };
   const { paymentAttemptId } = await control.prepareProviderAttempt(request);
-  const payment = "pi_" + digest(orderId).slice(0, 20), charge = "ch_" + digest(orderId).slice(0, 20);
+  const payment = "pi_" + digest(orderId).slice(0, 20);
   await control.finalizeProviderAttempt({ ...request, idempotencyKey: "finalize:" + orderId, paymentAttemptId,
     providerAttemptId: payment, providerSessionId: null, attemptStatus: "processing", nextActionKind: null, responsePayload: {} });
-  const state: Parameters<typeof work>[0]["provider"] = { reply: "ok", complete: true, early: false };
+  await onCardAttempt(f, work, { orderId, clientId, amountMinor, currency: "XXX", at }, paid);
+}
+
+async function onCardAttempt(shop: typeof f, work: CardWork,
+  { orderId, clientId, amountMinor, currency, at }: { orderId: string; clientId: string; amountMinor: number; currency: string; at: string }, paid = true) {
+  const account = "acct_fixture", provider = stripePaymentCapabilities.providerKind;
+  const payment = "pi_" + digest(orderId).slice(0, 20), charge = "ch_" + digest(orderId).slice(0, 20);
+  const state: Parameters<CardWork>[0]["provider"] = { reply: "ok", complete: true, early: false };
   const held: HeldRefund[] = [], sends: string[] = [];
   const secret = "fixture", created = Math.ceil(Date.parse(at) / 1000);
   const unused = async () => { throw new Error("unused"); };
   const adapter: PaymentAdapter = {
-    capabilities: { ...stripePaymentCapabilities, supportedCurrencies: ["XXX"], refundCreate: "supported" },
+    capabilities: { ...stripePaymentCapabilities, supportedCurrencies: [currency], refundCreate: "supported" },
     accountScope: { mode: "test", accountRef: account },
     attemptPort: { validateInput: unused, execute: unused }, readbackPort: { readPayment: unused },
     verifyPort: createStripeWebhookVerifyPort({ webhookSigningSecrets: [secret], mode: "test", clock: () => created, ownAccountRef: account }),
@@ -670,13 +678,13 @@ async function cardPurchase(work: (shop: {
       return held.find(item => item.key === providerIdempotencyKey) ?? { kind: state.complete ? "absent" : "unknown" };
     },
   };
-  const { ingress } = createPostgresProviderPaymentRail({ executor: f.runtime, adapter, mode: "test", truth: settings,
+  const { ingress } = createPostgresProviderPaymentRail({ executor: shop.runtime, adapter, mode: "test", truth: settings,
     resolveMethodOwner: async () => null, resolveSavedMethodOwner: async () => null,
     composeWebhook: (event, port) => state.earlier ? port
-      : settleRefundWebhook(f.runtime, adapter, event, port, db => createPostgresPaymentWebhookControlPort(db, settings)) });
+      : settleRefundWebhook(shop.runtime, adapter, event, port, db => createPostgresPaymentWebhookControlPort(db, settings)) });
   const receive = (type: string, object: Record<string, unknown>) => {
     const rawBody = Buffer.from(JSON.stringify({ id: "evt_" + digest(JSON.stringify([type, object])).slice(0, 20), type, created, livemode: false, account,
-      data: { object: { currency: "xxx", amount: amountMinor, ...object } } }));
+      data: { object: { currency: currency.toLowerCase(), amount: amountMinor, ...object } } }));
     const signature = createHmac("sha256", secret).update(`${created}.`).update(rawBody).digest("hex");
     return ingress.receive({ rawBody, headers: { [referenceSignatureHeader]: `t=${created},v1=${signature}` }, receivedAt: new Date(created * 1000).toISOString() });
   };
@@ -685,11 +693,11 @@ async function cardPurchase(work: (shop: {
   const pay = (captured?: number) => receive("payment_intent.succeeded", { id: payment, latest_charge: charge, payment_method_types: ["card"],
     ...(captured === undefined ? {} : { amount_received: captured }) });
   if (paid) expect(await pay(amountMinor)).toMatchObject({ status: 200 });
-  await f.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)", [provider,account]);
+  await shop.owner.query("INSERT INTO public.payment_capture_time_test_qualification VALUES(true,now(),$1,'signed_webhook',$2)", [provider,account]);
   try {
     await work({ orderId, clientId, total: amountMinor, held, sends, provider: state, deliver, pay, adapter,
-      ledger: createPostgresOrderRefunds({ db: f.runtime, adapter }), refunds: composeOrderRefunds(f.runtime, { provider, mode: "test", adapter }) });
-  } finally { await f.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
+      ledger: createPostgresOrderRefunds({ db: shop.runtime, adapter }), refunds: composeOrderRefunds(shop.runtime, { provider, mode: "test", adapter }) });
+  } finally { await shop.owner.query("DELETE FROM public.payment_capture_time_test_qualification WHERE singleton"); }
 }
 
 it("sends one card refund for two clicks and opens prices after its signed event", async () => {
@@ -1699,24 +1707,31 @@ it("admits the captured subscription only after activation and sees only committ
   await assertReadyOrder();
 });
 
+async function asActor<T>(owner: Pool, principal: string, work: (db: PoolClient) => Promise<T>) {
+  const db = await owner.connect();
+  try {
+    await db.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    await db.query("SET LOCAL ROLE authenticated");
+    await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: principal, role: "authenticated" })]);
+    const result = await work(db);
+    await db.query("COMMIT");
+    return result;
+  } catch (error) {
+    await db.query("ROLLBACK");
+    throw error;
+  } finally { db.release(); }
+}
+
+async function grantPriceAdmin(owner: Pool, admin: string) {
+  await owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [admin, `${admin}@example.invalid`]);
+  await owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+      VALUES($1,'admin','active','legacy',clock_timestamp())`, [admin]);
+}
+
 it.each(["actor", "command", "frozen"] as const)("prices and applies a derived-only bundle after purchase-context recovery (%s)", async path => {
   const store = await acquisitionFixture();
   const { owner, runtime, list, product: skuId, sku } = store;
   const admin = randomUUID(), buyer = randomUUID();
-  async function asActor<T>(principal: string, work: (db: PoolClient) => Promise<T>) {
-    const db = await owner.connect();
-    try {
-      await db.query("BEGIN ISOLATION LEVEL READ COMMITTED");
-      await db.query("SET LOCAL ROLE authenticated");
-      await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: principal, role: "authenticated" })]);
-      const result = await work(db);
-      await db.query("COMMIT");
-      return result;
-    } catch (error) {
-      await db.query("ROLLBACK");
-      throw error;
-    } finally { db.release(); }
-  }
   try {
     const baseId = await val(owner, `UPDATE public.price_entries SET mode='one_time',unit_price_minor=125,min_qty=1,amount_kind='gross'
       WHERE price_list_id=$1 AND variant_id=$2 RETURNING id AS value`, [list, skuId]);
@@ -1736,9 +1751,7 @@ it.each(["actor", "command", "frozen"] as const)("prices and applies a derived-o
     inventoryClass: "sellable", lastSyncedAt: collectedAt,
     staleAfter: await val(owner, "SELECT (clock_timestamp()+interval '1 day') AS value").then((value: Date) => value.toISOString()) });
     await configure(owner);
-    await owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [admin, `${admin}@example.invalid`]);
-    await owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
-      VALUES($1,'admin','active','legacy',clock_timestamp())`, [admin]);
+    await grantPriceAdmin(owner, admin);
     const clientId = String(await val(owner, "INSERT INTO public.clients(email,principal_id) VALUES($1,$2) RETURNING id AS value",
       [`${buyer}@example.invalid`, buyer]));
     const promotionRow = await promotion(owner, v2("example:derived-acquisition", await fromYesterday(owner)));
@@ -1800,7 +1813,7 @@ it.each(["actor", "command", "frozen"] as const)("prices and applies a derived-o
     };
     await verifyCensus();
 
-    const committed = await asActor(admin, async db => {
+    const committed = await asActor(owner, admin, async db => {
       const preview = await val(db, "SELECT public.catalog_price_setup_preview($1,$2,230) AS value", [skuId, list]);
       expect(preview).toMatchObject({ outcome: "preview", inGate: true, current: { entryId: baseId, unitPriceMinor: 125 } });
       expect(preview.proposed.readiness.reasons.filter((code: string) => !preview.readiness.reasons.includes(code))).toEqual([]);
@@ -1891,10 +1904,10 @@ it.each(["actor", "command", "frozen"] as const)("prices and applies a derived-o
       expect(await commands.apply({ ...input, payload: { ...input.payload, acceptedQuoteHash: preview.quoteHash } }))
         .toMatchObject({ status: "applied", templateVersion: 2 });
     } else {
-      const preview = await asActor(buyer, db => val(db, "SELECT public.customer_subscription_preview_bundle_as_actor($1,$2,$3) AS value",
+      const preview = await asActor(owner, buyer, db => val(db, "SELECT public.customer_subscription_preview_bundle_as_actor($1,$2,$3) AS value",
         [subscriptionId, key, JSON.stringify(coreLines)]));
       expect(preview).toMatchObject({ preview: { canApply: true, newTotal: money(newQuantity * 210) } });
-      expect(await asActor(buyer, db => val(db, "SELECT public.customer_subscription_apply_bundle_as_actor($1,$2,$3,$4) AS value",
+      expect(await asActor(owner, buyer, db => val(db, "SELECT public.customer_subscription_apply_bundle_as_actor($1,$2,$3,$4) AS value",
         [subscriptionId, key, preview.preview.quoteHash, JSON.stringify(coreLines)]))).toMatchObject({
         subscriptionAction: { status: "applied", templateVersion: 2 },
       });
@@ -2288,6 +2301,7 @@ it("upgrades the existing evidence through the real runner", async () => {
 
 it.each([
   ["v1 and v2 one-time orders above the free-shipping threshold, including a bundle and loose unit of the same SKU", "one_time"],
+  ["one-time box and extra on the bound test card", "provider_box"],
   ["subscriptions for one buyer with the acquisition discount only on the first purchase", "subscription"],
 ] as const)("protects paid starter %s", async (_label,mode) => {
   const starter = await acquisitionFixture(undefined,"starter_runtime");
@@ -2308,13 +2322,37 @@ it.each([
       import {createHash,randomUUID} from "node:crypto";
       import {readFileSync} from "node:fs";
       import {createPostgresAccountLinkStore} from "@openlup/platform/identity";
-      import {createPostgresProviderPaymentControlPort} from "@openlup/platform/payments";
+      import {createPostgresProviderPaymentControlPort,createPostgresProviderPaymentRail} from "@openlup/platform/payments";
+      import {stripePaymentCapabilities,createStripeWebhookVerifyPort} from "@openlup/platform/payments/${stripePaymentCapabilities.providerKind}";
+      import {dispatchAction} from ${JSON.stringify(new URL("bindings.ts",host).href)};
+      import {Pool} from "pg";
+      import assert from "node:assert/strict";
       import {composeNativeBindings} from ${JSON.stringify(new URL("native-composition.ts",host).href)};
       import {createOriginPolicy} from ${JSON.stringify(new URL("origin-policy.ts",host).href)};
-      const {url,config,cart,buyer,promoCodes,unneeded,provider} = JSON.parse(readFileSync(0,"utf8"));
+      const {url,config,cart,buyer,promoCodes,unneeded,provider,box} = JSON.parse(readFileSync(0,"utf8"));
       const accounts = createPostgresAccountLinkStore({connectionString:url});
-      const bindings = await composeNativeBindings(url,createOriginPolicy(config,3210),config,
-        {current:"example-acquisition-test-material-000000000000000"},undefined,provider && {paymentRail:{
+      const pool = box && new Pool({connectionString:url});
+      const grossBoxPayment = {installationRef:"shop-fixture",accountRef:"acct_fixture"};
+      let calls = 0;
+      const handoff = {kind:"client-confirmed",payload:"fixture-handoff"};
+      const card = box && createPostgresProviderPaymentRail({
+        executor:pool,mode:"test",truth:config.purchase.sandbox,
+        resolveMethodOwner:async () => null,resolveSavedMethodOwner:async () => null,
+        adapter:{
+          capabilities:{...stripePaymentCapabilities,supportedCurrencies:[config.market.currency]},
+          accountScope:{mode:"test",accountRef:grossBoxPayment.accountRef},
+          verifyPort:createStripeWebhookVerifyPort({webhookSigningSecrets:["fixture"],mode:"test",ownAccountRef:grossBoxPayment.accountRef}),
+          readbackPort:{readPayment:async ({expectedMoney}) => ({kind:"pending",observedMoney:expectedMoney,handoff})},
+          attemptPort:{validateInput:() => {},execute:async input => {
+            calls++;
+            const providerPaymentRef = "pi_"+createHash("sha256").update(input.orderRef).digest("hex").slice(0,20);
+            return {dispatch:{kind:"dispatched",providerPaymentRef},outcome:{kind:"attempt",status:"processing"},handoff,diagnostics:{}};
+          }},
+        },
+      });
+      const open = options => composeNativeBindings(url,createOriginPolicy(config,3210),config,
+        {current:"example-acquisition-test-material-000000000000000"},undefined,options);
+      let bindings = await open(box ? {paymentRail:card,grossBoxPayment} : provider && {paymentRail:{
           provider,mode:"test",adapter:{capabilities:{unattended:"supported",readback:"supported"},readbackPort:{}},
           controlFor:session => createPostgresProviderPaymentControlPort(session,config.purchase.sandbox),
           readAttempt:async () => null,execute:async () => ({execution:{},attempt:{}})}});
@@ -2325,28 +2363,52 @@ it.each([
         const actor = {customerRef:client.id,principalRef,operatorRef:null,
           requesterKey:createHash("sha256").update(principalRef).digest("hex"),requestOrigin:"http://127.0.0.1:3210"};
         const call = async (action,payload,commandKey=randomUUID()) => {
-          const result = await bindings.actions[action](payload,{config,actor,commandKey});
+          const context = {config,actor,commandKey};
+          const result = box ? await dispatchAction(bindings,action,payload,context) : await bindings.actions[action](payload,context);
           if (!result.ok) throw new Error(action+" refused: "+result.code);
           return result.value;
         };
         const submit = {acquisitionCapability:"subscription-acquisition.v1",locale:"en",configuration:config.id,country:config.market.country,
           termsRevision:config.legal.revision,termsAccepted:true,firstName:"Example",lastName:"Buyer",phone:"000000000",
           line1:"1 Example Lane",city:"Example",postalCode:"00000",cart,...(promoCodes && {promoCodes})};
-        const {expectedTotal,quoteAcceptance,renewalNotice} = await call("offer.validate",submit);
+        const review = await call("offer.validate",submit);
+        if (box) assert.doesNotMatch(JSON.stringify(review),/paymentScope|paymentChannel|acct_fixture|shop-fixture/);
+        const {expectedTotal,quoteAcceptance,renewalNotice} = review;
         const commandKey = randomUUID(), request = {...submit,...renewalNotice,expectedTotal,...(quoteAcceptance && {quoteAcceptance}),...(unneeded && {quoteAcceptance:unneeded})};
-        const {orderRef} = await call("checkout.create",request,commandKey);
-        if (!provider) await call("payment.simulate",{orderRef,outcome:"captured"});
+        const reopen = async binding => {
+          await bindings.close();
+          bindings = await open({paymentRail:card,grossBoxPayment:binding});
+        };
+        if (box) {
+          await reopen(undefined);
+          await assert.rejects(call("offer.validate",submit),/purchase_mode_unavailable/);
+          await reopen({...grossBoxPayment,installationRef:"other"});
+          await assert.rejects(call("checkout.create",request),/refused/);
+          await reopen(grossBoxPayment);
+        }
+        const {orderRef,paymentHandoff} = await call("checkout.create",request,commandKey);
+        if (box) {
+          assert.equal(paymentHandoff?.clientSecret,handoff.payload);
+          await reopen({...grossBoxPayment,accountRef:"other"});
+          const changed = await dispatchAction(bindings,"checkout.create",request,{config,actor,commandKey});
+          assert.ok(!changed.ok || !changed.value.paymentHandoff);
+          await reopen(grossBoxPayment);
+          const again = await call("checkout.create",request,commandKey);
+          assert.equal(again.orderRef,orderRef);
+          assert.deepEqual(again.paymentHandoff,paymentHandoff);
+          assert.equal(calls,1);
+        } else if (!provider) await call("payment.simulate",{orderRef,outcome:"captured"});
         const {quoteAcceptance:_unneeded,...without} = request;
-        for (const repeat of provider ? [] : unneeded ? [request,{...request,quoteAcceptance:"another"},without] : [request]) {
+        for (const repeat of provider || box ? [] : unneeded ? [request,{...request,quoteAcceptance:"another"},without] : [request]) {
           const replay = await call("checkout.create",repeat,commandKey);
           if (replay.orderRef !== orderRef) throw new Error("checkout replay changed the order");
         }
         const acceptanceDigest = quoteAcceptance ? createHash("sha256").update(JSON.stringify(quoteAcceptance)).digest("hex") : null;
         process.stdout.write(JSON.stringify({id:orderRef,acceptanceDigest,buyer:{id:client.id,principalRef}}));
-      } finally { await bindings.close(); await accounts.close(); }
+      } finally { await bindings.close(); await accounts.close(); if (pool) await pool.end(); }
     `;
     type Buyer = { id: string; principalRef: string };
-    function purchase(cart: unknown, buyer?: Buyer, promoCodes?: string[], options: { unneeded?: string; provider?: string } = {}): { id: string; acceptanceDigest: string | null; buyer: Buyer } {
+    function purchase(cart: unknown, buyer?: Buyer, promoCodes?: string[], options: { unneeded?: string; provider?: string; box?: boolean } = {}): { id: string; acceptanceDigest: string | null; buyer: Buyer } {
       return JSON.parse(execFileSync(process.execPath,["--experimental-strip-types","--input-type=module","-e",driver],{
         cwd:starter.consumer,input:JSON.stringify({url:starter.runtimeUrl,config,cart,buyer,promoCodes,...options}),encoding:"utf8",timeout:20_000,
       }));
@@ -2486,6 +2548,60 @@ it.each([
     const single = addProduct(config,emptyCart(config),product,1);
     const bundle = addBundle(config,emptyCart(config),card,"one_time",[])!;
     const carts = [single,editableCart(config,single),addProduct(config,bundle,product,1)];
+    if (mode === "provider_box") {
+      const { id, buyer, acceptanceDigest } = purchase(carts[2],undefined,undefined,{ box: true });
+      expect(acceptanceDigest).toMatch(/^[0-9a-f]{64}$/u);
+      expect(await storedAcceptance(id)).toBe(acceptanceDigest);
+      const currency = config.market.currency;
+      const scope = { installationRef: "shop-fixture", accountRef: "acct_fixture", mode: "test", currency, methodKey: "card",
+        providerKey: stripePaymentCapabilities.providerKind, channelKey: stripePaymentCapabilities.providerKind };
+      const { rows } = await starter.owner.query(`SELECT o.status, o.metadata#>'{quoteSnapshot,quote,context}' AS context,
+        a.request_payload->'paymentScope' AS scope FROM public.commerce_orders o
+        LEFT JOIN public.commerce_settlement_intents i ON i.order_id=o.id
+        LEFT JOIN public.payment_provider_attempts a ON a.settlement_intent_id=i.id`);
+      expect(rows).toMatchObject([{ status: "pending_payment", context: { paymentScope: scope }, scope }]);
+      expect(await val(starter.owner,`SELECT jsonb_agg(status) AS value FROM public.fulfillment_inventory_reservations
+        WHERE purchase_order_id=$1`,[id])).toEqual(["held","held","held"]);
+      await onCardAttempt(starter, async ({ orderId, refunds, sends, pay, deliver }) => {
+        expect(await pay(11699)).toMatchObject({ status: 200 });
+        await assertReadyOrder(reader);
+        await edit(async db => {
+          await db.query("SET LOCAL session_replication_role='replica'");
+          expect((await db.query(`UPDATE public.payment_provider_attempts SET request_payload=
+            jsonb_set(request_payload,'{paymentScope,installationRef}','"other"')`)).rowCount).toBe(1);
+          await evaluateEdited(db,guardRefusal);
+        },starter.owner);
+        const admin = randomUUID();
+        await grantPriceAdmin(starter.owner, admin);
+        const expected = { entryId: demoIdentifier(config,"price",product.sku+":one_time"), unitPriceMinor: 3900 };
+        const bytes = canonicalCatalogPriceSetupCommand({ schemaVersion: 1, commandKey: randomUUID(),
+          variantId: demoIdentifier(config,"sku",product.sku), priceListId: demoIdentifier(config,"price-list",currency),
+          mode: "one_time", minQty: 1, amountKind: "gross", unitPriceMinor: 4000, expected });
+        expect(await asActor(starter.owner,admin,db => val(db,"SELECT public.catalog_price_setup_apply($1,$2) AS value",[bytes,digest(bytes)])))
+          .toMatchObject({ outcome: "committed", receipt: { previous: expected, current: { unitPriceMinor: 4000 } } });
+        expect(await val(starter.owner,`SELECT jsonb_agg(unit_amount_minor ORDER BY unit_amount_minor) AS value
+          FROM public.commerce_order_items WHERE order_id=$1`,[id])).toEqual([3899,3900,3900]);
+        await assertReadyOrder(reader);
+        const part = { orderId, target: { kind: "lines", lines: [{ sourceOrdinal: 2, quantity: 1 }] } as const,
+          confirmed: { amountMinor: 3899, refundedMinor: 0 }, commandKey: randomUUID() };
+        expect(await refunds.refund(part)).toMatchObject({ ok: true, value: { status: "pending" } });
+        await refuses(readiness(reader),guardRefusal);
+        expect(await deliver()).toMatchObject({ status: 200 });
+        expect(await refunds.refund(part)).toMatchObject({ ok: true, replayed: true, value: { status: "settled" } });
+        expect(sends).toHaveLength(1);
+        expect(await refunds.preview({ orderId })).toMatchObject({ value: { refundedMinor: 3899, offer: { amountMinor: 7800 } } });
+        expect(await val(starter.owner,"SELECT positions AS value FROM public.payment_order_refund_requests")).toMatchObject([
+          { sourceOrdinal: 2, amountMinor: 3899, lineKey: rows[0].context.purchaseSelection.lines[1].lineKey }]);
+        await edit(async db => {
+          await db.query("SET LOCAL session_replication_role='replica'");
+          expect((await db.query(`UPDATE public.payment_order_refund_requests SET positions=
+            jsonb_set(positions,'{0,lineKey}',to_jsonb($1::text))`,[rows[0].context.purchaseSelection.lines[2].lineKey])).rowCount).toBe(1);
+          await evaluateEdited(db,guardRefusal);
+        },starter.owner);
+        await assertReadyOrder(reader);
+      }, { orderId: id, clientId: buyer.id, amountMinor: 11699, currency, at: new Date().toISOString() });
+      return;
+    }
     for (const [index,cart] of carts.entries()) {
       const { id, acceptanceDigest } = purchase(cart);
       expect(id).toMatch(/^[0-9a-f-]{36}$/u);
