@@ -147,6 +147,9 @@ one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
   checks secrets and direct browser imports. The distribution inventory in
   `config/license-boundaries.json` records client surfaces and existing exceptions by
   file, use and target. Remove an exception when its last caller goes away.
+  Keep each shipped HTML entry on its reviewed external module. Put executable
+  code in the checked client. The guard checks JSON targets with or without the
+  file extension. Update `CLIENT_HTML_ENTRIES` when moving an entry point.
   Review a new browser dependency at its exact entry point in `browserEntries`.
   Only the reference app may use the browser SDK roots declared in its runtime
   dependencies for a registered public build key. This excludes sibling subpaths.

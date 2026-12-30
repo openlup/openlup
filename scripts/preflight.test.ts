@@ -1295,6 +1295,11 @@ describe("test skips and removals", () => {
 
 describe("shift-left preflight guards and --affected discovery", () => {
   it("triggers client-secret-boundary and site-routes guards on their actual scanned inputs", () => {
+    for (const path of ["index.html", "examples/neutral-store/index.html", "examples/neutral-store/templates/owned-client/unit/index.html",
+      "examples/storefront-fixture-ui/index.html", "examples/storefront-fixture-ui/blocks/index.html"]) {
+      expect(areaGuardTests([path]), path).toContain("scripts/check-client-secret-boundary.test.ts");
+      expect(CLIENT_SECRET_BOUNDARY_TRIGGER.test(path), path).toBe(true);
+    }
     for (const name of ["tsconfig.json", "tsconfig.client-types.json", "skeleton-extract.mjs", "client-unit.mjs"]) {
       const path = "examples/neutral-store/" + name;
       expect(areaGuardTests([path]), path).toContain("scripts/check-client-secret-boundary.test.ts");

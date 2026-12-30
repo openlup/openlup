@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -204,6 +204,51 @@ describe("direct client distribution imports", () => {
     expect(checkClientDistributionBoundary(root).map(f => f.file).sort()).toEqual(
       [shared, prefix + full.include[1], prefix + projected.include[1]].sort(),
     );
+  });
+
+  it("checks external module targets and refuses inline imports in every shipped HTML entry", () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const entries = ["index.html", "examples/neutral-store/index.html", "examples/storefront-fixture-ui/index.html",
+      "examples/storefront-fixture-ui/blocks/index.html", "examples/neutral-store/templates/owned-client/unit/index.html"];
+    for (const file of entries) writeSource(root, file, readFileSync(file, "utf8"));
+    expect(checkClientDistributionBoundary(root)).toEqual([]);
+    for (const script of [
+      '<script type="module">import * as C from "@openlup/core/subscription"; window.order=C;</script>',
+      '<script src="./storefront-adapter.js" type="module"></script>',
+      '<base href="/host/"><script type="module" src="/main.jsx"></script>',
+    ]) {
+      for (const file of entries) writeSource(root, file, script);
+      expect(checkClientDistributionBoundary(root).map(f => f.file).sort()).toEqual([...entries].sort());
+    }
+  });
+
+  it("blocks the proof dependencies Vite includes through HTML and extensionless JS imports", async () => {
+    const root = makeTempRoot();
+    inventory(root);
+    const dir = "examples/storefront-fixture-ui";
+    const html = dir + "/index.html", main = dir + "/main.jsx";
+    const entry = readFileSync(html, "utf8");
+    writeSource(root, html, entry.replace("</body>",
+      '<script type="module">import {keyHeader} from "./storefront-adapter.js"; console.log(keyHeader)</script></body>'));
+    writeSource(root, dir + "/storefront-adapter.js", 'export const keyHeader = "fixture-header";');
+    for (const name of ["storefront-proof.json", "package.template.json"]) {
+      writeSource(root, dir + "/" + name, readFileSync(dir + "/" + name, "utf8"));
+    }
+    writeSource(root, main, [
+      'import proof from "./blocks/../storefront-proof";',
+      'import configuration from "./package.template";',
+      'console.log(proof, configuration);',
+    ].join("\n"));
+    const { build } = await import("vite");
+    const result = await build({ root: realpathSync(join(root, dir)), configFile: false, envFile: false, publicDir: false,
+      logLevel: "silent", build: { write: false, minify: false } });
+    const files = [result].flat().flatMap(bundle => "output" in bundle ? bundle.output.flatMap(item =>
+      item.type === "chunk" ? Object.keys(item.modules).map(path => path.split("/").at(-1)) : []) : []);
+    expect(files).toEqual(expect.arrayContaining(["storefront-adapter.js", "storefront-proof.json", "package.template.json"]));
+    const findings = checkClientDistributionBoundary(root);
+    expect(findings.map(f => f.file).sort()).toEqual([html, main, main]);
+    expect(findings.filter(f => f.file === main).map(f => f.line)).toEqual([1, 2]);
   });
 
   it("uses the fixture's real browser and proof inputs as separate targets", () => {

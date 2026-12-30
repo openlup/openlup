@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { isBuiltin } from "node:module";
+import { createRequire, isBuiltin } from "node:module";
 import { join, posix, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { z } from "zod";
-import { DECLARATION_INPUTS, OWNED_FILES } from "./ci-test-scope.mjs";
+import { CLIENT_HTML_ENTRIES, DECLARATION_INPUTS, OWNED_FILES } from "./ci-test-scope.mjs";
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"]);
 const SERVER_SECRET_IDENTIFIER = /\b(?!VITE_SUPABASE_ANON_KEY\b)(?!VITE_SUPABASE_PUBLISHABLE_KEY\b)(?!VITE_STRIPE_PUBLISHABLE_KEY\b)[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|SERVICE_ROLE|API_KEY)[A-Z0-9_]*\b/;
@@ -406,7 +406,7 @@ const inventoryFile = "config/license-boundaries.json";
 const inventorySchema = z.strictObject({
   currentLicense: z.literal("Apache-2.0"),
   browserEntries: z.array(z.string().min(1)).min(1),
-  surfaces: z.record(z.enum([...DISTRIBUTION_ROOTS, ...OWNED_FILES, ...DECLARATION_INPUTS, ...SERVER_FILES, ...TOOL_FILES, ...TEST_ROOTS]), z.strictObject({
+  surfaces: z.record(z.enum([...Object.keys(CLIENT_HTML_ENTRIES), ...DISTRIBUTION_ROOTS, ...OWNED_FILES, ...DECLARATION_INPUTS, ...SERVER_FILES, ...TOOL_FILES, ...TEST_ROOTS]), z.strictObject({
     owner: z.string().trim().min(1),
     targetTier: z.enum(["browser", "copyable", "generated", "shared", "declaration", "server", "tooling", "test"]),
   })).refine(surfaces =>
@@ -415,7 +415,7 @@ const inventorySchema = z.strictObject({
     && TEST_ROOTS.every(file => surfaces[file].targetTier === "test")
     && DECLARATION_INPUTS.every(path => surfaces[path].targetTier === "declaration")
     && OWNED_FILES.every(path => surfaces[path].targetTier === "shared")
-    && DISTRIBUTION_ROOTS.every(dir => ["browser", "copyable", "generated", "shared"].includes(surfaces[dir].targetTier)),
+    && [...Object.keys(CLIENT_HTML_ENTRIES), ...DISTRIBUTION_ROOTS].every(dir => ["browser", "copyable", "generated", "shared"].includes(surfaces[dir].targetTier)),
   "Match browser, server, test and tooling roles to their entry points."),
   existingImports: z.array(z.tuple([z.string(), z.enum(["type", "runtime"]), z.string()])),
 });
@@ -429,7 +429,7 @@ function typeOnly(node: ts.Node): boolean {
 }
 
 function moduleStem(file: string): string {
-  return file.replace(/(?:\.d)?\.[cm]?[jt]sx?$/u, "");
+  return file.replace(/\.(?:json|(?:d\.)?[cm]?[jt]sx?)$/u, "");
 }
 
 const nonClientModules = new Set([...SERVER_FILES, ...TOOL_FILES].map(moduleStem));
@@ -507,6 +507,24 @@ function restrictedImport(root: string, file: string, raw: string, entries: Read
   return restrictedPath(copied) || restrictedPath(inside);
 }
 
+// Parse inert HTML with the installed DOM implementation. As in the starter,
+// executable code belongs in a checked external module, never inline.
+function checkHtmlEntries(root: string, findings: BoundaryFinding[]): void {
+  for (const [file, entry] of Object.entries(CLIENT_HTML_ENTRIES)) {
+    const path = join(root, file);
+    if (!existsSync(path)) continue;
+    const { JSDOM } = createRequire(import.meta.url)("jsdom");
+    const page = JSDOM.fragment(readFileSync(path, "utf8"));
+    const scripts: ArrayLike<{ getAttribute(name: string): string | null }> = page.querySelectorAll("script");
+    const executable = Array.from(scripts).filter(tag =>
+      !/^application\/(?:ld\+)?json$/iu.test(tag.getAttribute("type")?.trim() ?? ""));
+    if (page.querySelector("base") || executable.length !== 1 || executable[0]?.getAttribute("type") !== "module"
+      || executable[0]?.getAttribute("src") !== entry) {
+      findings.push({ file, line: 1, message: "Keep one external module at " + entry + " without a base override. Move inline code to the checked client." });
+    }
+  }
+}
+
 export function checkClientDistributionBoundary(root = process.cwd()): BoundaryFinding[] {
   let inventory: z.infer<typeof inventorySchema>;
   try {
@@ -519,6 +537,7 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   if (allowed.size !== inventory.existingImports.length) {
     return [{ file: inventoryFile, line: 1, message: "Remove duplicate client exceptions." }];
   }
+  checkHtmlEntries(root, findings);
   const browser = new Set(inventory.browserEntries);
   const reference = referenceEntries(root, browser);
   const stale = new Set(allowed);

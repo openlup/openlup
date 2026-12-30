@@ -326,7 +326,16 @@ export const DECLARATION_INPUTS = /** @type {const} */ ([
   'examples/neutral-store/owned/operation-types.ts',
   'examples/neutral-store/owned/host-mount.ts',
 ]);
+// The shipped HTML pages enter the checked JS/TS trees through these modules.
+export const CLIENT_HTML_ENTRIES = {
+  'index.html': '/src/public-reference/main.tsx',
+  'examples/neutral-store/index.html': '/client/main.ts',
+  'examples/neutral-store/templates/owned-client/unit/index.html': '/src/main.tsx',
+  'examples/storefront-fixture-ui/index.html': '/main.jsx',
+  'examples/storefront-fixture-ui/blocks/index.html': '/src/main.tsx',
+};
 export const CLIENT_DECLARATION_INPUTS = [
+  ...Object.keys(CLIENT_HTML_ENTRIES),
   ...OWNED_FILES, ...DECLARATION_INPUTS,
   'scripts/ci-test-scope.mjs',
   'examples/neutral-store/tsconfig.json',
