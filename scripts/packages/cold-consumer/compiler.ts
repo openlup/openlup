@@ -257,7 +257,7 @@ export function writeConsumerSources(
     'export const reserveTaxEffect = makeStripeTaxRequestDigest;',
   );
   if (entries.includes("marketing") && entries.includes("marketing/contracts")) surfaces.push([
-    'import { acquisitionCaseListRequestSchema, prelaunchAcquisitionListRequestSchema, buildHeadDescriptor, organizationLd } from "@openlup/platform/marketing";',
+    'import { acquisitionCaseListRequestSchema, prelaunchAcquisitionListRequestSchema, buildHeadDescriptor, organizationLd, type HeadDescriptor } from "@openlup/platform/marketing";',
     'import type { AcquisitionCaseListRequest, AcquisitionNewsletterConsentEvent, MarketingResearchSurveySubmitPort, AcquisitionCasePort, AcquisitionEvidencePort, PrelaunchAcquisitionListRequest, ContactContent, LegalDocumentContent, PrivacyProcessorDisclosure } from "@openlup/platform/marketing/contracts";',
     'import { partnerAcquisitionListRequestSchema, partnersB2BInquirySubmitRequestSchema } from "@openlup/platform/marketing";',
     'import type { PartnerAcquisitionPort, PartnerAcquisitionListRequest, PartnersB2BInquirySubmitRequest } from "@openlup/platform/marketing/contracts";',
@@ -286,7 +286,7 @@ export function writeConsumerSources(
     'export const contactInput: ContactContent = { organization: contact.organization, supportEmail: "support@example.invalid", addressLine: "Example address", registrationIdentifiers: [] };',
     'export const siteIdentity = contact.organization.name;',
     'export const processorName = processor.processorName;',
-    'export const head = buildHeadDescriptor({ origin: "https://shop.example", route: { id: "home", locale: "alpha", canonicalPath: "/" }, routes: [], xDefaultLocale: "alpha", htmlLang: "alpha", title: "Example", description: "Example content", siteName: "Example Store", ogImage: "https://shop.example/image.png", ogImageWidth: 1200, ogImageHeight: 630, twitterHandle: "@example", ogLocale: "alpha", twitterImage: "https://shop.example/card.png", jsonLd: organizationLd("https://shop.example", "Organization", contact.organization) });',
+    'export const head: HeadDescriptor = buildHeadDescriptor({ origin: "https://shop.example", route: { id: "home", locale: "alpha", canonicalPath: "/" }, routes: [], xDefaultLocale: "alpha", htmlLang: "alpha", title: "Example", description: "Example content", siteName: "Example Store", ogImage: "https://shop.example/image.png", ogImageWidth: 1200, ogImageHeight: 630, twitterHandle: "@example", ogLocale: "alpha", twitterImage: "https://shop.example/card.png", jsonLd: organizationLd("https://shop.example", "Organization", contact.organization) });',
     '// @ts-expect-error organization facts are required for contact content',
     'const missingContact: ContactContent = { supportEmail: "support@example.invalid", addressLine: "Example address", registrationIdentifiers: [] };',
     '// @ts-expect-error legal document sections are required',

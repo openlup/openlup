@@ -1,11 +1,9 @@
 import { jsonLdGraph, type JsonLdNode } from "./jsonLd.js";
 import { serializeJsonLd } from "./serializeJsonLd.js";
 import { canonicalUrlForRoute, hreflangLinksForRoute, type SiteRoute } from "./urls.js";
+import type { HeadDescriptor, HeadTag } from "../contracts/headDescriptor.js";
 
-export type HeadTag =
-  | { kind: "meta"; name: string; content: string }
-  | { kind: "meta"; property: string; content: string }
-  | { kind: "link"; rel: "canonical" | "alternate"; href: string; hrefLang?: string };
+export type { HeadDescriptor, HeadTag } from "../contracts/headDescriptor.js";
 
 export interface HeadFacts {
   origin: string;
@@ -27,7 +25,7 @@ export interface HeadFacts {
   jsonLd?: JsonLdNode | JsonLdNode[];
 }
 
-export function buildHeadDescriptor(facts: HeadFacts): { htmlLang: string; title: string; tags: HeadTag[]; jsonLd: string | null } {
+export function buildHeadDescriptor(facts: HeadFacts): HeadDescriptor {
   const canonicalUrl = canonicalUrlForRoute(facts.origin, facts.route);
   const nodes = facts.jsonLd ? (Array.isArray(facts.jsonLd) ? facts.jsonLd : [facts.jsonLd]) : [];
   const tags: HeadTag[] = [

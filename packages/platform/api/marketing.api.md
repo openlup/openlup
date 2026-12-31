@@ -697,6 +697,30 @@ export interface ConversionEventPort {
     sendBatch?(payloads: readonly ConversionEventPayload[]): Promise<ConversionEventBatchResult>;
 }
 ```
+## dist/marketing/contracts/headDescriptor.d.ts
+
+```ts
+export type HeadTag = {
+    kind: "meta";
+    name: string;
+    content: string;
+} | {
+    kind: "meta";
+    property: string;
+    content: string;
+} | {
+    kind: "link";
+    rel: "canonical" | "alternate";
+    href: string;
+    hrefLang?: string;
+};
+export type HeadDescriptor = {
+    htmlLang: string;
+    title: string;
+    tags: HeadTag[];
+    jsonLd: string | null;
+};
+```
 ## dist/marketing/contracts/offer.d.ts
 
 ```ts
@@ -1387,20 +1411,8 @@ export declare function breadcrumbLd(items: {
 ```ts
 import { type JsonLdNode } from "./jsonLd.js";
 import { type SiteRoute } from "./urls.js";
-export type HeadTag = {
-    kind: "meta";
-    name: string;
-    content: string;
-} | {
-    kind: "meta";
-    property: string;
-    content: string;
-} | {
-    kind: "link";
-    rel: "canonical" | "alternate";
-    href: string;
-    hrefLang?: string;
-};
+import type { HeadDescriptor } from "../contracts/headDescriptor.js";
+export type { HeadDescriptor, HeadTag } from "../contracts/headDescriptor.js";
 export interface HeadFacts {
     origin: string;
     route: SiteRoute;
@@ -1420,12 +1432,7 @@ export interface HeadFacts {
     noindex?: boolean;
     jsonLd?: JsonLdNode | JsonLdNode[];
 }
-export declare function buildHeadDescriptor(facts: HeadFacts): {
-    htmlLang: string;
-    title: string;
-    tags: HeadTag[];
-    jsonLd: string | null;
-};
+export declare function buildHeadDescriptor(facts: HeadFacts): HeadDescriptor;
 ```
 ## dist/marketing/seo/serializeJsonLd.d.ts
 

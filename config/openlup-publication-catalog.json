@@ -9394,6 +9394,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/marketing/contracts/headDescriptor.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/marketing/contracts/index.ts",
       "class": "public-output"
     },

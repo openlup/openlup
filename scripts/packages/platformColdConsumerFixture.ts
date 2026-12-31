@@ -105,7 +105,7 @@ export function createConsumerFixture(scratch: () => string): string {
     'export interface AcquisitionEvidencePort { listSurveys(query: { actorReference: string; view: "acquisition_survey_v1"; limit: number }): Promise<unknown> }',
     'export type AcquisitionNewsletterConsentEvent = { explicitOptInEvidence: boolean };',
     'export interface MarketingResearchSurveySubmitPort { submitSurveyResponse(request: { surveyType: "producer" | "consumer"; responseData: Record<string, unknown> }): Promise<unknown> }',
-    'export { buildHeadDescriptor } from "./seo/metadata.js";',
+    'export { buildHeadDescriptor, type HeadDescriptor } from "./seo/metadata.js";',
     'export { organizationLd } from "./seo/jsonLd.js";',
     'export type * from "./contracts/contactLegal.js";',
 
@@ -141,7 +141,7 @@ export function createConsumerFixture(scratch: () => string): string {
   mkdirSync(join(platformRoot, "seo"), { recursive: true });
   for (const file of ["metadata", "jsonLd", "urls"]) copyFileSync(join(root, `packages/platform/dist/marketing/seo/${file}.d.ts`), join(platformRoot, `seo/${file}.d.ts`));
   mkdirSync(join(platformRoot, "contracts"), { recursive: true });
-  for (const file of ["contactLegal", "offer"]) copyFileSync(join(root, `packages/platform/dist/marketing/contracts/${file}.d.ts`), join(platformRoot, `contracts/${file}.d.ts`));
+  for (const file of ["contactLegal", "headDescriptor", "offer"]) copyFileSync(join(root, `packages/platform/dist/marketing/contracts/${file}.d.ts`), join(platformRoot, `contracts/${file}.d.ts`));
   // The lifecycle entry is copied from the build and loads zod at runtime, so the consumer gets the real package.
   cpSync(join(root, "node_modules/zod"), join(consumer, "node_modules/zod"), { recursive: true });
   return consumer;
