@@ -59,6 +59,7 @@ Portable summary, detail and the combined read port remain experimental.
 | `./channels/testing` | capability | testing |
 | `./commerce` | capability | stable |
 | `./commerce/contracts` | capability | stable |
+| `./commerce/read-contracts` | capability | experimental |
 | `./commerce/server` | capability | stable |
 | `./commerce/server/destinations` | capability | stable |
 | `./commerce/server/native-checkout` | capability | stable |
@@ -94,6 +95,7 @@ Portable summary, detail and the combined read port remain experimental.
 | `./market-packs` | capability | stable |
 | `./marketing` | capability | stable |
 | `./marketing/contracts` | capability | stable |
+| `./marketing/read-contracts` | capability | experimental |
 | `./marketing/server` | capability | stable |
 | `./marketing/server/postgres` | capability | stable |
 | `./marketing/testing` | capability | testing |

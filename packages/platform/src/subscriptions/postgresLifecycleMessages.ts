@@ -1,3 +1,4 @@
+import type { SubscriptionLifecycleMessagePolicy } from "./contracts/messages.js";
 import { holdSkipped, longestPage, unskippedPage, type SkipSubscription } from "./skippedSubscriptions.js";
 import { correlation, lines } from "./nativeRenewalCodec.js";
 import { nativeRenewalPrice, nativeRetainedTerms, readGraduation } from "./nativeRenewalTerms.js";
@@ -112,7 +113,7 @@ export interface NativeLifecycleNotice {
 }
 type NoticeCommand = { idempotencyKey: string; recipientReference: string; templateReference: string; accessGrantReference?: string };
 type NoticeReceipt = { state: "accepted" | "failed"; deliveryReference: string | null; retryable?: boolean };
-export interface NativeLifecycleMessagesOptions {
+export interface NativeLifecycleMessagesOptions extends SubscriptionLifecycleMessagePolicy {
   /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
   requireUpcomingCharge?: boolean;
   /** With reconcileChanges, hold the confirmation of a new subscription until its renewal terms exist. A held one uses
@@ -147,15 +148,6 @@ export interface NativeLifecycleMessagesOptions {
   reconcileAtRiskReceipt?(notice: Pick<NativeLifecycleNotice, "id" | "subscriptionId" | "clientId" | "messageKey" | "templateSlug">): Promise<boolean>;
   /** Release in-memory renderings after an opted-in bind, including on deferral. */
   discardBinding?(messageKey: string): void;
-  /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
-  dispatch?: { leaseSeconds?: number; maxAttempts?: number; transientBackoffSeconds?: number };
-  /** Neutral safety default: 172800-second recency. Starter hosts supply an explicit configured window. */
-  recovered?: { windowSeconds?: number };
-  /** Trusted host timing/cap values. Seconds are explicit; day identities remain UTC. */
-  notices?: { renewalMinSeconds?: number; renewalMaxSeconds?: number; ordinaryFreshnessSeconds?: number;
-    starterFreshnessSeconds?: number; pauseWindowSeconds?: number; atRiskMinDays?: number; atRiskMaxDays?: number;
-    atRiskMaxDaysPerCause?: number; operatorLeaseSeconds?: number; operatorMaxAttempts?: number;
-    operatorHorizonSeconds?: number; operatorTransientBackoffSeconds?: number };
   /** One exclusive, autocommit connection per callback; never a transaction or shared session. */
   withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
   /** Host composes the transactional delivery engine and durable receipt reader. */

@@ -1385,6 +1385,10 @@ and are excluded from the browser entries. The shared
 `acquisitionOpaqueReferenceSchema` lets those retained contracts reuse the exact
 reference syntax. No entry registers a route automatically.
 
+Use the experimental `./marketing/read-contracts` entry for the acquisition
+case projection and the partner list and transition responses in a browser.
+It shares the schema objects and jitless validation setup with `./marketing`.
+
 `./marketing/contracts` exports only types. Explicit acquisition DTO shapes are
 checked against the runtime schema inference by an executed TypeScript equality
 witness. The tester case port exposes list, get, active count and close; the app
@@ -1762,6 +1766,10 @@ The lower persistence factory remains
 available for trusted composition and does not enforce acquisition admission.
 No route is mounted by either factory. Definition writers must share the same
 row-lock protocol; this adapter adds no schedule-insertion protocol or writer.
+
+The experimental `./commerce/read-contracts` entry exposes the review,
+read result and moderation schemas for browser validation. They are the
+same objects exported by `./commerce`. Keep failure mapping in the host.
 
 `./commerce/contracts` is a type-only, browser-safe entry for commerce-owned
 records and generic persistence, checkout/runtime, availability, recovery and
@@ -3764,7 +3772,7 @@ for the fingerprint dialect, transaction boundaries and recovery limits.
 
 The `./subscriptions` entry exposes hosted renewal mechanisms and
 an explicit native capability descriptor and the sized parcel lever value;
-`./subscriptions/contracts` is browser-safe and type-only. The [subscription architecture and recipe](https://github.com/openlup/openlup/blob/main/docs/platform/ARCHITECTURE_AND_EXTENSIONS.md#subscription-contracts)
+`./subscriptions/contracts` is browser-safe and type-only. Use `SubscriptionLifecycleMessagePolicy` for dispatch, recovery and notice settings. The host supplies the database session and delivery functions in `NativeLifecycleMessagesOptions`. The [subscription architecture and recipe](https://github.com/openlup/openlup/blob/main/docs/platform/ARCHITECTURE_AND_EXTENSIONS.md#subscription-contracts)
 owns the concrete ports, continuity rules, capability refusals and witnesses.
 These entries do not install a store or activate a runner.
 

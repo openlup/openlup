@@ -421,7 +421,7 @@ export type { StockWaitReadState, StockWaitReadNotice, StockWaitReadProjection, 
 export type { StockWaitRecoveryBinding, StockWaitDeficit, StockWaitCase, StockWaitFrozenCase, StockWaitStorePort } from "./stockWait.js";
 export type { SubscriptionLifecycleTerms, SubscriptionCancelSurvey, SubscriptionSaveOffer, SubscriptionCommandContext, SubscriptionCommand, SubscriptionCommandAdmission, SubscriptionBundleLine, SubscriptionCommandReceipt, SubscriptionCommandRefusal, SubscriptionCommandRefusalCode, SubscriptionUnsupportedCode, SubscriptionUnsupported, SubscriptionCapabilities, SubscriptionCommandPort, SubscriptionActivationPort } from "./commands.js";
 export type { SubscriptionSaveOfferPresentation } from "./commands.js";
-export type { SubscriptionLifecycleFact, SubscriptionLifecycleMessageDescriptor, SubscriptionLifecycleMessagePort } from "./messages.js";
+export type { SubscriptionLifecycleFact, SubscriptionLifecycleMessageDescriptor, SubscriptionLifecycleMessagePolicy, SubscriptionLifecycleMessagePort } from "./messages.js";
 export type { SubscriptionRenewalOutcome, HostedRenewalDue, SubscriptionRenewalChargeResult, SubscriptionCycleSnapshotResult, SubscriptionCycleOrderInput, SubscriptionCycleOrderResult, SubscriptionReservationPreflightResult, SubscriptionRenewalPersistencePort, FailurePropagationKind, FailurePropagationContext, CycleRetryState, DunningCaseOpenOutcome, CycleChargeFailurePropagationPort, FailurePropagationResult, RenewalPrepareInput, RenewalAttemptResult, RenewalIntentResult, RenewalPaymentPort, RenewalExecutionPort, RenewalDeliveryAdmission, RenewalAllowedAdmission, RenewalDeliveryClient, RenewalFailureDeps, RenewalPreflightDeps, RenewalCycleDeps, RenewalExecutionContext, RenewalOutcomeContext, RenewalReplayContext, RenewalPreparedAttemptPrepareInput, RenewalPreparedAttemptPersistenceResult, RenewalPreparedAttemptFinalizeInput, RenewalPreparedAttemptPersistencePort } from "./renewal.js";
 export type { SubscriptionEditTerms, SubscriptionTermsAdmission, PackageEditMoney, PackageEditLine, PackageEditQuoteLine, PackageEditPricedLine, PackageEditRequest, PackageEditQuote, PackageEditBlockedReason, PackageEditPreview, PackageEditApplyResult } from "./packageEdit.js";
 export type { ExactSubscriptionEditAction, ExactSubscriptionEditRequest, SubscriptionEditRequest, ExactSubscriptionEditPreview, ExactSubscriptionEditApplyResult, ExactSubscriptionEditPricedLine, ExactSubscriptionEditQuote, SubscriptionPortionModes } from "./exactEdit.js";
@@ -474,6 +474,34 @@ export interface SubscriptionLifecycleMessagePort {
         replayed: boolean;
     }>;
 }
+/** Timing and attempt limits for subscription messages. Hosts supply delivery and storage separately. */
+export type SubscriptionLifecycleMessagePolicy = {
+    /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
+    dispatch?: {
+        leaseSeconds?: number;
+        maxAttempts?: number;
+        transientBackoffSeconds?: number;
+    };
+    /** Neutral safety default: 172800-second recency. Starter hosts supply an explicit configured window. */
+    recovered?: {
+        windowSeconds?: number;
+    };
+    /** Trusted host timing/cap values. Seconds are explicit; day identities remain UTC. */
+    notices?: {
+        renewalMinSeconds?: number;
+        renewalMaxSeconds?: number;
+        ordinaryFreshnessSeconds?: number;
+        starterFreshnessSeconds?: number;
+        pauseWindowSeconds?: number;
+        atRiskMinDays?: number;
+        atRiskMaxDays?: number;
+        atRiskMaxDaysPerCause?: number;
+        operatorLeaseSeconds?: number;
+        operatorMaxAttempts?: number;
+        operatorHorizonSeconds?: number;
+        operatorTransientBackoffSeconds?: number;
+    };
+};
 ```
 ## dist/subscriptions/contracts/packageEdit.d.ts
 

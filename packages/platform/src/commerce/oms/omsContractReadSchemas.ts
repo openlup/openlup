@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FULFILLMENT_STATUS_MAP, type CustomerFulfillmentStep } from "@openlup/core/fulfillment";
+import { CUSTOMER_FULFILLMENT_STEPS, type CustomerFulfillmentStep } from "@openlup/core/commerce-status";
 import { COMMERCE_CONTRACT_VERSION } from "../../pricing/contracts/index.js";
 import {
 actionEligibilitySchema,commerceOrderModeSchema,datetimeSchema,nullableTextSchema,
@@ -119,7 +119,7 @@ export const omsOrderListItemSchema = z.object({
   paymentStatus: omsPaymentStatusSchema,
   fulfillmentStatus: omsFulfillmentStatusSchema.nullable(),
   customerFulfillmentStep: z.custom<CustomerFulfillmentStep>((value) =>
-    FULFILLMENT_STATUS_MAP.stages.some((stage) => stage.customerStep === value)),
+    CUSTOMER_FULFILLMENT_STEPS.some((step) => step === value)),
   inventoryStatus: omsInventoryStatusSchema,
   accountingStatus: omsAccountingStatusSchema,
   providerOpsStatus: omsProviderOpsStatusSchema.default("none"),

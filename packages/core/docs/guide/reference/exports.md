@@ -9,6 +9,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | --- | --- | --- | --- |
 | `./bundle` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/bundle.api.md) |
 | `./catalog` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/catalog.api.md) |
+| `./commerce-status` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/commerce-status.api.md) |
 | `./company-identity` | kernel | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/company-identity.api.md) |
 | `./fulfillment` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/fulfillment.api.md) |
 | `./inventory` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/inventory.api.md) |
@@ -63,6 +64,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./channels/testing` | capability | testing | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/channels-testing.api.md) |
 | `./commerce` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce.api.md) |
 | `./commerce/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce-contracts.api.md) |
+| `./commerce/read-contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce-read-contracts.api.md) |
 | `./commerce/server` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce-server.api.md) |
 | `./commerce/server/destinations` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce-destinations.api.md) |
 | `./commerce/server/native-checkout` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce-native-checkout.api.md) |
@@ -95,6 +97,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./market-packs` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/market-packs.api.md) |
 | `./marketing` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/marketing.api.md) |
 | `./marketing/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/marketing-contracts.api.md) |
+| `./marketing/read-contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/marketing-read-contracts.api.md) |
 | `./marketing/server` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/marketing-server.api.md) |
 | `./marketing/server/postgres` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/marketing-server-postgres.api.md) |
 | `./marketing/testing` | capability | testing | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/marketing-testing.api.md) |

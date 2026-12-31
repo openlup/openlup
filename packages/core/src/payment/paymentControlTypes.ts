@@ -1,38 +1,14 @@
+import type { PaymentIntentStatus, PaymentAttemptStatus } from "../commerce-status/index.js";
+
 /** @beta */
 export const PAYMENT_TARGET_KINDS = ["one_time_order", "subscription_cycle"] as const;
 /** @beta */
 export type PaymentTargetKind = (typeof PAYMENT_TARGET_KINDS)[number];
 
-/** @beta */
-export const PAYMENT_INTENT_STATUSES = [
-  "created",
-  "requires_action",
-  "processing",
-  "succeeded",
-  "failed",
-  "expired",
-  "cancelled",
-  "refunded",
-  "partially_refunded",
-  "disputed",
-] as const;
-/** @beta */
-export type PaymentIntentStatus = (typeof PAYMENT_INTENT_STATUSES)[number];
-
-/** @beta */
-export const PAYMENT_ATTEMPT_STATUSES = [
-  "created",
-  "blocked_preflight",
-  "sent_to_provider",
-  "requires_action",
-  "processing",
-  "succeeded",
-  "failed",
-  "cancelled",
-  "expired",
-] as const;
-/** @beta */
-export type PaymentAttemptStatus = (typeof PAYMENT_ATTEMPT_STATUSES)[number];
+export {
+  PAYMENT_INTENT_STATUSES, PAYMENT_ATTEMPT_STATUSES,
+  type PaymentIntentStatus, type PaymentAttemptStatus,
+} from "../commerce-status/index.js";
 
 /**
  * The attempt statuses that prove no provider call can still be outstanding, and

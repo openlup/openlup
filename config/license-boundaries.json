@@ -101,14 +101,10 @@
     "src/test": {"owner": "Public reference", "targetTier": "test"}
   },
   "existingImports": [
-    ["examples/neutral-store/shared/intake-operation-schemas.ts", "runtime", "@openlup/platform/commerce"],
-    ["examples/neutral-store/shared/intake-operation-schemas.ts", "runtime", "@openlup/platform/marketing"],
     ["examples/neutral-store/shared/operator-operation-schemas.ts", "runtime", "@openlup/platform/commerce"],
-    ["examples/neutral-store/shared/renewal-config.ts", "type", "@openlup/platform/subscriptions"],
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "import(file.href)"],
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "node:fs"],
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "node:process"],
-    ["packages/platform/src/storefront/bindings.ts", "type", "@openlup/core/payment"],
     ["src/checkout/machine/checkoutRecoveryGuidance.ts", "runtime", "@openlup/core/payment"],
     ["src/checkout/machine/purchaseAnalytics.ts", "runtime", "@openlup/platform/marketing"],
     ["src/checkout/machine/useCheckoutRecoveryGuidance.ts", "runtime", "@openlup/core/payment"],

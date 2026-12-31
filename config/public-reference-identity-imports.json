@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "files": [
+    "packages/core/dist/commerce-status/index.js",
     "packages/core/dist/fulfillment/currentFulfillmentParcel.js",
     "packages/core/dist/fulfillment/facts.js",
     "packages/core/dist/fulfillment/index.js",
@@ -80,6 +81,7 @@
     "packages/platform/dist/commerce/orderFeedbackContracts.js",
     "packages/platform/dist/commerce/orderMoney.js",
     "packages/platform/dist/commerce/orderReviewContracts.js",
+    "packages/platform/dist/commerce/orderReviewFailure.js",
     "packages/platform/dist/commerce/outboxDispatchContracts.js",
     "packages/platform/dist/commerce/outboxEventSchemas.js",
     "packages/platform/dist/commerce/outboxOrderDraftEmailPorts.js",

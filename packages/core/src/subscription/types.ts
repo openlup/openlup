@@ -24,18 +24,7 @@ export const SUBSCRIPTION_RECORD_STATUSES = [
 /** @beta */
 export type SubscriptionRecordStatus = (typeof SUBSCRIPTION_RECORD_STATUSES)[number];
 
-/** @beta */
-export const SUBSCRIPTION_CYCLE_STATUSES = [
-  "planned",
-  "payment_pending",
-  "paid",
-  "payment_failed",
-  "retry_scheduled",
-  "skipped",
-  "cancelled",
-] as const;
-/** @beta */
-export type SubscriptionCycleStatus = (typeof SUBSCRIPTION_CYCLE_STATUSES)[number];
+export { SUBSCRIPTION_CYCLE_STATUSES, type SubscriptionCycleStatus } from "../commerce-status/index.js";
 
 /** @beta */
 export const SUBSCRIPTION_ENGINE_EVENT_TYPES = [

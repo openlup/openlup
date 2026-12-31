@@ -390,6 +390,34 @@ export interface SubscriptionLifecycleMessagePort {
         replayed: boolean;
     }>;
 }
+/** Timing and attempt limits for subscription messages. Hosts supply delivery and storage separately. */
+export type SubscriptionLifecycleMessagePolicy = {
+    /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
+    dispatch?: {
+        leaseSeconds?: number;
+        maxAttempts?: number;
+        transientBackoffSeconds?: number;
+    };
+    /** Neutral safety default: 172800-second recency. Starter hosts supply an explicit configured window. */
+    recovered?: {
+        windowSeconds?: number;
+    };
+    /** Trusted host timing/cap values. Seconds are explicit; day identities remain UTC. */
+    notices?: {
+        renewalMinSeconds?: number;
+        renewalMaxSeconds?: number;
+        ordinaryFreshnessSeconds?: number;
+        starterFreshnessSeconds?: number;
+        pauseWindowSeconds?: number;
+        atRiskMinDays?: number;
+        atRiskMaxDays?: number;
+        atRiskMaxDaysPerCause?: number;
+        operatorLeaseSeconds?: number;
+        operatorMaxAttempts?: number;
+        operatorHorizonSeconds?: number;
+        operatorTransientBackoffSeconds?: number;
+    };
+};
 ```
 ## dist/subscriptions/contracts/packageEdit.d.ts
 
@@ -1642,6 +1670,7 @@ export declare function withNativeDeliveryAlignmentRenewalAdmission(store: Renew
 ## dist/subscriptions/postgresLifecycleMessages.d.ts
 
 ```ts
+import type { SubscriptionLifecycleMessagePolicy } from "./contracts/messages.js";
 import { type SkipSubscription } from "./skippedSubscriptions.js";
 import { type SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 /** Read the estimated starter charges for a verified customer and current schedule. Frozen payments take precedence. */
@@ -1684,7 +1713,7 @@ type NoticeReceipt = {
     deliveryReference: string | null;
     retryable?: boolean;
 };
-export interface NativeLifecycleMessagesOptions {
+export interface NativeLifecycleMessagesOptions extends SubscriptionLifecycleMessagePolicy {
     /** Opt in to current, correlated renewal amounts and suppress obsolete reminders. */
     requireUpcomingCharge?: boolean;
     /** With reconcileChanges, hold the confirmation of a new subscription until its renewal terms exist. A held one uses
@@ -1719,31 +1748,6 @@ export interface NativeLifecycleMessagesOptions {
     reconcileAtRiskReceipt?(notice: Pick<NativeLifecycleNotice, "id" | "subscriptionId" | "clientId" | "messageKey" | "templateSlug">): Promise<boolean>;
     /** Release in-memory renderings after an opted-in bind, including on deferral. */
     discardBinding?(messageKey: string): void;
-    /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
-    dispatch?: {
-        leaseSeconds?: number;
-        maxAttempts?: number;
-        transientBackoffSeconds?: number;
-    };
-    /** Neutral safety default: 172800-second recency. Starter hosts supply an explicit configured window. */
-    recovered?: {
-        windowSeconds?: number;
-    };
-    /** Trusted host timing/cap values. Seconds are explicit; day identities remain UTC. */
-    notices?: {
-        renewalMinSeconds?: number;
-        renewalMaxSeconds?: number;
-        ordinaryFreshnessSeconds?: number;
-        starterFreshnessSeconds?: number;
-        pauseWindowSeconds?: number;
-        atRiskMinDays?: number;
-        atRiskMaxDays?: number;
-        atRiskMaxDaysPerCause?: number;
-        operatorLeaseSeconds?: number;
-        operatorMaxAttempts?: number;
-        operatorHorizonSeconds?: number;
-        operatorTransientBackoffSeconds?: number;
-    };
     /** One exclusive, autocommit connection per callback; never a transaction or shared session. */
     withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
     /** Host composes the transactional delivery engine and durable receipt reader. */
