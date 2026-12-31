@@ -81,6 +81,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "scripts/oss-published-tree-check.test.ts", "scripts/oss-published-tree-check.ts", "scripts/oss-reference-prerender.ts",
   "scripts/packages/package-release.ts", "scripts/packages/packages-check.ts", "scripts/packages/release-bump.ts",
   "scripts/packages/release-docs-pass.ts",
+  "scripts/packages/release-set.ts",
   "scripts/packages/release-gate.ts",
   "scripts/packages/verify-npm-presentation.ts",
   "scripts/public-reference/grant-operator.mjs", "scripts/public-reference/setup-subscription.mjs",

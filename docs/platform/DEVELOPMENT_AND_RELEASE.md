@@ -409,6 +409,54 @@ Triage existing findings separately by impact; do not bulk-clean unrelated code
 or turn a pilot gate into a required check without a new decision. If App access
 is revoked, analysis may stop; it is not a new merge blocker in this pilot.
 
+## Release operator record
+
+Create one private directory outside the checkout with mode `0700` on the
+designated host. Keep it with the restricted release evidence. Start the clock
+at preparation and repeat status after an interruption.
+
+```sh
+npm run --silent release:set -- plan --version <version>
+npm run --silent release:set -- prepare --record <directory> --version <version>
+npm run --silent release:set -- status --record <directory>
+```
+
+Continue the [release procedure](#releasing-a-package). On the clean detached
+integration commit with reviewed `notes.md`, use `run --record <directory> --pr <number>`.
+It checks the merged PR when creating the local candidate, cold-packs into a new
+packs directory, and qualifies the candidate. Existing candidate records use the
+same offline verifier. Review the record and notes before any external action.
+Use `verify` to check the local evidence and `resume` to continue with the same
+inputs. Supply the record on every call. Add `--summary` for one line.
+
+The designated host owns live checks and writes. Keep the standing monitor
+active until the next action or record the pending trigger at handoff.
+This CLI never dispatches, approves, publishes, merges or retries an external
+write. With separate authority, record `run --event dispatchIntent` immediately
+before dispatch. Unknown outcomes stay uncertain. Reconcile the run, target,
+notes and attempt using the release procedure even when the run list is empty.
+After reconciliation record `resume --event observeApproval --run <id> --attempt <n>`.
+If main advanced, the log keeps the intent and actual revisions and checks
+first-parent history and the publication audit again. Observe protected approval
+separately. Use the same dispatch for publish and the exact core publisher for
+registry. For qualification through consumer use the same successful registry
+tutorial run and attempt after independently matching its receipt to the set
+and checking each milestone, including starter availability outside Actions.
+Record the verified milestones in order
+with the same options for `publish`, `registry`, `qualification`, `tutorial`,
+`image`, `starter` and `consumer`. For overlapping work keep actual job
+timestamps and retries alongside the log. Use `--lane` only for an interval
+entirely attributable to machine, queue, registry, agent or human time.
+Unclassified gaps remain unknown. Times are milliseconds since epoch or elapsed
+milliseconds. Completion describes the operator log. Independently validate the
+release, all required jobs and clean starter availability before reporting success.
+
+Restore the whole directory and detached checkout for inspection. Copies are
+read-only. An abandoned writer lock, a partial artifact, a changed target or loss
+of the original host requires reconciliation. Never clear a lock on a timer.
+Preserve partial evidence separately. Start a new record after a replacement
+integration and retain earlier attempts in the elapsed-time report.
+
 ## Releasing a package
 
 The [OpenLup release skill](../../.agents/skills/openlup-release/SKILL.md)
