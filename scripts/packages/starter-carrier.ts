@@ -298,6 +298,15 @@ export function assertFollowUp(run: RunEvidence, id: number, tag: string, commit
   }
 }
 
+type CarrierDigests = { directory: string; snapshotSha256: string; manifestSha256: string; lockfileSha256: string };
+
+export function checkFollowUpBytes(directory: string, tag: string, carrier: CarrierDigests | undefined) {
+  if (carrier?.directory !== STARTER_CARRIER_ROOT + "/" + tag) throw new Error("missing carrier evidence");
+  for (const [name, expected] of [[SNAPSHOT, carrier.snapshotSha256], [MANIFEST, carrier.manifestSha256], [LOCK, carrier.lockfileSha256]] as const) {
+    if (createHash("sha256").update(readFileSync(join(directory, name))).digest("hex") !== expected) throw new Error("carrier digest mismatch: " + name);
+  }
+}
+
 /** Rebuild locally from the workflow's carrier. Never apply an uploaded patch as code. */
 function prepareFromRun(root: string, tag: string, id: number) {
   if (!CARRIER_NAME.test(tag) || !Number.isSafeInteger(id) || id <= 0) throw new Error("expected a core tag and run ID");
@@ -306,7 +315,7 @@ function prepareFromRun(root: string, tag: string, id: number) {
   const commit = git(root, ["rev-parse", "--verify", "refs/tags/" + tag + "^{commit}"]);
   const base = git(root, ["rev-parse", "HEAD"]);
   const clean = () => {
-    if (git(root, ["status", "--porcelain"]) || git(root, ["rev-parse", "HEAD"]) !== base || api("commits/main").sha !== base) {
+    if (git(root, ["status", "--porcelain", "--untracked-files=normal"]) || git(root, ["rev-parse", "HEAD"]) !== base || api("commits/main").sha !== base) {
       throw new Error("prepare in a clean checkout of current main");
     }
   };
@@ -326,6 +335,7 @@ function prepareFromRun(root: string, tag: string, id: number) {
     }
     clean();
     assertFollowUp(load(), id, tag, commit, proof);
+    checkFollowUpBytes(directory, tag, proof.starterCarrier);
     return { tag, commit, base, run: id, attempt: 1, changed: prepareReleasedInputs(root, directory), ci: "full" };
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
