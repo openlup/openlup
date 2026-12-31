@@ -193,7 +193,7 @@ describe("the blocking registry tutorial after publication", () => {
     expect(waitStep).toContain("RELEASE_TAG: ${{ inputs.release_tag || github.event.workflow_run.head_branch }}");
     expect(waitStep).toContain("EVENT_NAME: ${{ github.event_name }}");
     expect(waitStep).toContain("        timeout-minutes: 31\n");
-    expect(waitStep).toContain("        run: node scripts/packages/wait-npm-release-set.mjs\n");
+    expect(waitStep).toContain("        run: node scripts/packages/wait-npm-release-set.mjs --warm-postgres\n");
 
     const directory = mkdtempSync(join(tmpdir(), "openlup-registry-wait-"));
     try {
@@ -820,4 +820,31 @@ describe("image attestation verification", () => {
       expect(readFileSync(join(directory, "arguments"), "utf8")).toContain("--signer-workflow\nopenlup/openlup/.github/workflows/registry-tutorial.yml\n");
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
+});
+
+it("reports visibility by predicate, observes retry-after and never combines passes", async () => {
+  const traces: string[] = [];
+  let time = 0, calls = 0, active = 0, peak = 0;
+  const version = "1.26.0";
+  const result = await waitForPublishedSet({
+    releaseTag: "openlup-core-v" + version, packages: ["@openlup/core", "@openlup/platform", "@openlup/outbox"],
+    now: () => time, sleep: async ms => { time += ms; }, log: line => traces.push(line),
+    fetchImpl: async (url, init) => {
+      active++;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active--;
+      if (init?.method === "HEAD") return new Response(null, { status: time === 12000 ? 404 : 200 });
+      if (String(url).endsWith("core") && !calls++) return new Response(null, { status: 429, headers: { "retry-after": "12" } });
+      return Response.json({ "dist-tags": { latest: time === 22000 ? "old" : version },
+        versions: { [version]: { version, dist: { tarball: "https://example.test/hidden" } } } });
+    },
+  });
+  expect(result.ready).toBe(true);
+  expect([time, peak]).toEqual([37000, 3]);
+  expect(traces.join("")).not.toContain("hidden");
+  const rows = traces.map(line => JSON.parse(line));
+  expect(rows).toContainEqual(expect.objectContaining({ probe: "tarball", result: "http-404" }));
+  expect(rows).toContainEqual(expect.objectContaining({ probe: "latest", result: "wrong-tag" }));
+  expect(rows).toContainEqual(expect.objectContaining({ probe: "version", lastFailureMs: 0, firstSuccessMs: 12000 }));
 });

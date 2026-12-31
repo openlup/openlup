@@ -7,7 +7,7 @@ import { env as processEnv } from "node:process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { excludedToolingTests } from "../ci-test-scope.mjs";
-import { assertStarterCarriersAppendOnly, assertTaggedStarterSnapshots, checkStarterCarrier, checkStarterCarriers,
+import { assertFollowUp, assertStarterCarriersAppendOnly, assertTaggedStarterSnapshots, checkStarterCarrier, checkStarterCarriers,
   firstSnapshotDifference, prepareReleasedInputs, snapshotBytesDifference, STARTER_CARRIER_ROOT, verifyCommittedSnapshots, verifyPublishedPairs } from "./starter-carrier.ts";
 import { resolveDocumentationBase } from "../documentation-git.ts";
 import { assertComparisonBase } from "../oss-published-tree-check.ts";
@@ -1058,4 +1058,20 @@ it("DH3-3: mixed mismatches give each carrier its own remedy and the printed ref
   put(tree, preparedPath, released);
   commit(tree, "restore released bytes");
   expect(run(["verify-committed"], tree).status).toBe(0);
+});
+
+it("binds starter follow-up to a successful first attempt and the tagged integration", () => {
+  const repository = { full_name: "openlup/openlup" };
+  const run = { id: 1, run_attempt: 1, conclusion: "success", path: ".github/workflows/registry-tutorial.yml",
+    event: "workflow_run", head_branch: "main", repository, head_repository: repository };
+  const pass = { result: "PASS" };
+  const proof = { tag: "openlup-core-v1.26.0", tagCommit: "a".repeat(40), ...pass, upgrade: pass, schemaUpgrade: pass, canary: pass };
+  const check = (input = run, receipt = proof) => assertFollowUp(input, 1, proof.tag, proof.tagCommit, receipt);
+  check();
+  check({ ...run, event: "workflow_dispatch" });
+  for (const patch of [{ id: 2 }, { run_attempt: 2 }, { conclusion: "failure" }, { head_branch: "topic" }, { path: "other" },
+    { head_repository: { full_name: "other/repo" } }]) expect(() => check({ ...run, ...patch })).toThrow(/unverified/u);
+  for (const patch of [{ tagCommit: "b".repeat(40) }, { tag: "other" }, { canary: { result: "FAIL" } }]) {
+    expect(() => check(run, { ...proof, ...patch })).toThrow(/qualification/u);
+  }
 });

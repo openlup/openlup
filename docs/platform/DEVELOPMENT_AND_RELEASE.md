@@ -584,8 +584,17 @@ determines the publishable set. Source snapshots are separate. The sequence is:
 6. Observe package-workflow success and verify the exact registry version,
    integrity and provenance before offering adoption. A release success alone
    cannot prove npm success.
-7. After a publication-triggered qualification passes, download
-   `starter-inputs-patch` from the same run and apply it with `git apply` in a fresh contribution worktree
+7. After a successful first attempt, fetch the published tag and start in a
+   clean contribution worktree at the current main commit. Run
+   `node scripts/packages/starter-carrier.ts prepare-from-run <tag> <run-id>`.
+   This downloads the registry tutorial receipt and carrier from the same
+   run, checks the tag commit and generates the pair and inventories locally.
+   It leaves existing identical inputs untouched. Reconcile any existing
+   contribution for this tag and commit before opening a PR. Keep full CI
+   for both generated and mixed changes. No check is waived by the generator.
+   A rerun needs manual artifact provenance verification because names can
+   refer to different attempts. As a fallback after verifying the attempt,
+   download `starter-inputs-patch` from the same run and apply it with `git apply` in a fresh contribution worktree
    based on `main`. The patch contains the original manifest and lock plus
    both inventory updates. If the branch has moved and the patch no longer
    applies, or if you ran qualification manually, use the original
@@ -601,7 +610,16 @@ workflow runs trusted default-branch code after checking the release tag's
 commit against the completed publication run. A maintainer may also dispatch
 it from the default branch for an existing core release tag. The tutorial
 reads the tagged page and waits up to thirty minutes for the matching npm set;
-automatic runs also require core's `latest` to match. The tutorial is blocking
+automatic runs also require core's `latest` to match.
+Each pass checks up to three packages concurrently and requires all predicates
+to hold in that pass. Read `npmVisibility` log rows by package and probe.
+The first success and last preceding failure bound observed visibility.
+Times start at polling. Join publisher completion timestamps separately when
+available. The same runner warms the pinned PostgreSQL image in parallel
+and checks its digest again before starting the service. Compare the
+`registrySetup` durations for overlap. A failed warmup still requires the
+normal pinned pull. Never start the consumer from a partial response.
+The tutorial is blocking
 after two green release runs: a failure fails its own workflow run and reports
 to the maintainer; a propagation timeout warns and defers the tutorial. It runs
 after publication and cannot affect it. The separate `exact-set-qualification`
