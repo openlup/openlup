@@ -230,17 +230,21 @@ describe.each([['supplements', 'coffee'], ['coffee', 'supplements']] as const)('
     const { orderRef } = orders[0]!, small = new Pool({ connectionString: runtimeUrl, max: 2 }), store = createPostgresOutboxStore(small);
     const late = 'public.outbox_events WHERE aggregate_id=$1 AND event_type=\'commerce.order.paid.email\'';
     await owner.query(`UPDATE ${late.replace(' WHERE', " SET status='pending',processed_at=NULL,attempts=2,available_at=now()+interval '1 hour' WHERE")}`, [orderRef]);
-    const returned = vi.fn();
+    const returned = vi.fn(), rivalClaim = vi.fn(async () => []);
     try {
-      const claims = [0, 1].map(() => ownOrderMail(small, { ...store,
+      const rival = ownOrderMail(small, { ...store, claimBatch: rivalClaim }, own[other]);
+      const first = ownOrderMail(small, { ...store,
         // The row falls due only for the claim, as one that is written after the lock.
         async claimBatch() { return [{ id: (await owner.query(`SELECT id FROM ${late}`, [orderRef])).rows[0].id, metadata: { claimToken: randomUUID() } }] as never; },
         async releaseUnprocessed(rows: { eventId: string }[]) {
           // The lock is still held, so no other claim can be under way.
           returned((await small.query("SELECT pg_try_advisory_xact_lock(hashtextextended('starter-order-mail',0)) AS free")).rows[0].free, rows.length);
+          // Start the competing claim before rollback, even when its connection opens late.
+          expect(await rival.claimBatch(paid)).toEqual([]);
           return rows.length as never;
-        } } as never, own[other]).claimBatch(paid));
-      expect(await Promise.all(claims)).toEqual([[], []]);
+        } } as never, own[other]);
+      expect(await first.claimBatch(paid)).toEqual([]);
+      expect(rivalClaim).not.toHaveBeenCalled();
       expect(returned.mock.calls).toEqual([[false, 1]]);
     } finally { await small.end(); }
   }));
