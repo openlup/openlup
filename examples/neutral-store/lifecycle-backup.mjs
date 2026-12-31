@@ -220,12 +220,15 @@ export function parseExternalDbUrl(raw) {
   const trimmed = String(raw ?? '').trim(), parsed = URL.parse(trimmed), database = parsed?.pathname.replace(/^\/+/u, '') ?? '';
   if (!trimmed || (parsed?.protocol !== 'postgresql:' && parsed?.protocol !== 'postgres:') || !parsed.hostname || !database
     || [...parsed.searchParams.keys()].some(key => key.toLowerCase() === 'options')) throw invalidUrl();
-  let queryPassword, password;
+  let queryPassword, password, finalSslMode;
   for (const [key, value] of [...parsed.searchParams.entries()]) {
     const lower = key.toLowerCase();
     if (lower === 'password') { queryPassword = value; parsed.searchParams.delete(key); }
     else if (lower === 'uselibpqcompat') parsed.searchParams.delete(key);
-    else if (lower === 'sslmode' && value.toLowerCase() === 'no-verify') { parsed.searchParams.delete(key); parsed.searchParams.set('sslmode', 'require'); }
+    else if (lower === 'sslmode') { finalSslMode = value; parsed.searchParams.delete(key); }
+  }
+  if (finalSslMode !== undefined) {
+    parsed.searchParams.set('sslmode', finalSslMode.toLowerCase() === 'no-verify' ? 'require' : finalSslMode);
   }
   try { password = parsed.password ? decodeURIComponent(parsed.password) : queryPassword; } catch { throw invalidUrl(); }
   parsed.password = '';
@@ -572,6 +575,7 @@ async function reconcileExternalRuntimeGrants(db, facts, databaseName, runtimeRo
       WHERE r.rolname = $1 AND u.rolname = current_user AND m.admin_option
     ) AS has_admin,
     count(m.roleid)::int AS edge_count,
+    count(m.roleid) FILTER (WHERE m.grantor <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user))::int AS other_grantor_edges,
     coalesce(bool_or(m.admin_option), false) AS has_admin_opt,
     coalesce(bool_or(m.inherit_option), false) AS has_inherit_opt,
     coalesce(bool_or(m.set_option), false) AS has_set_opt
@@ -587,15 +591,20 @@ async function reconcileExternalRuntimeGrants(db, facts, databaseName, runtimeRo
   }
   for (const spec of runtimeGroupSpecs) {
     const state = await readGroupState(spec.group);
-    if (state && !isExact(state, spec) && state.has_admin_opt === false && (facts.is_superuser || state.has_admin)) {
+    const safeToGrant = state && !isExact(state, spec) && state.other_grantor_edges === 0
+      && state.has_admin_opt === false && (spec.inherit || state.has_inherit_opt === false);
+    if (safeToGrant && (facts.is_superuser || state.has_admin)) {
       await db.query(`GRANT ${pg.escapeIdentifier(spec.group)} TO ${runtimeIdent} WITH ADMIN FALSE, INHERIT ${spec.inherit ? 'TRUE' : 'FALSE'}, SET TRUE${facts.is_superuser ? '' : ` GRANTED BY ${loginIdent}`}`).catch(() => {});
     }
   }
   const missingSql = [];
   if (!(await readConnect())) missingSql.push(`GRANT CONNECT ON DATABASE ${dbIdent} TO ${runtimeIdent};`);
   for (const spec of runtimeGroupSpecs) {
-    if (!isExact(await readGroupState(spec.group), spec)) {
-      missingSql.push(`GRANT ${pg.escapeIdentifier(spec.group)} TO ${runtimeIdent} WITH ADMIN FALSE, INHERIT ${spec.inherit ? 'TRUE' : 'FALSE'}, SET TRUE;`);
+    const finalState = await readGroupState(spec.group);
+    if (!isExact(finalState, spec)) {
+      const groupIdent = pg.escapeIdentifier(spec.group);
+      if (finalState?.edge_count > 0) missingSql.push(`REVOKE ${groupIdent} FROM ${runtimeIdent};`);
+      missingSql.push(`GRANT ${groupIdent} TO ${runtimeIdent} WITH ADMIN FALSE, INHERIT ${spec.inherit ? 'TRUE' : 'FALSE'}, SET TRUE;`);
     }
   }
   if (missingSql.length) {
@@ -666,10 +675,10 @@ async function loadExternalBackup(options, tools) {
       await holdStoreJobs(db, configuration, { reason: 'transfer', backupAt: manifest.createdAt, fenceWebhooks: true });
       holdWritten = true;
       if (targetIsEmpty || currentMarker !== manifest.databaseMarker) await db.query(`COMMENT ON DATABASE ${pg.escapeIdentifier(databaseName)} IS ${pg.escapeLiteral(manifest.databaseMarker)}`);
-      await reconcileExternalRuntimeGrants(db, facts, databaseName, runtimeRole, pg, again);
       const swaps = [{ name: 'catalogue-builds', staged: stagedBuilds }];
       if (stagedMedia) for (const entry of await readdir(stagedMedia)) if (!ignoredDataEntries.test(entry)) swaps.push({ name: entry, staged: resolve(stagedMedia, entry) });
       await swapDirectories(dataDir, swaps);
+      await reconcileExternalRuntimeGrants(db, facts, databaseName, runtimeRole, pg, again);
       say(`Restored ${basename(file)} into database ${databaseName}. Recurring jobs and provider webhooks are held until released with \`./lifecycle jobs release\`.`);
     } finally { await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
   });

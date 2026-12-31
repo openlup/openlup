@@ -493,6 +493,19 @@ test('installationFailure surfaces allowlisted qualified-admin and PG/TLS diagno
   assert.match(roleRefusal.fix, /deployment guide/u);
   assert.equal(roleRefusal.observed.includes(secretLeak), false);
 
+  const periodDelimited = installationFailure(new Error(`qualified PostgreSQL installation refused: checkout_owner_predecessor_unverified. ${secretLeak}`));
+  assert.match(periodDelimited.observed, /\bcheckout_owner_predecessor_unverified\b/u);
+  assert.match(periodDelimited.fix, /deployment guide/u);
+  assert.equal(periodDelimited.observed.includes(secretLeak), false);
+
+  const realProfileCode = installationFailure(new Error('qualified-admin PostgreSQL refused: control_plane_root_undeclared'));
+  assert.match(realProfileCode.observed, /\bcontrol_plane_root_undeclared\b/u);
+  assert.match(realProfileCode.fix, /--target render/u);
+
+  const realRoleCode = installationFailure(new Error('qualified-admin PostgreSQL refused: admin_role_flags_differ'));
+  assert.match(realRoleCode.observed, /\badmin_role_flags_differ\b/u);
+  assert.match(realRoleCode.fix, /deployment guide/u);
+
   const genericQualified = installationFailure(new Error('qualified-admin PostgreSQL refused: invalid_selection'));
   assert.match(genericQualified.observed, /\binvalid_selection\b/u);
   assert.match(genericQualified.fix, /qualified-admin/u);
@@ -528,7 +541,7 @@ test('parseExternalDbUrl normalizes uselibpqcompat and sslmode=no-verify for lib
   const renderUrl = 'postgresql://openlup:pw123@dpg-example-a:5432/store?uselibpqcompat=true&sslmode=require&connect_timeout=5';
   const parsedRender = parseExternalDbUrl(renderUrl);
   assert.equal(parsedRender.connectionString, renderUrl);
-  assert.equal(parsedRender.safeUrl, 'postgresql://openlup@dpg-example-a:5432/store?sslmode=require&connect_timeout=5');
+  assert.equal(parsedRender.safeUrl, 'postgresql://openlup@dpg-example-a:5432/store?connect_timeout=5&sslmode=require');
   assert.equal(parsedRender.pgEnv.PGPASSWORD, 'pw123');
 
   const noVerifyUrl = 'postgresql://openlup:pw123@dpg-example-a:5432/store?SSLMODE=NO-VERIFY&USELIBPQCOMPAT=TRUE';
@@ -541,6 +554,11 @@ test('parseExternalDbUrl normalizes uselibpqcompat and sslmode=no-verify for lib
   assert.equal(parsedVerifyFull.connectionString, verifyFullUrl);
   assert.equal(parsedVerifyFull.safeUrl, 'postgresql://openlup@dpg-example-a:5432/store?sslmode=verify-full');
   assert.equal(parsedVerifyFull.pgEnv.PGPASSWORD, 'qpw');
+
+  const duplicateSslMode = 'postgresql://openlup:pw123@dpg-example-a:5432/store?sslmode=no-verify&sslmode=verify-full';
+  const parsedDuplicate = parseExternalDbUrl(duplicateSslMode);
+  assert.equal(parsedDuplicate.connectionString, duplicateSslMode);
+  assert.equal(parsedDuplicate.safeUrl, 'postgresql://openlup@dpg-example-a:5432/store?sslmode=verify-full');
 });
 
 test('lifecycle install --target and restore --runtime-role validate arguments before connecting', { timeout: childTestTimeoutMs }, async t => {
@@ -562,6 +580,13 @@ test('lifecycle install --target and restore --runtime-role validate arguments b
       assert.notEqual(renderNoBootstrap.status, 0, extraArgs.join(' '));
       assert.match(renderNoBootstrap.stderr, /starter_external_install_roles_required/u, extraArgs.join(' '));
     }
+
+    // Env-only OPENLUP_INSTALL_TARGET enters external installation (never falling through to Compose).
+    const envOnlyTarget = await children.run(process.execPath, [
+      'lifecycle.mjs', 'install',
+    ], { cwd: directory, env: { PATH: env.PATH ?? '', OPENLUP_INSTALL_TARGET: 'render' } });
+    assert.notEqual(envOnlyTarget.status, 0);
+    assert.match(envOnlyTarget.stderr, /starter_external_database_url_invalid/u);
 
     for (const badRole of ['pg_monitor', 'service_role', 'PUBLIC', 'bad-role!']) {
       const badRuntime = await children.run(process.execPath, [

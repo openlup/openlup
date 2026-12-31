@@ -770,8 +770,27 @@ it('isolates dual external PG16 stores, transfers Store A across DBs with webhoo
   ])).rejects.toMatchObject({
     stderr: expect.stringMatching(/starter_restore_runtime_grants_required[\s\S]*GRANT "service_role" TO "ungranted_runtime" WITH ADMIN FALSE, INHERIT TRUE, SET TRUE;/u),
   });
+  // Data directory swap completes before grant verification so running the printed GRANT SQL makes runtime startable immediately.
+  expect(await readFile(join(dirLimited, 'media/logo.txt'), 'utf8')).toBe('store-a-media-v1\n');
+
+  // Negative control 2: incompatible edge from another grantor is NOT mutated with a duplicate edge and emits REVOKE + GRANT.
+  const wrongEdgeOp = new Pool({ connectionString: dbUrlFor('op_operator', 'postgres') });
+  try {
+    await wrongEdgeOp.query('GRANT anon TO ungranted_runtime WITH ADMIN FALSE, INHERIT TRUE, SET TRUE GRANTED BY op_operator');
+  } finally { await wrongEdgeOp.end(); }
+  await expect(runCli([
+    'restore', archiveA, '--database-url', urlXMigrator, '--data-dir', dirTransfer,
+    '--configuration', configA.id, '--runtime-role', 'ungranted_runtime',
+  ])).rejects.toMatchObject({
+    stderr: expect.stringMatching(/starter_restore_runtime_grants_required[\s\S]*REVOKE "anon" FROM "ungranted_runtime"; GRANT "anon" TO "ungranted_runtime" WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;/u),
+  });
+  const anonEdges = (await admin.query(`SELECT grantor.rolname AS grantor FROM pg_catalog.pg_auth_members m
+    JOIN pg_catalog.pg_roles r ON r.oid = m.roleid JOIN pg_catalog.pg_roles u ON u.oid = m.member
+    JOIN pg_catalog.pg_roles grantor ON grantor.oid = m.grantor
+    WHERE r.rolname = 'anon' AND u.rolname = 'ungranted_runtime'`)).rows;
+  expect(anonEdges).toEqual([{ grantor: 'op_operator' }]);
   await admin.query('DROP DATABASE dual_store_limited_restore WITH (FORCE)');
-  await admin.query('REVOKE CONNECT ON DATABASE dual_store_a_transfer FROM fresh_bare_runtime');
+  await admin.query('REVOKE CONNECT ON DATABASE dual_store_a_transfer FROM fresh_bare_runtime, ungranted_runtime');
   for (const role of ['fresh_bare_runtime', 'ungranted_runtime', 'limited_restorer']) {
     await admin.query(`DROP ROLE ${role}`);
   }
@@ -860,7 +879,6 @@ it('installs on simulated Render Managed PG16 with --target render and surfaces 
       'lifecycle.mjs', 'install', '--json',
       '--configuration', primaryConfig.id,
       '--database-url', renderMigratorUrl,
-      '--bootstrap-login', 'render_bootstrap',
       '--runtime-login', 'render_runtime',
       '--restore-login', 'render_restore',
       '--data-dir', renderDir,
@@ -875,7 +893,7 @@ it('installs on simulated Render Managed PG16 with --target render and surfaces 
   expect(refusedReport.state).toBe('violated');
   expect(refusedReport.exitCode).toBe(2);
   expect(refusedReport.findings[0]?.code).toBe('starter_installation_failed');
-  expect(refusedReport.findings[0]?.observed).toContain('(actual_login_or_owner_mismatch)');
+  expect(refusedReport.findings[0]?.observed).toContain('(canonical_default_privileges_required)');
   expect(refusedReport.findings[0]?.fix).toContain('--target render');
   expect(failedStdout).not.toContain(password);
 

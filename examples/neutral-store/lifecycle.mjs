@@ -33,7 +33,7 @@ const lifecycleHelp = [
   'Configuration & Settings:\n  settings <list|show|explain|check|diff|preview> [args...]\n  catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json]\n  delivery [preview <mode> | apply <mode> <revision>] --configuration <id>\n  ownership  |  origin  |  refusals [--json]',
   `Readiness & Proof:\n  readiness [--configuration <id>] [--target <name>] [--checkout <selection.json>] [--json]\n  verify [--checkout <selection.json>] [--json]\n  proof [--checkout] [--scenario <id>] [--json]  |  proof fixture [--scenario <id> [--width <pixels>]] [--target-url <url>] [--json]\n  ${proofUsage} [--json]  |  ${markDisposableUsage}\n  preview --states --json  |  browser [Playwright selection flags]`,
   'Operations & Jobs:\n  jobs [status | hold | release <held-since>] [--database-url <url>] [--configuration <id>] [--reason transfer|restored] [--fence-webhooks] [--json]\n  order-evidence <order-uuid> --configuration <id>  |  activation-gaps --configuration <id> [--cursor <position>]  |  repair-activation <order-uuid> --configuration <id>\n  checkout-recovery --configuration <id> --database-url <runtime-url>  |  checkout-recovery --configuration <id> --preview\n  care|renewal|mail-status|mail-reconcile --configuration <id> --database-url <runtime-url>\n  renewal-result --configuration <id> --operation <renewal-id> --reference <provider-payment> --operator <name> --reason <text>',
-  'Backup & Upgrade:\n  backup [--stop] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--out <file>]\n  restore <file> [--from <store>] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--fence-webhooks]\n  upgrade --to <version> [--plan | --rehearse]  |  upgrade --survival',
+  'Backup & Upgrade:\n  backup [--stop] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--out <file>]\n  restore <file> [--from <store>] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--runtime-role <role>] [--fence-webhooks]\n  upgrade --to <version> [--plan | --rehearse]  |  upgrade --survival',
 ].join('\n\n') + '\n';
 
 function run(executable, argv, input, toStderr = false) {
@@ -684,7 +684,8 @@ if (command === 'refusals') {
       trustedControlPlane: take('--trusted-control-plane'), dataDir: take('--data-dir'),
     };
     const envInstallUrl = env.OPENLUP_INSTALL_DATABASE_URL?.trim() || (!runtimeMounted() ? env.DATABASE_URL?.trim() : undefined);
-    const externalInstall = Object.values(ext).some(v => v !== undefined) || Boolean(envInstallUrl);
+    const envInstallTarget = env.OPENLUP_INSTALL_TARGET?.trim() || undefined;
+    const externalInstall = Object.values(ext).some(v => v !== undefined) || Boolean(envInstallUrl) || Boolean(envInstallTarget);
     const selected = lifecycleOptions(rest) ?? (externalInstall ? env.OPENLUP_CONFIGURATION?.trim() || undefined : undefined);
     stage = '/configuration';
     const [installation, owner] = await Promise.all([
@@ -711,7 +712,7 @@ if (command === 'refusals') {
       if (trustedRoles && (!trustedRoles.length || trustedRoles.some(name => !name)))
         throw refusal('starter_external_install_roles_required', '--trusted-control-plane', 'Trusted control-plane roles must be a non-empty comma-separated list of role names.',
           'An empty or comma-only trusted control-plane value cannot declare provider roles.', 'Pass a comma-separated list of role names to --trusted-control-plane or omit it.', 'Repeat `./lifecycle install`.');
-      const target = ext.target ?? (env.OPENLUP_INSTALL_TARGET?.trim() || undefined);
+      const target = ext.target ?? envInstallTarget;
       const operatorLogin = ext.operatorLogin ?? (env.OPENLUP_OPERATOR_ROLE?.trim() || undefined), bootstrapLogin = ext.bootstrapLogin ?? (env.OPENLUP_BOOTSTRAP_ROLE?.trim() || undefined), dataDir = ext.dataDir ?? (env.OPENLUP_DATA_DIR?.trim() || undefined);
       packs = await installation.installExternalPostgres(config, {
         databaseUrl: ext.databaseUrl ?? envInstallUrl ?? '', roleMode: ext.roleMode ?? (env.OPENLUP_INSTALL_ROLE_MODE?.trim() || 'installer-managed'),

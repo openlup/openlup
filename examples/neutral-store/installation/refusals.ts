@@ -13,13 +13,20 @@ export const infrastructure = {
 // The migration runner's final check. Its message carries no database content.
 const inventoryMismatch = /\bobject inventory SHA-256 mismatch\b/u;
 // Strict allowlist for safe snake_case qualified-admin admission codes (never echoes raw text or URLs).
-const qualifiedRefusal = /^qualified(?:-admin)? PostgreSQL(?: installation)? refused: ([a-z0-9_]+)(?::|$)/u;
+const qualifiedRefusal = /^qualified(?:-admin)? PostgreSQL(?: installation)? refused: ([a-z0-9_]+)(?::|\.|$)/u;
 const profileRefusalCodes = new Set([
   'bootstrap_login_not_superuser', 'unexpected_control_plane_roles',
   'invalid_control_plane_declaration', 'unexpected_role_memberships',
-  'actual_login_or_owner_mismatch', 'canonical_default_privileges_required', 'outside_role_has_host_authority',
+  'control_plane_root_undeclared', 'control_plane_role_missing',
+  'control_plane_bootstrap_flags_differ', 'control_plane_grantor_undeclared',
+  'control_plane_membership_missing', 'protected_membership_graph_differs',
+  'canonical_default_privileges_required', 'outside_role_has_host_authority',
 ]);
 const roleRefusalPrefixes = ['restore_login_', 'checkout_owner_', 'migration_login_', 'runtime_login_'] as const;
+const roleRefusalCodes = new Set([
+  'admin_role_flags_differ', 'role_flags_differ_from_qualified_profile',
+  'required_role_missing', 'principal_alias_not_permitted', 'actual_login_or_owner_mismatch',
+]);
 const tlsErrorCodes = new Set([
   'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN',
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID',
@@ -38,7 +45,7 @@ function qualifiedAdmissionFix(code: string): string {
   if (profileRefusalCodes.has(code)) {
     return 'Pass --target render (or set OPENLUP_INSTALL_TARGET=render) for Render Managed PostgreSQL 16, set --bootstrap-login / OPENLUP_BOOTSTRAP_ROLE to the provider-provisioned database owner role, or declare provider control-plane roles with --trusted-control-plane / OPENLUP_TRUSTED_CONTROL_PLANE.';
   }
-  if (roleRefusalPrefixes.some(prefix => code.startsWith(prefix))) {
+  if (roleRefusalCodes.has(code) || roleRefusalPrefixes.some(prefix => code.startsWith(prefix))) {
     return 'Verify the flags, ownership, and memberships for the corresponding database role against the deployment guide before retrying.';
   }
   return 'Verify the qualified-admin role flags, memberships, and target profile against the deployment guide before retrying.';

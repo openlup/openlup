@@ -884,11 +884,14 @@ export async function bootstrapExternalPostgres(config: StoreConfig, options: Ex
       'Set OPENLUP_BOOTSTRAP_ROLE (or pass --bootstrap-login <role>) to the Render-provisioned owner role that created the OpenLup roles.', 'Repeat `./lifecycle install`.');
   const migrations = await import('@openlup/platform/migrations');
   if (typeof migrations.createPlatformPostgresMigrationRunner !== 'function'
-    || (target === 'render' && !Array.isArray(migrations.renderControlRoles)))
+    || (target === 'render' && !Array.isArray(migrations.renderControlRoles))
+    || (target === 'rds' && !Array.isArray(migrations.rdsControlRoles)))
     throw refusal('starter_installation_binding_required', 'installation/install.ts',
       target === 'render'
         ? 'The installed @openlup/platform package lacks Render managed PostgreSQL 16 migration support.'
-        : 'The installed @openlup/platform package lacks the qualified migration runner.',
+        : target === 'rds'
+          ? 'The installed @openlup/platform package lacks RDS PostgreSQL 16 control-plane role support.'
+          : 'The installed @openlup/platform package lacks the qualified migration runner.',
       'External installation requires the pinned @openlup/platform/migrations contract.', 'Install the pinned @openlup/platform version, then retry.');
   const { default: pg } = await import('pg'), progress = options.progress ?? process.stdout;
   const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url))), configuredDataDir = options.dataDir?.trim() || env.OPENLUP_DATA_DIR?.trim();
@@ -936,7 +939,8 @@ export async function bootstrapExternalPostgres(config: StoreConfig, options: Ex
     } else { assertInstallTarget(facts.marker, config); await admitInstallation(preflight, config); }
   }, () => preflight.end());
   const trustedControlPlane = options.trustedControlPlane
-    ?? (target === 'render' ? { roleNames: migrations.renderControlRoles } : undefined);
+    ?? (target === 'render' ? { roleNames: migrations.renderControlRoles }
+      : target === 'rds' ? { roleNames: migrations.rdsControlRoles } : undefined);
   const shared = {
     generation: 'qualified-admin' as const,
     ...(target === 'render' ? { target: 'render' as const, layout: 'managed-pg16' as const }
