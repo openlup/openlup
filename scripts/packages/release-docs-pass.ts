@@ -759,7 +759,7 @@ export function forecastUpgrade(root: string, version: string, text: string, max
     const capacity = spare < 0.05 || typicalCuts < 2 ? "escalate" : spare < 0.10 || typicalCuts < 10 ? "warn" : "ok";
     return { path, files: pages.size, packed, bytes, remaining, typicalCuts, capacity };
   };
-  const current = measure(own, pinGuideReleaseLinks(text, version, isUpgradeVersion));
+  const current = measure(own, text);
   const [major, minor] = version.split(".");
   const next = major + "." + (Number(minor) + 1) + ".0";
   for (const [file, data] of pages) pages.set(file, Buffer.from(pinGuideReleaseLinks(data.toString(), next, isUpgradeVersion)));
@@ -1103,7 +1103,8 @@ export function forecastSet(root: string, version: string) {
     root, version, since, fragments: parsePackagesConfig(readFileSync(join(root, PACKAGES_CONFIG_PATH), "utf8")).packages
       .filter(entry => entry.publish).flatMap(entry => readChangelogFragments(root, entry.directory)),
   });
-  return { allowance, ...forecastUpgrade(root, version, text, allowance.to) };
+  const page = prepared ? text : pinGuideReleaseLinks(text, version, isUpgradeVersion);
+  return { allowance, ...forecastUpgrade(root, version, page, allowance.to) };
 }
 
 export function formatReleaseDocumentation(listing: ReleaseDocumentationListing): string {
