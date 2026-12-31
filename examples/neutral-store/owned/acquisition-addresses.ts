@@ -1,4 +1,4 @@
-import type { AcquisitionAddressReference } from '@openlup/platform/marketing/contracts';
+import type { AcquisitionAddressReference } from '@openlup/platform/marketing/read-contracts';
 import type { Localized } from '../shared/config.ts';
 
 /** Adopter-owned fictional registry, loaded by the marked install connection only.

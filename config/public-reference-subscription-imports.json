@@ -2,6 +2,7 @@
   "description": "Closed first-party imports of the disposable subscription browser profile; the static profile remains separately closed.",
   "files": [
     "packages/core/dist/commerce-status/index.js",
+    "packages/platform/dist/catalog/contracts/fields.js",
     "packages/platform/dist/catalog/contracts/sellable.js",
     "packages/platform/dist/catalog/read-contracts/index.js",
     "packages/platform/dist/catalog/sellableSchemas.js",

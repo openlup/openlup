@@ -26,6 +26,7 @@ function browserEntryKeysMatch(packageName: string, browserEntries: PackBudget["
   const declared = packageName === "@openlup/platform" ? [
     ...Object.entries(PLATFORM_MODULE_GRAPH).filter(([, module]) => "contracts" in module && module.contracts).map(([name]) => `./${name}/contracts`),
     "./payments/read-contracts",
+    "./subscriptions/read-contracts",
     ...platformBrowserRuntimeAllowlist,
   ].sort() : [];
   const actual = Object.keys(browserEntries).sort();

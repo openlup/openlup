@@ -4158,6 +4158,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/api/catalog-quantities.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/api/catalog.api.md",
       "class": "public-output"
     },
@@ -4515,6 +4519,10 @@
     },
     {
       "path": "packages/core/src/catalog/quantities.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/catalog/quantities/index.ts",
       "class": "public-output"
     },
     {
@@ -5570,6 +5578,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/api/subscriptions-read-contracts.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/api/subscriptions-retention.api.md",
       "class": "public-output"
     },
@@ -6167,6 +6179,10 @@
     },
     {
       "path": "packages/platform/src/catalog/contracts/draftV3.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/catalog/contracts/fields.ts",
       "class": "public-output"
     },
     {
@@ -11359,6 +11375,10 @@
     },
     {
       "path": "packages/platform/src/subscriptions/postgresWinback.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/subscriptions/read-contracts/index.ts",
       "class": "public-output"
     },
     {

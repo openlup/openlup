@@ -148,27 +148,8 @@ export * from "./subscriptionProfile.js";
 ## dist/catalog/quantities.d.ts
 
 ```ts
-/** A physical quantity uses positive decimal strings; its dimension never changes.
- * @experimental
- */
-export type CatalogQuantityDimension = "mass" | "volume" | "count";
-/** @experimental */
-export interface CatalogQuantity {
-    dimension: CatalogQuantityDimension;
-    unscaled: string;
-    scale: number;
-    unit: string;
-}
-/** @experimental */
-export type CatalogCanonicalUnit = "openlup:g" | "openlup:ml" | "openlup:piece";
-/** Exact decimal multiplier to the dimension's canonical unit.
- * @experimental
- */
-export interface CatalogUnitFactor {
-    canonicalUnit: CatalogCanonicalUnit;
-    unscaled: string;
-    scale: number;
-}
+import type { CatalogQuantityDimension, CatalogQuantity, CatalogCanonicalUnit, CatalogUnitFactor } from "./quantities/index.js";
+export type { CatalogQuantityDimension, CatalogQuantity, CatalogCanonicalUnit, CatalogUnitFactor } from "./quantities/index.js";
 /** @experimental */
 export interface CatalogQuantityUnit {
     code: string;
@@ -201,6 +182,31 @@ export declare function canonicalizeCatalogQuantity(input: CatalogQuantity, unit
 export declare function compareCatalogQuantities(left: CatalogQuantity, right: CatalogQuantity, units?: readonly CatalogQuantityUnit[]): -1 | 0 | 1;
 /** @experimental */
 export declare function convertCatalogQuantity(input: CatalogQuantity, target: string, units?: readonly CatalogQuantityUnit[]): CatalogQuantity;
+```
+## dist/catalog/quantities/index.d.ts
+
+```ts
+/** A physical quantity uses positive decimal strings; its dimension never changes.
+ * @experimental
+ */
+export type CatalogQuantityDimension = "mass" | "volume" | "count";
+/** @experimental */
+export interface CatalogQuantity {
+    dimension: CatalogQuantityDimension;
+    unscaled: string;
+    scale: number;
+    unit: string;
+}
+/** @experimental */
+export type CatalogCanonicalUnit = "openlup:g" | "openlup:ml" | "openlup:piece";
+/** Exact decimal multiplier to the dimension's canonical unit.
+ * @experimental
+ */
+export interface CatalogUnitFactor {
+    canonicalUnit: CatalogCanonicalUnit;
+    unscaled: string;
+    scale: number;
+}
 ```
 ## dist/catalog/subscriptionProfile.d.ts
 

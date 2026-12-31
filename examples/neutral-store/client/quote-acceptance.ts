@@ -1,5 +1,5 @@
 import { firstOrderNote, isOfferQuoteView } from './live-quote.ts';
-import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/read-contracts';
 import { createCheckoutReview, taxPendingAddress, type CheckoutReviewState } from '../shared/checkout-review.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
 import { resolveProp65Warning } from '../shared/config.ts';

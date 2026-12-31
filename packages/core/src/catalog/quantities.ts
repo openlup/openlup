@@ -1,15 +1,6 @@
-/** A physical quantity uses positive decimal strings; its dimension never changes.
- * @experimental
- */
-export type CatalogQuantityDimension = "mass" | "volume" | "count";
-/** @experimental */
-export interface CatalogQuantity { dimension: CatalogQuantityDimension; unscaled: string; scale: number; unit: string }
-/** @experimental */
-export type CatalogCanonicalUnit = "openlup:g" | "openlup:ml" | "openlup:piece";
-/** Exact decimal multiplier to the dimension's canonical unit.
- * @experimental
- */
-export interface CatalogUnitFactor { canonicalUnit: CatalogCanonicalUnit; unscaled: string; scale: number }
+import type { CatalogQuantityDimension, CatalogQuantity, CatalogCanonicalUnit, CatalogUnitFactor } from "./quantities/index.js";
+export type { CatalogQuantityDimension, CatalogQuantity, CatalogCanonicalUnit, CatalogUnitFactor } from "./quantities/index.js";
+
 /** @experimental */
 export interface CatalogQuantityUnit {
   code: string; dimension: CatalogQuantityDimension; integral: boolean; factor: CatalogUnitFactor;

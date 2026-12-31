@@ -48,6 +48,9 @@ const rootConfigFiles = new Set([
 const briefEntry = '@openlup/platform/lifecycle/contracts';
 const briefImport = `import type { StoreBrief } from '${briefEntry}';`;
 const legacyBriefImport = "import type { StoreBrief } from '@openlup/platform/lifecycle';";
+const addressEntry = '@openlup/platform/marketing/read-contracts';
+const addressImport = `import type { AcquisitionAddressReference } from '${addressEntry}';`;
+const legacyAddressImport = "import type { AcquisitionAddressReference } from '@openlup/platform/marketing/contracts';";
 
 // Only these ordered modules and static dependencies have a known projection.
 // Keep binding order here beside the module order. A new edge requires checking
@@ -64,7 +67,7 @@ const ownedBundles = {
       "import type { QuoteConfiguration } from '../shared/quote-config.ts';",
     ],
     'owned/acquisition-addresses.ts': [
-      "import type { AcquisitionAddressReference } from '@openlup/platform/marketing/contracts';",
+      addressImport,
       "import type { Localized } from '../shared/config.ts';",
     ],
     'owned/subscription-editing.ts': [
@@ -363,12 +366,13 @@ function splitImportsAndBody(ts, source, bundle, modules, managed) {
     const expected = edges[edge++];
     // Upgrades retain owned imports. Merge the old type into the current entry
     // only where this exact binding already belongs in the template.
-    const retainedBrief = expected === briefImport && statement === legacyBriefImport;
-    if (statement !== expected && !retainedBrief)
+    const retainedEntry = expected === briefImport && statement === legacyBriefImport ? briefEntry
+      : expected === addressImport && statement === legacyAddressImport ? addressEntry : undefined;
+    if (statement !== expected && !retainedEntry)
       portRequired(path, 'A dependency, binding or import order differs from the template.');
     if (!node.moduleSpecifier) continue;
     const spec = node.moduleSpecifier.text;
-    const rewritten = retainedBrief ? briefEntry : rewriteSpecifier(spec, bundle);
+    const rewritten = retainedEntry ?? rewriteSpecifier(spec, bundle);
     if (spec.startsWith('./')) {
       const target = modules.get('owned/' + spec.slice(2));
       if (!target || !node.importClause.namedBindings.elements.every(item => !item.propertyName && target.values.has(item.name.text)))

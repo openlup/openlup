@@ -922,7 +922,7 @@ export interface CatalogDefinitionInstallReceipt {
 import type { CatalogDocumentRevisionRef } from "./foundation.js";
 import type { CatalogProductTypeRef, CatalogOptionValue, CatalogQuantity } from "./productTypes.js";
 export declare const CATALOG_DRAFT_MAX_BYTES = 1048576;
-export declare const CATALOG_DRAFT_MAX_PAGE = 100;
+export { CATALOG_DRAFT_MAX_PAGE } from "./fields.js";
 export interface CatalogDraftPayload {
     schemaVersion: 1;
     product: {
@@ -1250,9 +1250,18 @@ export type CatalogDraftPublicationStoredApplyResult = {
     record: CatalogDraftPublicationStoredRecord;
 } | CatalogDraftRefusal;
 ```
+## dist/catalog/contracts/fields.d.ts
+
+```ts
+export declare const CATALOG_DRAFT_MAX_PAGE = 100;
+/** Accepts only GS1 GTIN-8/12/13/14 values with a valid modulo-10 check digit. */
+export declare function isValidGtin(value: string): boolean;
+```
 ## dist/catalog/contracts/foundation.d.ts
 
 ```ts
+import { isValidGtin } from "./fields.js";
+export { isValidGtin };
 /** Portable, payload-free catalog references and identifier authority. */
 export declare const CATALOG_FOUNDATION_CONTRACT_VERSION = "catalog.foundation.v1";
 export interface CatalogDocumentRevisionRef {
@@ -1319,8 +1328,6 @@ export declare class CatalogSkuAuthorityError extends Error {
     readonly code: CatalogSkuAuthorityRefusal;
     constructor(code: CatalogSkuAuthorityRefusal);
 }
-/** Accepts only GS1 GTIN-8/12/13/14 values with a valid modulo-10 check digit. */
-export declare function isValidGtin(value: string): boolean;
 /**
  * Makes a read adapter fail closed when source rows cannot state one valid,
  * primary unit GTIN. The neutral envelope itself remains payload and DB agnostic.
@@ -1527,9 +1534,9 @@ export declare function validateProductMediaManifest(value: unknown): ProductMed
 ## dist/catalog/contracts/productTypes.d.ts
 
 ```ts
-import type { CatalogQuantity, CatalogQuantityDimension, CatalogUnitFactor } from "@openlup/core/catalog";
+import type { CatalogQuantity, CatalogQuantityDimension, CatalogUnitFactor } from "@openlup/core/catalog/quantities";
 import type { AttributeDefinition, CatalogAxisDefinition } from "./attributes.js";
-export type { CatalogQuantity, CatalogQuantityDimension } from "@openlup/core/catalog";
+export type { CatalogQuantity, CatalogQuantityDimension } from "@openlup/core/catalog/quantities";
 export type CatalogOptionValue = {
     kind: "choice";
     value: string;

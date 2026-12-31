@@ -1,4 +1,4 @@
-import type { CatalogAttributeValue } from '@openlup/platform/catalog/contracts';
+import type { CatalogAttributeValue } from '@openlup/platform/catalog/read-contracts';
 import type { Product } from './config.ts';
 
 type Identifier = Product['physical']['primaryUnitIdentifier'];

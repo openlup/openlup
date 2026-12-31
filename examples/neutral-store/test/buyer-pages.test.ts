@@ -5,7 +5,8 @@ import { copy } from '../owned/copy.ts';
 import { fragments } from '../owned/fragments.ts';
 import { assertConfig, type StoreConfig } from '../shared/config.ts';
 import { paymentConfirmingCopy } from '../shared/limits.ts';
-import { localTime, type Locale } from '../shared/locales.ts';
+import type { ReturnStatus } from '@openlup/platform/fulfillment/contracts';
+import { localTime, type Locale, type Localized } from '../shared/locales.ts';
 import { purchaseLabel } from '../shared/offer.ts';
 import { minimumCart } from '../shared/subscription-offer.ts';
 import { price } from '../client/buyer-view.ts';
@@ -421,6 +422,8 @@ function databaseStatuses(migration: string, constraint: string): string[] {
 
 test('every status of the platform contracts has buyer text in every language', async () => {
   const { buyerStatuses, statusText } = await import('../client/buyer-view.ts');
+  buyerStatuses.return satisfies Record<ReturnStatus, Localized>
+    & Partial<Record<Exclude<keyof typeof buyerStatuses.return, ReturnStatus>, never>>;
   const contracts: Array<[keyof typeof buyerStatuses, readonly string[]]> = [
     ['order', ORDER_STATUSES], ['subscription', SUBSCRIPTION_RECORD_STATUSES], ['parcel', CANONICAL_LOCAL_FULFILLMENT_STATUSES],
     ['parcel', databaseStatuses('20260808210000_fulfillment_shipment_rail.sql', 'fulfillment_shipments_status_check')],

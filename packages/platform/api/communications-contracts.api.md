@@ -2184,7 +2184,7 @@ export declare function createSubscriptionPauseReminderContentFactory(input: {
 
 ```ts
 import type { SubscriptionEmailContent } from "./subscriptionEmailContent.js";
-import type { PaymentFailureCustomerCause } from "@openlup/core/payment";
+import type { PaymentFailureCustomerCause } from "@openlup/core/commerce-status";
 import type { Locale } from "./email.js";
 import { type EmailBlock } from "./blocks.js";
 export interface SubscriptionPaymentExpiredEmailVars {
@@ -2223,7 +2223,7 @@ export declare function createSubscriptionPaymentExpiredContentFactory(input: {
 
 ```ts
 import type { SubscriptionEmailContent } from "./subscriptionEmailContent.js";
-import type { PaymentFailureCustomerCause } from "@openlup/core/payment";
+import type { PaymentFailureCustomerCause } from "@openlup/core/commerce-status";
 import type { Locale } from "./email.js";
 import { type EmailBlock } from "./blocks.js";
 export interface SubscriptionPaymentFailedEmailVars {
@@ -2300,7 +2300,7 @@ export declare function createSubscriptionPaymentRecoveredContentFactory(input: 
 
 ```ts
 import type { SubscriptionEmailContent } from "./subscriptionEmailContent.js";
-import type { PaymentFailureCustomerCause } from "@openlup/core/payment";
+import type { PaymentFailureCustomerCause } from "@openlup/core/commerce-status";
 import type { Locale } from "./email.js";
 import { type EmailBlock } from "./blocks.js";
 /**

@@ -79,6 +79,7 @@ export const NON_ADAPTER_ENTRIES = [
   "invoicing/postgres",
   "subscriptions",
   "subscriptions/contracts",
+  "subscriptions/read-contracts",
   "subscriptions/retention",
   "fulfillment",
   "fulfillment/contracts",

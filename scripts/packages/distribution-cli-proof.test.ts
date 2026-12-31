@@ -1544,6 +1544,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     ["owned/catalogue.ts", ["title_required", "local_title_required"]],
     ["owned/renewal.config.ts", ["batchLimit: 10", "batchLimit: 8"]],
     ["owned/store.config.ts", ["#3d6657", "#663d57"]],
+    ["owned/acquisition-addresses.ts", ["Fictional demonstration location", "Local demonstration location"]],
     ["owned/acquisition-policy.ts", ["Invalid recipient", "Enter a recipient name"]],
     ["owned/copy.ts", ['cart: "Cart"', 'cart: "Your basket"']],
     ["owned/editor-copy.ts", ["Back to account", "Return to your account"]],

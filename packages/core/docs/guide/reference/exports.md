@@ -10,6 +10,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./bundle` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/bundle.api.md) |
 | `./catalog` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/catalog.api.md) |
 | `./catalog/identifiers` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/catalog-identifiers.api.md) |
+| `./catalog/quantities` | kernel | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/catalog-quantities.api.md) |
 | `./commerce-status` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/commerce-status.api.md) |
 | `./company-identity` | kernel | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/company-identity.api.md) |
 | `./fulfillment` | kernel | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/core/api/fulfillment.api.md) |
@@ -134,6 +135,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./storefront/testing` | capability | testing | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/storefront-testing.api.md) |
 | `./subscriptions` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/subscriptions.api.md) |
 | `./subscriptions/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/subscriptions-contracts.api.md) |
+| `./subscriptions/read-contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/subscriptions-read-contracts.api.md) |
 | `./subscriptions/retention` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/subscriptions-retention.api.md) |
 | `./tax` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/tax.api.md) |
 | `./tax/contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/tax-contracts.api.md) |

@@ -1,4 +1,4 @@
-import type { PackageEditMoney } from '@openlup/platform/subscriptions/contracts';
+import type { PackageEditMoney } from '@openlup/platform/subscriptions/read-contracts';
 import type { PageContext } from '../context.ts';
 import { act, uncertainAction, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
 import { el, button } from '../dom.ts';

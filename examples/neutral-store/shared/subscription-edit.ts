@@ -1,5 +1,5 @@
 import { starterDiagnostic } from './refusals.ts';
-import type { PackageEditMoney, SizedEditPolicy } from '@openlup/platform/subscriptions/contracts';
+import type { PackageEditMoney, SizedEditPolicy } from '@openlup/platform/subscriptions/read-contracts';
 import type { SubscriptionOffer } from './subscription-offer.ts';
 import type { Localized, Product } from './config.ts';
 import { isSeedGramSize, seedPhysicalError } from './seed-physical.ts';
