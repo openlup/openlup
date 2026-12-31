@@ -72,6 +72,11 @@ The legacy shipment-status DTOs in `contracts.ts` and `FulfillmentReadPort` in
 `ports.ts` remain public and unchanged. Removing them requires a consumer census,
 deprecation and an explicit ownership decision.
 
+The local fulfillment contracts reuse payment, inventory and block reason
+schemas from `@openlup/platform/commerce/read-contracts`. In this projection
+`not_started` means that no payment has begun. It stays outside the payment
+intent status list.
+
 [referenceFulfillmentClient](referenceFulfillmentClient.ts) wraps the existing
 operator detail client and exposes only order identity, parcel status and a
 tracking reference as text. It drops addresses and raw operation payloads from

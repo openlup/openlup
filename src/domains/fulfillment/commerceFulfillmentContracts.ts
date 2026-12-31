@@ -1,9 +1,9 @@
 import { z } from "../../lib/validation/zod.js";
 import {
-  OMS_FULFILLMENT_BLOCK_REASONS,
-  OMS_INVENTORY_STATUSES,
-} from "../commerce/types.js";
-import { PAYMENT_INTENT_STATUSES } from "../payment/types.js";
+  omsFulfillmentBlockReasonSchema,
+  omsInventoryStatusSchema,
+  omsPaymentStatusSchema,
+} from "@openlup/platform/commerce/read-contracts";
 
 export const COMMERCE_FULFILLMENT_CONTRACT_VERSION = "commerce.fulfillment.v0";
 
@@ -43,9 +43,9 @@ export const commerceFulfillmentOperationTypeSchema = z.enum(COMMERCE_FULFILLMEN
 export const commerceFulfillmentProviderAttemptStatusSchema = z.enum(
   COMMERCE_FULFILLMENT_PROVIDER_ATTEMPT_STATUSES,
 );
-export const commerceFulfillmentPaymentStatusSchema = z.enum(["not_started", ...PAYMENT_INTENT_STATUSES]);
-export const commerceFulfillmentInventoryStatusSchema = z.enum(OMS_INVENTORY_STATUSES);
-export const commerceFulfillmentBlockReasonSchema = z.enum(OMS_FULFILLMENT_BLOCK_REASONS);
+export const commerceFulfillmentPaymentStatusSchema = omsPaymentStatusSchema;
+export const commerceFulfillmentInventoryStatusSchema = omsInventoryStatusSchema;
+export const commerceFulfillmentBlockReasonSchema = omsFulfillmentBlockReasonSchema;
 
 export const commerceFulfillmentShippingAddressSnapshotSchema = z.object({
   addressId: uuidSchema,
