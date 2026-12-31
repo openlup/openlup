@@ -483,8 +483,9 @@ export function validateBaseline(baseline) {
     }
   }
 }
+const gitBufferBytes = 256 * 1024 * 1024;
 function git(args, options = {}) {
-  try { return execFileSync("git", args, { cwd: root, maxBuffer: 256 * 1024 * 1024, ...options }); }
+  try { return execFileSync("git", args, { cwd: root, maxBuffer: gitBufferBytes, ...options }); }
   catch { throw new Error("neutrality Git inventory or object unavailable"); }
 }
 function inventoryRecords(args) {
@@ -549,6 +550,7 @@ export function treeBytes(ref, batchBytes = 32 * 1024 * 1024) {
     paths.add(path);
     // Include the header and trailing LF. Larger single blobs retain git()'s hard limit.
     const framed = size + oid.length + " blob ".length + length.length + 2;
+    if (framed > gitBufferBytes) throw new Error(`inventory blob exceeds Git buffer including framing: ${label(path)}`);
     if (batch.length && total + framed > batchBytes) {
       readBlobBatch(batch, snapshots);
       batch = [];

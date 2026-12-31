@@ -1563,6 +1563,19 @@ describe("bounded Git tree transport", () => {
     ]);
   });
 
+  it("reports the offending path before requesting a single blob over the hard limit", () => {
+    invoke.mockReturnValueOnce(Buffer.from("100755 blob " + oid + " 268435456\tlarge-file\0"));
+    expect(() => treeBytes("HEAD")).toThrow(/exceeds Git buffer including framing: .*large-file/);
+    expect(invoke.mock.calls.at(-1)?.[1]).toContain("ls-tree");
+  });
+
+  it("retains executable blobs above the batch target and rejects symlinks", () => {
+    invoke.mockReturnValueOnce(Buffer.from(entry.replace("100644", "100755") + "cmd\0")).mockReturnValueOnce(frame);
+    expect([...treeBytes("HEAD", 1)]).toEqual([["cmd", bytes]]);
+    invoke.mockReturnValueOnce(Buffer.from(entry.replace("100644", "120000") + "link\0"));
+    expect(() => treeBytes("HEAD")).toThrow(/unsupported Git inventory object/);
+  });
+
   it("fails closed on truncated inventory and duplicate paths", () => {
     for (const inventory of [entry + "a", entry + "a\0" + entry + "a\0"]) {
       invoke.mockReturnValueOnce(Buffer.from(inventory));
