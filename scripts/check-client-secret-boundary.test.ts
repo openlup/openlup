@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CLIENT_HTML_ENTRIES, DECLARATION_INPUTS, OWNED_FILES } from "./ci-test-scope.mjs";
 import * as skeletonProjection from "../examples/neutral-store/skeleton-extract.mjs";
 import { checkClientDistributionBoundary, checkClientSecretBoundary } from "./check-client-secret-boundary.js";
 
@@ -209,6 +210,27 @@ describe("direct client distribution imports", () => {
     const findings = checkClientDistributionBoundary(root);
     expect(findings.map(f => f.file)).toEqual(expect.arrayContaining([fixture, owned]));
     expect(findings.filter(f => f.file === shared).map(f => f.line)).toEqual(imports.map((_, i) => i + 1));
+  });
+
+  it("keeps engine declarations out of reference, starter and copied browser clients", () => {
+    const { referenceClients } = JSON.parse(readFileSync(catalog, "utf8"));
+    const roots = [
+      ...referenceClients, ...DECLARATION_INPUTS, ...OWNED_FILES,
+      ...Object.entries(CLIENT_HTML_ENTRIES).map(([html, entry]) => posix.join(posix.dirname(html), entry)),
+      ...ts.sys.readDirectory("examples/neutral-store/shared", [".ts", ".mts"]),
+      "examples/neutral-store/fixture-browser/payment-element.ts", "examples/neutral-store/browser/card-payment-element.ts",
+    ];
+    const program = ts.createProgram(roots, {
+      allowJs: true, jsx: ts.JsxEmit.ReactJSX, types: [], moduleResolution: ts.ModuleResolutionKind.Bundler,
+      baseUrl: process.cwd(), paths: { "@/*": ["src/*"], "@starter/*": ["examples/neutral-store/*"] },
+    });
+    expect(roots.filter(file => !program.getSourceFile(file))).toEqual([]);
+    const core = program.getSourceFiles().map(source => source.fileName.replaceAll("\\", "/"))
+      .filter(file => file.includes("/packages/core/")).map(file => file.split("/packages/core/").at(-1));
+    expect(core.sort()).toEqual([
+      "dist/catalog/identifiers/index.d.ts", "dist/catalog/quantities/index.d.ts",
+      "dist/commerce-status/index.d.ts", "dist/subscription/limits/index.d.ts",
+    ]);
   });
 
   it("covers the declaration roots of the full and projected starter without exposing the host mount", async () => {

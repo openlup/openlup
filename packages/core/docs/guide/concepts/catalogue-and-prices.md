@@ -11,6 +11,10 @@ code, net content, identifiers and purchase-mode sellability. The quote reader
 uses the SKU's identifier as `variantId`; a storefront item is a projection
 with display and purchase facts, rather than another product identity.
 
+For quantity types alone, use `import type` from the experimental
+`@openlup/core/catalog/quantities` entry. Keep quantity conversion and
+validation on the host.
+
 Use `@openlup/core/catalog/identifiers` in a browser to check the format of a
 slug, SKU, product ID or variant ID. It shares the validators from
 `@openlup/core/catalog`. Check the catalogue separately for membership and

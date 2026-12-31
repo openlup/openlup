@@ -9,10 +9,10 @@ import { MAX_CADENCE_DAYS } from '@openlup/core/subscription/limits';
 import type { AdminCommerceOrderHoldRequest } from '@openlup/platform/commerce/contracts';
 import { estimateOffer } from './offer-estimate.ts';
 import { assertQuoteConfiguration, type QuoteConfiguration } from './quote-config.ts';
-import { isValidGtin } from '@openlup/platform/catalog/contracts';
+import { isValidGtin } from '@openlup/platform/catalog/read-contracts';
 import { assertRetention, assertRenewalConfig, type RenewalConfig } from './renewal-config.ts';
 import { assertRecoveryConfiguration, type RecoveryConfiguration } from './recovery-config.ts';
-import type { SellableCatalogItem } from '@openlup/platform/catalog/contracts';
+import type { SellableCatalogItem } from '@openlup/platform/catalog/read-contracts';
 import { assertEditorConfig, type SubscriptionEditorConfig } from './subscription-edit.ts';
 
 import { assertSubscriptionOffer, type SubscriptionOffers } from './subscription-offer.ts';

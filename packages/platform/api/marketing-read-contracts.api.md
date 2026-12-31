@@ -113,6 +113,98 @@ export type AcquisitionCaseListResponse = z.infer<typeof acquisitionCaseListResp
 export type AcquisitionCaseActiveCountResponse = z.infer<typeof acquisitionCaseActiveCountResponseSchema>;
 export type AcquisitionIdempotencyKey = z.infer<typeof acquisitionIdempotencyKeySchema>;
 ```
+## dist/marketing/contracts/acquisition.d.ts
+
+```ts
+export type AcquisitionOpaqueReference = string;
+export type AcquisitionAddressReference = {
+    source: string;
+    reference: string;
+    revision: string;
+    provenance: string;
+};
+export type AcquisitionCaseState = "submitted" | "approved" | "active" | "rejected" | "withdrawn";
+export type AcquisitionCaseProjection = {
+    contractVersion: "tester_application_v1";
+    caseRef: string;
+    contactRef: string;
+    sourceKind: "tester_application";
+    consent: {
+        consentVersion: string;
+        policyVersion: string;
+        recordedAt: string;
+        locale: "en" | "pl";
+        sourcePath: "/tester-application";
+    };
+    addressReference: AcquisitionAddressReference | null;
+    state: AcquisitionCaseState;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+};
+export type AcquisitionCaseListRequest = {
+    view: "acquisition_case_v1";
+    cursor?: string | undefined;
+    limit: number;
+};
+export type AcquisitionCaseListResponse = {
+    contractVersion: "tester_application_v1";
+    cases: AcquisitionCaseProjection[];
+    nextCursor: string | null;
+};
+export type AcquisitionCaseActiveCountResponse = {
+    activeTesterCount: number;
+};
+export type AcquisitionIdempotencyKey = string;
+export type AcquisitionSurveySubmit = {
+    view: "acquisition_survey_v1";
+    caseReference: string;
+    surveyType: "producer" | "consumer";
+    responseData: Record<string, unknown>;
+};
+export type AcquisitionSurveyEvidence = {
+    evidenceReference: string;
+    caseReference: string;
+    contactReference: string;
+    surveyType: "producer" | "consumer";
+    responseDigest: string;
+    answerCount: number;
+    recordedAt: string;
+};
+export type AcquisitionSurveySubmitResponse = {
+    contractVersion: "acquisition_survey_v1";
+    evidence: AcquisitionSurveyEvidence;
+    replayed: boolean;
+};
+export type AcquisitionSurveyListQuery = {
+    view: "acquisition_survey_v1";
+    surveyType?: "producer" | "consumer" | undefined;
+    limit: number;
+};
+export type AcquisitionSurveyListResponse = {
+    contractVersion: "acquisition_survey_v1";
+    rows: AcquisitionSurveyEvidence[];
+    totalCount: number;
+};
+export type AcquisitionNewsletterConsentEvent = {
+    contractVersion: "acquisition_newsletter_consent_v1";
+    caseReference: string;
+    contactReference: string;
+    eventReference: string;
+    eventType: "subscribe" | "unsubscribe" | "suppress" | "complaint" | "update";
+    purpose: "marketing_launch_offer" | "marketing_newsletter";
+    explicitOptInEvidence: boolean;
+    occurredAt: string;
+};
+export type AcquisitionNewsletterConsentResponse = {
+    contractVersion: "acquisition_newsletter_consent_v1";
+    eventReference: string;
+    outcome: "applied" | "ignored" | "stale";
+    consentState: "granted" | "suppressed" | null;
+    auditReference: string;
+    replayed: boolean;
+};
+```
 ## dist/marketing/contracts/headDescriptor.d.ts
 
 ```ts
@@ -136,6 +228,26 @@ export type HeadDescriptor = {
     tags: HeadTag[];
     jsonLd: string | null;
 };
+```
+## dist/marketing/contracts/offer.d.ts
+
+```ts
+/**
+ * Pre-formatted server quote offer facts for Schema.org `Offer` structured data.
+ * Callers pass formatted strings derived from the server quote/view so marketing SEO
+ * helpers remain pure and free of pricing math.
+ */
+export interface ProductOfferFacts {
+    mode: "one_time" | "subscription";
+    price: string;
+    priceCurrency: string;
+    availability: "InStock" | "OutOfStock" | "PreOrder";
+    url: string;
+    recurringPrice?: string;
+    billingDurationDays?: number;
+    shippingDetailsId?: string;
+    returnPolicyId?: string;
+}
 ```
 ## dist/marketing/partnerAcquisitionSchemas.d.ts
 
@@ -271,4 +383,6 @@ export declare const partnersB2BInquirySubmitResponseSchema: z.ZodObject<{
 export { acquisitionCaseProjectionSchema } from "../acquisitionCaseSchemas.js";
 export { partnerAcquisitionListResponseSchema, partnerAcquisitionTransitionResponseSchema } from "../partnerAcquisitionSchemas.js";
 export type { HeadDescriptor, HeadTag } from "../contracts/headDescriptor.js";
+export type { ProductOfferFacts } from "../contracts/offer.js";
+export type { AcquisitionAddressReference } from "../contracts/acquisition.js";
 ```

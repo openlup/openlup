@@ -1,5 +1,5 @@
 import { admitsTerms, admitsLine, quantityChoices } from '../../shared/subscription-offer.ts';
-import type { SizedParcelLeverKind, SizedEditContext, SizedEditRequest } from '@openlup/platform/subscriptions/contracts';
+import type { SizedParcelLeverKind, SizedEditContext, SizedEditRequest } from '@openlup/platform/subscriptions/read-contracts';
 import type { EditorCandidate, SubscriptionEditorConfig } from '../../shared/subscription-edit.ts';
 import { units } from './classic-model.ts';
 

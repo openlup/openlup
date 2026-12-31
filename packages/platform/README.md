@@ -287,6 +287,7 @@ Provision your PostgreSQL 16 host profile first (`qualified-admin` or `qualified
 | `./storefront/testing` | capability | testing |
 | `./subscriptions` | capability | stable |
 | `./subscriptions/contracts` | capability | stable |
+| `./subscriptions/read-contracts` | capability | experimental |
 | `./subscriptions/retention` | capability | experimental |
 | `./tax` | capability | experimental |
 | `./tax/contracts` | capability | experimental |

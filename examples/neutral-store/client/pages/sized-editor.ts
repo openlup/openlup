@@ -1,4 +1,4 @@
-import type { SizedEditContext, SizedEditPreview, SizedEditRequest } from '@openlup/platform/subscriptions/contracts';
+import type { SizedEditContext, SizedEditPreview, SizedEditRequest } from '@openlup/platform/subscriptions/read-contracts';
 import type { EditorCandidate, EditorSubscription } from '../../shared/subscription-edit.ts';
 import type { PageContext } from '../context.ts';
 import { el, link } from '../dom.ts';

@@ -1,6 +1,6 @@
-import type { CatalogQuantity, CatalogQuantityDimension, CatalogUnitFactor } from "@openlup/core/catalog";
+import type { CatalogQuantity, CatalogQuantityDimension, CatalogUnitFactor } from "@openlup/core/catalog/quantities";
 import type { AttributeDefinition, CatalogAxisDefinition } from "./attributes.js";
-export type { CatalogQuantity, CatalogQuantityDimension } from "@openlup/core/catalog";
+export type { CatalogQuantity, CatalogQuantityDimension } from "@openlup/core/catalog/quantities";
 export type CatalogOptionValue =
   | { kind: "choice"; value: string }
   | { kind: "quantity"; value: CatalogQuantity }

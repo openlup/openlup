@@ -3,7 +3,7 @@ import { isPolish } from './locales.ts';
 import type { BundleCard, Locale, PurchaseMode, StoreConfig } from './config.ts';
 import type { StarterCatalogueItem } from './catalogue-products.ts';
 import { estimateOffer } from './offer-estimate.ts';
-import type { ProductOfferFacts } from '@openlup/platform/marketing/contracts';
+import type { ProductOfferFacts } from '@openlup/platform/marketing/read-contracts';
 
 export interface ExpectedTotal {
   amountMinor: number;

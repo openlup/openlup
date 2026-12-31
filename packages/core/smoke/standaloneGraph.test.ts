@@ -38,6 +38,7 @@ const expectedCoreFiles = [
   "src/bundle/ports.ts",
   "src/catalog/identifiers/index.ts",
   "src/catalog/index.ts",
+  "src/catalog/quantities/index.ts",
   "src/company-identity/contracts.ts",
   "src/company-identity/index.ts",
   "src/company-identity/ports.ts",

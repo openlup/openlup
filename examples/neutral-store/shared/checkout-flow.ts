@@ -6,7 +6,7 @@
 import {
   createPurchaseContinuation, storefrontAnchor, type PurchaseContinuationSnapshot, type StatusReading,
 } from '@openlup/platform/storefront';
-import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/read-contracts';
 import type { ActionInput, ActionResult, Operation } from './api.ts';
 import type { Locale, StoreConfig } from './config.ts';
 import { checkoutContinuationCopy, operationLimits } from './limits.ts';

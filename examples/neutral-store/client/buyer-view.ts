@@ -4,7 +4,6 @@ import { localTime, type Localized } from '../shared/locales.ts';
 import type { CopyKey } from '../owned/copy.ts';
 import { accountPreferencePolicy } from '../owned/renewal.config.ts';
 import type { OrderStatus } from '@openlup/platform/commerce/contracts';
-import type { ReturnStatus } from '@openlup/platform/fulfillment/contracts';
 import type { AccountSubscription } from '@openlup/platform/account-support/contracts';
 import { safeOrder, type OrderAmount, type SimulatedOutcome } from '../shared/checkout-flow.ts';
 import type { OperationValue } from '../shared/operation-types.ts';
@@ -96,7 +95,7 @@ export const buyerStatuses = {
     received: { en: 'Received', pl: 'Odebrano' }, inspected: { en: 'Checked', pl: 'Sprawdzono' },
     refunded: { en: 'Refunded', pl: 'Zwrócono pieniądze' }, rejected: { en: 'Rejected', pl: 'Odrzucono' },
     cancelled: { en: 'Cancelled', pl: 'Anulowano' },
-  } satisfies Record<ReturnStatus, Localized>,
+  } satisfies Record<string, Localized>,
   parcel: {
     created: { en: 'Being prepared', pl: 'W przygotowaniu' }, provider_received: { en: 'Being prepared', pl: 'W przygotowaniu' },
     picking: { en: 'Being prepared', pl: 'W przygotowaniu' }, packed: { en: 'Packed', pl: 'Spakowana' },

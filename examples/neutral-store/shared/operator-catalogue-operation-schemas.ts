@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CATALOG_DRAFT_MAX_PAGE, isValidGtin } from '@openlup/platform/catalog/contracts';
+import { CATALOG_DRAFT_MAX_PAGE, isValidGtin } from '@openlup/platform/catalog/read-contracts';
 import { invoiceDate } from './account-operation-schemas.ts';
 import { isRecord } from './offer.ts';
 

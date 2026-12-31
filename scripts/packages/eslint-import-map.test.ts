@@ -952,7 +952,7 @@ describe("eslint starter browser-bundled source boundary", { timeout: 60_000 }, 
   const admitted = [
     "@openlup/platform/catalog/contracts", "@openlup/platform/subscriptions/contracts", "@openlup/platform/account-support/read-contracts",
     "@openlup/platform/catalog/read-contracts", "@openlup/platform/commerce/read-contracts", "@openlup/platform/marketing/read-contracts",
-    "@openlup/platform/commerce/checkout-contracts",
+    "@openlup/platform/commerce/checkout-contracts", "@openlup/platform/pricing/read-contracts",
     "@openlup/platform/pricing/browser", "@openlup/platform/commerce", "@openlup/platform/marketing", "@openlup/platform/operations",
     "@openlup/platform/storefront", "@openlup/core/subscription", "./dom.ts",
   ];

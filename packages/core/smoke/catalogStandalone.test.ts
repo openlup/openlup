@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as quantities from "@openlup/core/catalog/quantities";
 import * as identifiers from "@openlup/core/catalog/identifiers";
 import {
   catalogProductIdSchema,
@@ -10,6 +11,7 @@ import {
 
 describe("catalog identifier standalone smoke", () => {
   it("accepts neutral open identifiers by format", () => {
+    expect(Object.keys(quantities)).toEqual([]);
     const shared = { catalogProductIdSchema, catalogSlugFormat, skuSchema, slugSchema, variantIdSchema };
     expect(Object.keys(identifiers).sort()).toEqual(Object.keys(shared).sort());
     for (const key of Object.keys(shared) as (keyof typeof shared)[]) {

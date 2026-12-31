@@ -7,7 +7,7 @@ import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
 import { cardReplacement, type CardChange, addressBlocker, addressRemedy, careEffect, careTarget, chargeTimingDate, friendlyAccountError, needsUSAddressRegion, readAccountData, renewalFacts, watchAccountSession, renewalDateTarget, rescheduleDays, requiresChargeTimingConfirmation, savedShippingAddresses, type CareWriteOp } from '../../shared/account-client.ts';
 import type { ActionInput, SubscriptionCancelFeedbackInput } from '../../shared/api.ts';
-import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/contracts';
+import type { SubscriptionSaveOfferPresentation } from '@openlup/platform/subscriptions/read-contracts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { el, link, append, button, renderValue } from '../dom.ts';
 import { addressLine, buyerCopy, dateText, showsDiagnostics, statusText } from '../buyer-view.ts';

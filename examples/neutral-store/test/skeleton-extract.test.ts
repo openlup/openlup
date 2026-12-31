@@ -197,6 +197,13 @@ test('skeleton projects each bundle once and refuses unsupported transfers befor
     assert.ok(current.includes(currentBrief));
     await writeFile(owned(path), current.replace(currentBrief, oldBrief));
   }
+  const address = await read('acquisition-addresses.ts');
+  const currentAddress = "import type { AcquisitionAddressReference } from '@openlup/platform/marketing/read-contracts';";
+  const oldAddress = "import type { AcquisitionAddressReference } from '@openlup/platform/marketing/contracts';";
+  assert.ok(address.includes(currentAddress));
+  await writeFile(owned('acquisition-addresses.ts'), address.replace(currentAddress, oldAddress.replace('import type', 'import')));
+  await refuse('acquisition-addresses.ts');
+  await writeFile(owned('acquisition-addresses.ts'), address.replace(currentAddress, oldAddress));
   const retained = await prepareSkeleton(parent);
   assert.ok(retained.extractSkeleton, retained.portRefusal);
   await writeFile(owned('store.config.ts'), config.replace(currentBrief, oldBrief.replace('import type', 'import')));
@@ -215,6 +222,10 @@ test('skeleton projects each bundle once and refuses unsupported transfers befor
     assert.ok(!projected.includes(oldBrief));
   }
   assert.ok((await read('brief-store.ts')).includes(oldBrief));
+  assert.equal(await read('acquisition-addresses.ts'), address.replace(currentAddress, oldAddress));
+  const projectedConfig = await readFile(join(target, 'owned/store.config.ts'), 'utf8');
+  assert.equal(projectedConfig.split(currentAddress).length, 2);
+  assert.ok(!projectedConfig.includes(oldAddress));
 });
 
 test('extract.mjs --skeleton creates a thin skeleton with 9 owned files, _managed/ runtime, and retired vanilla-TS shopper pages', async t => {

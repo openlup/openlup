@@ -1,4 +1,4 @@
-import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/read-contracts';
 import {
   createQuoteSession, quoteViewSchema, storefrontAnchor, toReportingNumber,
   type QuoteSession, type QuoteSessionSnapshot, type QuoteView,

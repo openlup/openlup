@@ -40,6 +40,7 @@ case, read the declaration.
 | `./bundle` | kernel | stable |
 | `./catalog` | kernel | stable |
 | `./catalog/identifiers` | kernel | stable |
+| `./catalog/quantities` | kernel | experimental |
 | `./commerce-status` | kernel | stable |
 | `./company-identity` | kernel | experimental |
 | `./fulfillment` | kernel | stable |
@@ -244,6 +245,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./storefront/testing` | capability | testing |
 | `./subscriptions` | capability | stable |
 | `./subscriptions/contracts` | capability | stable |
+| `./subscriptions/read-contracts` | capability | experimental |
 | `./subscriptions/retention` | capability | experimental |
 | `./tax` | capability | experimental |
 | `./tax/contracts` | capability | experimental |
@@ -912,7 +914,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions/contracts` | `SubscriptionPauseResumeDate` | experimental | no |
 | `./subscriptions/contracts` | `SubscriptionSaveOfferPresentation` | experimental | no |
 
-69 symbols are not listed because their declarations are not in this package's API reports.
+70 symbols are not listed because their declarations are not in this package's API reports.
 
 5 subpaths omitted because their names are provider-specific. Complete list: [package.json](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/package.json) and [Subpath maturity](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/AGENTS.md#subpath-maturity).
 <!-- /generated:maturity-symbols:platform -->

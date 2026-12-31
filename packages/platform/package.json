@@ -412,6 +412,11 @@
       "import": "./dist/subscriptions/contracts/index.js",
       "default": "./dist/subscriptions/contracts/index.js"
     },
+    "./subscriptions/read-contracts": {
+      "types": "./dist/subscriptions/read-contracts/index.d.ts",
+      "import": "./dist/subscriptions/read-contracts/index.js",
+      "default": "./dist/subscriptions/read-contracts/index.js"
+    },
     "./subscriptions/retention": {
       "types": "./dist/subscriptions/retention/index.d.ts",
       "import": "./dist/subscriptions/retention/index.js",

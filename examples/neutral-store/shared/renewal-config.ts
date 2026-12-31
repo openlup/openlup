@@ -1,6 +1,6 @@
 import type { OperationValue } from './operation-types.ts';
 import { starterDiagnostic } from './refusals.ts';
-import type { SubscriptionCommandAdmission, SubscriptionLifecycleMessagePolicy, SubscriptionLifecycleTerms } from '@openlup/platform/subscriptions/contracts';
+import type { SubscriptionCommandAdmission, SubscriptionLifecycleMessagePolicy, SubscriptionLifecycleTerms } from '@openlup/platform/subscriptions/read-contracts';
 import { assertChoice, type Choice } from './policy.ts';
 import { assertLocaleCopy, supportedLocales, configuredLocales, isPolish, type Locale, type LocaleCopy } from './locales.ts';
 

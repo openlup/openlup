@@ -1,6 +1,6 @@
 import { admitsTerms, quantityChoices, type SubscriptionOffer } from '../../shared/subscription-offer.ts';
 import type { EditorCandidate } from '../../shared/subscription-edit.ts';
-import type { PackageEditLine, PackageEditRequest } from '@openlup/platform/subscriptions/contracts';
+import type { PackageEditLine, PackageEditRequest } from '@openlup/platform/subscriptions/read-contracts';
 import type { EditorSubscription } from '../../shared/subscription-edit.ts';
 
 export interface ClassicDraft { base: PackageEditLine[]; addons: PackageEditLine[]; planDays: number }

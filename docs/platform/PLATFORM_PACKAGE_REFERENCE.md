@@ -2326,6 +2326,13 @@ compiles installed declarations without optional provider peers.
 
 ## Catalog
 
+The starter reads `isValidGtin`, `CATALOG_DRAFT_MAX_PAGE` and the
+`CatalogAttributeValue`, `CatalogQuantity` and `SellableCatalogItem` types
+from `./catalog/read-contracts`. It uses `./marketing/read-contracts` for
+`ProductOfferFacts` and `AcquisitionAddressReference`. These experimental
+entries share the original declarations and leave catalog operations and
+marketing research on the host.
+
 ### Read governed offer memberships
 
 Install the complete PostgreSQL catalogue through
@@ -3719,6 +3726,11 @@ replay remain unchanged. `receiptKey` is an optional byte-equal `labelKey` alias
 neutral observation status/event aliases retain legacy fields and event keys.
 
 ## Subscription contracts and renewal port
+
+The starter reads editor, lifecycle and offer presentation types from the
+experimental `./subscriptions/read-contracts` entry. Use `import type`.
+The original `./subscriptions/contracts` entry keeps those declarations
+and the host renewal ports.
 
 Use `selectCatalogProfileCadence` from `@openlup/platform/subscriptions` to
 intersect fixed-day choices from the store, SKU, offer and command. For a

@@ -1,6 +1,6 @@
 import { bundleChoices, bundleSlots, lineProductLabel } from '../../shared/cart-draft.ts';
 import { quantityChoices } from '../../shared/subscription-offer.ts';
-import type { PackageEditPreview } from '@openlup/platform/subscriptions/contracts';
+import type { PackageEditPreview } from '@openlup/platform/subscriptions/read-contracts';
 import type { EditorCandidate, EditorSubscription } from '../../shared/subscription-edit.ts';
 import type { PageContext } from '../context.ts';
 import { el, link } from '../dom.ts';

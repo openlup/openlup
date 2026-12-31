@@ -25,8 +25,7 @@ Search in English or use an exact public symbol. Translate Polish requests into 
 The optional `--code` scans selected application paths and `--package-code` scans installed package `src/` files.
 Both can miss results. Use `rg` for direct searches.
 
-Read known paths directly. For unclear ownership, use `openlup-context` and open the cited source.
-Across packages, trace exports, callers and tests to verify each contract. Ranked results can miss constraints.
+Read known files directly. Verify search results against the cited source, exports, callers and tests.
 
 Core supplies this Node-only executable. It searches the installed reader guide
 and package files on invocation and grants no application policy, tool permission
@@ -132,6 +131,7 @@ Portable summary, detail and the combined read port remain experimental.
 | `./storefront/testing` | capability | testing |
 | `./subscriptions` | capability | stable |
 | `./subscriptions/contracts` | capability | stable |
+| `./subscriptions/read-contracts` | capability | experimental |
 | `./subscriptions/retention` | capability | experimental |
 | `./tax` | capability | experimental |
 | `./tax/contracts` | capability | experimental |
