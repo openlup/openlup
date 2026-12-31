@@ -60,6 +60,7 @@ Portable summary, detail and the combined read port remain experimental.
 | `./channels/testing` | capability | testing |
 | `./commerce` | capability | stable |
 | `./commerce/contracts` | capability | stable |
+| `./commerce/checkout-contracts` | capability | experimental |
 | `./commerce/read-contracts` | capability | experimental |
 | `./commerce/server` | capability | stable |
 | `./commerce/server/destinations` | capability | stable |
@@ -109,6 +110,7 @@ Portable summary, detail and the combined read port remain experimental.
 | `./operations/server` | capability | stable |
 | `./payments` | capability | stable |
 | `./payments/contracts` | capability | stable |
+| `./payments/read-contracts` | capability | experimental |
 | `./payments/stripe` | capability | stable |
 | `./payments/testing` | capability | testing |
 | `./payments/tpay` | capability | stable |
@@ -116,6 +118,7 @@ Portable summary, detail and the combined read port remain experimental.
 | `./pricing` | capability | stable |
 | `./pricing/browser` | capability | stable |
 | `./pricing/contracts` | capability | stable |
+| `./pricing/read-contracts` | capability | experimental |
 | `./promotions` | capability | stable |
 | `./promotions/contracts` | capability | experimental |
 | `./risk` | capability | stable |
@@ -165,9 +168,7 @@ for transactional email.
 Read the installed `src/`, exported `dist/` declarations and their declaration
 maps before guessing a contract. The shipped SQL is applied only through the
 explicit installation route in the [README](README.md#install-the-portable-postgresql-schema).
-Context lookup searches the installed reader guide and package files, citing
-local paths and line ranges. Read those installed files before changing the
-application.
+Before editing the application, read the local files and lines cited by context lookup.
 
 ## Readiness codes
 

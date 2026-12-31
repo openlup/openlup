@@ -1,7 +1,8 @@
 import { z } from "zod";
-export const CHECKOUT_CONTRACT_VERSION = "commerce.checkout.v2";
-const uuidSchema = z.guid();
-const datetimeSchema = z.string().datetime({ offset: true });
+import { CHECKOUT_CONTRACT_VERSION, asyncCheckoutStatusSchema, createPaymentStatusSchemas, uuidSchema } from "./paymentStatusSchemas.js";
+
+export { CHECKOUT_CONTRACT_VERSION, ASYNC_CHECKOUT_STATUSES, asyncCheckoutStatusSchema, subscriptionActivationStatusSchema } from "./paymentStatusSchemas.js";
+export type { AsyncCheckoutStatus } from "./paymentStatusSchemas.js";
 
 export const checkoutKindSchema = z.enum(["one_time", "subscription_initial"]);
 export const checkoutActivationStatusSchema = z.enum([
@@ -11,18 +12,6 @@ export const checkoutActivationStatusSchema = z.enum([
   "blocked_missing_payment_method",
 ]);
 
-export const ASYNC_CHECKOUT_STATUSES = [
-  "pending_provider_action",
-  "requires_action",
-  "processing",
-  "paid",
-  "failed",
-  "expired",
-] as const;
-export type AsyncCheckoutStatus = (typeof ASYNC_CHECKOUT_STATUSES)[number];
-
-export const asyncCheckoutStatusSchema = z.enum(ASYNC_CHECKOUT_STATUSES);
-export const subscriptionActivationStatusSchema = z.enum(["not_applicable", "waiting_for_mandate", "active", "action_required"]);
 export const invoiceBuyerSnapshotAddressCoreSchema = z
   .object({
     line1: z.string().trim().min(3).max(160),
@@ -47,9 +36,15 @@ export function createCheckoutResponseSchemas<Quote extends z.ZodType, Expectati
   paymentIntentStatusSchema: IntentStatus; paymentAttemptStatusSchema: AttemptStatus;
   failureDisplaySchema: Display;
 }) {
+  return { checkoutResponseSchema: createCheckoutResponseSchema(input), ...createPaymentStatusSchemas(input) };
+}
+
+/** @experimental Build just the checkout result when status reads are composed separately. */
+export function createCheckoutResponseSchema<Quote extends z.ZodType, Expectation extends z.ZodType, Action extends z.ZodType>(input: {
+  quoteSchema: Quote; quoteExpectationSchema: Expectation; clientActionSchema: Action;
+}) {
   const createQuoteResponseSchema = input.quoteSchema;
   const checkoutClientActionSchema = input.clientActionSchema;
-  const paymentFailureDisplayReasonSchema = input.failureDisplaySchema;
   const checkoutSuccessResponseSchema = z
     .object({
       contractVersion: z.literal(CHECKOUT_CONTRACT_VERSION),
@@ -122,49 +117,10 @@ export function createCheckoutResponseSchemas<Quote extends z.ZodType, Expectati
     })
     .strict();
 
-  const checkoutResponseSchema = z.discriminatedUnion("status", [
+  return z.discriminatedUnion("status", [
     checkoutSuccessResponseSchema,
     checkoutPriceChangedResponseSchema,
   ]);
-
-  const paymentStatusRequestSchema = z
-    .object({
-      orderId: uuidSchema,
-      paymentIntentId: uuidSchema,
-      clientId: uuidSchema,
-    })
-    .strict();
-
-  const paymentStatusResponseSchema = z
-    .object({
-      contractVersion: z.literal(CHECKOUT_CONTRACT_VERSION),
-      orderId: uuidSchema,
-      paymentIntentId: uuidSchema,
-      status: asyncCheckoutStatusSchema,
-      orderStatus: z.string().trim().min(1),
-      payment: z
-        .object({
-          intentStatus: input.paymentIntentStatusSchema,
-          attemptStatus: input.paymentAttemptStatusSchema.nullable(),
-          paymentAttemptId: uuidSchema.nullable(),
-          provider: z.string().trim().min(1).nullable(),
-          providerPaymentId: z.string().trim().min(1).nullable(),
-          updatedAt: datetimeSchema,
-        })
-        .strict(),
-      /**
-       * Why the payment failed, as a stable code. Travels BESIDE `status`, never
-       * inside it: collapsing a reason into the status enum is what left every
-       * decline indistinguishable from every other in the first place.
-       */
-      failureReason: z.string().trim().min(1).max(240).nullable().default(null),
-      failureDisplay: paymentFailureDisplayReasonSchema.nullable().optional(),
-      subscriptionActivation: z.object({ status: subscriptionActivationStatusSchema, subscriptionId: uuidSchema.nullable() }).strict(),
-      nextAction: checkoutClientActionSchema.nullable(),
-    })
-    .strict();
-
-  return { checkoutResponseSchema, paymentStatusRequestSchema, paymentStatusResponseSchema };
 }
 
 /** Acquisition promises are compared independently of money. M05 owns their schemas. */

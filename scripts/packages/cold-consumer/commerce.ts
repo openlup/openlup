@@ -78,6 +78,13 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import * as commerce from "@openlup/platform/commerce";
 import * as reads from "@openlup/platform/commerce/read-contracts";
+import * as checkout from "@openlup/platform/commerce/checkout-contracts";
+for (const name of ["createCheckoutCommandSchemas", "CHECKOUT_COMMAND_V1", "REFERENCE_CHECKOUT_V1"]) {
+  assert.ok(checkout[name]);
+  assert.equal(checkout[name], commerce[name], name);
+}
+assert.equal(typeof reads.createPaymentStatusSchemas, "function");
+assert.equal(typeof commerce.createCheckoutResponseSchema, "function");
 for (const name of [
   "adminCommerceOrderDetailResponseSchema",
   "adminCommerceOrderHoldResponseSchema",

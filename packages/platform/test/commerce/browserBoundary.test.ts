@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 import * as server from "../../src/commerce/server/index.js";
 import * as commerce from "@openlup/platform/commerce";
 
-it.each(["commerce", "commerce/contracts", "pricing/browser"].flatMap(entry =>
+it.each(["commerce", "commerce/contracts", "commerce/checkout-contracts", "pricing/browser"].flatMap(entry =>
   ["src", "dist"].map(tree => ({ entry, tree })),
 ))("bundles the complete $tree/$entry entry for browsers without Node imports", async ({ entry, tree }) => {
   const result = await build({
@@ -26,7 +26,13 @@ it.each(["commerce", "commerce/contracts", "pricing/browser"].flatMap(entry =>
   for (const profile of ["identity", "subscription"]) {
     const { files } = JSON.parse(readFileSync(new URL(`../../../../config/public-reference-${profile}-imports.json`, import.meta.url), "utf8")) as { files: string[] };
     if (profile === "identity") expect(closure.filter(file => files.includes(file))).toEqual([]);
-    else expect(files).toEqual(expect.arrayContaining(closure));
+    else if (entry === "commerce/checkout-contracts") {
+      const expected = ["checkout-contracts/index", "checkoutCommandSchemas", "contractPrimitives", "contracts/state"]
+        .map(name => `packages/platform/dist/commerce/${name}.js`).sort();
+      expect(closure.sort()).toEqual(expected);
+      expect(files.filter(file => file.startsWith("packages/platform/dist/commerce/")).sort()).toEqual(expected);
+    } else if (entry === "pricing/browser") expect(files).toEqual(expect.arrayContaining(closure));
+    else expect(files).not.toContain(`packages/platform/dist/${entry}/index.js`);
   }
 });
 
@@ -107,12 +113,7 @@ it("admits exactly the built pricing browser closure without its server root", a
     "packages/platform/dist/pricing/acquisitionTermsSchemas.js",
     "packages/platform/dist/pricing/browser/index.js",
     "packages/platform/dist/pricing/contracts/acquisitionTerms.js",
-    "packages/platform/dist/pricing/contracts/index.js",
-    "packages/platform/dist/pricing/contracts/offer.js",
-    "packages/platform/dist/pricing/contracts/offerPolicy.js",
     "packages/platform/dist/pricing/contracts/policy.js",
-    "packages/platform/dist/pricing/contracts/provenance.js",
-    "packages/platform/dist/pricing/contracts/quote.js",
     "packages/platform/dist/pricing/quotePrimitives.js",
     "packages/platform/dist/pricing/subscriptionPricePolicy.js",
     "packages/platform/dist/pricing/validation.js",

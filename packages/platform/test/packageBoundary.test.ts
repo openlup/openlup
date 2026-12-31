@@ -347,7 +347,7 @@ describe("package source boundary", () => {
       exports: Record<string, unknown>;
     };
     expect(manifest.exports["./package.json"]).toBe("./package.json");
-    assertModuleExports(modules, graph, manifest.exports, (path) => existsSync(join(SOURCE_ROOT, path)), ["account-support/read-contracts", "catalog/read-contracts", "commerce/read-contracts", "marketing/read-contracts", "account-support/postgres", "blob/gcs", "commerce/server/postgres", "channels/server", "channels/testing", "risk/server", "company-identity/server", "operations/server", "marketing/server", "marketing/server/postgres", "marketing/testing", "commerce/server", "commerce/server/destinations", "commerce/server/native-checkout", "invoicing/postgres", "pricing/browser", "communications/resend", "communications/klaviyo", "communications/testing", "payments/stripe", "payments/tpay", "payments/testing", "catalog/testing", "tax/stripe", "fulfillment/omnipack", "fulfillment/native", "fulfillment/testing", "shipping/testing", "accounting/testing", "observability/testing", "storefront/testing", "subscriptions/retention"]);
+    assertModuleExports(modules, graph, manifest.exports, (path) => existsSync(join(SOURCE_ROOT, path)), ["account-support/read-contracts", "catalog/read-contracts", "commerce/read-contracts", "marketing/read-contracts", "payments/read-contracts", "pricing/read-contracts", "commerce/checkout-contracts", "account-support/postgres", "blob/gcs", "commerce/server/postgres", "channels/server", "channels/testing", "risk/server", "company-identity/server", "operations/server", "marketing/server", "marketing/server/postgres", "marketing/testing", "commerce/server", "commerce/server/destinations", "commerce/server/native-checkout", "invoicing/postgres", "pricing/browser", "communications/resend", "communications/klaviyo", "communications/testing", "payments/stripe", "payments/tpay", "payments/testing", "catalog/testing", "tax/stripe", "fulfillment/omnipack", "fulfillment/native", "fulfillment/testing", "shipping/testing", "accounting/testing", "observability/testing", "storefront/testing", "subscriptions/retention"]);
   });
 
   it("keeps market pack sources and published types free of outside dependencies", () => {
@@ -464,7 +464,7 @@ describe("package source boundary", () => {
 
   it("bundles every declared contract and each portable browser entry", () => {
     const contracts = moduleDirectories.filter(name => graph[name]!.contracts).map(name => `${name}/contracts`);
-    expect(CONTRACT_ENTRIES).toHaveLength(26);
+    expect(CONTRACT_ENTRIES).toHaveLength(28);
     expect(CONTRACT_ENTRIES.filter(entry => entry.endsWith("/contracts"))).toEqual(contracts.sort());
     expect(BROWSER_CONTRACT_AND_PORTABLE_ENTRIES).toEqual([
       "pricing/browser", "company-identity", "market-packs", ...CONTRACT_ENTRIES,
@@ -481,7 +481,7 @@ describe("package source boundary", () => {
     const imports = Object.values(result.metafile!.outputs).flatMap((output) => output.imports.map((imp) => imp.path));
     expect(inputs.some((path) => path.endsWith(`${entry}/index.ts`))).toBe(true);
     if (entry === "commerce/read-contracts") {
-      expect(inputs.filter(path => /(?:^|\/)commerce\/(?:model\/|(?:checkoutCommandSchemas|configuratorIntentSchemas|oms\/(?:omsControlPlane|omsContractRequests))\.[jt]s$)/.test(path))).toEqual([]);
+      expect(inputs.filter(path => /(?:^|\/)commerce\/(?:model\/|(?:checkoutSchemas|checkoutCommandSchemas|configuratorIntentSchemas|oms\/(?:omsControlPlane|omsContractRequests))\.[jt]s$)/.test(path))).toEqual([]);
     }
     if (entry.endsWith("/read-contracts")) {
       expect(inputs.filter(path => /(?:^|\/)(?:catalog|commerce|marketing)\/(?:index|orderReviewFailure)\.[jt]s$/.test(path))).toEqual([]);

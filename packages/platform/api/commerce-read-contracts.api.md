@@ -5126,6 +5126,76 @@ export type OrderReviewInvalid = {
 };
 export type OrderReviewFailure = OrderReviewUnavailable | OrderReviewConflict | OrderReviewInvalid;
 ```
+## dist/commerce/paymentStatusSchemas.d.ts
+
+```ts
+import { z } from "zod";
+export declare const CHECKOUT_CONTRACT_VERSION = "commerce.checkout.v2";
+export declare const uuidSchema: z.ZodGUID;
+export declare const ASYNC_CHECKOUT_STATUSES: readonly ["pending_provider_action", "requires_action", "processing", "paid", "failed", "expired"];
+export type AsyncCheckoutStatus = (typeof ASYNC_CHECKOUT_STATUSES)[number];
+export declare const asyncCheckoutStatusSchema: z.ZodEnum<{
+    requires_action: "requires_action";
+    failed: "failed";
+    paid: "paid";
+    expired: "expired";
+    processing: "processing";
+    pending_provider_action: "pending_provider_action";
+}>;
+export declare const subscriptionActivationStatusSchema: z.ZodEnum<{
+    active: "active";
+    action_required: "action_required";
+    not_applicable: "not_applicable";
+    waiting_for_mandate: "waiting_for_mandate";
+}>;
+/** Validate a status read without requiring quote or checkout command schemas. */
+export declare function createPaymentStatusSchemas<Action extends z.ZodType, IntentStatus extends z.ZodType<string>, AttemptStatus extends z.ZodType<string>, Display extends z.ZodType>(input: {
+    clientActionSchema: Action;
+    paymentIntentStatusSchema: IntentStatus;
+    paymentAttemptStatusSchema: AttemptStatus;
+    failureDisplaySchema: Display;
+}): {
+    paymentStatusRequestSchema: z.ZodObject<{
+        orderId: z.ZodGUID;
+        paymentIntentId: z.ZodGUID;
+        clientId: z.ZodGUID;
+    }, z.core.$strict>;
+    paymentStatusResponseSchema: z.ZodObject<{
+        contractVersion: z.ZodLiteral<"commerce.checkout.v2">;
+        orderId: z.ZodGUID;
+        paymentIntentId: z.ZodGUID;
+        status: z.ZodEnum<{
+            requires_action: "requires_action";
+            failed: "failed";
+            paid: "paid";
+            expired: "expired";
+            processing: "processing";
+            pending_provider_action: "pending_provider_action";
+        }>;
+        orderStatus: z.ZodString;
+        payment: z.ZodObject<{
+            intentStatus: IntentStatus;
+            attemptStatus: z.ZodNullable<AttemptStatus>;
+            paymentAttemptId: z.ZodNullable<z.ZodGUID>;
+            provider: z.ZodNullable<z.ZodString>;
+            providerPaymentId: z.ZodNullable<z.ZodString>;
+            updatedAt: z.ZodString;
+        }, z.core.$strict>;
+        failureReason: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+        failureDisplay: z.ZodOptional<z.ZodNullable<Display>>;
+        subscriptionActivation: z.ZodObject<{
+            status: z.ZodEnum<{
+                active: "active";
+                action_required: "action_required";
+                not_applicable: "not_applicable";
+                waiting_for_mandate: "waiting_for_mandate";
+            }>;
+            subscriptionId: z.ZodNullable<z.ZodGUID>;
+        }, z.core.$strict>;
+        nextAction: z.ZodNullable<Action>;
+    }, z.core.$strict>;
+};
+```
 ## dist/commerce/read-contracts/index.d.ts
 
 ```ts
@@ -5133,4 +5203,5 @@ export { orderReviewModerationSchema, orderReviewReadResultSchema, orderReviewSc
 export { omsFulfillmentBlockReasonSchema, omsFulfillmentStatusSchema, omsInventoryStatusSchema, omsPaymentStatusSchema, } from "../oms/omsContractBase.js";
 export { adminCommerceOrderDetailResponseSchema, adminCommerceOrderHoldResponseSchema, adminCommerceOrderMarkRefundedResponseSchema, adminCommerceOrderNoteResponseSchema, adminCommerceOrderPaymentLinkResponseSchema, adminCommerceOrderRequestReplacementShipmentResponseSchema, adminCommerceOrdersListRequestSchema, adminCommerceOrdersListResponseSchema, } from "../oms/omsContractReadSchemas.js";
 export { omsControlPlaneDetailResponseSchema, omsControlPlaneListResponseSchema, } from "../oms/omsControlPlaneSchemas.js";
+export { createPaymentStatusSchemas } from "../paymentStatusSchemas.js";
 ```

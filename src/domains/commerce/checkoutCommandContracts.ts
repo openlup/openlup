@@ -1,9 +1,9 @@
 import { z } from "../../lib/validation/zod.js";
 import { commerceSkuSchema } from "./quotePrimitives.js";
 import { PAYMENT_ATTEMPT_STATUSES, PAYMENT_INTENT_STATUSES } from "@openlup/core/commerce-status";
-import { createCheckoutCommandSchemas } from "@openlup/platform/commerce";
-export { CHECKOUT_COMMAND_V1, REFERENCE_CHECKOUT_V1 } from "@openlup/platform/commerce";
-export type { CheckoutCommandPersistenceResult } from "@openlup/platform/commerce";
+import { createCheckoutCommandSchemas } from "@openlup/platform/commerce/checkout-contracts";
+export { CHECKOUT_COMMAND_V1, REFERENCE_CHECKOUT_V1 } from "@openlup/platform/commerce/checkout-contracts";
+export type { CheckoutCommandPersistenceResult } from "@openlup/platform/commerce/checkout-contracts";
 export const { checkoutCommandV1Schema, referenceCheckoutRequestSchema, referenceCheckoutResponseSchema } = createCheckoutCommandSchemas({ sku: commerceSkuSchema, paymentIntentStatus: z.enum(PAYMENT_INTENT_STATUSES), paymentAttemptStatus: z.enum(PAYMENT_ATTEMPT_STATUSES) });
 export type CheckoutCommandV1 = z.infer<typeof checkoutCommandV1Schema>;
 export type ReferenceCheckoutRequest = z.infer<typeof referenceCheckoutRequestSchema>;

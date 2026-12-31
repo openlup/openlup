@@ -7,7 +7,7 @@ its factories. The owner is the identity module within `@openlup/platform`.
 The [identity browser profile](IDENTITY_BROWSER_REFERENCE.md#browser-imports)
 uses the identity contracts and market packs. It excludes commerce, operations
 and pricing. Only the separate subscription profile admits the browser files
-for checkout and pricing. Both profiles exclude the pricing root and
+for the sellable catalog, checkout commands and pricing. Both profiles exclude the commerce and pricing roots and
 `@openlup/platform/commerce/server`.
 
 ## Responsibility and composition

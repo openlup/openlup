@@ -100,7 +100,7 @@ export declare function createCommerceQuotePrimitives(commerceCurrencySchema: z.
 ## dist/pricing/subscriptionPricePolicy.d.ts
 
 ```ts
-import { type SubscriptionPricePolicySemantics, type SubscriptionPricePolicyCanonicalInput, type SubscriptionPricePolicyRevision, type SubscriptionPricePolicyDigestRefusal } from "./contracts/index.js";
+import { type SubscriptionPricePolicySemantics, type SubscriptionPricePolicyCanonicalInput, type SubscriptionPricePolicyRevision, type SubscriptionPricePolicyDigestRefusal } from "./contracts/policy.js";
 import { z } from "./validation.js";
 export declare const subscriptionPricePolicySemanticsSchema: z.ZodObject<{
     discountBps: z.ZodNumber;

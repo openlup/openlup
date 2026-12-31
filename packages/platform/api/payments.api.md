@@ -992,7 +992,7 @@ export declare function createPostgresPaymentMethodSetup(db: PaymentProviderExec
     }): Promise<{
         kind: "ready";
         setupRef: string;
-        handoff: import("./contracts/adapter.js").PaymentMethodHandoff;
+        handoff: import("./contracts/handoff.js").PaymentMethodHandoff;
         replayed: boolean;
     } | {
         kind: "unsupported";

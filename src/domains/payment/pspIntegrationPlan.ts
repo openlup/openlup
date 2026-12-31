@@ -1,4 +1,7 @@
-export const PSP_PROVIDER_KINDS = ["stripe", "tpay"] as const;
+export const EMBEDDED_CARD_PROVIDER = "stripe";
+export const EMBEDDED_CARD_LABEL = "Stripe";
+export const BLIK_PROVIDER = "tpay";
+export const PSP_PROVIDER_KINDS = [EMBEDDED_CARD_PROVIDER, BLIK_PROVIDER] as const;
 export type PspProviderKind = (typeof PSP_PROVIDER_KINDS)[number];
 
 export const PSP_PAYMENT_SCENARIOS = [
@@ -86,7 +89,7 @@ export interface PspProviderMatrixEntry {
 export const PSP_PROVIDER_MATRIX: readonly PspProviderMatrixEntry[] = [
   {
     scenario: "stripe_one_time_card_wallet",
-    provider: "stripe",
+    provider: EMBEDDED_CARD_PROVIDER,
     localOwner: "payment-control",
     subscriptionOwner: "downstream-subscription-engine",
     providerRole: "payment-executor",
@@ -96,7 +99,7 @@ export const PSP_PROVIDER_MATRIX: readonly PspProviderMatrixEntry[] = [
   },
   {
     scenario: "stripe_reusable_off_session",
-    provider: "stripe",
+    provider: EMBEDDED_CARD_PROVIDER,
     localOwner: "payment-control",
     subscriptionOwner: "downstream-subscription-engine",
     providerRole: "payment-executor",
@@ -106,7 +109,7 @@ export const PSP_PROVIDER_MATRIX: readonly PspProviderMatrixEntry[] = [
   },
   {
     scenario: "tpay_one_time_blik",
-    provider: "tpay",
+    provider: BLIK_PROVIDER,
     localOwner: "payment-control",
     subscriptionOwner: "downstream-subscription-engine",
     providerRole: "payment-executor",
@@ -116,7 +119,7 @@ export const PSP_PROVIDER_MATRIX: readonly PspProviderMatrixEntry[] = [
   },
   {
     scenario: "tpay_blik_recurring",
-    provider: "tpay",
+    provider: BLIK_PROVIDER,
     localOwner: "payment-control",
     subscriptionOwner: "downstream-subscription-engine",
     providerRole: "payment-executor",
@@ -138,7 +141,8 @@ export interface PspIntegrationWave {
   requiredAcceptanceGates: readonly PspAcceptanceGate[];
 }
 
-export const PSP_INTEGRATION_WAVES: readonly PspIntegrationWave[] = [
+// Clients that only need provider names can drop these static descriptions.
+export const PSP_INTEGRATION_WAVES: readonly PspIntegrationWave[] = /* @__PURE__ */ (() => [
   wave("wave_0_spec_risk_register", "PSP integration spec and risk register", [
     "payment.checkout_started",
   ], [
@@ -158,7 +162,7 @@ export const PSP_INTEGRATION_WAVES: readonly PspIntegrationWave[] = [
     "local_intent_before_provider_payment",
     "deterministic_provider_idempotency",
   ]),
-  wave("wave_3_stripe_sandbox_adapter", "Stripe sandbox adapter", [
+  wave("wave_3_stripe_sandbox_adapter", `${EMBEDDED_CARD_LABEL} sandbox adapter`, [
     "payment.provider_attempt_created",
     "payment.provider_action_returned",
     "payment.webhook_received",
@@ -198,7 +202,7 @@ export const PSP_INTEGRATION_WAVES: readonly PspIntegrationWave[] = [
   wave("wave_8_sandbox_e2e_signoff", "Sandbox E2E sign-off", PSP_OBSERVABILITY_EVENTS, [
     "sandbox_e2e_before_public_launch",
   ]),
-];
+])();
 
 function wave(
   id: PspIntegrationWaveId,

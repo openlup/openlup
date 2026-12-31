@@ -218,6 +218,7 @@ Provision your PostgreSQL 16 host profile first (`qualified-admin` or `qualified
 | `./channels/server` | capability | stable |
 | `./channels/testing` | capability | testing |
 | `./commerce` | capability | stable |
+| `./commerce/checkout-contracts` | capability | experimental |
 | `./commerce/contracts` | capability | stable |
 | `./commerce/read-contracts` | capability | experimental |
 | `./commerce/server` | capability | stable |
@@ -265,11 +266,13 @@ Provision your PostgreSQL 16 host profile first (`qualified-admin` or `qualified
 | `./operations/server` | capability | stable |
 | `./payments` | capability | stable |
 | `./payments/contracts` | capability | stable |
+| `./payments/read-contracts` | capability | experimental |
 | `./payments/testing` | capability | testing |
 | `./portability` | rail | experimental |
 | `./pricing` | capability | stable |
 | `./pricing/browser` | capability | stable |
 | `./pricing/contracts` | capability | stable |
+| `./pricing/read-contracts` | capability | experimental |
 | `./promotions` | capability | stable |
 | `./promotions/contracts` | capability | experimental |
 | `./recipe-guardrails` | rail | experimental |

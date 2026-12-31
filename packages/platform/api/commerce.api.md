@@ -319,7 +319,8 @@ export declare function createCheckoutResumeSchemas<Section extends z.ZodType<st
 
 ```ts
 import { z } from "zod";
-export declare const CHECKOUT_CONTRACT_VERSION = "commerce.checkout.v2";
+export { CHECKOUT_CONTRACT_VERSION, ASYNC_CHECKOUT_STATUSES, asyncCheckoutStatusSchema, subscriptionActivationStatusSchema } from "./paymentStatusSchemas.js";
+export type { AsyncCheckoutStatus } from "./paymentStatusSchemas.js";
 export declare const checkoutKindSchema: z.ZodEnum<{
     one_time: "one_time";
     subscription_initial: "subscription_initial";
@@ -329,22 +330,6 @@ export declare const checkoutActivationStatusSchema: z.ZodEnum<{
     pending_payment_success: "pending_payment_success";
     activated: "activated";
     blocked_missing_payment_method: "blocked_missing_payment_method";
-}>;
-export declare const ASYNC_CHECKOUT_STATUSES: readonly ["pending_provider_action", "requires_action", "processing", "paid", "failed", "expired"];
-export type AsyncCheckoutStatus = (typeof ASYNC_CHECKOUT_STATUSES)[number];
-export declare const asyncCheckoutStatusSchema: z.ZodEnum<{
-    requires_action: "requires_action";
-    failed: "failed";
-    paid: "paid";
-    expired: "expired";
-    processing: "processing";
-    pending_provider_action: "pending_provider_action";
-}>;
-export declare const subscriptionActivationStatusSchema: z.ZodEnum<{
-    active: "active";
-    action_required: "action_required";
-    not_applicable: "not_applicable";
-    waiting_for_mandate: "waiting_for_mandate";
 }>;
 export declare const invoiceBuyerSnapshotAddressCoreSchema: z.ZodObject<{
     line1: z.ZodString;
@@ -370,6 +355,45 @@ export declare function createCheckoutResponseSchemas<Quote extends z.ZodType, E
     paymentAttemptStatusSchema: AttemptStatus;
     failureDisplaySchema: Display;
 }): {
+    paymentStatusRequestSchema: z.ZodObject<{
+        orderId: z.ZodGUID;
+        paymentIntentId: z.ZodGUID;
+        clientId: z.ZodGUID;
+    }, z.core.$strict>;
+    paymentStatusResponseSchema: z.ZodObject<{
+        contractVersion: z.ZodLiteral<"commerce.checkout.v2">;
+        orderId: z.ZodGUID;
+        paymentIntentId: z.ZodGUID;
+        status: z.ZodEnum<{
+            requires_action: "requires_action";
+            failed: "failed";
+            paid: "paid";
+            expired: "expired";
+            processing: "processing";
+            pending_provider_action: "pending_provider_action";
+        }>;
+        orderStatus: z.ZodString;
+        payment: z.ZodObject<{
+            intentStatus: IntentStatus;
+            attemptStatus: z.ZodNullable<AttemptStatus>;
+            paymentAttemptId: z.ZodNullable<z.ZodGUID>;
+            provider: z.ZodNullable<z.ZodString>;
+            providerPaymentId: z.ZodNullable<z.ZodString>;
+            updatedAt: z.ZodString;
+        }, z.core.$strict>;
+        failureReason: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+        failureDisplay: z.ZodOptional<z.ZodNullable<Display>>;
+        subscriptionActivation: z.ZodObject<{
+            status: z.ZodEnum<{
+                active: "active";
+                action_required: "action_required";
+                not_applicable: "not_applicable";
+                waiting_for_mandate: "waiting_for_mandate";
+            }>;
+            subscriptionId: z.ZodNullable<z.ZodGUID>;
+        }, z.core.$strict>;
+        nextAction: z.ZodNullable<Action>;
+    }, z.core.$strict>;
     checkoutResponseSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
         contractVersion: z.ZodLiteral<"commerce.checkout.v2">;
         checkoutKind: z.ZodEnum<{
@@ -418,46 +442,60 @@ export declare function createCheckoutResponseSchemas<Quote extends z.ZodType, E
         expectedQuote: Expectation;
         authoritativeQuote: Quote;
     }, z.core.$strict>], "status">;
-    paymentStatusRequestSchema: z.ZodObject<{
-        orderId: z.ZodGUID;
-        paymentIntentId: z.ZodGUID;
-        clientId: z.ZodGUID;
-    }, z.core.$strict>;
-    paymentStatusResponseSchema: z.ZodObject<{
-        contractVersion: z.ZodLiteral<"commerce.checkout.v2">;
-        orderId: z.ZodGUID;
-        paymentIntentId: z.ZodGUID;
-        status: z.ZodEnum<{
-            requires_action: "requires_action";
-            failed: "failed";
-            paid: "paid";
-            expired: "expired";
-            processing: "processing";
-            pending_provider_action: "pending_provider_action";
-        }>;
-        orderStatus: z.ZodString;
-        payment: z.ZodObject<{
-            intentStatus: IntentStatus;
-            attemptStatus: z.ZodNullable<AttemptStatus>;
-            paymentAttemptId: z.ZodNullable<z.ZodGUID>;
-            provider: z.ZodNullable<z.ZodString>;
-            providerPaymentId: z.ZodNullable<z.ZodString>;
-            updatedAt: z.ZodString;
-        }, z.core.$strict>;
-        failureReason: z.ZodDefault<z.ZodNullable<z.ZodString>>;
-        failureDisplay: z.ZodOptional<z.ZodNullable<Display>>;
-        subscriptionActivation: z.ZodObject<{
-            status: z.ZodEnum<{
-                active: "active";
-                action_required: "action_required";
-                not_applicable: "not_applicable";
-                waiting_for_mandate: "waiting_for_mandate";
-            }>;
-            subscriptionId: z.ZodNullable<z.ZodGUID>;
-        }, z.core.$strict>;
-        nextAction: z.ZodNullable<Action>;
-    }, z.core.$strict>;
 };
+/** @experimental Build just the checkout result when status reads are composed separately. */
+export declare function createCheckoutResponseSchema<Quote extends z.ZodType, Expectation extends z.ZodType, Action extends z.ZodType>(input: {
+    quoteSchema: Quote;
+    quoteExpectationSchema: Expectation;
+    clientActionSchema: Action;
+}): z.ZodDiscriminatedUnion<[z.ZodObject<{
+    contractVersion: z.ZodLiteral<"commerce.checkout.v2">;
+    checkoutKind: z.ZodEnum<{
+        one_time: "one_time";
+        subscription_initial: "subscription_initial";
+    }>;
+    orderRef: z.ZodString;
+    orderId: z.ZodGUID;
+    status: z.ZodEnum<{
+        requires_action: "requires_action";
+        failed: "failed";
+        paid: "paid";
+        expired: "expired";
+        processing: "processing";
+        pending_provider_action: "pending_provider_action";
+    }>;
+    paymentIntentId: z.ZodOptional<z.ZodGUID>;
+    paymentAttemptId: z.ZodOptional<z.ZodNullable<z.ZodGUID>>;
+    providerPaymentId: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    clientId: z.ZodOptional<z.ZodGUID>;
+    clientAction: z.ZodOptional<Action>;
+    returnUrl: z.ZodOptional<z.ZodString>;
+    statusUrl: z.ZodOptional<z.ZodString>;
+    subscription: z.ZodOptional<z.ZodObject<{
+        requested: z.ZodBoolean;
+        cadenceDays: z.ZodNullable<z.ZodNumber>;
+        activationStatus: z.ZodEnum<{
+            not_applicable: "not_applicable";
+            pending_payment_success: "pending_payment_success";
+            activated: "activated";
+            blocked_missing_payment_method: "blocked_missing_payment_method";
+        }>;
+    }, z.core.$strict>>;
+    payment: z.ZodOptional<z.ZodObject<{
+        requiresReusablePaymentMethod: z.ZodBoolean;
+    }, z.core.$strict>>;
+    authoritativeQuote: z.ZodOptional<Quote>;
+}, z.core.$strict>, z.ZodObject<{
+    contractVersion: z.ZodLiteral<"commerce.checkout.v2">;
+    checkoutKind: z.ZodEnum<{
+        one_time: "one_time";
+        subscription_initial: "subscription_initial";
+    }>;
+    status: z.ZodLiteral<"price_changed">;
+    priceChanged: z.ZodLiteral<true>;
+    expectedQuote: Expectation;
+    authoritativeQuote: Quote;
+}, z.core.$strict>], "status">;
 /** Acquisition promises are compared independently of money. M05 owns their schemas. */
 export declare function createCheckoutQuoteSchemas<Money extends z.ZodType, Policy extends z.ZodType, Terms extends z.ZodType>(input: {
     moneySchema: Money;
@@ -2752,7 +2790,7 @@ export * from "./checkoutResumeSchemas.js";
 export * from "./customerDefaultsSnapshotSchemas.js";
 export * from "./configuratorIntentSchemas.js";
 export * from "./configuratorIntentPersistenceSchemas.js";
-export { CHECKOUT_CONTRACT_VERSION, ASYNC_CHECKOUT_STATUSES, checkoutKindSchema, checkoutActivationStatusSchema, asyncCheckoutStatusSchema, subscriptionActivationStatusSchema, invoiceBuyerSnapshotAddressCoreSchema, checkoutRequestCoreSchema, createCheckoutResponseSchemas, createCheckoutQuoteSchemas } from "./checkoutSchemas.js";
+export { CHECKOUT_CONTRACT_VERSION, ASYNC_CHECKOUT_STATUSES, checkoutKindSchema, checkoutActivationStatusSchema, asyncCheckoutStatusSchema, subscriptionActivationStatusSchema, invoiceBuyerSnapshotAddressCoreSchema, checkoutRequestCoreSchema, createCheckoutResponseSchema, createCheckoutResponseSchemas, createCheckoutQuoteSchemas } from "./checkoutSchemas.js";
 export * from "./runtimeErrors.js";
 export type { CreateQuoteOptions, CommerceQuotePort } from "./ports.js";
 export * from "./orderMoney.js";
@@ -8201,6 +8239,76 @@ import { z } from "zod";
 export declare const checkoutContinuationJourneyIdSchema: z.ZodString;
 /** Shared client/server lifetime; terminal payment status still invalidates continuation. */
 export declare const CHECKOUT_PAYMENT_CONTINUATION_TTL_SECONDS: number;
+```
+## dist/commerce/paymentStatusSchemas.d.ts
+
+```ts
+import { z } from "zod";
+export declare const CHECKOUT_CONTRACT_VERSION = "commerce.checkout.v2";
+export declare const uuidSchema: z.ZodGUID;
+export declare const ASYNC_CHECKOUT_STATUSES: readonly ["pending_provider_action", "requires_action", "processing", "paid", "failed", "expired"];
+export type AsyncCheckoutStatus = (typeof ASYNC_CHECKOUT_STATUSES)[number];
+export declare const asyncCheckoutStatusSchema: z.ZodEnum<{
+    requires_action: "requires_action";
+    failed: "failed";
+    paid: "paid";
+    expired: "expired";
+    processing: "processing";
+    pending_provider_action: "pending_provider_action";
+}>;
+export declare const subscriptionActivationStatusSchema: z.ZodEnum<{
+    active: "active";
+    action_required: "action_required";
+    not_applicable: "not_applicable";
+    waiting_for_mandate: "waiting_for_mandate";
+}>;
+/** Validate a status read without requiring quote or checkout command schemas. */
+export declare function createPaymentStatusSchemas<Action extends z.ZodType, IntentStatus extends z.ZodType<string>, AttemptStatus extends z.ZodType<string>, Display extends z.ZodType>(input: {
+    clientActionSchema: Action;
+    paymentIntentStatusSchema: IntentStatus;
+    paymentAttemptStatusSchema: AttemptStatus;
+    failureDisplaySchema: Display;
+}): {
+    paymentStatusRequestSchema: z.ZodObject<{
+        orderId: z.ZodGUID;
+        paymentIntentId: z.ZodGUID;
+        clientId: z.ZodGUID;
+    }, z.core.$strict>;
+    paymentStatusResponseSchema: z.ZodObject<{
+        contractVersion: z.ZodLiteral<"commerce.checkout.v2">;
+        orderId: z.ZodGUID;
+        paymentIntentId: z.ZodGUID;
+        status: z.ZodEnum<{
+            requires_action: "requires_action";
+            failed: "failed";
+            paid: "paid";
+            expired: "expired";
+            processing: "processing";
+            pending_provider_action: "pending_provider_action";
+        }>;
+        orderStatus: z.ZodString;
+        payment: z.ZodObject<{
+            intentStatus: IntentStatus;
+            attemptStatus: z.ZodNullable<AttemptStatus>;
+            paymentAttemptId: z.ZodNullable<z.ZodGUID>;
+            provider: z.ZodNullable<z.ZodString>;
+            providerPaymentId: z.ZodNullable<z.ZodString>;
+            updatedAt: z.ZodString;
+        }, z.core.$strict>;
+        failureReason: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+        failureDisplay: z.ZodOptional<z.ZodNullable<Display>>;
+        subscriptionActivation: z.ZodObject<{
+            status: z.ZodEnum<{
+                active: "active";
+                action_required: "action_required";
+                not_applicable: "not_applicable";
+                waiting_for_mandate: "waiting_for_mandate";
+            }>;
+            subscriptionId: z.ZodNullable<z.ZodGUID>;
+        }, z.core.$strict>;
+        nextAction: z.ZodNullable<Action>;
+    }, z.core.$strict>;
+};
 ```
 ## dist/commerce/ports.d.ts
 

@@ -17,11 +17,11 @@ that entry in the identity browser would also load operations code.
 
 The identity build refuses the operations and commerce entries. The separate
 [subscription inventory](../../config/public-reference-subscription-imports.json)
-admits the browser modules reached through `@openlup/platform/commerce`,
-`commerce/contracts` and `pricing/browser`. These include checkout and offer
-validation, payment continuation, OMS and returns schemas, order reviews,
-feedback and shipping terms. The starter expectation validator uses the same
-pricing primitives.
+uses the sellable schemas in `catalog/read-contracts`, the command factory in
+`commerce/checkout-contracts` and the quote primitives in `pricing/browser`.
+Only the checkout entry, command schemas, contract primitives and state
+constants load from commerce. Account reads and subscription actions use
+`src/domains/customers/accountSubscriptionClient.ts`.
 
 Browser bundle checks cover source and built entries. Neither profile admits
 the Node pricing root, `commerce/server`, checkout execution or server-side

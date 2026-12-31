@@ -45,6 +45,19 @@
     "vite/client",
     "zod"
   ],
+  "referenceClients": [
+    "src/public-reference/main.tsx",
+    "src/public-reference/communications-main.tsx",
+    "src/public-reference/identity-main.tsx",
+    "src/public-reference/subscription-main.tsx",
+    "src/public-reference/seoHead.tsx",
+    "src/checkout/entry/SubscribeEntryPage.tsx",
+    "src/checkout/entry/SubscribeThankYouPage.tsx",
+    "src/routes/ReferenceCatalogRoutes.tsx",
+    "src/pages/ReferenceFulfillmentPage.tsx",
+    "src/pages/ReferencePaymentRepairPage.tsx",
+    "src/pages/ReferenceStorePage.tsx"
+  ],
   "surfaces": {
     "examples/neutral-store/client": {"owner": "Neutral starter", "targetTier": "copyable"},
     "examples/neutral-store/fixture-browser": {"owner": "Neutral starter", "targetTier": "browser"},
@@ -137,8 +150,6 @@
     ["src/domains/clients/acquisitionCaseContracts.ts", "runtime", "@openlup/platform/marketing"],
     ["src/domains/commerce/adminPromotionsContracts.ts", "runtime", "@openlup/core/promo"],
     ["src/domains/commerce/blikRecurringBanks.ts", "runtime", "../../../config/blik-recurring-banks.json"],
-    ["src/domains/commerce/checkoutCommandContracts.ts", "runtime", "@openlup/platform/commerce"],
-    ["src/domains/commerce/checkoutCommandContracts.ts", "type", "@openlup/platform/commerce"],
     ["src/domains/commerce/checkoutContracts.ts", "runtime", "@openlup/platform/commerce"],
     ["src/domains/commerce/checkoutResumeContracts.ts", "runtime", "@openlup/platform/commerce"],
     ["src/domains/commerce/configuratorIntentContracts.ts", "runtime", "@openlup/platform/commerce"],

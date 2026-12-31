@@ -1,4 +1,4 @@
-import { ACQUISITION_TERMS_CAPABILITY, type AcquisitionQuoteRequest } from "@openlup/platform/pricing/contracts";
+import { ACQUISITION_TERMS_CAPABILITY, type AcquisitionQuoteRequest } from "@openlup/platform/pricing/read-contracts";
 import type { SellableCatalogItem } from "@/domains/catalog/contracts";
 import { referenceQuoteConsentMatches, referenceQuoteExpectation, type ReferenceQuote, type ReferenceQuoteExpectation } from "./referenceQuoteConsent";
 

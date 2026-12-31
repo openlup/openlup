@@ -1,6 +1,8 @@
-import type { PaymentMethodHandoff } from "./adapter.js";
+import type { PaymentRecoveryAction } from "./handoff.js";
 import type { ClaimedPaymentAttempt, PaymentProviderReconciliationProvider, ProviderReconciliationStatus, PaymentVerifyReadPort } from "./reconciliation.js";
 import type { ProviderReadPurpose } from "./evidence.js";
+
+export type { PaymentRecoveryAction, PaymentRepairMethodPort } from "./handoff.js";
 
 export type CheckoutRecoveryPaymentResolution =
   | { kind: "paid" }
@@ -14,8 +16,6 @@ export interface ProviderPaymentReferenceInput {
   providerSessionId: string | null;
   intentProviderPaymentId: string | null;
 }
-
-export type PaymentRecoveryAction = { provider: string } & PaymentMethodHandoff;
 
 export interface ProviderRecoveryRead {
   status: ProviderReconciliationStatus;
@@ -64,22 +64,6 @@ export type CheckoutActionReadProvider = Pick<
   PaymentProviderRecoveryProvider,
   "resolvePaymentReference" | "readRecoveryPayment"
 >;
-
-
-/** Method collection only. Hosts authorize ownership before calling this port.
- * The result never confirms payment, redeems a token or writes a subscription.
- * Handoffs remain transient; unsupported must be shown as an explicit refusal.
- */
-export interface PaymentRepairMethodPort {
-  setupMethod(input: {
-    customer: string;
-    metadata: Record<string, string>;
-    idempotencyKey: string;
-  }): Promise<
-    | { kind: "ready"; setupRef: string; handoff: PaymentMethodHandoff; replayed: boolean }
-    | { kind: "unsupported" }
-  >;
-}
 
 /** Host-selected durable truth scope. Unsupported schema never opens a store. */
 export interface PaymentServicesOptions {

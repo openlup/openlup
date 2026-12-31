@@ -175,6 +175,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./channels/server` | capability | stable |
 | `./channels/testing` | capability | testing |
 | `./commerce` | capability | stable |
+| `./commerce/checkout-contracts` | capability | experimental |
 | `./commerce/contracts` | capability | stable |
 | `./commerce/read-contracts` | capability | experimental |
 | `./commerce/server` | capability | stable |
@@ -222,11 +223,13 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./operations/server` | capability | stable |
 | `./payments` | capability | stable |
 | `./payments/contracts` | capability | stable |
+| `./payments/read-contracts` | capability | experimental |
 | `./payments/testing` | capability | testing |
 | `./portability` | rail | experimental |
 | `./pricing` | capability | stable |
 | `./pricing/browser` | capability | stable |
 | `./pricing/contracts` | capability | stable |
+| `./pricing/read-contracts` | capability | experimental |
 | `./promotions` | capability | stable |
 | `./promotions/contracts` | capability | experimental |
 | `./recipe-guardrails` | rail | experimental |
@@ -498,6 +501,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./channels/testing` | `ScriptedChannelOutcome` | experimental | no |
 | `./commerce` | `CheckoutCommandV2` | experimental | no |
 | `./commerce` | `DestinationAddressV2` | experimental | no |
+| `./commerce` | `createCheckoutResponseSchema` | experimental | no |
 | `./commerce/contracts` | `CheckoutCommandV2` | experimental | no |
 | `./commerce/contracts` | `DestinationAddressV2` | experimental | no |
 | `./commerce/server` | `CommerceMoneyLimitsQueryExecutor` | experimental | no |

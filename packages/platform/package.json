@@ -217,6 +217,11 @@
       "import": "./dist/commerce/contracts/index.js",
       "default": "./dist/commerce/contracts/index.js"
     },
+    "./commerce/checkout-contracts": {
+      "types": "./dist/commerce/checkout-contracts/index.d.ts",
+      "import": "./dist/commerce/checkout-contracts/index.js",
+      "default": "./dist/commerce/checkout-contracts/index.js"
+    },
     "./commerce/read-contracts": {
       "types": "./dist/commerce/read-contracts/index.d.ts",
       "import": "./dist/commerce/read-contracts/index.js",
@@ -297,6 +302,11 @@
       "import": "./dist/pricing/contracts/index.js",
       "default": "./dist/pricing/contracts/index.js"
     },
+    "./pricing/read-contracts": {
+      "types": "./dist/pricing/read-contracts/index.d.ts",
+      "import": "./dist/pricing/read-contracts/index.js",
+      "default": "./dist/pricing/read-contracts/index.js"
+    },
     "./promotions": {
       "types": "./dist/promotions/index.d.ts",
       "import": "./dist/promotions/index.js",
@@ -361,6 +371,11 @@
       "types": "./dist/payments/contracts/index.d.ts",
       "import": "./dist/payments/contracts/index.js",
       "default": "./dist/payments/contracts/index.js"
+    },
+    "./payments/read-contracts": {
+      "types": "./dist/payments/read-contracts/index.d.ts",
+      "import": "./dist/payments/read-contracts/index.js",
+      "default": "./dist/payments/read-contracts/index.js"
     },
     "./payments/stripe": {
       "types": "./dist/payments/stripe/index.d.ts",
