@@ -16,3 +16,16 @@ export interface SubscriptionLifecycleMessageDescriptor {
 export interface SubscriptionLifecycleMessagePort {
   enqueue(descriptor: SubscriptionLifecycleMessageDescriptor): Promise<{ notificationId: string; replayed: boolean }>;
 }
+
+/** Timing and attempt limits for subscription messages. Hosts supply delivery and storage separately. */
+export type SubscriptionLifecycleMessagePolicy = {
+  /** Neutral safety defaults: 60-second lease, 6 attempts, 900-second backoff. Starter hosts supply explicit configured values. */
+  dispatch?: { leaseSeconds?: number; maxAttempts?: number; transientBackoffSeconds?: number };
+  /** Neutral safety default: 172800-second recency. Starter hosts supply an explicit configured window. */
+  recovered?: { windowSeconds?: number };
+  /** Trusted host timing/cap values. Seconds are explicit; day identities remain UTC. */
+  notices?: { renewalMinSeconds?: number; renewalMaxSeconds?: number; ordinaryFreshnessSeconds?: number;
+    starterFreshnessSeconds?: number; pauseWindowSeconds?: number; atRiskMinDays?: number; atRiskMaxDays?: number;
+    atRiskMaxDaysPerCause?: number; operatorLeaseSeconds?: number; operatorMaxAttempts?: number;
+    operatorHorizonSeconds?: number; operatorTransientBackoffSeconds?: number };
+};
