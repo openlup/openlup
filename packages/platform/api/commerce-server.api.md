@@ -390,7 +390,7 @@ export interface CommerceCustomerDefaultsSnapshot<Scope, Method> {
 ## dist/commerce/contracts/omsTypes.d.ts
 
 ```ts
-import type { PaymentIntentStatus } from "@openlup/core/payment";
+import type { PaymentIntentStatus } from "@openlup/core/commerce-status";
 import type { OmsPaymentStatus } from "./state.js";
 import type { CanonicalOrderMoney } from "./orderMoney.js";
 export type { OrderMoneyIssueCode, OrderMoneyHeaderRow, OrderMoneyItemRow, CanonicalOrderMoneyLine, CanonicalOrderMoney, OrderMoneyDiagnostic } from "./orderMoney.js";

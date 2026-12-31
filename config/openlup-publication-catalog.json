@@ -4158,6 +4158,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/api/commerce-status.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/api/company-identity.api.md",
       "class": "public-output"
     },
@@ -4511,6 +4515,10 @@
     },
     {
       "path": "packages/core/src/catalog/subscriptionProfile.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/commerce-status/index.ts",
       "class": "public-output"
     },
     {

@@ -48,6 +48,7 @@ establish complete coverage. Core supplies the executable. See
 | --- | --- | --- |
 | `./bundle` | kernel | stable |
 | `./catalog` | kernel | stable |
+| `./commerce-status` | kernel | stable |
 | `./company-identity` | kernel | experimental |
 | `./fulfillment` | kernel | stable |
 | `./inventory` | kernel | stable |
