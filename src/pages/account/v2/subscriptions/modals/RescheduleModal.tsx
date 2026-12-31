@@ -4,7 +4,7 @@ import { ArrowRight } from "lucide-react";
 
 import type { CustomerSubscriptionActionRequest } from "@/domains/customers/selfServiceContracts";
 import { cn } from "@/lib/utils";
-import { subscriptionActionKey } from "../../../DashboardPanelUtils";
+import { subscriptionActionKey } from "../../../subscriptionActionKey";
 import {
   RESCHEDULE_MAX_DAYS,
   RESCHEDULE_MIN_DAYS,
