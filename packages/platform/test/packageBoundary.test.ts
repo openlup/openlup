@@ -350,6 +350,15 @@ describe("package source boundary", () => {
     assertModuleExports(modules, graph, manifest.exports, (path) => existsSync(join(SOURCE_ROOT, path)), ["account-support/read-contracts", "commerce/read-contracts", "marketing/read-contracts", "account-support/postgres", "blob/gcs", "commerce/server/postgres", "channels/server", "channels/testing", "risk/server", "company-identity/server", "operations/server", "marketing/server", "marketing/server/postgres", "marketing/testing", "commerce/server", "commerce/server/destinations", "commerce/server/native-checkout", "invoicing/postgres", "pricing/browser", "communications/resend", "communications/klaviyo", "communications/testing", "payments/stripe", "payments/tpay", "payments/testing", "catalog/testing", "tax/stripe", "fulfillment/omnipack", "fulfillment/native", "fulfillment/testing", "shipping/testing", "accounting/testing", "observability/testing", "storefront/testing", "subscriptions/retention"]);
   });
 
+  it("keeps market pack sources and published types free of outside dependencies", () => {
+    for (const dir of ["market-packs", "../dist/market-packs"]) {
+      for (const file of sources(join(SOURCE_ROOT, dir))) {
+        const imports = specifiers(readFileSync(file, "utf8"), true);
+        expect(imports.filter((name) => !/^\.\/[A-Za-z0-9_-]+\.js$/.test(name)), file).toEqual([]);
+      }
+    }
+  });
+
   it("bundles the marketing server entry without PostgreSQL adapters or the optional pg peer", async () => {
     const result = await build({
       entryPoints: [join(SOURCE_ROOT, "marketing/server/index.ts")],
