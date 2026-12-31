@@ -14,6 +14,16 @@ Use the [package release policy](../../../.github/VERSIONING_AND_EOL.md#package-
 - **Publish.** Use the exact reviewed candidate, version and note body. The task must authorize dispatch and the maintainer must approve the protected `release` environment.
 - **Verify or resume.** Inspect the per-package live state and Actions runs first. Verification only reads state. Take recovery actions within the maintainer's authority using the [recovery route](references/publication.md#partial-publication).
 
+## Keep an operator record
+
+Use `npm run --silent release:set -- plan --version <version>` before the bump.
+At the first preparation action run `prepare --version <version> --record <dir>`
+through the same command. Use the name of a private child directory of
+`~/.openlup-releases` outside the checkout. Both directories require mode `0700`.
+Use `status --record <dir>` at handoff. Follow the
+[operator procedure](../../../docs/platform/DEVELOPMENT_AND_RELEASE.md#release-operator-record).
+Recorded observations never grant authority or replace live checks.
+
 ## Prepare the candidate
 
 Keep unrelated merges open throughout. Follow the [candidate procedure](../../../docs/platform/DEVELOPMENT_AND_RELEASE.md#releasing-a-package) in an isolated worktree. Reconcile intervening merges in the preparation PR and verify its actual integration tree. Freeze that reviewed SHA even while its checks are pending. Later changes belong to the next set.
