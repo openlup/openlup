@@ -189,6 +189,19 @@ test('skeleton projects each bundle once and refuses unsupported transfers befor
   await writeFile(owned('quote.config.ts'), quote + '\nexport const label = (choices: string) => ({ choices, Math: globalThis.Math });');
   const literal = "\nexport const note = `\nimport { x } from './.helper.ts';\n`;\n";
   await writeFile(owned('host-mount.ts'), mount + literal);
+  // An upgrade leaves owned files untouched. A later edit can migrate just one.
+  const currentBrief = "import type { StoreBrief } from '@openlup/platform/lifecycle/contracts';";
+  const oldBrief = "import type { StoreBrief } from '@openlup/platform/lifecycle';";
+  for (const path of ['brief-store.ts', 'store.config.ts', 'brief.ts']) {
+    const current = await read(path);
+    assert.ok(current.includes(currentBrief));
+    await writeFile(owned(path), current.replace(currentBrief, oldBrief));
+  }
+  const retained = await prepareSkeleton(parent);
+  assert.ok(retained.extractSkeleton, retained.portRefusal);
+  await writeFile(owned('store.config.ts'), config.replace(currentBrief, oldBrief.replace('import type', 'import')));
+  await refuse('store.config.ts');
+  await writeFile(owned('store.config.ts'), config);
   const prepared = await prepareSkeleton(parent);
   assert.ok(prepared.extractSkeleton, prepared.portRefusal);
   await writeFile(owned('host-mount.ts'), "import '../other.ts';\n" + mount);
@@ -196,6 +209,12 @@ test('skeleton projects each bundle once and refuses unsupported transfers befor
     application: JSON.parse(await readFile(join(parent, 'package.json'), 'utf8')) });
   assert.ok((await readFile(join(target, 'owned/host-mount.ts'), 'utf8')).endsWith(literal));
   assert.match(await readFile(join(target, 'owned/copy.ts'), 'utf8'), /Select a method/u);
+  for (const path of ['store.config.ts', 'brief.ts']) {
+    const projected = await readFile(join(target, 'owned', path), 'utf8');
+    assert.equal(projected.split(currentBrief).length, 2);
+    assert.ok(!projected.includes(oldBrief));
+  }
+  assert.ok((await read('brief-store.ts')).includes(oldBrief));
 });
 
 test('extract.mjs --skeleton creates a thin skeleton with 9 owned files, _managed/ runtime, and retired vanilla-TS shopper pages', async t => {
