@@ -17,6 +17,32 @@ export type PaymentIntentStatus = (typeof PAYMENT_INTENT_STATUSES)[number];
 export declare const PAYMENT_ATTEMPT_STATUSES: readonly ["created", "blocked_preflight", "sent_to_provider", "requires_action", "processing", "succeeded", "failed", "cancelled", "expired"];
 /** @beta */
 export type PaymentAttemptStatus = (typeof PAYMENT_ATTEMPT_STATUSES)[number];
+/**
+ * What a payer can be TOLD about a refused or impossible charge.
+ *
+ * Coarser than the payment failure classes on purpose: a payer acts on
+ * remedies and there are fewer remedies than classes. Every class whose real
+ * content is "we do not know why" collapses into `unknown`, which exists so a
+ * caller can say nothing rather than guess — a surface rendering `unknown` must
+ * render exactly what it rendered before consulting this vocabulary.
+ *
+ * `method_missing` is the one cause no class produces: it belongs to the
+ * pre-renewal rails, which read a stored method that does not exist rather than a
+ * refusal that happened. It lives here so both kinds of surface quote one
+ * vocabulary instead of two.
+ */
+/** @beta */
+export declare const PAYMENT_FAILURE_CUSTOMER_CAUSES: readonly ["needs_confirmation", "method_cannot_recur", "method_dead", "method_data_invalid", "method_missing", "unknown"];
+/** @beta */
+export type PaymentFailureCustomerCause = (typeof PAYMENT_FAILURE_CUSTOMER_CAUSES)[number];
+/** @beta */
+export declare const SUBSCRIPTION_STATUSES: readonly ["active", "paused", "cancelled", "completed"];
+/** @beta */
+export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
+/** @beta */
+export declare const SUBSCRIPTION_RECORD_STATUSES: readonly ["pending_activation", "active", "paused", "cancelled", "completed", "activation_failed"];
+/** @beta */
+export type SubscriptionRecordStatus = (typeof SUBSCRIPTION_RECORD_STATUSES)[number];
 /** @beta */
 export declare const SUBSCRIPTION_CYCLE_STATUSES: readonly ["planned", "payment_pending", "paid", "payment_failed", "retry_scheduled", "skipped", "cancelled"];
 /** @beta */
@@ -452,6 +478,7 @@ export declare function withinSchemeRetryCeiling(attemptCount: number, windowDay
 ## dist/payment/paymentFailureTaxonomyContracts.d.ts
 
 ```ts
+import type { PaymentFailureCustomerCause } from "../commerce-status/index.js";
 /**
  * The vocabulary a refused payment is classified into, and the retry decision
  * each class implies.
@@ -531,24 +558,7 @@ export interface PaymentFailureDecision {
  */
 /** @beta */
 export declare function failureClassDecision(failureClass: PaymentFailureClass): PaymentFailureDecision;
-/**
- * What a payer can be TOLD about a refused or impossible charge.
- *
- * Coarser than {@link PAYMENT_FAILURE_CLASSES} on purpose: a payer acts on
- * remedies and there are fewer remedies than classes. Every class whose real
- * content is "we do not know why" collapses into `unknown`, which exists so a
- * caller can say nothing rather than guess — a surface rendering `unknown` must
- * render exactly what it rendered before consulting this vocabulary.
- *
- * `method_missing` is the one cause no class produces: it belongs to the
- * pre-renewal rails, which read a stored method that does not exist rather than a
- * refusal that happened. It lives here so both kinds of surface quote one
- * vocabulary instead of two.
- */
-/** @beta */
-export declare const PAYMENT_FAILURE_CUSTOMER_CAUSES: readonly ["needs_confirmation", "method_cannot_recur", "method_dead", "method_data_invalid", "method_missing", "unknown"];
-/** @beta */
-export type PaymentFailureCustomerCause = (typeof PAYMENT_FAILURE_CUSTOMER_CAUSES)[number];
+export { PAYMENT_FAILURE_CUSTOMER_CAUSES, type PaymentFailureCustomerCause } from "../commerce-status/index.js";
 /**
  * The cause a payer may be told, for a class that may not have been recorded.
  *

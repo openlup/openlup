@@ -1,4 +1,4 @@
-import { PAYMENT_FAILURE_CUSTOMER_CAUSES } from "@openlup/core/payment";
+import { PAYMENT_FAILURE_CUSTOMER_CAUSES } from "@openlup/core/commerce-status";
 
 import { z } from "../../lib/validation/zod.js";
 

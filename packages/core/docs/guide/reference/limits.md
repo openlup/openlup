@@ -131,8 +131,11 @@ attestation. See [offline adapter certification](../how-to/build/fulfillment.md#
 ## Pure contract limits
 
 Use `@openlup/core/commerce-status` to validate payment intent, payment attempt,
-subscription cycle and customer fulfillment labels. The lists include exceptions
-and cancellations. Membership does not authorize a transition or a payment retry.
+customer payment failure, subscription and fulfillment labels. For a stored
+subscription use `SUBSCRIPTION_RECORD_STATUSES`. It includes `pending_activation`
+and `activation_failed` in addition to the four lifecycle states in
+`SUBSCRIPTION_STATUSES`. A cycle has its own `SUBSCRIPTION_CYCLE_STATUSES`.
+Membership does not authorize a transition or a payment retry.
 
 Core's catalogue identifier schemas validate bounded shapes. They do not prove
 that a product, SKU, variant or slug exists; your catalogue reader owns

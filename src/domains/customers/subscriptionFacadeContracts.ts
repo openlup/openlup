@@ -10,7 +10,7 @@ import {
   type SubscriptionSelfServiceAction,
   type SubscriptionPaymentMethodStatus,
   type SubscriptionRenewalBlockStatus,
-} from "../subscription/contracts.js";
+} from "../subscription/selfServiceContracts.js";
 import { commerceMoneySchema } from "../commerce/contracts.js";
 import type { CommerceMoney } from "../commerce/types.js";
 

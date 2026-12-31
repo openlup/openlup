@@ -1,5 +1,5 @@
 import { z } from "../../lib/validation/zod.js";
-import { SUBSCRIPTION_RECORD_STATUSES, type SubscriptionStatus } from "../subscription/types.js";
+import { SUBSCRIPTION_RECORD_STATUSES, type SubscriptionStatus } from "@openlup/core/commerce-status";
 
 const uuidSchema = z.guid();
 const datetimeSchema = z.string().datetime({ offset: true });
