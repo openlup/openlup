@@ -31,6 +31,17 @@ export function releaseStatus(progress: Progress, now = Date.now()) {
     || (index > 2 && (!Number.isSafeInteger(event.run) || !Number.isSafeInteger(event.attempt) || !(event.run! > 0) || !(event.attempt! > 0))))) {
     throw new Error("invalid release history");
   }
+  const approval = events.find(event => event.stage === "observeApproval");
+  const published = events.find(event => event.stage === "publish");
+  const registry = events.find(event => event.stage === "registry");
+  const qualified = events.find(event => event.stage === "qualification");
+  if (events.slice(0, 3).some(event => event.run !== undefined || event.attempt !== undefined)
+    || (published && (!approval || published.run !== approval.run || published.attempt! < approval.attempt!))
+    || (registry && registry.run === published?.run)
+    || (qualified && (qualified.run === registry?.run || qualified.run === published?.run
+      || events.slice(stages.indexOf("qualification")).some(event => event.run !== qualified.run || event.attempt !== qualified.attempt)))) {
+    throw new Error("invalid release history");
+  }
   const completed = [...new Set(events.map(event => event.stage))];
   const pending = stages.filter(stage => !completed.includes(stage));
   const phase = pending.at(0) ?? "complete";
@@ -47,7 +58,7 @@ export function releaseStatus(progress: Progress, now = Date.now()) {
     at = event.at;
   }
   timings.unknown += end - at;
-  const uncertain = phase === "observeApproval" && !events.at(-1)?.run;
+  const uncertain = phase === "observeApproval";
   const state = uncertain ? "uncertain" : phase === "complete" ? "complete" : phase === "candidate" ? "runnable" : "waiting";
   const nextAction = uncertain ? "reconcileDispatch" : phase === "dispatchIntent" ? "reviewDispatch" : phase;
   return { schemaVersion: 1, set: progress.set, phase, state, completed, pending, evidence: progress.evidence ?? null,
@@ -97,6 +108,16 @@ export function checkObservation(progress: Progress, stage: Stage, observed: Obs
   }
 }
 
+export function stableRead(directory: string, load: () => Progress, verify: (progress: Progress) => void) {
+  const locked = () => existsSync(join(directory, ".release-writer"));
+  if (locked()) throw new Error("writer active");
+  const progress = load();
+  const before = JSON.stringify(progress);
+  verify(progress);
+  if (locked() || JSON.stringify(load()) !== before || locked()) throw new Error("writer active");
+  return releaseStatus(progress);
+}
+
 export function operator(root: string, args: string[]) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     record: { type: "string" }, pr: { type: "string" }, version: { type: "string" }, event: { type: "string" }, lane: { type: "string" },
@@ -106,6 +127,7 @@ export function operator(root: string, args: string[]) {
   if (positionals.length > 1 || !["plan", "prepare", "run", "resume", "verify", "status"].includes(action)) throw new Error("unknown action");
   if (values.event !== undefined && !["run", "resume"].includes(action)) throw new Error("unexpected checkpoint");
   const started = Date.now(), clock = performance.now();
+  if ((action === "plan" || values.version !== undefined) && !RELEASE_VERSION.test(values.version ?? "")) throw new Error("invalid set version");
   if (action === "plan") return forecastSet(root, values.version ?? "");
   if (!values.record) throw new Error("record required");
   const dir = realpathSync(values.record);
@@ -138,12 +160,9 @@ export function operator(root: string, args: string[]) {
     return dispatch.target_commit;
   };
   if (!["prepare", "run", "resume"].includes(action ?? "")) {
-    const progress = load();
-    if (action === "verify" || progress.target) verify(progress);
-    if (existsSync(join(dir, ".release-writer"))) {
-      return { ...releaseStatus(progress), state: "uncertain", nextAction: "reconcileWriter", reason: "writer lock" };
-    }
-    return releaseStatus(progress);
+    return stableRead(dir, load, progress => {
+      if (action === "verify" || progress.target) verify(progress);
+    });
   }
   return withWriter(dir, () => {
     if (action === "prepare" && !existsSync(file)) {
@@ -238,16 +257,40 @@ export function operator(root: string, args: string[]) {
   });
 }
 
+// Allow only fixed recovery codes. Child process errors can contain private paths and inputs.
+export function recovery(error: unknown): [string, string] {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  const message = error instanceof Error ? error.message : "";
+  if (code === "EEXIST" || message === "writer active") return ["writerBusy", "reconcileWriter"];
+  if (code === "ENOENT") return ["missingInput", "restoreInputs"];
+  if (message === "invalid set version") return ["invalidVersion", "chooseStableVersion"];
+  if (message.startsWith("forecast requires")) return ["priorSetOrVersion", "checkTagsAndVersion"];
+  if (message.startsWith("forecast version")) return ["preparedVersionMismatch", "checkPreparedSet"];
+  if (message.startsWith("upgrade capacity")) return ["capacityExceeded", "inspectUpgradeForecast"];
+  if (message === "record required") return ["missingRecord", "provideRecord"];
+  if (message.startsWith("use a private directory")) return ["unsafeDirectory", "usePrivateRecordOutsideCheckout"];
+  if (message === "read-only replica") return ["replica", "resumeOnOriginalHost"];
+  if (message === "release in flight") return ["activeRelease", "reconcileDispatch"];
+  if (message === "candidate checks incomplete") return ["checksIncomplete", "inspectCandidateChecks"];
+  if (message === "refresh dispatch main" || message.startsWith("release gate:")) return ["mainDrift", "auditMain"];
+  if (/^(?:candidate |reviewed notes|invalid previous set|schema qualification|detached|detach |wrong integration|unverified preparation)/u.test(message)) return ["candidateChanged", "verifyFrozenInputs"];
+  if (/^(?:invalid release history|invalid timeline|record mismatch|missing .*binding)/u.test(message)) return ["invalidRecord", "restoreRecord"];
+  if (/^(?:dispatch|run |different |wrong |verified run)/u.test(message)) return ["runMismatch", "reconcileRun"];
+  if (message === "unexpected checkpoint") return ["wrongPhase", "status"];
+  if (message === "unknown action" || code?.startsWith("ERR_PARSE_ARGS")) return ["invalidArguments", "checkUsage"];
+  if ((error as { status?: number })?.status) return ["commandFailed", "checkCommandAndAccess"];
+  return ["unverifiedInputs", "verifyInputsAndEvidence"];
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
     const result = operator(process.cwd(), process.argv.slice(2));
     console.log(process.argv.includes("--summary") && "phase" in result ? [result.set, result.state, result.nextAction].join(" ") : JSON.stringify(result));
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    const state = code === "EEXIST" ? "uncertain" : (error as { status?: number }).status ? "failed" : "blocked";
+    const [reason, nextAction] = recovery(error);
+    const state = reason === "writerBusy" ? "uncertain" : reason === "commandFailed" ? "failed" : "blocked";
     console.log(JSON.stringify({ schemaVersion: 1, state, set: null, phase: null, completed: [], pending: [], evidence: null,
-      reason: code === "ENOENT" ? "missingInput" : state === "uncertain" ? "reconcileWriter" : "checkInputsAndProof",
-      nextAction: "inspectRecord", retryAfter: null, requiresHuman: false, timings: null }));
+      reason, nextAction, retryAfter: null, requiresHuman: false, timings: null }));
     process.exitCode = 1;
   }
 }

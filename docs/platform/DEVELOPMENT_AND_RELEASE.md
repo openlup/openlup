@@ -451,6 +451,10 @@ Unclassified gaps remain unknown. Times are milliseconds since epoch or elapsed
 milliseconds. Completion describes the operator log. Independently validate the
 release, all required jobs and clean starter availability before reporting success.
 
+When a writer is active or the record changes during verification, the CLI
+reports `writerBusy`. Reconcile the writer and read again. Use the JSON
+`reason` and `nextAction` on refusal. A read cannot grant permission to dispatch.
+
 Restore the whole directory and detached checkout for inspection. Copies are
 read-only. An abandoned writer lock, a partial artifact, a changed target or loss
 of the original host requires reconciliation. Never clear a lock on a timer.

@@ -1,8 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { checkObservation, operator, releaseStatus, withWriter } from "./release-set.ts";
+import { checkObservation, operator, recovery, releaseStatus, stableRead, withWriter } from "./release-set.ts";
 
 vi.mock("./release-docs-pass.ts", () => ({ forecastSet: () => ({}), previousCoreTag: () => "openlup-core-v1.26.0" }));
 
@@ -20,6 +21,37 @@ describe("release operator", () => {
     expect(releaseStatus(lost, 5010)).toMatchObject({ state: "waiting", requiresHuman: true, proofOfPublication: false });
     lost.events.push({ stage: "consumer", at: 5100, lane: "human", run: 42, attempt: 1 });
     expect(() => releaseStatus(lost, 5200)).toThrow(/invalid release history/u);
+  });
+
+  it("never reports an old phase when a writer completes during verification", () => {
+    const dir = mkdtempSync(join(tmpdir(), "set-read-"));
+    const next = structuredClone(progress);
+    next.events.push({ stage: "dispatchIntent", at: 201, lane: "agent" });
+    try {
+      const read = vi.fn().mockReturnValueOnce(progress).mockReturnValue(next);
+      withWriter(dir, () => expect(() => stableRead(dir, read, vi.fn())).toThrow(/writer active/u));
+      expect(read).not.toHaveBeenCalled();
+      expect(() => stableRead(dir, read, vi.fn())).toThrow(/writer active/u);
+      expect(stableRead(dir, read, vi.fn()).nextAction).toBe("reconcileDispatch");
+      next.events[2]!.run = 1;
+      expect(() => releaseStatus(next)).toThrow(/invalid release history/u);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("returns actionable public CLI refusals without echoing private inputs", () => {
+    for (const [args, reason, nextAction] of [
+      [["plan", "--version", "invalid"], "invalidVersion", "chooseStableVersion"],
+      [["run", "--event", "dispatchIntent"], "missingRecord", "provideRecord"],
+      [["status", "--record", "."], "unsafeDirectory", "usePrivateRecordOutsideCheckout"],
+    ] as const) {
+      const result = spawnSync(process.execPath, ["scripts/packages/release-set.ts", ...args], { encoding: "utf8" });
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({ state: "blocked", reason, nextAction });
+    }
+    expect(recovery(new Error("release in flight"))[1]).toBe("reconcileDispatch");
+    expect(recovery(new Error("candidate checks incomplete"))[1]).toBe("inspectCandidateChecks");
+    expect(recovery(new Error("reviewed notes changed"))[1]).toBe("verifyFrozenInputs");
+    expect(recovery(new Error("private input"))).not.toContain("private input");
   });
 
   it("reconciles main movement and separates release, publisher and qualification identities", () => {
@@ -76,12 +108,17 @@ it("replays each checkpoint with deterministic next actions and stops the clock 
   };
   for (const [index, stage] of stages.entries()) {
     progress.events.push({ stage, lane: stage === "registry" ? "registry" : "unknown", at: index * 100,
-      ...(index > 2 ? { run: 6, attempt: 1 } : {}) });
+      ...(index > 2 ? { run: index < 5 ? 6 : index === 5 ? 7 : 8, attempt: 1 } : {}) });
     const direct = releaseStatus(progress, 2000);
     expect(releaseStatus(JSON.parse(JSON.stringify(progress)), 2000)).toEqual(direct);
     expect(direct.pending).toEqual(stages.slice(index + 1));
   }
   expect(releaseStatus(progress, 5000)).toMatchObject({ state: "complete", timings: { registry: 100, elapsed: 1000, unknown: 900 } });
+  for (const index of [4, 5, 6, 10]) {
+    const restored = structuredClone(progress);
+    restored.events[index]!.run = index === 5 ? 6 : 99;
+    expect(() => releaseStatus(restored)).toThrow(/invalid release history/u);
+  }
   progress.events[5]!.attempt = 0;
   expect(() => releaseStatus(progress)).toThrow(/invalid release history/u);
 });
