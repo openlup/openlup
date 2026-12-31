@@ -355,7 +355,7 @@ describe("commerce BFF client", () => {
       clientId: "22222222-2222-4222-8222-222222222222",
     };
 
-    await expect(getCommerceOrderRecap(request, { fetcher: v2Fetcher }))
+    await expect(getCommerceOrderRecap({ ...request, recapToken: "example+/=" }, { fetcher: v2Fetcher }))
       .resolves.toMatchObject({ contractVersion: "commerce.order.recap.v2" });
     await expect(getCommerceOrderRecap({
       ...request,
@@ -374,7 +374,7 @@ describe("commerce BFF client", () => {
     });
 
     expect(v2Fetcher).toHaveBeenCalledWith(
-      expect.not.stringContaining("contractVersion"),
+      `/api/bff/commerce/order-recap?orderId=${request.orderId}&clientId=${request.clientId}&recapToken=example%2B%2F%3D`,
       expect.objectContaining({ method: "GET" }),
     );
     expect(v3Fetcher).toHaveBeenCalledWith(
