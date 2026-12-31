@@ -1,8 +1,8 @@
 import { platformCurrencySchema } from "../../lib/currency/platformCurrency.js";
 import { z } from "../../lib/validation/zod.js";
 import { slugSchema } from "../catalog/contracts.js";
-import { subscriptionSelfServiceActionSchema } from "../subscription/contracts.js";
-import { SUBSCRIPTION_RECORD_STATUSES } from "../subscription/types.js";
+import { subscriptionSelfServiceActionSchema } from "../subscription/selfServiceContracts.js";
+import { SUBSCRIPTION_RECORD_STATUSES } from "@openlup/core/commerce-status";
 import {
   canonicalActivityLevelSchema,
   canonicalBodyConditionSchema,

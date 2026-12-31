@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Bundle } from "@openlup/core/bundle";
 import {
+  SUBSCRIPTION_STATUSES, SUBSCRIPTION_RECORD_STATUSES,
   MAX_CADENCE_DAYS, createInitialSubscriptionCheckoutModel, pauseSubscription, planSubscriptionCycle, resumeSubscription, swapTemplateLine,
   type SubscriptionEngineResult, type SubscriptionTemplateSnapshot,
 } from "@openlup/core/subscription";
+import * as statuses from "@openlup/core/commerce-status";
 import * as limits from "@openlup/core/subscription/limits";
 import { createNullCompositionRulesPort } from "./nullAdapters.js";
 import { stubBrand } from "./stubBrand.js";
@@ -78,6 +80,8 @@ describe("subscription + bundle standalone smoke", () => {
       "subscription.payment_requested",
     ]);
     expect(edited.subscription.template.lines.map((line) => line.variant_id)).toContain("core-gamma");
+    expect(statuses.SUBSCRIPTION_STATUSES).toBe(SUBSCRIPTION_STATUSES);
+    expect(statuses.SUBSCRIPTION_RECORD_STATUSES).toBe(SUBSCRIPTION_RECORD_STATUSES);
     expect(paused.subscription.status).toBe("paused");
     expect(resumed.subscription.status).toBe("active");
     expect(cycle.cycle.status).toBe("payment_pending");

@@ -8,6 +8,7 @@ import {
   PAYMENT_EXECUTION_MODES,
   PAYMENT_INTENT_STATUSES,
   PAYMENT_FAILURE_CLASSES,
+  PAYMENT_FAILURE_CUSTOMER_CAUSES,
   PAYMENT_TARGET_KINDS,
   SCHEME_RETRY_ATTEMPT_CEILING,
   applyProviderPaymentEvent,
@@ -69,6 +70,7 @@ describe("payment standalone", () => {
     expect(PAYMENT_TARGET_KINDS).toEqual(["one_time_order", "subscription_cycle"]);
     expect(PAYMENT_INTENT_STATUSES).toContain("partially_refunded");
     expect(PAYMENT_ATTEMPT_STATUSES).toContain("blocked_preflight");
+    expect(statuses.PAYMENT_FAILURE_CUSTOMER_CAUSES).toBe(PAYMENT_FAILURE_CUSTOMER_CAUSES);
     expect(statuses.PAYMENT_INTENT_STATUSES).toBe(PAYMENT_INTENT_STATUSES);
     expect(statuses.PAYMENT_ATTEMPT_STATUSES).toBe(PAYMENT_ATTEMPT_STATUSES);
     expect(PAYMENT_EXECUTION_MODES).toEqual(["one_time", "subscription_cycle"]);

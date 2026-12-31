@@ -1,3 +1,5 @@
+import type { PaymentFailureCustomerCause } from "../commerce-status/index.js";
+
 /**
  * The vocabulary a refused payment is classified into, and the retry decision
  * each class implies.
@@ -164,37 +166,7 @@ export function failureClassDecision(failureClass: PaymentFailureClass): Payment
   return DECISIONS[failureClass];
 }
 
-/**
- * What a payer can be TOLD about a refused or impossible charge.
- *
- * Coarser than {@link PAYMENT_FAILURE_CLASSES} on purpose: a payer acts on
- * remedies and there are fewer remedies than classes. Every class whose real
- * content is "we do not know why" collapses into `unknown`, which exists so a
- * caller can say nothing rather than guess — a surface rendering `unknown` must
- * render exactly what it rendered before consulting this vocabulary.
- *
- * `method_missing` is the one cause no class produces: it belongs to the
- * pre-renewal rails, which read a stored method that does not exist rather than a
- * refusal that happened. It lives here so both kinds of surface quote one
- * vocabulary instead of two.
- */
-/** @beta */
-export const PAYMENT_FAILURE_CUSTOMER_CAUSES = [
-  /** Authentication is owed; the instrument may be fine, nobody was present. */
-  "needs_confirmation",
-  /** Stored consent cannot back an unattended charge, whatever the instrument. */
-  "method_cannot_recur",
-  /** The instrument is finished; another attempt on it cannot succeed. */
-  "method_dead",
-  /** Stored details rejected as wrong, not refused as unaffordable. */
-  "method_data_invalid",
-  /** No usable stored method. Pre-renewal state only, never a refusal. */
-  "method_missing",
-  /** Nothing may be claimed. Surfaces must add no sentence at all. */
-  "unknown",
-] as const;
-/** @beta */
-export type PaymentFailureCustomerCause = (typeof PAYMENT_FAILURE_CUSTOMER_CAUSES)[number];
+export { PAYMENT_FAILURE_CUSTOMER_CAUSES, type PaymentFailureCustomerCause } from "../commerce-status/index.js";
 
 const CUSTOMER_CAUSES: Readonly<Record<PaymentFailureClass, PaymentFailureCustomerCause>> =
   Object.freeze({

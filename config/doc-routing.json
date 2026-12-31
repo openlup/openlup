@@ -949,7 +949,7 @@
     },
     {
       "id": "core-commerce-status",
-      "when": "Payment, subscription cycle and customer fulfillment status lists",
+      "when": "Payment statuses, customer failure causes, subscription and fulfillment status lists",
       "paths": [
         "packages/core/src/commerce-status/**"
       ],

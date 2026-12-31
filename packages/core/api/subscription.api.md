@@ -17,6 +17,32 @@ export type PaymentIntentStatus = (typeof PAYMENT_INTENT_STATUSES)[number];
 export declare const PAYMENT_ATTEMPT_STATUSES: readonly ["created", "blocked_preflight", "sent_to_provider", "requires_action", "processing", "succeeded", "failed", "cancelled", "expired"];
 /** @beta */
 export type PaymentAttemptStatus = (typeof PAYMENT_ATTEMPT_STATUSES)[number];
+/**
+ * What a payer can be TOLD about a refused or impossible charge.
+ *
+ * Coarser than the payment failure classes on purpose: a payer acts on
+ * remedies and there are fewer remedies than classes. Every class whose real
+ * content is "we do not know why" collapses into `unknown`, which exists so a
+ * caller can say nothing rather than guess — a surface rendering `unknown` must
+ * render exactly what it rendered before consulting this vocabulary.
+ *
+ * `method_missing` is the one cause no class produces: it belongs to the
+ * pre-renewal rails, which read a stored method that does not exist rather than a
+ * refusal that happened. It lives here so both kinds of surface quote one
+ * vocabulary instead of two.
+ */
+/** @beta */
+export declare const PAYMENT_FAILURE_CUSTOMER_CAUSES: readonly ["needs_confirmation", "method_cannot_recur", "method_dead", "method_data_invalid", "method_missing", "unknown"];
+/** @beta */
+export type PaymentFailureCustomerCause = (typeof PAYMENT_FAILURE_CUSTOMER_CAUSES)[number];
+/** @beta */
+export declare const SUBSCRIPTION_STATUSES: readonly ["active", "paused", "cancelled", "completed"];
+/** @beta */
+export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
+/** @beta */
+export declare const SUBSCRIPTION_RECORD_STATUSES: readonly ["pending_activation", "active", "paused", "cancelled", "completed", "activation_failed"];
+/** @beta */
+export type SubscriptionRecordStatus = (typeof SUBSCRIPTION_RECORD_STATUSES)[number];
 /** @beta */
 export declare const SUBSCRIPTION_CYCLE_STATUSES: readonly ["planned", "payment_pending", "paid", "payment_failed", "retry_scheduled", "skipped", "cancelled"];
 /** @beta */
@@ -502,15 +528,7 @@ export declare function statusPatch(status: SubscriptionStatus): Partial<EngineS
 
 ```ts
 export { MAX_CADENCE_DAYS } from "./limits/index.js";
-/** @beta */
-export declare const SUBSCRIPTION_STATUSES: readonly ["active", "paused", "cancelled", "completed"];
-/** @beta */
-export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
-/** @beta */
-export declare const SUBSCRIPTION_RECORD_STATUSES: readonly ["pending_activation", "active", "paused", "cancelled", "completed", "activation_failed"];
-/** @beta */
-export type SubscriptionRecordStatus = (typeof SUBSCRIPTION_RECORD_STATUSES)[number];
-export { SUBSCRIPTION_CYCLE_STATUSES, type SubscriptionCycleStatus } from "../commerce-status/index.js";
+export { SUBSCRIPTION_STATUSES, SUBSCRIPTION_RECORD_STATUSES, SUBSCRIPTION_CYCLE_STATUSES, type SubscriptionStatus, type SubscriptionRecordStatus, type SubscriptionCycleStatus, } from "../commerce-status/index.js";
 /** @beta */
 export declare const SUBSCRIPTION_ENGINE_EVENT_TYPES: readonly ["subscription.created", "subscription.template_updated", "subscription.edit_window_opened", "subscription.next_cycle_at_updated", "subscription.cycle_planned", "subscription.payment_requested", "subscription.payment_failed", "subscription.retry_scheduled", "subscription.payment_recovered", "subscription.cycle_paid", "subscription.cycle_skipped", "subscription.cycle_cancelled", "subscription.paused", "subscription.resumed", "subscription.cancelled", "subscription.completed"];
 /** @beta */

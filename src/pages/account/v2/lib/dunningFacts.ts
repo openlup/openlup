@@ -1,4 +1,4 @@
-import type { PaymentFailureCustomerCause } from "@openlup/core/payment";
+import type { PaymentFailureCustomerCause } from "@openlup/core/commerce-status";
 
 import type {
   CustomerAccountActionRequired,

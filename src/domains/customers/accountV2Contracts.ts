@@ -26,8 +26,8 @@ import { customerAccountEventSchema, customerAccountPetSchema, customerAccountPr
 import { customerAccountActionRequiredSchema } from "./accountActionRequiredContracts.js";
 import { customerOrderDeliverySelectionSchema } from "./accountOrderDeliveryContracts.js";
 import { isValidPolishNip, normalizePolishNip } from "../../lib/schemas/fields/taxId.js";
-import { subscriptionPaymentMethodStatusSchema } from "../subscription/contracts.js";
-import { SUBSCRIPTION_RECORD_STATUSES } from "../subscription/types.js";
+import { subscriptionPaymentMethodStatusSchema } from "../subscription/selfServiceContracts.js";
+import { SUBSCRIPTION_RECORD_STATUSES } from "@openlup/core/commerce-status";
 import {
   customerInvoiceDocumentSchema,
   customerInvoiceRequestStatusSchema,

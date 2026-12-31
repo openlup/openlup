@@ -266,6 +266,9 @@ it.each([
     if (subscription && !ssr) {
       const inventory = JSON.parse(readFileSync("config/public-reference-subscription-imports.json", "utf8")).files as string[];
       expect(inventory.length).toBeGreaterThan(0);
+      for (const entry of ["payment", "subscription"]) {
+        expect(inventory).not.toContain(`packages/core/dist/${entry}/index.js`);
+      }
       expect([...inventory, "index.html"].filter(file => identityFiles.includes(file))).toEqual([]);
     } else expect([...modules].some(id => id.includes("/src/pages/"))).toBe(false);
   } else {

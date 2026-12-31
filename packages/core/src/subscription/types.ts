@@ -1,30 +1,13 @@
 export { MAX_CADENCE_DAYS } from "./limits/index.js";
 
-/** @beta */
-export const SUBSCRIPTION_STATUSES = ["active", "paused", "cancelled", "completed"] as const;
-/** @beta */
-export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
-
-// Full set of `subscriptions.status` values persisted in the DB (see the
-// `subscriptions.status` CHECK constraint). This is a SUPERSET of the
-// engine-managed lifecycle states above: it also includes the activation-flow
-// states (`pending_activation`, `activation_failed`) that the recurring engine
-// never transitions between. Read/display contracts that echo a stored row MUST
-// accept all of these; the engine transition logic stays scoped to
-// SUBSCRIPTION_STATUSES.
-/** @beta */
-export const SUBSCRIPTION_RECORD_STATUSES = [
-  "pending_activation",
-  "active",
-  "paused",
-  "cancelled",
-  "completed",
-  "activation_failed",
-] as const;
-/** @beta */
-export type SubscriptionRecordStatus = (typeof SUBSCRIPTION_RECORD_STATUSES)[number];
-
-export { SUBSCRIPTION_CYCLE_STATUSES, type SubscriptionCycleStatus } from "../commerce-status/index.js";
+export {
+  SUBSCRIPTION_STATUSES,
+  SUBSCRIPTION_RECORD_STATUSES,
+  SUBSCRIPTION_CYCLE_STATUSES,
+  type SubscriptionStatus,
+  type SubscriptionRecordStatus,
+  type SubscriptionCycleStatus,
+} from "../commerce-status/index.js";
 
 /** @beta */
 export const SUBSCRIPTION_ENGINE_EVENT_TYPES = [
