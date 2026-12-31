@@ -1,5 +1,7 @@
 import { MANAGED_DATED_PAUSE_PRESETS, MANAGED_RETENTION_OFFER_KINDS } from "../subscription/cancelSurveyContract.js";
-import { describe, expect, it } from "vitest";
+import type { ManagedDatedPausePreset, ManagedPauseResumeDateAction, ManagedRetentionOfferKind } from "@openlup/platform/subscriptions/contracts";
+import type { SubscriptionSelfServiceAction } from "../subscription/selfServiceContracts.js";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   customerSubscriptionActionResponseSchema,
   customerSubscriptionActionSchema,
@@ -14,6 +16,11 @@ const saveOffer = { kind: "slide", offerId: "offer-example", accepted: true };
 
 describe("managed retention request and receipt", () => {
   it("uses the reviewed dates and attribution vocabulary", () => {
+    expectTypeOf<typeof MANAGED_DATED_PAUSE_PRESETS[number]>().toEqualTypeOf<ManagedDatedPausePreset>();
+    expectTypeOf<typeof MANAGED_RETENTION_OFFER_KINDS[number]>().toEqualTypeOf<ManagedRetentionOfferKind>();
+    type DateAction = Extract<SubscriptionSelfServiceAction, { action: "set_pause_resume_date" }>;
+    expectTypeOf<DateAction>().not.toBeNever();
+    expectTypeOf<DateAction>().toMatchTypeOf<ManagedPauseResumeDateAction>();
     expect(MANAGED_DATED_PAUSE_PRESETS).toEqual(["2_weeks", "1_month", "2_months"]);
     expect(MANAGED_RETENTION_OFFER_KINDS).toEqual([
       "pause", "skip", "reschedule", "plan_length", "recipe_mix", "support_callback",

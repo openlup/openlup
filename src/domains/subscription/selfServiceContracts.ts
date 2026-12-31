@@ -1,4 +1,3 @@
-import type { ManagedPauseResumeDateAction } from "@openlup/platform/subscriptions/contracts";
 import { z } from "../../lib/validation/zod.js";
 import {
   compositionConstraintSchema,
@@ -98,7 +97,7 @@ const pauseDateActionIdentity = {
 const managedPauseResumeDateActionSchema = z.discriminatedUnion("mode", [
   z.strictObject({ ...pauseDateActionIdentity, mode: z.literal("set"), pausePreset: z.enum(MANAGED_DATED_PAUSE_PRESETS) }),
   z.strictObject({ ...pauseDateActionIdentity, mode: z.literal("extend") }),
-]) satisfies z.ZodType<ManagedPauseResumeDateAction>;
+]);
 
 export const subscriptionSelfServiceActionSchema = z.discriminatedUnion("action", [
   managedPauseResumeDateActionSchema,
