@@ -5,6 +5,22 @@ Status: historical record, 2026-11-09.
 Status: qualification evidence for the one supported stable 1.x installation
 composition: the npm starter, PostgreSQL and the qualified image.
 
+On 2026-12-31, [publish run 53015585976](https://github.com/openlup/openlup/actions/runs/53015585976)
+released the 1.27.0 set from `openlup-core-v1.27.0` (`e7bdff555`).
+[Qualification run 53018498485](https://github.com/openlup/openlup/actions/runs/53018498485)
+passed the registry tutorial and all 17 exact-set checks.
+The upgrade from 1.26.0, occupied PostgreSQL 16 schema check, code rollback
+and archive canary passed. The qualified
+[manifest](../../examples/neutral-store/release-inputs/openlup-core-v1.27.0/manifest.json)
+and [lock](../../examples/neutral-store/release-inputs/openlup-core-v1.27.0/package-lock.json)
+are retained beside the tagged snapshot.
+1.27.0 is the current qualified stable set.
+The starter image `ghcr.io/openlup/neutral-store-starter:1.27.0` is at
+`sha256:fc4e32b77f22af646682ac3b23ec50a6fbdb274f92caf705d9959427ab765ec1`.
+Its evidence image, `ghcr.io/openlup/neutral-store-starter:1.27.0-evidence`, is at
+`sha256:3b69036dfb2a731e6a20447a16d521d4fbde684a3bbe01c443487c1420eac6d3`.
+Both are attested by `registry-tutorial.yml` on `main`.
+
 On 2026-12-30, [publish run 52832122397](https://github.com/openlup/openlup/actions/runs/52832122397)
 released the 1.26.0 set from `openlup-core-v1.26.0` (`21af2b5fb`).
 [Qualification run 52835282977](https://github.com/openlup/openlup/actions/runs/52835282977)
@@ -14,7 +30,6 @@ and archive canary passed. The qualified
 [manifest](../../examples/neutral-store/release-inputs/openlup-core-v1.26.0/manifest.json)
 and [lock](../../examples/neutral-store/release-inputs/openlup-core-v1.26.0/package-lock.json)
 are retained beside the tagged snapshot.
-1.26.0 is the current qualified stable set.
 The starter image `ghcr.io/openlup/neutral-store-starter:1.26.0` is at
 `sha256:a35383ed2b8c7dd4240ba3e5a7401aa35e503c73c6557226c5c4d190d5e2f906`.
 Its evidence image, `ghcr.io/openlup/neutral-store-starter:1.26.0-evidence`, is at
