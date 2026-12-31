@@ -600,7 +600,16 @@ test('filterRestoreSql preserves dollar-quoted function bodies and filters absen
   const sample = [
     '-- comment with $$ should not open a dollar quote',
     "SELECT '$$', E'\\'' || '$$', $1, $2;",
+    'SELECT 1 /* $$ */;',
+    'ALTER TABLE public.after_block_comment OWNER TO missing_source_role;',
+    'CREATE TABLE public.price$usd$v1 (id integer);',
+    'ALTER TABLE public.price$usd$v1 OWNER TO missing_source_role;',
     'CREATE TABLE public."col$tag$" (id integer);',
+    "COMMENT ON TABLE public.t IS 'Price note:",
+    "$$ USD';",
+    "COMMENT ON TABLE public.t IS 'line 1",
+    'GRANT ALL ON TABLE public.t TO missing_source_role;',
+    "line 3';",
     'CREATE FUNCTION public.body_one() RETURNS void LANGUAGE plpgsql AS $$',
     'BEGIN',
     'GRANT EXECUTE ON FUNCTION public.fn() TO missing_source_role;',
@@ -628,6 +637,12 @@ test('filterRestoreSql preserves dollar-quoted function bodies and filters absen
     is_superuser: false,
     login_role: 'target_migrator',
   });
+  // Block comments with $$ and unquoted $ inside identifiers do not open dollar-quotes, so subsequent OWNER lines filter cleanly.
+  assert.doesNotMatch(nonSuperOut, /^ALTER TABLE public\.after_block_comment OWNER TO missing_source_role;$/mu);
+  assert.doesNotMatch(nonSuperOut, /^ALTER TABLE public\.price\$usd\$v1 OWNER TO missing_source_role;$/mu);
+  // Multi-line single-quoted literals preserve internal $$ and unindented GRANT lines without corrupting subsequent dollar-quote tracking.
+  assert.match(nonSuperOut, /COMMENT ON TABLE public\.t IS 'Price note:\n\$\$ USD';/u);
+  assert.match(nonSuperOut, /COMMENT ON TABLE public\.t IS 'line 1\nGRANT ALL ON TABLE public\.t TO missing_source_role;\nline 3';/u);
   // Unindented statements inside $$ and $_$ function bodies pass through completely untouched.
   assert.match(nonSuperOut, /BEGIN\nGRANT EXECUTE ON FUNCTION public\.fn\(\) TO missing_source_role;\nREVOKE ALL ON TABLE public\.t FROM missing_source_role;\nALTER TABLE public\.t OWNER TO missing_source_role;\nALTER DEFAULT PRIVILEGES FOR ROLE missing_source_role GRANT SELECT ON TABLES TO missing_source_role;\nCOPY public\.t FROM stdin;\nEND;\n\$\$;/u);
   assert.match(nonSuperOut, /AS \$_\$\nGRANT ALL ON FUNCTION public\.fn\(\) TO missing_source_role;\n\$_\$;/u);

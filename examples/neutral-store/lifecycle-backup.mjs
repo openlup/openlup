@@ -523,46 +523,53 @@ function occupied(port) {
   });
 }
 
-function scanDollarQuoteLine(line, currentTag) {
-  let tag = currentTag, touched = currentTag !== null, i = 0;
+function scanSqlLexLine(line, lex) {
+  const startedProtected = lex.dollarTag !== null || lex.quote !== null || lex.blockCommentDepth > 0;
+  let touchedDollar = false, i = 0;
   while (i < line.length) {
-    if (tag !== null) {
-      const close = line.indexOf(tag, i);
+    if (lex.dollarTag !== null) {
+      const close = line.indexOf(lex.dollarTag, i);
       if (close < 0) break;
-      i = close + tag.length; tag = null;
+      i = close + lex.dollarTag.length; lex.dollarTag = null;
       continue;
+    }
+    if (lex.blockCommentDepth > 0) {
+      if (line[i] === '/' && line[i + 1] === '*') { lex.blockCommentDepth++; i += 2; continue; }
+      if (line[i] === '*' && line[i + 1] === '/') { lex.blockCommentDepth--; i += 2; continue; }
+      i++; continue;
+    }
+    if (lex.quote !== null) {
+      if (lex.quote === "'" && lex.quoteEscape && line[i] === '\\') { i += i + 1 < line.length ? 2 : 1; continue; }
+      if (line[i] === lex.quote) {
+        if (line[i + 1] === lex.quote) { i += 2; continue; }
+        lex.quote = null; lex.quoteEscape = false; i++;
+        continue;
+      }
+      i++; continue;
     }
     const ch = line[i];
     if (ch === '-' && line[i + 1] === '-') break;
+    if (ch === '/' && line[i + 1] === '*') { lex.blockCommentDepth = 1; i += 2; continue; }
     if (ch === "'" || ch === '"') {
-      const quote = ch, esc = quote === "'" && i > 0 && (line[i - 1] === 'E' || line[i - 1] === 'e') && (i === 1 || !/[A-Za-z0-9_$]/u.test(line[i - 2]));
-      i++;
-      while (i < line.length) {
-        if (esc && line[i] === '\\' && i + 1 < line.length) { i += 2; continue; }
-        if (line[i] === quote) {
-          if (line[i + 1] === quote) { i += 2; continue; }
-          i++; break;
-        }
-        i++;
-      }
-      continue;
+      lex.quote = ch;
+      lex.quoteEscape = ch === "'" && i > 0 && (line[i - 1] === 'E' || line[i - 1] === 'e') && (i === 1 || !/[A-Za-z0-9_$]/u.test(line[i - 2]));
+      i++; continue;
     }
-    if (ch === '$') {
+    if (ch === '$' && (i === 0 || !/[A-Za-z0-9_$]/u.test(line[i - 1]))) {
       const match = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/u.exec(line.slice(i));
-      if (match) { tag = match[0]; touched = true; i += tag.length; continue; }
+      if (match) { lex.dollarTag = match[0]; touchedDollar = true; i += match[0].length; continue; }
     }
     i++;
   }
-  return { tag, touched };
+  return startedProtected || touchedDollar || lex.dollarTag !== null || lex.quote !== null || lex.blockCommentDepth > 0;
 }
 export async function* filterRestoreSql(source, existingRoles, facts) {
   const decoder = new StringDecoder('utf8');
-  let carry = '', inHeader = true, inCopy = false, dollarTag = null;
+  const lex = { dollarTag: null, quote: null, quoteEscape: false, blockCommentDepth: 0 };
+  let carry = '', inHeader = true, inCopy = false;
   const processLine = line => {
     if (inCopy) { if (line === '\\.' || line === '\\.\r') inCopy = false; return line; }
-    const dollar = scanDollarQuoteLine(line, dollarTag);
-    dollarTag = dollar.tag;
-    if (dollar.touched) return line;
+    if (scanSqlLexLine(line, lex)) return line;
     if (inHeader) {
       const trimmed = line.trim();
       if (trimmed === 'SET transaction_timeout = 0;') return undefined;
