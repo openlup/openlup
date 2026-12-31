@@ -9,7 +9,7 @@ import type { OperationValue } from './operation-types.ts';
 import { demoRecoveryConfiguration, refusedCardAdvice, unconfirmedPaymentAdvice, type RecoveryState } from './recovery-config.ts';
 import { careAvailability, declinedRenewalAdvice, newOrderAdvice, type CareAction, type PortalSubscription } from './renewal-config.ts';
 import { resolveRoute, routes } from './routes.ts';
-import { cartSessionEvent, act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './transport.ts';
+import { cartSessionEvent, act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, notifyCartSessionChange, uncertainAction } from './transport.ts';
 
 export const accountStateAnchors = Object.freeze({
   subscription_active: storefrontAnchor.state.subscription_active,
@@ -542,19 +542,24 @@ export async function requestCustomerOtp(email: string): Promise<{ ok: boolean; 
   };
 }
 export async function verifyCustomerOtp(email: string, code: string): Promise<{ ok: boolean; status: number; code?: string; remainingAttempts?: number }> {
-  const response = await fetch('/api/auth/customer/otp/verify', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1' },
-    credentials: 'same-origin',
-    body: JSON.stringify({ email, code }),
-  });
-  const body = await response.json().catch(() => ({})) as { ok?: boolean; code?: string; remainingAttempts?: number };
-  return {
-    ok: response.ok && body.ok === true,
-    status: response.status,
-    ...(typeof body.code === 'string' ? { code: body.code } : {}),
-    ...(typeof body.remainingAttempts === 'number' ? { remainingAttempts: body.remainingAttempts } : {}),
-  };
+  try {
+    const response = await fetch('/api/auth/customer/otp/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ email, code }),
+    });
+    const body = await response.json().catch(() => ({})) as { ok?: boolean; code?: string; remainingAttempts?: number };
+    return {
+      ok: response.ok && body.ok === true,
+      status: response.status,
+      ...(typeof body.code === 'string' ? { code: body.code } : {}),
+      ...(typeof body.remainingAttempts === 'number' ? { remainingAttempts: body.remainingAttempts } : {}),
+    };
+  } finally {
+    // The browser may already have applied Set-Cookie even if the response body was lost.
+    notifyCartSessionChange();
+  }
 }
 export const requestAuthCode = (email: string, locale: Locale) => actWithNewKey('auth.request', { email, locale });
 export const verifyAuthCode = (token: string, locale: Locale) => actWithNewKey('auth.verify', { token, locale });

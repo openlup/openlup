@@ -80,7 +80,7 @@ let clientBuilds: Awaited<ReturnType<typeof inspectClientBuilds>>;
 try {
   clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.staticRoot);
 } catch (error) {
-  if (isCliHostInvocation || (error as { code?: string })?.code !== 'starter_static_root_invalid') throw error;
+  if (isCliHostInvocation || Boolean(options.staticRoot) || (error as { code?: string })?.code !== 'starter_static_root_invalid') throw error;
   clientBuilds = [];
 }
 const hostPolicy = await readHostPolicy(applicationRoot);
@@ -1051,7 +1051,7 @@ export async function startHostApplication(attachViteDev?: ViteDevAttach) {
     try {
       clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.staticRoot);
     } catch (error) {
-      if (!attachViteDev || (error as { code?: string })?.code !== 'starter_static_root_invalid') throw error;
+      if (!attachViteDev || Boolean(options.staticRoot) || (error as { code?: string })?.code !== 'starter_static_root_invalid') throw error;
       clientBuilds = [];
     }
     managedRoot = clientBuilds.find(build => build.name === 'managed')?.root ?? defaultStaticRoot;

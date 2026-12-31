@@ -2096,9 +2096,13 @@ test('checkout subdivisionCode pattern compiles under Unicode Sets (/v) and vali
 
 test('authPage renders the 6-digit customer OTP flow with returnTo navigation and keeps the token fallback', async t => {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
-  let otpRequestReply: () => Response = () => Response.json({ ok: true });
-  let otpVerifyReply: () => Response = () => Response.json({ ok: true });
+  const dispatched: string[] = [];
+  let otpRequestReply: () => Response | Promise<Response> = () => Response.json({ ok: true });
+  let otpVerifyReply: () => Response | Promise<Response> = () => Response.json({ ok: true });
   install(t);
+  (globalThis.window as unknown as { dispatchEvent(event: Event): void }).dispatchEvent = event => {
+    dispatched.push(event.type);
+  };
   const baseFetch = globalThis.fetch;
   Object.defineProperty(globalThis, 'fetch', {
     configurable: true,
@@ -2111,6 +2115,7 @@ test('authPage renders the 6-digit customer OTP flow with returnTo navigation an
     },
   });
   const { authPage } = await import('../client/pages/account.ts');
+  const { verifyCustomerOtp } = await import('../shared/account-client.ts');
   const locale = 'en' as Locale;
   const navigated: string[] = [];
   const page = show(authPage(pageContext({
@@ -2145,6 +2150,7 @@ test('authPage renders the 6-digit customer OTP flow with returnTo navigation an
   requestForm.fire('submit');
   await settle();
   assert.equal(verifyForm.hidden, false);
+  assert.deepEqual(dispatched, [], 'requesting an OTP does not invalidate the session');
   const codeInput = verifyForm.all().find(node => node.tagName === 'INPUT' && node.name === 'code')!;
   codeInput.value = '12ab34567';
   codeInput.fire('input');
@@ -2155,16 +2161,23 @@ test('authPage renders the 6-digit customer OTP flow with returnTo navigation an
   await settle();
   assert.equal(navigated.length, 0);
   assert.match(status.textContent, /Too many incorrect attempts/u);
+  assert.deepEqual(dispatched, ['openlup:cart-session-changed']);
 
   otpVerifyReply = () => Response.json({ ok: true });
   verifyForm.fire('submit');
   await settle();
   assert.deepEqual(navigated, ['/checkout?step=1']);
+  assert.deepEqual(dispatched, ['openlup:cart-session-changed', 'openlup:cart-session-changed']);
   assert.deepEqual(calls.map(call => call.url), [
     '/api/auth/customer/otp/request', '/api/auth/customer/otp/request',
     '/api/auth/customer/otp/verify', '/api/auth/customer/otp/verify',
   ]);
   assert.deepEqual(calls.at(-1)!.body, { email: 'buyer@example.test', code: '123456' });
+
+  // Session invalidation still fires in finally if the verify response is lost after Set-Cookie.
+  otpVerifyReply = () => Promise.reject(new Error('transport_lost'));
+  await assert.rejects(() => verifyCustomerOtp('buyer@example.test', '123456'), /transport_lost/u);
+  assert.deepEqual(dispatched, ['openlup:cart-session-changed', 'openlup:cart-session-changed', 'openlup:cart-session-changed']);
 
   // Direct-token fallback remains present and usable; disabling customerOtp hides the OTP section.
   assert.ok(page.all().some(node => node.tagName === 'INPUT' && node.name === 'token'));
