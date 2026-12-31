@@ -42,6 +42,9 @@ function readErrorCode(error: unknown): string | undefined {
 }
 
 function qualifiedAdmissionFix(code: string): string {
+  if (code === 'public_schema_owner_required') {
+    return 'Transfer SCHEMA public ownership to pg_database_owner as the provider database owner before transferring database ownership (ALTER SCHEMA public OWNER TO pg_database_owner; then ALTER DATABASE <database_name> OWNER TO <migration_login>;), as shown in deploy/render/README.md, so the migration login has CREATE on SCHEMA public.';
+  }
   if (profileRefusalCodes.has(code)) {
     return 'Pass --target render (or set OPENLUP_INSTALL_TARGET=render) for Render Managed PostgreSQL 16, set --bootstrap-login / OPENLUP_BOOTSTRAP_ROLE to the provider-provisioned database owner role, or declare provider control-plane roles with --trusted-control-plane / OPENLUP_TRUSTED_CONTROL_PLANE.';
   }

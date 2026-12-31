@@ -506,6 +506,24 @@ test('installationFailure surfaces allowlisted qualified-admin and PG/TLS diagno
   assert.match(realRoleCode.observed, /\badmin_role_flags_differ\b/u);
   assert.match(realRoleCode.fix, /deployment guide/u);
 
+  const publicSchemaOwner = installationFailure(new Error(`qualified-admin PostgreSQL refused: public_schema_owner_required: ${secretLeak}`));
+  assert.equal(publicSchemaOwner.code, 'starter_installation_failed');
+  assert.equal(publicSchemaOwner.path, '/database');
+  assert.match(publicSchemaOwner.observed, /\bpublic_schema_owner_required\b/u);
+  assert.match(publicSchemaOwner.fix, /ALTER SCHEMA public OWNER TO pg_database_owner;/u);
+  assert.match(publicSchemaOwner.recheck, /\.\/lifecycle install/u);
+  assert.equal(publicSchemaOwner.observed.includes(secretLeak), false);
+
+  const wrappedPerm = installationFailure(new Error(
+    `platform migration db/platform/migrations/qa_00000000000000_platform_baseline.sql failed: permission denied for schema public ${secretLeak}`,
+    { cause: Object.assign(new Error('permission denied for schema public'), { code: '42501' }) },
+  ));
+  assert.equal(wrappedPerm.code, 'starter_installation_failed');
+  assert.equal(wrappedPerm.path, '/database');
+  assert.equal(wrappedPerm.observed, 'The installer login lacked required PostgreSQL privileges (42501).');
+  assert.match(wrappedPerm.recheck, /\.\/lifecycle install/u);
+  assert.equal(wrappedPerm.observed.includes(secretLeak), false);
+
   const genericQualified = installationFailure(new Error('qualified-admin PostgreSQL refused: invalid_selection'));
   assert.match(genericQualified.observed, /\binvalid_selection\b/u);
   assert.match(genericQualified.fix, /qualified-admin/u);

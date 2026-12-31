@@ -71,4 +71,4 @@ CREATE DATABASE openlup_store OWNER openlup_migrator;
 
 ## Portability
 
-No Railway-specific SDK or application code is used. Moving a store to Render or any other container host requires only backing up and restoring the PostgreSQL 16 database (using `./lifecycle restore <archive> --database-url <target-url> --runtime-role <runtime-role>` so cluster-global runtime memberships are reconciled after restore), transferring `OPENLUP_DATA_DIR` state, and supplying the same environment variables.
+No Railway-specific SDK or application code is used. Moving a store to Render or any other container host requires only backing up and restoring the PostgreSQL 16 database (using `./lifecycle restore <archive> --database-url <target-url> --runtime-role <runtime-role>` with a login that has `CREATEROLE`, such as `openlup_migrator`, or pre-created platform `NOLOGIN` group roles so cluster-global group roles and runtime memberships are created and reconciled automatically on a brand-new PostgreSQL 16 cluster), transferring `OPENLUP_DATA_DIR` state, and supplying the same environment variables.

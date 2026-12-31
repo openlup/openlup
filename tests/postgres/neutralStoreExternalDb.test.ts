@@ -960,3 +960,141 @@ it('installs on simulated Render Managed PG16 with --target render and surfaces 
     await renderBindings.close();
   }
 }, 120_000);
+
+it('restores onto a genuinely fresh PG16 cluster without pre-existing group roles, fails closed without CREATEROLE, and completes a live purchase as the restored runtime role', async () => {
+  const configA = structuredClone(Object.values(configurations)[0]!);
+  const srcDir = await mkdtemp(join(tmpdir(), 'openlup-fresh-src-'));
+  const negDir = await mkdtemp(join(tmpdir(), 'openlup-fresh-neg-'));
+  const targetDir = await mkdtemp(join(tmpdir(), 'openlup-fresh-target-'));
+  const scratch = await mkdtemp(join(tmpdir(), 'openlup-fresh-archives-'));
+  tempDirs.push(srcDir, negDir, targetDir, scratch);
+
+  const runCli = (args: string[], extraEnv: Record<string, string> = {}) =>
+    execFileAsync(process.execPath, ['lifecycle.mjs', ...args], { cwd: starterRoot, env: { PATH: env.PATH ?? '', ...extraEnv } });
+
+  // 1. Clean all prior databases and roles, install a source store, and create a portable backup archive.
+  for (const dbName of ['render_starter_db', 'dual_store_a', 'dual_store_b', 'dual_store_a_transfer', 'ext_store_operator',
+    'fresh_src_db', 'fresh_target_db', 'fresh_nocreaterole_db']) {
+    await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+  }
+  for (const role of [...groupRoles, 'render_migrator', 'render_runtime', 'render_restore', 'render_bootstrap',
+    'primaryuser', 'datadog', 'render_mgmt', 'render_conn', 'op_operator', 'op_migrator', 'op_runtime', 'op_restore',
+    'fresh_src_migrator', 'fresh_src_runtime', 'fresh_src_restore', 'fresh_migrator', 'fresh_target_runtime', 'fresh_nocreaterole']) {
+    await admin.query(`DROP ROLE IF EXISTS ${role}`);
+  }
+
+  await admin.query(`CREATE ROLE fresh_src_migrator LOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE fresh_src_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE fresh_src_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query('CREATE DATABASE fresh_src_db OWNER fresh_src_migrator');
+
+  const srcMigratorUrl = dbUrlFor('fresh_src_migrator', 'fresh_src_db', '?sslmode=disable');
+  await installExternalPostgres(configA, {
+    databaseUrl: srcMigratorUrl, roleMode: 'installer-managed',
+    runtimeLogin: 'fresh_src_runtime', restoreLogin: 'fresh_src_restore', dataDir: srcDir,
+  });
+  const archive = join(scratch, 'fresh-cluster-source.tar');
+  await runCli(['backup', '--database-url', srcMigratorUrl, '--data-dir', srcDir, '--configuration', configA.id, '--out', archive]);
+
+  // 2. Simulate a genuinely fresh target PG16 cluster: drop source DB and ALL 6 NOLOGIN group roles!
+  await admin.query('DROP DATABASE fresh_src_db WITH (FORCE)');
+  for (const role of [...groupRoles, 'fresh_src_migrator', 'fresh_src_runtime', 'fresh_src_restore']) {
+    await admin.query(`DROP ROLE ${role}`);
+  }
+  expect((await admin.query('SELECT count(*)::int AS count FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[])', [groupRoles])).rows[0]?.count).toBe(0);
+
+  await admin.query(`CREATE ROLE fresh_nocreaterole LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE fresh_migrator LOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE fresh_target_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query('CREATE DATABASE fresh_nocreaterole_db OWNER fresh_nocreaterole');
+  await admin.query('CREATE DATABASE fresh_target_db OWNER fresh_migrator');
+  await admin.query('REVOKE CONNECT ON DATABASE fresh_target_db FROM PUBLIC');
+  await admin.query('GRANT CONNECT ON DATABASE fresh_target_db TO fresh_migrator');
+
+  // 3. Negative control: non-CREATEROLE login fails closed pre-write with starter_restore_cluster_roles_required.
+  await expect(runCli([
+    'restore', archive,
+    '--database-url', dbUrlFor('fresh_nocreaterole', 'fresh_nocreaterole_db', '?sslmode=disable'),
+    '--data-dir', negDir, '--configuration', configA.id,
+    '--runtime-role', 'fresh_target_runtime', '--fence-webhooks',
+  ])).rejects.toMatchObject({
+    stderr: expect.stringMatching(/starter_restore_cluster_roles_required[\s\S]*CREATE ROLE "anon" NOLOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;/u),
+  });
+  const negPool = new Pool({ connectionString: dbUrlFor('fresh_nocreaterole', 'fresh_nocreaterole_db', '?sslmode=disable') });
+  try {
+    expect((await negPool.query("SELECT to_regclass('public.platform_schema_migrations') AS ledger, shobj_description(oid, 'pg_database') AS marker FROM pg_database WHERE datname = current_database()")).rows[0])
+      .toEqual({ ledger: null, marker: null });
+  } finally { await negPool.end(); }
+  expect((await admin.query('SELECT count(*)::int AS count FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[])', [groupRoles])).rows[0]?.count).toBe(0);
+
+  // 4. Positive control: CREATEROLE fresh_migrator creates all 6 NOLOGIN group roles, restores the dump,
+  //    swaps dataDir, and reconciles CONNECT + 4 runtime memberships for bare fresh_target_runtime with ZERO manual SQL.
+  const freshMigratorUrl = dbUrlFor('fresh_migrator', 'fresh_target_db', '?sslmode=disable');
+  await runCli([
+    'restore', archive,
+    '--database-url', freshMigratorUrl,
+    '--data-dir', targetDir, '--configuration', configA.id,
+    '--runtime-role', 'fresh_target_runtime', '--fence-webhooks',
+  ]);
+
+  expect((await admin.query('SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[]) ORDER BY rolname', [groupRoles])).rows.map(r => r.rolname))
+    .toEqual([...groupRoles].sort());
+  expect((await admin.query("SELECT pg_catalog.has_database_privilege('fresh_target_runtime', 'fresh_target_db', 'CONNECT') AS ok")).rows[0]?.ok).toBe(true);
+  expect((await admin.query(`SELECT r.rolname AS group_name, m.admin_option, m.inherit_option, m.set_option
+    FROM pg_catalog.pg_auth_members m
+    JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
+    JOIN pg_catalog.pg_roles u ON u.oid = m.member
+    WHERE u.rolname = 'fresh_target_runtime'
+    ORDER BY r.rolname`)).rows).toEqual([
+    { group_name: 'anon', admin_option: false, inherit_option: false, set_option: true },
+    { group_name: 'authenticated', admin_option: false, inherit_option: false, set_option: true },
+    { group_name: 'platform_acquisition_runtime', admin_option: false, inherit_option: false, set_option: true },
+    { group_name: 'service_role', admin_option: false, inherit_option: true, set_option: true },
+  ]);
+
+  // 5. Release transfer hold and execute a real web purchase (offer.validate + checkout.create)
+  //    through a live portable host authenticated strictly as fresh_target_runtime.
+  const holdStatus = JSON.parse((await runCli(['jobs', 'status', '--database-url', freshMigratorUrl, '--configuration', configA.id])).stdout);
+  expect(holdStatus).toMatchObject({ held: true, reason: 'transfer', fenceWebhooks: true });
+  await runCli(['jobs', 'release', holdStatus.heldAt, '--database-url', freshMigratorUrl, '--configuration', configA.id]);
+
+  const secret = randomBytes(24).toString('hex');
+  const host = await startPortableHost({
+    DATABASE_URL: dbUrlFor('fresh_target_runtime', 'fresh_target_db', '?sslmode=disable'),
+    OPENLUP_CONFIGURATION: configA.id,
+    OPENLUP_PUBLIC_ORIGIN: 'https://fresh-target.example.test',
+    OPENLUP_TRUSTED_PROXY: 'private-cidr',
+    OPENLUP_RUNTIME_ROLE: 'fresh_target_runtime',
+    OPENLUP_OTP_SECRET: secret,
+    OPENLUP_OAUTH_COOKIE_SECRET: secret,
+    OPENLUP_QUOTE_ACCEPTANCE_KEY: secret,
+    OPENLUP_DATA_DIR: targetDir,
+  });
+  try {
+    const product = configA.offer.products[0]!;
+    const cartEstimate = smallestCart(configA, product, 'one_time');
+    expect(cartEstimate.ok).toBe(true);
+    const body = {
+      locale: configA.market.locales[0]!, configuration: configA.id, country: configA.market.country,
+      termsRevision: configA.legal.revision, email: 'fresh-buyer@example.test', firstName: 'Fresh', lastName: 'Buyer',
+      phone: '00000', line1: '20 Cluster Ave', city: 'Warsaw', postalCode: '00-001',
+      cart: cartEstimate.ok ? cartEstimate.cart : undefined,
+    };
+    const headers = { Host: 'fresh-target.example.test', Origin: 'https://fresh-target.example.test', 'X-Starter-Request': '1', 'Content-Type': 'application/json' };
+    const quoteRes = await rawHttp(host.port, 'POST', '/api/actions/offer.validate', { ...headers, 'Idempotency-Key': 'fresh-cluster-quote-01' }, JSON.stringify(body));
+    expect(quoteRes.status, quoteRes.body).toBe(200);
+    const quoteVal = JSON.parse(quoteRes.body).value;
+    const orderRes = await rawHttp(host.port, 'POST', '/api/actions/checkout.create', { ...headers, 'Idempotency-Key': 'fresh-cluster-order-01' },
+      JSON.stringify({ ...body, termsAccepted: true, quoteAcceptance: quoteVal.quoteAcceptance, expectedTotal: quoteVal.expectedTotal }));
+    expect(orderRes.status, orderRes.body).toBe(200);
+    const orderRef = String(JSON.parse(orderRes.body).value.orderRef);
+    expect(orderRef.length).toBeGreaterThan(0);
+
+    const verifyPool = new Pool({ connectionString: freshMigratorUrl });
+    try {
+      expect((await verifyPool.query('SELECT id FROM public.commerce_orders')).rows.map(row => row.id)).toEqual([orderRef]);
+    } finally { await verifyPool.end(); }
+  } finally {
+    await host.stop();
+  }
+}, 180_000);
