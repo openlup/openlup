@@ -21,6 +21,12 @@ It creates a working store with shop, guest checkout, subscriptions, customer pa
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/core/AGENTS.md)
 
+## What's new in 1.27.0
+
+Browser code can import `MAX_CADENCE_DAYS` from `@openlup/core/subscription/limits` without loading the subscription engine. The accepted range and existing imports stay the same.
+
+Read [Upgrading to 1.27.0](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/core/docs/guide/upgrade/v1-27-0.md) before updating a store.
+
 ## What's new in 1.26.0
 
 The starter can use an external PostgreSQL 16 database and separate web and worker processes. The guide explains how to preserve owned client files and refresh the lock after an upgrade. Core keeps its 1.25.0 runtime and exports.

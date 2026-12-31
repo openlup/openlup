@@ -21,6 +21,12 @@ It creates a working store with shop, guest checkout, subscriptions, customer pa
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/outbox/AGENTS.md)
 
+## What's new in 1.27.0
+
+Install the matching `@openlup/core@1.27.0` peer. Outbox keeps its 1.26.0 runtime, exports and SQL.
+
+Read [Upgrading to 1.27.0](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/core/docs/guide/upgrade/v1-27-0.md) before updating a store.
+
 ## What's new in 1.26.0
 
 Use the matching `@openlup/core@1.26.0` peer. Outbox keeps its 1.25.0 runtime, exports and SQL.

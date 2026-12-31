@@ -22,6 +22,12 @@ It creates a working store with shop, guest checkout, subscriptions, customer pa
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/platform/AGENTS.md)
 
+## What's new in 1.27.0
+
+The vanilla starter adds six-digit buyer sign-in and clears stale sessions across tabs. Browser clients can validate checkout commands through the experimental `@openlup/platform/commerce/checkout-contracts` entry. Apply the ordered native migrations through `20261227140020_gross_box_payment.sql` before enabling the optional `grossBoxPayment` binding.
+
+Read [Upgrading to 1.27.0](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/core/docs/guide/upgrade/v1-27-0.md) before updating a store.
+
 ## What's new in 1.26.0
 
 Order summaries can show tax separately for tax-exclusive orders. Six-digit customer code verification links the customer principal atomically. Managed invoice corrections require the new Managed migration and matching recovery adapter. Native PostgreSQL has no new forward.
