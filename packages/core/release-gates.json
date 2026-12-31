@@ -135,6 +135,16 @@
       "entrypoint": "dist/catalog/index.d.ts",
       "snapshot": "api/catalog.api.md"
     },
+    "./catalog/identifiers": {
+      "role": "kernel",
+      "maturity": "stable",
+      "compatibilityPolicy": "stable",
+      "packageSmokeEvidence": [
+        "smoke/catalogStandalone.test.ts"
+      ],
+      "entrypoint": "dist/catalog/identifiers/index.d.ts",
+      "snapshot": "api/catalog-identifiers.api.md"
+    },
     "./promo": {
       "role": "kernel",
       "maturity": "stable",

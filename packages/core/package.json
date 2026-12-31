@@ -164,6 +164,16 @@
       "import": "./dist/catalog/index.js",
       "default": "./dist/catalog/index.js"
     },
+    "./catalog/identifiers": {
+      "core-source": "./src/catalog/identifiers/index.ts",
+      "types": "./dist/catalog/identifiers/index.d.ts",
+      "module": "./dist/catalog/identifiers/index.js",
+      "node": "./dist/catalog/identifiers/index.js",
+      "development": "./dist/catalog/identifiers/index.js",
+      "production": "./dist/catalog/identifiers/index.js",
+      "import": "./dist/catalog/identifiers/index.js",
+      "default": "./dist/catalog/identifiers/index.js"
+    },
     "./pricing": {
       "core-source": "./src/pricing/index.ts",
       "types": "./dist/pricing/index.d.ts",

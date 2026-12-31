@@ -117,8 +117,10 @@ own installation and acceptance evidence when selected; it is distinct from the
 portable draft and publication ports.
 
 ## Where the code lives
-- Engine: `packages/core/src/catalog/identifiers.ts`, exposed as
-  `@openlup/core/catalog` — the slug, SKU, product-id and variant-id primitives.
+- `packages/core/src/catalog/identifiers/index.ts` defines the slug, SKU,
+  product ID and variant ID formats. The browser uses
+  `@openlup/core/catalog/identifiers`. The original `@openlup/core/catalog`
+  entry exports the same validators.
   They validate shape only; membership belongs to the read port, so a
   runtime-editable catalogue never needs a package release to accept a new slug.
   `slugFormat.ts` in this directory is a re-export shim over them, not a second

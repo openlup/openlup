@@ -11,6 +11,11 @@ code, net content, identifiers and purchase-mode sellability. The quote reader
 uses the SKU's identifier as `variantId`; a storefront item is a projection
 with display and purchase facts, rather than another product identity.
 
+Use `@openlup/core/catalog/identifiers` in a browser to check the format of a
+slug, SKU, product ID or variant ID. It shares the validators from
+`@openlup/core/catalog`. Check the catalogue separately for membership and
+availability.
+
 For a SKU without a globally assigned GTIN, choose an unused integer from `0` to
 `9_999_999_999` in your store and call the experimental
 `catalogInternalGtin(sequence)` from `@openlup/platform/catalog`. Use the result

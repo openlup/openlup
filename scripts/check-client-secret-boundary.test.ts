@@ -593,12 +593,14 @@ describe("direct client distribution imports", () => {
     } }));
     const valid = ["@openlup/platform/commerce/contracts", "@openlup/platform/account-support/read-contracts",
       "react-dom/client", "openlup-store-payment-element", "react", "zod", "@openlup/platform/storefront",
+      "@openlup/core/catalog/identifiers",
       "@openlup/core/subscription/limits", "@openlup/core/commerce-status", "@openlup/platform/market-packs"];
     const blocked = [
       "@/domains/commerce/omsClient.fixtures", "@/domains/subscription/subscriptionEngineTestHelpers.js",
       "@/pages/admin/OrdersPage.testHelpers", "@/domains/commerce/outboxEventEquivalence.fixture.json",
       "react-dom/test-utils", "@axe-core/playwright", "tsx/esm/api", "eslint", "jsdom", "node-cron",
       "@modelcontextprotocol/sdk/server/index.js", "react-dom/unclassified",
+      "@openlup/core/catalog", "@openlup/core/catalog/identifiers/internal",
       "@openlup/core/subscription", "@openlup/core/subscription/limits/internal", "@openlup/core/commerce-status/internal",
       "@openlup/platform/market-packs/contracts", "@openlup/platform/market-packs/read-contracts",
       "@openlup/platform/marketing/contracts",

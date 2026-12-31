@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as identifiers from "@openlup/core/catalog/identifiers";
 import {
   catalogProductIdSchema,
   catalogSlugFormat,
@@ -9,6 +10,11 @@ import {
 
 describe("catalog identifier standalone smoke", () => {
   it("accepts neutral open identifiers by format", () => {
+    const shared = { catalogProductIdSchema, catalogSlugFormat, skuSchema, slugSchema, variantIdSchema };
+    expect(Object.keys(identifiers).sort()).toEqual(Object.keys(shared).sort());
+    for (const key of Object.keys(shared) as (keyof typeof shared)[]) {
+      expect(identifiers[key]).toBe(shared[key]);
+    }
     expect(slugSchema.safeParse("example-product").success).toBe(true);
     expect(skuSchema.safeParse("CORE-SKU-ALPHA.v1").success).toBe(true);
     expect(catalogProductIdSchema.safeParse("f47ac10b-58cc-4372-a567-0e02b2c3d479").success).toBe(true);

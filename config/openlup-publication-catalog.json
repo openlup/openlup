@@ -4154,6 +4154,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/api/catalog-identifiers.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/api/catalog.api.md",
       "class": "public-output"
     },
@@ -4502,7 +4506,7 @@
       "class": "public-output"
     },
     {
-      "path": "packages/core/src/catalog/identifiers.ts",
+      "path": "packages/core/src/catalog/identifiers/index.ts",
       "class": "public-output"
     },
     {
