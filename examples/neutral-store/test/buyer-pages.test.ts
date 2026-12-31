@@ -2190,3 +2190,103 @@ test('authPage renders the 6-digit customer OTP flow with returnTo navigation an
   assert.equal(tokenOnly.all().filter(node => node.tagName === 'INPUT' && node.name === 'email').length, 1);
   assert.ok(tokenOnly.all().some(node => node.tagName === 'BUTTON' && node.getAttribute('data-openlup-action') === 'sign_in'));
 });
+
+test('authPage keeps the customer OTP request button disabled for the full 60-second cooldown', async t => {
+  for (const locale of store.market.locales) {
+    const pl = (locale as string) === 'pl';
+    const requests: string[] = [];
+    const scheduled = new Map<number, { run: () => void; delay: number }>();
+    const cleared: number[] = [];
+    let nextTimerId = 1;
+    install(t);
+    (globalThis.window as unknown as {
+      setTimeout: (run: () => void, delay: number) => number;
+      clearTimeout: (id: number) => void;
+    }).setTimeout = (run, delay) => {
+      const id = nextTimerId++;
+      scheduled.set(id, { run, delay });
+      return id;
+    };
+    (globalThis.window as unknown as { clearTimeout: (id: number) => void }).clearTimeout = id => {
+      cleared.push(id);
+      scheduled.delete(id);
+    };
+    const baseFetch = globalThis.fetch;
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: async (url: string, init?: { body?: string }) => {
+        if (String(url) === '/api/auth/customer/otp/request') {
+          requests.push(String(url));
+          return Response.json({ ok: true }, { status: 202 });
+        }
+        return baseFetch(url, init);
+      },
+    });
+    const { authPage } = await import('../client/pages/account.ts');
+    const disposers: Array<() => void> = [];
+    const page = show(authPage(pageContext({
+      config: store, locale, key: 'auth',
+      capabilities: { account: { paymentMethods: false, invoices: false, consentHistory: false, privacyDsar: false, deliveryAlignment: false, subscriptions: false }, auth: { customerOtp: true, operatorOtp: false, socialProviders: [] } },
+      onDispose: run => { disposers.push(run); },
+    })));
+    const requestForm = page.all().find(node => node.tagName === 'FORM' && node.hasAttribute('data-otp-request-form'))!;
+    const sendButton = requestForm.all().find(node => node.tagName === 'BUTTON')!;
+    const emailInput = requestForm.all().find(node => node.tagName === 'INPUT' && node.name === 'email')!;
+    const sendLabel = pl ? 'Wyślij 6-cyfrowy kod logowania' : 'Send 6-digit sign-in code';
+    const retryPrefix = pl ? 'Ponowne wysłanie za' : 'Send a new code in';
+    emailInput.value = 'buyer@example.test';
+    requestForm.fire('submit');
+    await settle();
+
+    assert.equal(requests.length, 1);
+    assert.equal(sendButton.disabled, true);
+    assert.equal(sendButton.textContent, `${retryPrefix} 60s`);
+
+    const advanceSeconds = (seconds: number) => {
+      for (let i = 0; i < seconds; i++) {
+        const entry = scheduled.entries().next().value as [number, { run: () => void; delay: number }] | undefined;
+        assert.ok(entry, `expected cooldown timer at tick ${i + 1}`);
+        const [id, timer] = entry;
+        assert.equal(timer.delay, 1000);
+        scheduled.delete(id);
+        timer.run();
+      }
+    };
+
+    // After 30 seconds the request button must remain disabled to match the 60-second backend cooldown.
+    advanceSeconds(30);
+    assert.equal(sendButton.disabled, true);
+    assert.equal(sendButton.textContent, `${retryPrefix} 30s`);
+    requestForm.fire('submit');
+    await settle();
+    assert.equal(requests.length, 1);
+
+    // At 59 seconds the request button is still disabled with 1s remaining.
+    advanceSeconds(29);
+    assert.equal(sendButton.disabled, true);
+    assert.equal(sendButton.textContent, `${retryPrefix} 1s`);
+    requestForm.fire('submit');
+    await settle();
+    assert.equal(requests.length, 1);
+
+    // Once all 60 seconds elapse, requesting a new code re-enables and restarts a 60s cooldown.
+    advanceSeconds(1);
+    assert.equal(sendButton.disabled, false);
+    assert.equal(sendButton.textContent, sendLabel);
+    assert.equal(scheduled.size, 0);
+
+    requestForm.fire('submit');
+    await settle();
+    assert.equal(requests.length, 2);
+    assert.equal(sendButton.disabled, true);
+    assert.equal(sendButton.textContent, `${retryPrefix} 60s`);
+    const activeTimerId = scheduled.keys().next().value as number;
+    for (const dispose of disposers) dispose();
+    assert.ok(cleared.includes(activeTimerId), 'disposing authPage clears the pending cooldown timer');
+  }
+
+  // The owned-client React auth template keeps the same 60-second retry cooldown.
+  const ownedAuthSource = readFileSync(new URL('../templates/owned-client/unit/src/auth.tsx', import.meta.url), 'utf8');
+  assert.match(ownedAuthSource, /\bsetCooldown\(60\)/u);
+  assert.doesNotMatch(ownedAuthSource, /\bsetCooldown\(30\)/u);
+});

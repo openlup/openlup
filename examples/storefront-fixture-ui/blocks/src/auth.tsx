@@ -117,7 +117,7 @@ export function AuthView({ locale, isCallback, onNavigate }: {
                   const result = await requestCustomerOtp(email);
                   if (result.ok) {
                     setOtpRequested(true);
-                    setCooldown(30);
+                    setCooldown(60);
                     setIsErr(false);
                     setMsg(tr(locale, 'otpSent'));
                   } else {
