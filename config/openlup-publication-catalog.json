@@ -6182,6 +6182,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/catalog/contracts/fields.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/catalog/contracts/foundation.ts",
       "class": "public-output"
     },

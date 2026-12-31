@@ -1,7 +1,7 @@
 import type { CatalogDocumentRevisionRef } from "./foundation.js";
 import type { CatalogProductTypeRef, CatalogOptionValue, CatalogQuantity } from "./productTypes.js";
 export const CATALOG_DRAFT_MAX_BYTES = 1_048_576;
-export const CATALOG_DRAFT_MAX_PAGE = 100;
+export { CATALOG_DRAFT_MAX_PAGE } from "./fields.js";
 export interface CatalogDraftPayload {
   schemaVersion: 1;
   product: {
