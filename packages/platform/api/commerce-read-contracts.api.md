@@ -1715,6 +1715,104 @@ import { z } from "zod";
 export { omsCommunicationDeliverySchema, omsCommunicationDeliveryStatusSchema, omsDeliveryContactProjectionSchema, omsDeliveryContactSchema, omsDeliverySelectionSchema, omsPricingSummarySchema } from "./omsContractReadAuxSchemas.js";
 export { omsFulfillmentSummarySchema, omsFulfillmentTimelineEventSchema, omsFulfillmentTrackingReferenceSchema, omsInventorySummarySchema, omsProviderOpsSlaSchema, omsReplacementChainSchema, omsSubscriptionContextSchema, omsSupersededParcelSchema } from "./omsFulfillmentContractSchemas.js";
 export { omsFulfillmentHealthDigestSchema, omsFulfillmentHealthSchema } from "./omsFulfillmentHealthSchemas.js";
+export declare const adminCommerceOrdersListRequestSchema: z.ZodObject<{
+    page: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
+    pageSize: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
+    search: z.ZodOptional<z.ZodString>;
+    status: z.ZodOptional<z.ZodEnum<{
+        failed: "failed";
+        cancelled: "cancelled";
+        paid: "paid";
+        pending_payment: "pending_payment";
+        draft: "draft";
+        expired: "expired";
+        fulfillment_pending: "fulfillment_pending";
+        fulfilled: "fulfilled";
+        refunded: "refunded";
+    }>>;
+    mode: z.ZodOptional<z.ZodEnum<{
+        one_time: "one_time";
+        subscription_cycle: "subscription_cycle";
+    }>>;
+    paymentStatus: z.ZodOptional<z.ZodEnum<{
+        requires_action: "requires_action";
+        failed: "failed";
+        cancelled: "cancelled";
+        created: "created";
+        expired: "expired";
+        refunded: "refunded";
+        not_started: "not_started";
+        processing: "processing";
+        partially_refunded: "partially_refunded";
+        disputed: "disputed";
+        succeeded: "succeeded";
+    }>>;
+    fulfillmentStatus: z.ZodOptional<z.ZodEnum<{
+        cancelled: "cancelled";
+        delivered: "delivered";
+        exception: "exception";
+        created: "created";
+        packed: "packed";
+        label_pending: "label_pending";
+        label_created: "label_created";
+        handed_over: "handed_over";
+        in_transit: "in_transit";
+    }>>;
+    inventoryStatus: z.ZodOptional<z.ZodEnum<{
+        missing: "missing";
+        expired: "expired";
+        not_checked: "not_checked";
+        reserved: "reserved";
+        released: "released";
+        consumed: "consumed";
+        review_required: "review_required";
+    }>>;
+    accountingStatus: z.ZodOptional<z.ZodString>;
+    providerOpsStatus: z.ZodOptional<z.ZodString>;
+    attentionReason: z.ZodOptional<z.ZodEnum<{
+        fulfillment_blocked: "fulfillment_blocked";
+        none: "none";
+        fulfillment_pending: "fulfillment_pending";
+        active_hold: "active_hold";
+        missing_shipping_address: "missing_shipping_address";
+        fulfillment_exception: "fulfillment_exception";
+        payment_required: "payment_required";
+        inventory_missing: "inventory_missing";
+        invoice_missing: "invoice_missing";
+        invoice_issue_failed: "invoice_issue_failed";
+        invoice_buyer_data_invalid: "invoice_buyer_data_invalid";
+    }>>;
+    attentionOnly: z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodPipe<z.ZodEnum<{
+        true: "true";
+        false: "false";
+    }>, z.ZodTransform<boolean, "true" | "false">>]>>;
+    nextAction: z.ZodOptional<z.ZodEnum<{
+        none: "none";
+        review_payment: "review_payment";
+        release_hold: "release_hold";
+        review_address: "review_address";
+        review_inventory: "review_inventory";
+        review_fulfillment: "review_fulfillment";
+        create_fulfillment: "create_fulfillment";
+        record_label: "record_label";
+        hand_off: "hand_off";
+        review_tracking: "review_tracking";
+        review_invoice: "review_invoice";
+    }>>;
+    from: z.ZodOptional<z.ZodString>;
+    to: z.ZodOptional<z.ZodString>;
+    sort: z.ZodDefault<z.ZodEnum<{
+        created_desc: "created_desc";
+        created_asc: "created_asc";
+        updated_desc: "updated_desc";
+        updated_asc: "updated_asc";
+        attention_priority_desc: "attention_priority_desc";
+    }>>;
+    includeWithdrawn: z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodPipe<z.ZodEnum<{
+        true: "true";
+        false: "false";
+    }>, z.ZodTransform<boolean, "true" | "false">>]>>;
+}, z.core.$strict>;
 export declare const omsCustomerSummarySchema: z.ZodObject<{
     id: z.ZodGUID;
     email: z.ZodString;
@@ -3993,206 +4091,6 @@ export declare const adminCommerceOrderMarkRefundedResponseSchema: z.ZodObject<{
     replayed: z.ZodBoolean;
 }, z.core.$strict>;
 ```
-## dist/commerce/oms/omsContractRequests.d.ts
-
-```ts
-import { z } from "zod";
-export type { AdminCommerceOrderPaymentLinkRefusal } from "../contracts/omsTypes.js";
-export declare const adminCommerceOrdersListRequestSchema: z.ZodObject<{
-    page: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
-    pageSize: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
-    search: z.ZodOptional<z.ZodString>;
-    status: z.ZodOptional<z.ZodEnum<{
-        failed: "failed";
-        cancelled: "cancelled";
-        paid: "paid";
-        pending_payment: "pending_payment";
-        draft: "draft";
-        expired: "expired";
-        fulfillment_pending: "fulfillment_pending";
-        fulfilled: "fulfilled";
-        refunded: "refunded";
-    }>>;
-    mode: z.ZodOptional<z.ZodEnum<{
-        one_time: "one_time";
-        subscription_cycle: "subscription_cycle";
-    }>>;
-    paymentStatus: z.ZodOptional<z.ZodEnum<{
-        requires_action: "requires_action";
-        failed: "failed";
-        cancelled: "cancelled";
-        created: "created";
-        expired: "expired";
-        refunded: "refunded";
-        not_started: "not_started";
-        processing: "processing";
-        partially_refunded: "partially_refunded";
-        disputed: "disputed";
-        succeeded: "succeeded";
-    }>>;
-    fulfillmentStatus: z.ZodOptional<z.ZodEnum<{
-        cancelled: "cancelled";
-        delivered: "delivered";
-        exception: "exception";
-        created: "created";
-        packed: "packed";
-        label_pending: "label_pending";
-        label_created: "label_created";
-        handed_over: "handed_over";
-        in_transit: "in_transit";
-    }>>;
-    inventoryStatus: z.ZodOptional<z.ZodEnum<{
-        missing: "missing";
-        expired: "expired";
-        not_checked: "not_checked";
-        reserved: "reserved";
-        released: "released";
-        consumed: "consumed";
-        review_required: "review_required";
-    }>>;
-    accountingStatus: z.ZodOptional<z.ZodString>;
-    providerOpsStatus: z.ZodOptional<z.ZodString>;
-    attentionReason: z.ZodOptional<z.ZodEnum<{
-        fulfillment_blocked: "fulfillment_blocked";
-        none: "none";
-        fulfillment_pending: "fulfillment_pending";
-        active_hold: "active_hold";
-        missing_shipping_address: "missing_shipping_address";
-        fulfillment_exception: "fulfillment_exception";
-        payment_required: "payment_required";
-        inventory_missing: "inventory_missing";
-        invoice_missing: "invoice_missing";
-        invoice_issue_failed: "invoice_issue_failed";
-        invoice_buyer_data_invalid: "invoice_buyer_data_invalid";
-    }>>;
-    attentionOnly: z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodPipe<z.ZodEnum<{
-        true: "true";
-        false: "false";
-    }>, z.ZodTransform<boolean, "true" | "false">>]>>;
-    nextAction: z.ZodOptional<z.ZodEnum<{
-        none: "none";
-        review_payment: "review_payment";
-        release_hold: "release_hold";
-        review_address: "review_address";
-        review_inventory: "review_inventory";
-        review_fulfillment: "review_fulfillment";
-        create_fulfillment: "create_fulfillment";
-        record_label: "record_label";
-        hand_off: "hand_off";
-        review_tracking: "review_tracking";
-        review_invoice: "review_invoice";
-    }>>;
-    from: z.ZodOptional<z.ZodString>;
-    to: z.ZodOptional<z.ZodString>;
-    sort: z.ZodDefault<z.ZodEnum<{
-        created_desc: "created_desc";
-        created_asc: "created_asc";
-        updated_desc: "updated_desc";
-        updated_asc: "updated_asc";
-        attention_priority_desc: "attention_priority_desc";
-    }>>;
-    includeWithdrawn: z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodPipe<z.ZodEnum<{
-        true: "true";
-        false: "false";
-    }>, z.ZodTransform<boolean, "true" | "false">>]>>;
-}, z.core.$strict>;
-export declare const adminCommerceOrderDetailRequestSchema: z.ZodObject<{
-    orderId: z.ZodGUID;
-}, z.core.$strict>;
-export declare const adminCommerceOrderHoldRequestSchema: z.ZodObject<{
-    idempotencyKey: z.ZodString;
-    orderId: z.ZodGUID;
-    reason: z.ZodEnum<{
-        payment_not_succeeded: "payment_not_succeeded";
-        inventory_review: "inventory_review";
-        risk_review: "risk_review";
-        fulfillment_exception: "fulfillment_exception";
-        address_review: "address_review";
-        manual_support: "manual_support";
-    }>;
-    note: z.ZodOptional<z.ZodString>;
-    metadata: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-}, z.core.$strict>;
-export declare const adminCommerceOrderReleaseHoldRequestSchema: z.ZodObject<{
-    idempotencyKey: z.ZodString;
-    holdId: z.ZodGUID;
-    note: z.ZodOptional<z.ZodString>;
-    metadata: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-}, z.core.$strict>;
-export declare const adminCommerceOrderNoteRequestSchema: z.ZodObject<{
-    idempotencyKey: z.ZodString;
-    orderId: z.ZodGUID;
-    note: z.ZodString;
-    metadata: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-}, z.core.$strict>;
-export declare const adminCommerceOrderMarkRefundedRequestSchema: z.ZodObject<{
-    idempotencyKey: z.ZodString;
-    orderId: z.ZodGUID;
-    reason: z.ZodString;
-    metadata: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-}, z.core.$strict>;
-export declare const adminCommerceOrderCancelRequestSchema: z.ZodObject<{
-    idempotencyKey: z.ZodString;
-    orderId: z.ZodGUID;
-    reason: z.ZodString;
-    metadata: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-}, z.core.$strict>;
-export declare const adminCommerceOrderShippingAddressInputSchema: z.ZodObject<{
-    recipientName: z.ZodString;
-    contactEmail: z.ZodString;
-    line1: z.ZodString;
-    line2: z.ZodOptional<z.ZodNullable<z.ZodString>>;
-    city: z.ZodString;
-    postalCode: z.ZodString;
-    country: z.ZodString;
-    contactPhone: z.ZodString;
-    deliveryInstructions: z.ZodOptional<z.ZodNullable<z.ZodString>>;
-    courierInstructions: z.ZodOptional<z.ZodNullable<z.ZodString>>;
-}, z.core.$strict>;
-export declare const adminCommerceOrderRequestReplacementShipmentRequestSchema: z.ZodObject<{
-    idempotencyKey: z.ZodString;
-    orderId: z.ZodGUID;
-    reason: z.ZodEnum<{
-        damaged: "damaged";
-        lost: "lost";
-        returned_undelivered: "returned_undelivered";
-        other: "other";
-    }>;
-    metadata: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-}, z.core.$strict>;
-/**
- * Every way the payment-link command declines. Closed on purpose and shared by
- * both ends: the handler may only send one of these, and the operator surface has
- * a sentence for each, so no database text can ever reach a screen.
- */
-export declare const ADMIN_COMMERCE_ORDER_PAYMENT_LINK_REFUSALS: readonly ["order_not_found", "order_paid", "order_cancelled", "order_not_recoverable", "order_changed"];
-export declare const adminCommerceOrderPaymentLinkRequestSchema: z.ZodObject<{
-    orderId: z.ZodGUID;
-    delivery: z.ZodOptional<z.ZodEnum<{
-        email: "email";
-        copy: "copy";
-    }>>;
-}, z.core.$strict>;
-export declare const adminCommerceOrderUpdateShippingAddressRequestSchema: z.ZodObject<{
-    idempotencyKey: z.ZodString;
-    orderId: z.ZodGUID;
-    expectedRevision: z.ZodNumber;
-    expectedContactDigest: z.ZodString;
-    address: z.ZodObject<{
-        recipientName: z.ZodString;
-        contactEmail: z.ZodString;
-        line1: z.ZodString;
-        line2: z.ZodOptional<z.ZodNullable<z.ZodString>>;
-        city: z.ZodString;
-        postalCode: z.ZodString;
-        country: z.ZodString;
-        contactPhone: z.ZodString;
-        deliveryInstructions: z.ZodOptional<z.ZodNullable<z.ZodString>>;
-        courierInstructions: z.ZodOptional<z.ZodNullable<z.ZodString>>;
-    }, z.core.$strict>;
-    metadata: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-}, z.core.$strict>;
-```
 ## dist/commerce/oms/omsControlPlaneSchemas.d.ts
 
 ```ts
@@ -5233,7 +5131,6 @@ export type OrderReviewFailure = OrderReviewUnavailable | OrderReviewConflict | 
 ```ts
 export { orderReviewModerationSchema, orderReviewReadResultSchema, orderReviewSchema } from "../orderReviewContracts.js";
 export { omsFulfillmentBlockReasonSchema, omsFulfillmentStatusSchema, omsInventoryStatusSchema, omsPaymentStatusSchema, } from "../oms/omsContractBase.js";
-export { adminCommerceOrderDetailResponseSchema, adminCommerceOrderHoldResponseSchema, adminCommerceOrderMarkRefundedResponseSchema, adminCommerceOrderNoteResponseSchema, adminCommerceOrderPaymentLinkResponseSchema, adminCommerceOrderRequestReplacementShipmentResponseSchema, adminCommerceOrdersListResponseSchema, } from "../oms/omsContractReadSchemas.js";
-export { adminCommerceOrdersListRequestSchema, } from "../oms/omsContractRequests.js";
+export { adminCommerceOrderDetailResponseSchema, adminCommerceOrderHoldResponseSchema, adminCommerceOrderMarkRefundedResponseSchema, adminCommerceOrderNoteResponseSchema, adminCommerceOrderPaymentLinkResponseSchema, adminCommerceOrderRequestReplacementShipmentResponseSchema, adminCommerceOrdersListRequestSchema, adminCommerceOrdersListResponseSchema, } from "../oms/omsContractReadSchemas.js";
 export { omsControlPlaneDetailResponseSchema, omsControlPlaneListResponseSchema, } from "../oms/omsControlPlaneSchemas.js";
 ```

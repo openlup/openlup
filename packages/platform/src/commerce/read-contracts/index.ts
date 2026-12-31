@@ -12,11 +12,9 @@ export {
   adminCommerceOrderNoteResponseSchema,
   adminCommerceOrderPaymentLinkResponseSchema,
   adminCommerceOrderRequestReplacementShipmentResponseSchema,
+  adminCommerceOrdersListRequestSchema,
   adminCommerceOrdersListResponseSchema,
 } from "../oms/omsContractReadSchemas.js";
-export {
-  adminCommerceOrdersListRequestSchema,
-} from "../oms/omsContractRequests.js";
 export {
   omsControlPlaneDetailResponseSchema,
   omsControlPlaneListResponseSchema,

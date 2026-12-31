@@ -477,7 +477,7 @@ describe("package source boundary", () => {
     const imports = Object.values(result.metafile!.outputs).flatMap((output) => output.imports.map((imp) => imp.path));
     expect(inputs.some((path) => path.endsWith(`${entry}/index.ts`))).toBe(true);
     if (entry === "commerce/read-contracts") {
-      expect(inputs.filter(path => /(?:^|\/)commerce\/(?:model\/|(?:checkoutCommandSchemas|configuratorIntentSchemas|oms\/omsControlPlane)\.[jt]s$)/.test(path))).toEqual([]);
+      expect(inputs.filter(path => /(?:^|\/)commerce\/(?:model\/|(?:checkoutCommandSchemas|configuratorIntentSchemas|oms\/(?:omsControlPlane|omsContractRequests))\.[jt]s$)/.test(path))).toEqual([]);
     }
     if (entry.endsWith("/read-contracts")) {
       expect(inputs.filter(path => /(?:^|\/)(?:commerce|marketing)\/(?:index|orderReviewFailure)\.[jt]s$/.test(path))).toEqual([]);
