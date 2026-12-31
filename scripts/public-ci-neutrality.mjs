@@ -483,9 +483,11 @@ export function validateBaseline(baseline) {
     }
   }
 }
+// Keep this bootstrap script self-contained in standalone scanner fixtures.
+const gitExecutable = process.platform === "win32" ? "C:\\Program Files\\Git\\cmd\\git.exe" : "/usr/bin/git";
 const gitBufferBytes = 256 * 1024 * 1024;
 function git(args, options = {}) {
-  try { return execFileSync("git", args, { cwd: root, maxBuffer: gitBufferBytes, ...options }); }
+  try { return execFileSync(gitExecutable, args, { cwd: root, maxBuffer: gitBufferBytes, ...options }); }
   catch { throw new Error("neutrality Git inventory or object unavailable"); }
 }
 function inventoryRecords(args) {

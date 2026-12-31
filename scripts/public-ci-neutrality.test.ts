@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { SYSTEM_GIT } from "./packages/system-git.ts";
 import { assertSimulatedUpgradePage, documentedAdapters } from "./packages/release-docs-pass.ts";
 import { addReleaseSection } from "./packages/release-bump.ts";
 import { coreGatesWithUpgradeBudget } from "./packages/upgrade-budget-fixture.ts";
@@ -1558,6 +1559,7 @@ describe("bounded Git tree transport", () => {
     invoke.mockReturnValueOnce(Buffer.from(entry + "a\0" + entry + "b\tc\0" + entry + "d\0"))
       .mockReturnValueOnce(Buffer.concat([frame, frame])).mockReturnValueOnce(frame);
     expect([...treeBytes("HEAD", frame.length * 2)]).toEqual([["a", bytes], ["b\tc", bytes], ["d", bytes]]);
+    expect(invoke.mock.calls.slice(-3).map(call => call[0])).toEqual([SYSTEM_GIT, SYSTEM_GIT, SYSTEM_GIT]);
     expect(invoke.mock.calls.slice(-2).map(call => call[2])).toMatchObject([
       { input: oid + "\n" + oid + "\n" }, { input: oid + "\n" },
     ]);
