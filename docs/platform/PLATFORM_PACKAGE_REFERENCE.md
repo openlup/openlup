@@ -1388,7 +1388,9 @@ reference syntax. No entry registers a route automatically.
 For SEO rendering, import the `HeadDescriptor` type from the experimental
 `./marketing/read-contracts` entry. It describes the output of
 `buildHeadDescriptor` without importing the builder, route facts or JSON-LD
-generation. The builder and `HeadTag` remain available from `./marketing`.
+generation. The original `./marketing` entry exports the builder, `HeadTag` and
+the same `HeadDescriptor` type so downstream libraries can emit declarations
+using their existing import path.
 
 Use the experimental `./marketing/read-contracts` entry for the acquisition
 case projection and the partner list and transition responses in a browser.

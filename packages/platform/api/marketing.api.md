@@ -1412,7 +1412,7 @@ export declare function breadcrumbLd(items: {
 import { type JsonLdNode } from "./jsonLd.js";
 import { type SiteRoute } from "./urls.js";
 import type { HeadDescriptor } from "../contracts/headDescriptor.js";
-export type { HeadTag } from "../contracts/headDescriptor.js";
+export type { HeadDescriptor, HeadTag } from "../contracts/headDescriptor.js";
 export interface HeadFacts {
     origin: string;
     route: SiteRoute;

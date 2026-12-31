@@ -3,7 +3,7 @@ import { serializeJsonLd } from "./serializeJsonLd.js";
 import { canonicalUrlForRoute, hreflangLinksForRoute, type SiteRoute } from "./urls.js";
 import type { HeadDescriptor, HeadTag } from "../contracts/headDescriptor.js";
 
-export type { HeadTag } from "../contracts/headDescriptor.js";
+export type { HeadDescriptor, HeadTag } from "../contracts/headDescriptor.js";
 
 export interface HeadFacts {
   origin: string;
