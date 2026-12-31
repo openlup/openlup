@@ -216,11 +216,15 @@ function smallestCart(config: StoreConfig) {
   throw new Error('This store sells no cart.');
 }
 
-type Page = { config: typeof store; locale: Locale; key: string; query?: string; onDispose?: (run: () => void) => void };
-const pageContext = ({ config, locale, key, query = '', onDispose = () => {} }: Page) => ({ config, locale, route: { key, locale }, query: new URLSearchParams(query), fragments,
+type Page = {
+  config: typeof store; locale: Locale; key: string; query?: string; onDispose?: (run: () => void) => void;
+  capabilities?: unknown; navigate?: (path: string) => void;
+};
+const pageContext = ({ config, locale, key, query = '', onDispose = () => {}, capabilities, navigate = () => {} }: Page) => ({ config, locale, route: { key, locale }, query: new URLSearchParams(query), fragments,
   catalogueProducts: config.offer.products, t: (name: keyof typeof copy[Locale]) => copy[locale][name], money: (amountMinor: number) => price({ locale }, { amountMinor, currency: config.market.currency }),
+  ...(capabilities ? { capabilities } : {}),
   getCart: () => smallestCart(config),
-  setCart() {}, navigate() {}, onDispose }) as never;
+  setCart() {}, navigate, onDispose }) as never;
 const show = (page: unknown) => Object.assign(page as FakeNode, { root: true });
 
 /** Every buyer page, drawn, with each of its forms sent and each read button pressed. Text by page name. */
@@ -2064,4 +2068,112 @@ for (const locale of store.market.locales) test(`${locale}: checkout shows the h
   assert.equal(reviews.length, asked, 'a one-time order asks for no other price');
   assert.equal(orders.length, 1);
   assert.partialDeepStrictEqual(orders[0], address);
+});
+
+test('checkout subdivisionCode pattern compiles under Unicode Sets (/v) and validates region codes', async t => {
+  install(t);
+  const { checkoutPage } = await import('../client/pages/checkout.ts');
+  const page = show(checkoutPage(pageContext({ config: salesTax, locale: store.market.defaultLocale, key: 'checkout', onDispose: run => { t.after(run); } })));
+  const vanillaPattern = page.all().find(node => node.tagName === 'INPUT' && node.name === 'subdivisionCode')?.getAttribute('pattern');
+  assert.ok(vanillaPattern, 'vanilla checkout renders a subdivisionCode pattern');
+  const templateSource = readFileSync(new URL('../templates/owned-client/unit/src/checkout.tsx', import.meta.url), 'utf8');
+  const templateMatch = /name:\s*'subdivisionCode'[\s\S]*?pattern:\s*'([^']+)'/u.exec(templateSource);
+  assert.ok(templateMatch?.[1], 'owned client checkout template defines a subdivisionCode pattern');
+  const templatePattern = templateMatch[1].replaceAll('\\\\', '\\');
+  for (const [label, pattern] of [['vanilla', vanillaPattern], ['owned-client template', templatePattern]] as const) {
+    const compiled = new RegExp(pattern, 'v');
+    const html5 = new RegExp(`^(?:${pattern})$`, 'v');
+    for (const valid of ['NY', 'CA', 'US-NY']) {
+      assert.equal(compiled.test(valid), true, `${label} should accept ${valid}`);
+      assert.equal(html5.test(valid), true, `${label} HTML5 pattern should accept ${valid}`);
+    }
+    for (const invalid of ['', 'ny', 'US_NY', 'A'.repeat(17)]) {
+      assert.equal(compiled.test(invalid), false, `${label} should reject ${invalid}`);
+      assert.equal(html5.test(invalid), false, `${label} HTML5 pattern should reject ${invalid}`);
+    }
+  }
+});
+
+test('authPage renders the 6-digit customer OTP flow with returnTo navigation and keeps the token fallback', async t => {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  let otpRequestReply: () => Response = () => Response.json({ ok: true });
+  let otpVerifyReply: () => Response = () => Response.json({ ok: true });
+  install(t);
+  const baseFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: async (url: string, init?: { body?: string }) => {
+      if (String(url).startsWith('/api/auth/customer/otp/')) {
+        calls.push({ url: String(url), body: JSON.parse(init?.body ?? '{}') as Record<string, unknown> });
+        return String(url).endsWith('/request') ? otpRequestReply() : otpVerifyReply();
+      }
+      return baseFetch(url, init);
+    },
+  });
+  const { authPage } = await import('../client/pages/account.ts');
+  const locale = 'en' as Locale;
+  const navigated: string[] = [];
+  const page = show(authPage(pageContext({
+    config: store, locale, key: 'auth', query: 'returnTo=%2Fcheckout%3Fstep%3D1',
+    capabilities: { account: { paymentMethods: false, invoices: false, consentHistory: false, privacyDsar: false, deliveryAlignment: false, subscriptions: false }, auth: { customerOtp: true, operatorOtp: true, socialProviders: [] } },
+    navigate: path => { navigated.push(path); },
+    onDispose: run => { t.after(run); },
+  })));
+  assert.ok(page.all().some(node => node.getAttribute('data-testid') === 'customer-otp-auth'));
+  assert.doesNotMatch(page.textContent, /lifecycle sign-in-code/u);
+
+  const requestForm = page.all().find(node => node.tagName === 'FORM' && node.hasAttribute('data-otp-request-form'))!;
+  const verifyForm = page.all().find(node => node.tagName === 'FORM' && node.hasAttribute('data-otp-verify-form'))!;
+  assert.equal(verifyForm.hidden, true);
+  const emailInputs = page.all().filter(node => node.tagName === 'INPUT' && node.name === 'email');
+  assert.equal(emailInputs.length, 2);
+  emailInputs[0]!.value = 'buyer@example.test';
+  emailInputs[0]!.fire('input');
+  assert.equal(emailInputs[1]!.value, 'buyer@example.test', 'typing primary email syncs token fallback email');
+
+  // 429 rate-limit feedback stays visible without revealing verify form.
+  otpRequestReply = () => Response.json({ ok: false, code: 'otp_rate_limited', retryAfterSeconds: 45 }, { status: 429 });
+  requestForm.fire('submit');
+  await settle();
+  const status = page.all().find(node => node.hasAttribute('data-otp-status'))!;
+  assert.equal(status.hidden, false);
+  assert.match(status.textContent, /45s/u);
+  assert.equal(verifyForm.hidden, true);
+
+  // Successful request reveals 6-digit code form, then locked error and successful verify navigate to returnTo.
+  otpRequestReply = () => Response.json({ ok: true }, { status: 202 });
+  requestForm.fire('submit');
+  await settle();
+  assert.equal(verifyForm.hidden, false);
+  const codeInput = verifyForm.all().find(node => node.tagName === 'INPUT' && node.name === 'code')!;
+  codeInput.value = '12ab34567';
+  codeInput.fire('input');
+  assert.equal(codeInput.value, '123456');
+
+  otpVerifyReply = () => Response.json({ ok: false, code: 'otp_locked' }, { status: 429 });
+  verifyForm.fire('submit');
+  await settle();
+  assert.equal(navigated.length, 0);
+  assert.match(status.textContent, /Too many incorrect attempts/u);
+
+  otpVerifyReply = () => Response.json({ ok: true });
+  verifyForm.fire('submit');
+  await settle();
+  assert.deepEqual(navigated, ['/checkout?step=1']);
+  assert.deepEqual(calls.map(call => call.url), [
+    '/api/auth/customer/otp/request', '/api/auth/customer/otp/request',
+    '/api/auth/customer/otp/verify', '/api/auth/customer/otp/verify',
+  ]);
+  assert.deepEqual(calls.at(-1)!.body, { email: 'buyer@example.test', code: '123456' });
+
+  // Direct-token fallback remains present and usable; disabling customerOtp hides the OTP section.
+  assert.ok(page.all().some(node => node.tagName === 'INPUT' && node.name === 'token'));
+  const tokenOnly = show(authPage(pageContext({
+    config: store, locale, key: 'auth',
+    capabilities: { account: { paymentMethods: false, invoices: false, consentHistory: false, privacyDsar: false, deliveryAlignment: false, subscriptions: false }, auth: { customerOtp: false, operatorOtp: false, socialProviders: [] } },
+    onDispose: run => { t.after(run); },
+  })));
+  assert.equal(tokenOnly.all().some(node => node.getAttribute('data-testid') === 'customer-otp-auth'), false);
+  assert.equal(tokenOnly.all().filter(node => node.tagName === 'INPUT' && node.name === 'email').length, 1);
+  assert.ok(tokenOnly.all().some(node => node.tagName === 'BUTTON' && node.getAttribute('data-openlup-action') === 'sign_in'));
 });

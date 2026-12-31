@@ -90,7 +90,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
     { name: 'city', anchor: checkoutFieldAnchors.city, maxLength: context.config.purchase.inputLimits.text, label: 'city', demo: context.t('demoCity') },
     ...(context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive'
       ? [{ name: 'subdivisionCode', anchor: checkoutFieldAnchors.subdivisionCode, label: { label: pl ? 'Stan / region' : 'State' },
-          maxLength: 16, pattern: '^[A-Z0-9-]{1,16}$',
+          maxLength: 16, pattern: '^[A-Z0-9\\-]{1,16}$',
           demo: context.config.purchase.taxExclusive?.registeredSubdivisions[0] ?? 'NY',
           required: context.config.market.country === 'US' }]
       : []),

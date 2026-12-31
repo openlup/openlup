@@ -6,6 +6,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, journeySelections, remainderGroupIndex, storefrontProofGroupIndex, storefrontProofFiles, storefrontProofPlaywrightArguments } from '../browser-groups.mjs';
+import { readStorefrontProof } from '../browser/storefront-proof-kit.ts';
+import { readClientUnit } from '../client-unit.mjs';
 import { configurations } from '../owned/store.config.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -208,23 +210,28 @@ test('T5 row 11: proof:postgres runs the runner spec and every owned spec, and -
   }
 });
 
-test('T7 row 7: the database configuration accepts one or more unique known hosts and refuses every other hosts file', () => {
-  const [first, second] = Object.keys(configurations) as [string, string | undefined];
-  const host = (id: string, port: number) => ({ id, baseURL: `http://127.0.0.1:${port}` });
-  const rows: Array<[string, unknown, boolean]> = [
-    ['one entry', [host(first, 4401)], true],
-    // A store with one configuration has no second host to accept.
-    ...(second === undefined ? [] : [['two entries', [host(first, 4401), host(second, 4402)], true] as [string, unknown, boolean]]),
-    ['no entry', [], false],
-    ['a duplicate id', [host(first, 4401), host(first, 4402)], false],
-    ['an unknown id', [host('unknown-configuration', 4401)], false],
-    ['a non-loopback origin', [{ id: first, baseURL: 'http://example.test:4401' }], false],
-  ];
+test('T7 row 7: the database configuration accepts one or more unique known hosts and refuses every other hosts file', async () => {
   const scratch = join(root, '.context');
   mkdirSync(scratch, { recursive: true });
   const directory = mkdtempSync(join(scratch, 'database-hosts-'));
   try {
     mkdirSync(join(directory, '.context'));
+    const allowed = readClientUnit()
+      ? (await readStorefrontProof(directory, 'postgres_sandbox')).proofFile.configurations
+      : Object.keys(configurations);
+    const [first, second] = allowed as [string, string | undefined];
+    const excluded = Object.keys(configurations).find(id => !allowed.includes(id));
+    const host = (id: string, port: number) => ({ id, baseURL: `http://127.0.0.1:${port}` });
+    const rows: Array<[string, unknown, boolean]> = [
+      ['one entry', [host(first, 4401)], true],
+      // A store with one active configuration has no second host to accept.
+      ...(second === undefined ? [] : [['two entries', [host(first, 4401), host(second, 4402)], true] as [string, unknown, boolean]]),
+      ...(excluded === undefined ? [] : [['a configuration outside the active proof selection', [host(excluded, 4401)], false] as [string, unknown, boolean]]),
+      ['no entry', [], false],
+      ['a duplicate id', [host(first, 4401), host(first, 4402)], false],
+      ['an unknown id', [host('unknown-configuration', 4401)], false],
+      ['a non-loopback origin', [{ id: first, baseURL: 'http://example.test:4401' }], false],
+    ];
     for (const [label, hosts, accepted] of rows) {
       writeFileSync(join(directory, '.context/database-ui-hosts.json'), JSON.stringify(hosts));
       const result = spawnSync(process.execPath, ['--input-type=module', '--eval',

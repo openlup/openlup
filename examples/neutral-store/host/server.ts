@@ -80,7 +80,7 @@ let clientBuilds: Awaited<ReturnType<typeof inspectClientBuilds>>;
 try {
   clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.staticRoot);
 } catch (error) {
-  if (isCliHostInvocation || hasHostFlags || (error as { code?: string })?.code !== 'starter_static_root_invalid') throw error;
+  if (isCliHostInvocation || (error as { code?: string })?.code !== 'starter_static_root_invalid') throw error;
   clientBuilds = [];
 }
 const hostPolicy = await readHostPolicy(applicationRoot);
@@ -480,9 +480,11 @@ async function renderOwnedSsrDocument(url: URL, path: string, html: string, orig
   if (nonSsrOwnedPaths(activeConfig.market).includes(clean)) return undefined;
   let renderer: SsrRenderFn | undefined;
   const ssrSource = ['src', 'entry-server.tsx'].join('/');
-  if (viteDev?.ssrLoadModule && existsSync(resolve(viteDev.root, ssrSource))) {
-    const mod = await viteDev.ssrLoadModule(`/${ssrSource}`);
-    if (typeof mod.renderStorefrontPage === 'function') renderer = mod.renderStorefrontPage as SsrRenderFn;
+  if (viteDev) {
+    if (viteDev.ssrLoadModule && existsSync(resolve(viteDev.root, ssrSource))) {
+      const mod = await viteDev.ssrLoadModule(`/${ssrSource}`);
+      if (typeof mod.renderStorefrontPage === 'function') renderer = mod.renderStorefrontPage as SsrRenderFn;
+    }
   } else if (unit) {
     const ssrEntry = new URL('../owned/client/dist-server/entry-server.js', import.meta.url);
     if (existsSync(ssrEntry)) {
@@ -1042,11 +1044,16 @@ async function readManagedCutover(file: string): Promise<StarterCutover> {
 }
 
 export async function startHostApplication(attachViteDev?: ViteDevAttach) {
-  if (!isCliHostInvocation && !hasHostFlags) {
+  if (!isCliHostInvocation) {
     unit = readClientUnit();
     if (unit && options.staticRoot) throw clientRefusal('starter_client_static_root_conflict', 'Both host.client and --static-root select a build.',
       'The host needs one source of client routing.', 'Remove --static-root to use the declared client.');
-    clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.staticRoot);
+    try {
+      clientBuilds = await inspectClientBuilds(defaultStaticRoot, unit, options.staticRoot);
+    } catch (error) {
+      if (!attachViteDev || (error as { code?: string })?.code !== 'starter_static_root_invalid') throw error;
+      clientBuilds = [];
+    }
     managedRoot = clientBuilds.find(build => build.name === 'managed')?.root ?? defaultStaticRoot;
   }
   const cutover = options.managedCutoverFile ? await readManagedCutover(options.managedCutoverFile) : undefined;

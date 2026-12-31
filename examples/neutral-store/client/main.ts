@@ -117,6 +117,7 @@ async function start(): Promise<void> {
       t: key => copy[locale][key],
       money: amountMinor => price({ locale }, { amountMinor, currency: config.market.currency }),
       ...(accountCart ? { accountCart } : {}),
+      ...(response.capabilities ? { capabilities: response.capabilities } : {}),
       getCart: accountCart?.get ?? cart.get,
       setCart: accountCart ? value => { if (active) accountCart.set(value); } : cart.set,
       navigate,

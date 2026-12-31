@@ -1,4 +1,5 @@
 import type { StoreConfig, Locale } from '../shared/config.ts';
+import type { HostCapabilities } from '../shared/api.ts';
 import type { CheckoutSelection } from '../shared/offer.ts';
 import type { CopyKey } from '../owned/copy.ts';
 import type { ResolvedRoute } from '../shared/routes.ts';
@@ -21,6 +22,7 @@ export interface PageContext {
   t: (key: CopyKey) => string;
   money: (minor: number) => string;
   accountCart?: ReturnType<typeof import('./account-cart.ts').bindAccountCart>;
+  capabilities?: HostCapabilities;
   getCart: () => CheckoutSelection;
   setCart: (cart: CheckoutSelection) => void;
   navigate: (path: string, options?: { replace?: boolean }) => void;

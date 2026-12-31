@@ -2130,6 +2130,27 @@ test('verification reports the purchase modes of each configuration', async () =
     [id, (['one_time', 'subscription'] as const).filter(mode => config.offer.products.some(product => product.permittedPurchaseModes.includes(mode)))])));
 });
 
+test('verification reports an unbuilt owned client as client-unbuilt while storefrontBuildIdentity still refuses it', async () => {
+  const store = structuredClone(selectDemoConfiguration());
+  const baseProof = await buildShippedProofFromConfigurations({ [store.id]: store });
+  const unbuiltProof = {
+    ...baseProof,
+    host: { client: { directory: 'owned/client', buildCommand: 'vite build', outputDirectory: 'dist', paths: 'all' as const } },
+  };
+  const app = await application({
+    ...verificationPackages,
+    'owned/storefront-proof.json': JSON.stringify(unbuiltProof),
+    'owned/client/src/main.tsx': 'export {};\n',
+  });
+  const input = await createVerificationInput(app, undefined, undefined, { configurations: { [store.id]: store } });
+  assert.equal(input.candidate.artifact, 'client-unbuilt');
+  assert.deepEqual(input.storefront?.build?.clients, []);
+  const readProof = await readStorefrontProof(app);
+  const missing = await refusalOf(() => storefrontBuildIdentity(app, readProof));
+  assertFourParts(missing, 'starter_storefront_build_identity_unavailable');
+  assert.match(missing.observed, /owned\/client\/dist/u);
+});
+
 test('the mixed purchase link takes products that sell in the modes it needs', async () => {
   const store = structuredClone(selectDemoConfiguration());
   Object.assign(store.offer, { purchaseSelectionVersion: 2 });
