@@ -284,7 +284,6 @@
     ["src/lib/siteRoutes.ts", "runtime", "../../config/site-routes.json"],
     ["src/pages/account/v2/lib/dunningFacts.ts", "type", "@openlup/core/payment"],
     ["src/pages/account/v2/orders/OrderTrackingStepper.tsx", "type", "@openlup/core/fulfillment"],
-    ["src/pages/account/v2/orders/OrdersScreen.tsx", "runtime", "@openlup/core/fulfillment"],
-    ["src/public-reference/seoHead.tsx", "type", "@openlup/platform/marketing"]
+    ["src/pages/account/v2/orders/OrdersScreen.tsx", "runtime", "@openlup/core/fulfillment"]
   ]
 }

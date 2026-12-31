@@ -625,8 +625,9 @@ the build output.
 See the [captured operations recipe](../../packages/core/docs/guide/how-to/operate/self-host.md#compose-the-host) for ports and proof limits.
 
 The unmounted [SEO head adapter](../../src/public-reference/seoHead.tsx) renders
-`@openlup/platform/marketing` head descriptors through the host's
-`HelmetProvider`. Its synchronous Helmet commit works in hidden documents;
+the host's descriptor through `HelmetProvider`. It imports only the
+`HeadDescriptor` type from `@openlup/platform/marketing/read-contracts`.
+Build the descriptor with `buildHeadDescriptor` from `@openlup/platform/marketing`. Its synchronous Helmet commit works in hidden documents;
 after client commit it removes unmanaged shell canonical/alternate links only
 when the host supplies `renderMode="csr"` and passes the
 serialized JSON-LD into the script element unchanged. The host

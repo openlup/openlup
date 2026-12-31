@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect } from "react";
 import { Helmet } from "react-helmet-async";
-import type { buildHeadDescriptor } from "@openlup/platform/marketing";
+import type { HeadDescriptor } from "@openlup/platform/marketing/read-contracts";
 
 const useBrowserLayoutEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
 
 export function SeoHead({ descriptor, renderMode }: {
-  descriptor: ReturnType<typeof buildHeadDescriptor>;
+  descriptor: HeadDescriptor;
   renderMode: "csr" | "ssg";
 }) {
   useBrowserLayoutEffect(() => {

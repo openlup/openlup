@@ -113,6 +113,30 @@ export type AcquisitionCaseListResponse = z.infer<typeof acquisitionCaseListResp
 export type AcquisitionCaseActiveCountResponse = z.infer<typeof acquisitionCaseActiveCountResponseSchema>;
 export type AcquisitionIdempotencyKey = z.infer<typeof acquisitionIdempotencyKeySchema>;
 ```
+## dist/marketing/contracts/headDescriptor.d.ts
+
+```ts
+export type HeadTag = {
+    kind: "meta";
+    name: string;
+    content: string;
+} | {
+    kind: "meta";
+    property: string;
+    content: string;
+} | {
+    kind: "link";
+    rel: "canonical" | "alternate";
+    href: string;
+    hrefLang?: string;
+};
+export type HeadDescriptor = {
+    htmlLang: string;
+    title: string;
+    tags: HeadTag[];
+    jsonLd: string | null;
+};
+```
 ## dist/marketing/partnerAcquisitionSchemas.d.ts
 
 ```ts
@@ -246,4 +270,5 @@ export declare const partnersB2BInquirySubmitResponseSchema: z.ZodObject<{
 ```ts
 export { acquisitionCaseProjectionSchema } from "../acquisitionCaseSchemas.js";
 export { partnerAcquisitionListResponseSchema, partnerAcquisitionTransitionResponseSchema } from "../partnerAcquisitionSchemas.js";
+export type { HeadDescriptor } from "../contracts/headDescriptor.js";
 ```
