@@ -6818,6 +6818,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/commerce/oms/omsControlPlaneSchemas.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/commerce/oms/omsCsvExport.ts",
       "class": "public-output"
     },

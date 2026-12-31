@@ -69,6 +69,7 @@
     "packages/platform/dist/commerce/oms/omsContractRequests.js",
     "packages/platform/dist/commerce/oms/omsContracts.js",
     "packages/platform/dist/commerce/oms/omsControlPlane.js",
+    "packages/platform/dist/commerce/oms/omsControlPlaneSchemas.js",
     "packages/platform/dist/commerce/oms/omsFulfillmentContractSchemas.js",
     "packages/platform/dist/commerce/oms/omsFulfillmentDebugSchemas.js",
     "packages/platform/dist/commerce/oms/omsFulfillmentHealthSchemas.js",

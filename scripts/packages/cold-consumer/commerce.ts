@@ -77,6 +77,26 @@ export function proveCommerceConsumer(consumer: string): void {
 import assert from "node:assert/strict";
 import { z } from "zod";
 import * as commerce from "@openlup/platform/commerce";
+import * as reads from "@openlup/platform/commerce/read-contracts";
+for (const name of [
+  "adminCommerceOrderDetailResponseSchema",
+  "adminCommerceOrderHoldResponseSchema",
+  "adminCommerceOrderMarkRefundedResponseSchema",
+  "adminCommerceOrderNoteResponseSchema",
+  "adminCommerceOrderPaymentLinkResponseSchema",
+  "adminCommerceOrderRequestReplacementShipmentResponseSchema",
+  "adminCommerceOrdersListRequestSchema",
+  "adminCommerceOrdersListResponseSchema",
+  "omsControlPlaneDetailResponseSchema",
+  "omsControlPlaneListResponseSchema",
+  "omsFulfillmentBlockReasonSchema",
+  "omsFulfillmentStatusSchema",
+  "omsInventoryStatusSchema",
+  "omsPaymentStatusSchema",
+]) {
+  assert.equal(typeof reads[name]?.parse, "function", name);
+  assert.equal(reads[name], commerce[name], name);
+}
 import { createCommerceQuotePrimitives, acquisitionCapabilitySchema, acquisitionTermsExpectationSchema } from "@openlup/platform/pricing/browser";
 const primitives = createCommerceQuotePrimitives(z.literal("XXX"));
 assert.deepEqual(primitives.commerceMoneySchema.parse({ amountMinor: 1, currency: "XXX" }), { amountMinor: 1, currency: "XXX" });

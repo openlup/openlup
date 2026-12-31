@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { commerceIdempotencyKeySchema, commerceMinimumUnits, commerceMinimumUnitsSchema, commerceOfferVersionSchema } from "./contractPrimitives.js";
+import { commerceIdempotencyKeySchema, commerceMinimumUnitsSchema, commerceOfferVersionSchema } from "./contractPrimitives.js";
+
+/** Client asks do not establish trusted checkout admission. */
+export function commerceMinimumUnits(input: { minimumUnits?: number | null }, defaultMinimumUnits: number): number {
+  return input.minimumUnits ?? defaultMinimumUnits;
+}
+
 export const CONFIGURATOR_INTENT_VERSION = "commerce.configurator_intent.v1";
 export const configuratorModeSchema = z.enum(["one_time", "subscription"]);
 export const configuratorContactSchema = z.object({

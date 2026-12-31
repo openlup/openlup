@@ -47,6 +47,8 @@ it("carries opaque offer asks, bounds them and uses the injected default only wh
   for (const value of ["", " Offer-a", "offer..a", "a".repeat(41)]) expect(commerceOfferVersionSchema.safeParse(value).success).toBe(false);
   for (const value of [0, 100, 1.5]) expect(commerceMinimumUnitsSchema.safeParse(value).success).toBe(false);
   expect(commerceMinimumUnits({}, 14)).toBe(14);
+  expect(commerceMinimumUnits({ minimumUnits: null }, 14)).toBe(14);
+  expect(commerceMinimumUnits({ minimumUnits: 0 }, 14)).toBe(0);
   expect(commerceMinimumUnits({ minimumUnits: 2 }, 14)).toBe(2);
   expect(commerceSizeConstraintCoreSchema.safeParse({ kind: "unit_count", value: 0 }).success).toBe(false);
   const schema = configuratorIntentCoreSchema.superRefine((value, ctx) => validateConfiguratorIntentCore(value, ctx, 14));
