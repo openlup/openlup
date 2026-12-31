@@ -321,6 +321,7 @@ export function migrateStarterOwned(app: string, target: string, from: ReturnTyp
     stage(created, readFileSync(join(target, created), "utf8"));
     // The exact store.config.ts replacement includes the checkout recovery reminder schedule.
     for (const path of ["AGENTS.md", "owned/renewal.config.ts", "owned/store.config.ts", "owned/acquisition-policy.ts",
+      "owned/acquisition-addresses.ts",
       "owned/copy.ts", "owned/fragments.ts", "owned/editor-copy.ts", "owned/quote-copy.ts", "owned/quote-shipping.ts", "owned/renewal-copy.ts", "owned/demo-seed.ts", ...starterBriefFiles]) {
       writeFileSync(join(app, path), readFileSync(join(target, path)));
     }
