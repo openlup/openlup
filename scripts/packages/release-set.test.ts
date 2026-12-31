@@ -1,8 +1,10 @@
-import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { SYSTEM_GIT } from "./system-git.ts";
 import { checkObservation, operator, recovery, Refusal, releaseStatus, stableRead, withWriter } from "./release-set.ts";
 
 vi.mock("./release-docs-pass.ts", () => ({ forecastSet: () => ({}), previousCoreTag: () => "openlup-core-v1.26.0" }));
@@ -87,6 +89,40 @@ describe("release operator", () => {
       writeFileSync(path, "{");
       expect(cli("status", "--version", "1.28.0")).toMatchObject({ reason: "invalidRecord", nextAction: "verifyRecordAndBackup" });
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("points an existing candidate at the clean detached integration before inspecting pack evidence", () => {
+    const parent = mkdtempSync(join(tmpdir(), "set-checkout-"));
+    const root = join(parent, "checkout"), dir = join(parent, "record");
+    mkdirSync(root);
+    mkdirSync(dir, { mode: 0o700 });
+    const git = (...args: string[]) => execFileSync(SYSTEM_GIT, ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+      "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
+    try {
+      git("init", "-q");
+      writeFileSync(join(root, "tracked"), "initial");
+      git("add", "tracked");
+      git("commit", "-qm", "integration");
+      const target = git("rev-parse", "HEAD");
+      const notes = "Local candidate evidence";
+      writeFileSync(join(dir, "notes.md"), notes);
+      writeFileSync(join(dir, "candidate.json"), JSON.stringify({ target, version: progress.set, previousTag: progress.previousTag,
+        preparationPR: 1, notesSha256: createHash("sha256").update(notes).digest("hex") }));
+      const bytes = JSON.stringify({ ...progress, target, evidence: "retained", policy: "retained" });
+      writeFileSync(join(dir, "progress.json"), bytes);
+      const check = (action: string) => {
+        const result = spawnSync(process.execPath, [join(process.cwd(), "scripts/packages/release-set.ts"), action, "--record", dir], { cwd: root, encoding: "utf8" });
+        expect(result.status).toBe(1);
+        expect(JSON.parse(result.stdout)).toMatchObject({ state: "blocked", reason: "checkoutRequired", nextAction: "useCleanDetachedIntegration" });
+        expect(readFileSync(join(dir, "progress.json"), "utf8")).toBe(bytes);
+      };
+      check("status");
+      git("checkout", "-q", "--detach", target);
+      writeFileSync(join(root, "tracked"), "change");
+      check("verify");
+      git("commit", "-qam", "different revision");
+      check("status");
+    } finally { rmSync(parent, { recursive: true, force: true }); }
   });
 
   it("reconciles main movement and separates release, publisher and qualification identities", () => {

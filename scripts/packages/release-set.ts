@@ -6,6 +6,7 @@ import { hostname } from "node:os";
 import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { resolveNpmCli } from "../local-toolchain.mjs";
 import { candidateDispatch } from "./package-release.ts";
 import { forecastSet, previousCoreTag } from "./release-docs-pass.ts";
 import { readCurrentPackManifest } from "./pack-manifest-input.ts";
@@ -122,6 +123,24 @@ export function stableRead(directory: string, load: () => Progress, verify: (pro
   return releaseStatus(progress);
 }
 
+function githubCli() {
+  const paths = process.platform === "win32" ? ["C:\\Program Files\\GitHub CLI\\gh.exe"]
+    : process.platform === "darwin" ? ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
+    : ["/usr/bin/gh", "/usr/local/bin/gh"];
+  const executable = paths.find(path => existsSync(path));
+  if (!executable) throw new Refusal("GitHub CLI missing");
+  return executable;
+}
+
+function verifiedDispatch(root: string, dir: string) {
+  try { return candidateDispatch(root, dir); }
+  catch (error) {
+    if (error instanceof Error && (error.message === "the checkout must be the target commit without tracked changes"
+      || error.message === "detach the candidate checkout")) throw new Refusal("reviewed detached candidate required");
+    throw error;
+  }
+}
+
 export function operator(root: string, args: string[]) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     record: { type: "string" }, pr: { type: "string" }, version: { type: "string" }, event: { type: "string" }, lane: { type: "string" },
@@ -138,7 +157,7 @@ export function operator(root: string, args: string[]) {
   const dir = realpathSync(values.record);
   const local = realpathSync(root);
   if (!lstatSync(dir).isDirectory() || dir === local || dir.startsWith(local + sep) || (lstatSync(dir).mode & 0o077)) throw new Refusal("use a private directory outside the checkout");
-  const api = (path: string) => JSON.parse(execFileSync("gh", ["api", "repos/openlup/openlup/" + path], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  const api = (path: string) => JSON.parse(execFileSync(githubCli(), ["api", "repos/openlup/openlup/" + path], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
   const file = join(dir, "progress.json");
   if (existsSync(file) && !lstatSync(file).isFile()) throw new Refusal("invalid progress file");
   const load = (): Progress => {
@@ -165,7 +184,7 @@ export function operator(root: string, args: string[]) {
     return status;
   };
   const verify = (progress: Progress) => {
-    const dispatch = candidateDispatch(root, dir);
+    const dispatch = verifiedDispatch(root, dir);
     const candidate = JSON.parse(readFileSync(join(dir, "candidate.json"), "utf8"));
     if (dispatch.version !== progress.set || progress.previousTag !== candidate.previousTag
       || (progress.target && progress.target !== dispatch.target_commit) || (progress.evidence && progress.evidence !== evidence(dir))) throw new Refusal("candidate drift");
@@ -196,14 +215,14 @@ export function operator(root: string, args: string[]) {
       if (!existsSync(join(dir, "candidate.json"))) {
         const preparationPR = Number(values.pr);
         if (!Number.isSafeInteger(preparationPR) || preparationPR <= 0) throw new Refusal("preparation PR required");
-        const pr = JSON.parse(execFileSync("gh", ["pr", "view", String(preparationPR), "--repo", "openlup/openlup",
+        const pr = JSON.parse(execFileSync(githubCli(), ["pr", "view", String(preparationPR), "--repo", "openlup/openlup",
           "--json", "state,baseRefName,mergeCommit"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
         if (pr.state !== "MERGED" || pr.baseRefName !== "main" || pr.mergeCommit?.oid !== target) throw new Refusal("wrong integration");
         const notesSha256 = digest(readFileSync(join(dir, "notes.md")));
         forecastSet(root, progress.set);
         if (!existsSync(join(dir, "packs"))) {
           mkdirSync(join(dir, "packs"), { mode: 0o700 });
-          execFileSync("npm", ["run", "packages:check", "--", "--cold", "--out", join(dir, "packs"), "--release-set", progress.set],
+          execFileSync(process.execPath, [resolveNpmCli(), "run", "packages:check", "--", "--cold", "--out", join(dir, "packs"), "--release-set", progress.set],
             { cwd: root, stdio: "ignore" });
         }
         const packs = readCurrentPackManifest(root, manifest, target);
@@ -273,6 +292,7 @@ export function operator(root: string, args: string[]) {
 
 // A local refusal cannot compile without an explicit, safe recovery instruction.
 const remedies = {
+  "GitHub CLI missing": ["missingGitHubCLI", "installSystemGitHubCLI"],
   "unknown action": ["invalidArguments", "checkUsage"],
   "invalid set version": ["invalidVersion", "chooseStableVersion"],
   "missing version": ["missingVersion", "provideVersion"],
@@ -328,7 +348,7 @@ export function recovery(error: unknown): readonly [string, string] {
   if (message.startsWith("forecast version")) return ["preparedVersionMismatch", "checkPreparedSet"];
   if (message.startsWith("upgrade capacity")) return ["capacityExceeded", "inspectUpgradeForecast"];
   if (message.startsWith("release gate:")) return ["gateRefusal", "auditMainAndChecks"];
-  if (/^(?:reviewed notes|invalid previous set|schema qualification|detached|detach |candidate )/u.test(message)) return ["candidateChanged", "verifyFrozenInputs"];
+  if (/^(?:reviewed notes|invalid previous set|schema qualification|candidate )/u.test(message)) return ["candidateChanged", "verifyFrozenInputs"];
   if (error instanceof SyntaxError) return ["invalidEvidence", "inspectEvidenceAndRunResponse"];
   return ["unverifiedInputs", "checkManifestNotesAndQualification"];
 }

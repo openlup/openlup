@@ -455,7 +455,11 @@ When a writer is active or the record changes during verification, the CLI
 reports `writerBusy`. Reconcile the writer and read again. Use the JSON
 `reason` and `nextAction` on refusal. For `versionMismatch` check the
 selected directory and version without replacing the record. Use a clean
-detached integration and pass `--pr` when creating a candidate. Only an
+detached integration for creation and verification. For `checkoutRequired`
+return to the retained target in a clean detached worktree before checking
+the record again. Pass `--pr` when creating a candidate. Hosted reads need
+GitHub CLI under /usr/bin or /usr/local/bin, Homebrew under /opt/homebrew/bin
+on macOS, or the GitHub CLI folder under Program Files on Windows. Only an
 authorized host can use `run` to record dispatch intent. A read cannot grant
 permission to dispatch.
 
