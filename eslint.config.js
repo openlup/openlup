@@ -214,7 +214,7 @@ export const PLATFORM_MODULE_GRAPH = {
   inventory: { contracts: true, values: [], types: [] },
   "account-support": { contracts: true, values: ["commerce", "invoicing", "shipping", "data"], types: ["commerce/contracts", "invoicing/contracts"] },
   storefront: { values: [], types: [] },
-  "storefront/registry": { internal: true, values: [], types: ["storefront", "lifecycle"] },
+  "storefront/registry": { internal: true, values: [], types: ["storefront"] },
   // Node-only test support for storefront proofs; after `storefront`, because later rules override.
   "storefront/testing": { values: ["storefront", "lifecycle", "storefront/registry"], types: [] },
 };

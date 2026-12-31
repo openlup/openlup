@@ -16,6 +16,7 @@ export type MarketingPrivacyContributorCompatibility = [
   Assert<Equal<NonNullable<ReturnType<typeof Server.createMarketingPrivacyBindings<null>>["contributor"]>, PersonalDataContributor<null>>>,
 ];
 export type MarketingContractEquality = [
+  Assert<Equal<Contracts.ProductOfferFacts, Runtime.ProductOfferFacts>>,
   Assert<Equal<Contracts.PartnerAcquisitionCase, z.infer<typeof Runtime.partnerAcquisitionCaseSchema>>>,
   Assert<Equal<Contracts.PartnerAcquisitionListRequest, z.infer<typeof Runtime.partnerAcquisitionListRequestSchema>>>,
   Assert<Equal<Contracts.PartnerAcquisitionListResponse, z.infer<typeof Runtime.partnerAcquisitionListResponseSchema>>>,

@@ -2396,13 +2396,26 @@ it.each([
           const {orderRef,paymentHandoff} = await call("checkout.create",request,commandKey);
           if (box) {
             assert.equal(paymentHandoff?.clientSecret,handoff.payload);
+            const resume = async expected => {
+              const before = reads;
+              const result = await dispatchAction(bindings,"checkout.continuation",{action:"resume",locale:"en"},{config,actor,commandKey});
+              assert.ok(result.ok && result.replayed && result.value.token);
+              assert.equal(result.value.orderRef,orderRef);
+              assert.equal(result.value.status,"pending_payment");
+              assert.deepEqual(result.value.total,expectedTotal);
+              assert.deepEqual(result.value.paymentHandoff,expected);
+              assert.equal(result.value.originalReviewAccepted,expected ? true : undefined);
+              assert.equal(reads,before + (expected ? 1 : 0));
+            };
             await reopen({...grossBoxPayment,accountRef:"other"});
             const changed = await dispatchAction(bindings,"checkout.create",request,{config,actor,commandKey});
             assert.ok(!changed.ok || !changed.value.paymentHandoff);
+            await resume(undefined);
             await reopen(grossBoxPayment);
             const again = await call("checkout.create",request,commandKey);
             assert.equal(again.orderRef,orderRef);
             assert.deepEqual(again.paymentHandoff,paymentHandoff);
+            await resume(paymentHandoff);
             assert.equal(calls,1);
           } else if (!provider) await call("payment.simulate",{orderRef,outcome:"captured"});
           const {quoteAcceptance:_unneeded,...without} = request;

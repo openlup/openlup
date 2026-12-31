@@ -227,7 +227,7 @@ describe("direct client distribution imports", () => {
     const files = readdirSync(dir + "shared", { recursive: true, encoding: "utf8" })
       .filter(f => /\.[cm]?[jt]sx?$/u.test(f)).sort();
     const outside = files.filter(f => !reached.has("shared/" + f));
-    expect(outside).toEqual(["commerce-expectations.ts", "fulfillment-port.ts", "selling-conditions.ts"]);
+    expect(outside).toEqual(["catalogue-presentation.ts", "commerce-expectations.ts", "fulfillment-port.ts", "selling-conditions.ts"]);
     const root = makeTempRoot();
     inventory(root);
     const caller = dir + "client/main.ts";
