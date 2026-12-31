@@ -8,7 +8,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { assertSimulatedUpgradePage, documentedAdapters } from "./packages/release-docs-pass.ts";
 import { addReleaseSection } from "./packages/release-bump.ts";
 import { coreGatesWithUpgradeBudget } from "./packages/upgrade-budget-fixture.ts";
-import { allowedPaymentAdapterWords, allowedFulfillmentAdapterWords, documentedAdapterPairs, reviewedPinnedIntroductions, neutralityIncreases, scanSnapshots, seededIntroductions, storeTermCounts, unreviewedPinnedIntroductionIncreases, validateBaseline, validateReviewedPinnedIntroductions } from "./public-ci-neutrality.mjs";
+import { allowedPaymentAdapterWords, allowedFulfillmentAdapterWords, documentedAdapterPairs, reviewedPinnedIntroductions, neutralityIncreases, scanSnapshots, seededIntroductions, storeTermCounts, unreviewedPinnedIntroductionIncreases, validateBaseline, validateReviewedPinnedIntroductions, treeBytes } from "./public-ci-neutrality.mjs";
 
 vi.mock("node:child_process", async importOriginal => {
   const original = await importOriginal<typeof import("node:child_process")>();
@@ -1543,5 +1543,37 @@ describe("starter release snapshot payment adapter word allowance", () => {
       },
     });
     expect(allowedPaymentAdapterWords(snapshotPath, pkgEscapedRaw)).toBe(0);
+  });
+});
+
+describe("bounded Git tree transport", () => {
+  const bytes = Buffer.from([0, 10, 255]);
+  const oid = createHash("sha1").update("blob 3\0").update(bytes).digest("hex");
+  const entry = "100644 blob " + oid + "    3\t";
+  const frame = Buffer.concat([Buffer.from(oid + " blob 3\n"), bytes, Buffer.from("\n")]);
+  const invoke = vi.mocked(execFileSync);
+  afterEach(() => { invoke.mockClear(); });
+
+  it("counts framing and retains duplicate objects at distinct paths across batches", () => {
+    invoke.mockReturnValueOnce(Buffer.from(entry + "a\0" + entry + "b\tc\0" + entry + "d\0"))
+      .mockReturnValueOnce(Buffer.concat([frame, frame])).mockReturnValueOnce(frame);
+    expect([...treeBytes("HEAD", frame.length * 2)]).toEqual([["a", bytes], ["b\tc", bytes], ["d", bytes]]);
+    expect(invoke.mock.calls.slice(-2).map(call => call[2])).toMatchObject([
+      { input: oid + "\n" + oid + "\n" }, { input: oid + "\n" },
+    ]);
+  });
+
+  it("fails closed on truncated inventory and duplicate paths", () => {
+    for (const inventory of [entry + "a", entry + "a\0" + entry + "a\0"]) {
+      invoke.mockReturnValueOnce(Buffer.from(inventory));
+      expect(() => treeBytes("HEAD")).toThrow(/inventory/);
+    }
+  });
+
+  it("rejects malformed or corrupted final batches even after a valid oversized singleton", () => {
+    for (const bad of [frame.subarray(1), frame.subarray(0, -1), Buffer.concat([frame, bytes]), Buffer.concat([frame.subarray(0, -4), Buffer.from("abc\n")])]) {
+      invoke.mockReturnValueOnce(Buffer.from(entry + "a\0" + entry + "b\0")).mockReturnValueOnce(frame).mockReturnValueOnce(bad);
+      expect(() => treeBytes("HEAD", 1)).toThrow(/inventory blob|blob transport/);
+    }
   });
 });

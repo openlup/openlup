@@ -488,7 +488,12 @@ function git(args, options = {}) {
   catch { throw new Error("neutrality Git inventory or object unavailable"); }
 }
 function inventoryRecords(args) {
-  try { return new TextDecoder("utf-8", { fatal: true }).decode(git(args)).split("\0").filter(Boolean); }
+  try {
+    const data = new TextDecoder("utf-8", { fatal: true }).decode(git(args));
+    if (!data) return [];
+    if (!data.endsWith("\0")) throw new Error("truncated inventory");
+    return data.slice(0, -1).split("\0");
+  }
   catch { throw new Error("unsupported or unavailable UTF-8 Git inventory"); }
 }
 function validPath(path) {
@@ -511,27 +516,48 @@ function readLocal(path, deletionAllowed = false) {
   try { return readFileSync(join(root, path)); }
   catch { throw new Error(`unreadable inventory path: ${label(path)}`); }
 }
-function treeBytes(ref) {
-  const entries = inventoryRecords(["ls-tree", "-r", "-z", ref]).map((entry) => {
-    const match = /^(\d{6}) (\w+) ([a-f0-9]{40})\t([\s\S]+)$/.exec(entry);
-    if (!match) throw new Error("unsupported Git inventory record");
-    if (!["100644", "100755"].includes(match[1]) || match[2] !== "blob") throw new Error(`unsupported Git inventory object: ${label(match[4])}`);
-    return { oid: match[3], path: validPath(match[4]) };
-  });
-  // Requests contain object identities, never pathname expressions or delimiters.
-  const output = git(["cat-file", "--batch"], { input: entries.map(({ oid }) => `${oid}\n`).join("") });
+function readBlobBatch(entries, snapshots) {
+  // Requests contain only immutable object identities, never path expressions.
+  const output = git(["cat-file", "--batch"], { input: entries.map(({ oid }) => oid + "\n").join("") });
   let offset = 0;
-  const snapshots = new Map();
-  for (const { oid, path } of entries) {
-    const end = output.indexOf(10, offset);
-    const match = /^([a-f0-9]{40}) blob (\d+)$/.exec(output.subarray(offset, end).toString("utf8"));
-    if (!match || match[1] !== oid) throw new Error(`unreadable inventory blob: ${label(path)}`);
-    const size = Number(match[2]);
-    if (!Number.isSafeInteger(size) || end + size + 1 >= output.length || output[end + size + 1] !== 10) throw new Error(`invalid inventory blob: ${label(path)}`);
-    snapshots.set(path, output.subarray(end + 1, end + size + 1));
-    offset = end + size + 2;
+  for (const { oid, path, size } of entries) {
+    const header = Buffer.from(oid + " blob " + size + "\n");
+    if (!output.subarray(offset, offset + header.length).equals(header)) throw new Error(`unreadable inventory blob: ${label(path)}`);
+    offset += header.length;
+    const bytes = output.subarray(offset, offset + size);
+    if (output[offset + size] !== 10 || blobIdentity(bytes) !== oid) throw new Error(`invalid inventory blob: ${label(path)}`);
+    snapshots.set(path, bytes);
+    offset += size + 1;
   }
   if (offset !== output.length) throw new Error("invalid Git blob transport");
+}
+
+export function treeBytes(ref, batchBytes = 32 * 1024 * 1024) {
+  const snapshots = new Map();
+  const paths = new Set();
+  let batch = [];
+  let total = 0;
+  for (const entry of inventoryRecords(["ls-tree", "-r", "-l", "-z", ref])) {
+    const match = /^(\d{6}) (\w+) ([a-f0-9]{40}) +(\d+|-)\t([\s\S]+)$/.exec(entry);
+    if (!match) throw new Error("unsupported Git inventory record");
+    const [, mode, type, oid, length, name] = match;
+    const size = Number(length);
+    const path = validPath(name);
+    if (!["100644", "100755"].includes(mode) || type !== "blob" || !Number.isSafeInteger(size) || paths.has(path)) {
+      throw new Error(`unsupported Git inventory object: ${label(path)}`);
+    }
+    paths.add(path);
+    // Include the header and trailing LF. Larger single blobs retain git()'s hard limit.
+    const framed = size + oid.length + " blob ".length + length.length + 2;
+    if (batch.length && total + framed > batchBytes) {
+      readBlobBatch(batch, snapshots);
+      batch = [];
+      total = 0;
+    }
+    batch.push({ oid, path, size });
+    total += framed;
+  }
+  if (batch.length) readBlobBatch(batch, snapshots);
   return snapshots;
 }
 function workingBytes() {
