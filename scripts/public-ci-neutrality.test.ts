@@ -9,7 +9,7 @@ import { SYSTEM_GIT } from "./packages/system-git.ts";
 import { assertSimulatedUpgradePage, documentedAdapters } from "./packages/release-docs-pass.ts";
 import { addReleaseSection } from "./packages/release-bump.ts";
 import { coreGatesWithUpgradeBudget } from "./packages/upgrade-budget-fixture.ts";
-import { allowedPaymentAdapterWords, allowedFulfillmentAdapterWords, documentedAdapterPairs, reviewedPinnedIntroductions, neutralityIncreases, scanSnapshots, seededIntroductions, storeTermCounts, unreviewedPinnedIntroductionIncreases, validateBaseline, validateReviewedPinnedIntroductions, treeBytes } from "./public-ci-neutrality.mjs";
+import { allowedPaymentAdapterWords, allowedFulfillmentAdapterWords, documentedAdapterPairs, reviewedPinnedIntroductions, neutralityIncreases, scanInventory, scanSnapshots, seededIntroductions, storeTermCounts, unreviewedPinnedIntroductionIncreases, validateBaseline, validateReviewedPinnedIntroductions, treeBytes } from "./public-ci-neutrality.mjs";
 
 vi.mock("node:child_process", async importOriginal => {
   const original = await importOriginal<typeof import("node:child_process")>();
@@ -1590,5 +1590,34 @@ describe("bounded Git tree transport", () => {
       invoke.mockReturnValueOnce(Buffer.from(entry + "a\0" + entry + "b\0")).mockReturnValueOnce(frame).mockReturnValueOnce(bad);
       expect(() => treeBytes("HEAD", 1)).toThrow(/inventory blob|blob transport/);
     }
+  });
+});
+
+describe("cold neutrality partitions", () => {
+  it("preserves global counts, binary order and path keys across the split", async () => {
+    const files = new Map([
+      ["a.md", Buffer.from(debt)], ["b", Buffer.from([0])],
+      ["c", Buffer.from([255])], ["d.md", Buffer.from(debt)],
+    ]);
+    const serial = scanSnapshots(files);
+    expect(serial.binary).toEqual(["b", "c"]);
+    expect(Object.keys(serial.rows)).toHaveLength(2);
+    expect(JSON.stringify(await scanInventory(files, 2, 1))).toBe(JSON.stringify(serial));
+    expect(await scanInventory(files, 1, 1)).toEqual(serial);
+  });
+
+  it("rejects a worker that exits unsuccessfully after sending its result without publishing a cache", () => {
+    const { root, base } = installed();
+    const cacheDir = mkdtempSync(join(tmpdir(), "openlup-neutrality-failed-"));
+    fixtures.push(cacheDir);
+    // Exercise the standalone CLI on a small fixture even on a single-core runner.
+    const script = "scripts/public-ci-neutrality.mjs";
+    const source = readFileSync(join(root, script), "utf8");
+    put(root, script, source.replace("slots = availableParallelism(), threshold = 64 * 1024 * 1024", "slots = 2, threshold = 1")
+      + "\nif (!isMainThread) process.exitCode = 1;\n");
+    const result = cliWithEnv(root, base, { OPENLUP_NEUTRALITY_CACHE_DIR: cacheDir });
+    expect(result.status).toBe(1);
+    expect(result.output).toContain("neutrality worker failed");
+    expect(readdirSync(cacheDir)).toEqual([]);
   });
 });
