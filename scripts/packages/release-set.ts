@@ -231,8 +231,10 @@ export function operator(root: string, args: string[]) {
           version: progress.set, previousTag: progress.previousTag }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
       }
       const candidate = JSON.parse(readFileSync(join(dir, "candidate.json"), "utf8"));
-      if (candidate.target !== target || candidate.version !== progress.set || candidate.previousTag !== progress.previousTag
+      if (!/^[a-f0-9]{40}$/u.test(candidate.target) || candidate.version !== progress.set || candidate.previousTag !== progress.previousTag
         || digest(readFileSync(join(dir, "notes.md"))) !== candidate.notesSha256) throw new Refusal("candidate mismatch");
+      // A failure before the candidate checkpoint leaves the retained integration in candidate.json.
+      if (candidate.target !== target) throw new Refusal("reviewed detached candidate required");
       readCurrentPackManifest(root, manifest, target);
       if (!existsSync(join(dir, "qualification.json"))) {
         forecastSet(root, progress.set);

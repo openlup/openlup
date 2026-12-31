@@ -457,7 +457,9 @@ reports `writerBusy`. Reconcile the writer and read again. Use the JSON
 selected directory and version without replacing the record. Use a clean
 detached integration for creation and verification. For `checkoutRequired`
 return to the retained target in a clean detached worktree before checking
-the record again. Pass `--pr` when creating a candidate. Hosted reads need
+the record again. If qualification stopped before the candidate checkpoint,
+find the reviewed target in `candidate.json` and confirm it against the merged
+preparation PR before resuming. Pass `--pr` when creating a candidate. Hosted reads need
 GitHub CLI under /usr/bin or /usr/local/bin, Homebrew under /opt/homebrew/bin
 on macOS, or the GitHub CLI folder under Program Files on Windows. Only an
 authorized host can use `run` to record dispatch intent. A read cannot grant

@@ -108,12 +108,14 @@ describe("release operator", () => {
       writeFileSync(join(dir, "notes.md"), notes);
       writeFileSync(join(dir, "candidate.json"), JSON.stringify({ target, version: progress.set, previousTag: progress.previousTag,
         preparationPR: 1, notesSha256: createHash("sha256").update(notes).digest("hex") }));
-      const bytes = JSON.stringify({ ...progress, target, evidence: "retained", policy: "retained" });
+      operator(root, ["prepare", "--record", dir, "--version", progress.set]);
+      const prepared = readFileSync(join(dir, "progress.json"), "utf8");
+      let bytes = JSON.stringify({ ...progress, owner: JSON.parse(prepared).owner, target, evidence: "retained", policy: "retained" });
       writeFileSync(join(dir, "progress.json"), bytes);
-      const check = (action: string) => {
+      const check = (action: string, reason = "checkoutRequired", nextAction = "useCleanDetachedIntegration") => {
         const result = spawnSync(process.execPath, [join(process.cwd(), "scripts/packages/release-set.ts"), action, "--record", dir], { cwd: root, encoding: "utf8" });
         expect(result.status).toBe(1);
-        expect(JSON.parse(result.stdout)).toMatchObject({ state: "blocked", reason: "checkoutRequired", nextAction: "useCleanDetachedIntegration" });
+        expect(JSON.parse(result.stdout)).toMatchObject({ state: "blocked", reason, nextAction });
         expect(readFileSync(join(dir, "progress.json"), "utf8")).toBe(bytes);
       };
       check("status");
@@ -122,6 +124,16 @@ describe("release operator", () => {
       check("verify");
       git("commit", "-qam", "different revision");
       check("status");
+      check("resume");
+      bytes = prepared;
+      writeFileSync(join(dir, "progress.json"), bytes);
+      check("resume");
+      check("verify");
+      expect(existsSync(join(dir, ".release-writer"))).toBe(false);
+      git("checkout", "-q", "--detach", target);
+      writeFileSync(join(dir, "notes.md"), notes + " altered");
+      check("resume", "candidateChanged", "verifyFrozenInputs");
+      expect(existsSync(join(dir, "qualification.json"))).toBe(false);
     } finally { rmSync(parent, { recursive: true, force: true }); }
   });
 
