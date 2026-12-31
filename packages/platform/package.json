@@ -492,6 +492,11 @@
       "import": "./dist/lifecycle/index.js",
       "default": "./dist/lifecycle/index.js"
     },
+    "./lifecycle/contracts": {
+      "types": "./dist/lifecycle/contracts/index.d.ts",
+      "import": "./dist/lifecycle/contracts/index.js",
+      "default": "./dist/lifecycle/contracts/index.js"
+    },
     "./company-identity": {
       "types": "./dist/company-identity/index.d.ts",
       "import": "./dist/company-identity/index.js",

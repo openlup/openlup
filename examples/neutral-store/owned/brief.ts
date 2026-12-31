@@ -1,4 +1,4 @@
-import type { StoreBrief } from '@openlup/platform/lifecycle';
+import type { StoreBrief } from '@openlup/platform/lifecycle/contracts';
 
 /** `./lifecycle up --brief <file>` writes this file. Change the brief and run that command again. */
 export const hasBrief: boolean = false;

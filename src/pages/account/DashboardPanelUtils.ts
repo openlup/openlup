@@ -1,14 +1,13 @@
-import { createClientOpaqueId, tryCreateClientOpaqueId } from "@/lib/clientOpaqueId";
+import { createClientOpaqueId } from "@/lib/clientOpaqueId";
 import type { TFunction } from 'i18next';
-import { toast } from 'sonner';
+import { SUBSCRIPTION_ACTION_FALLBACK_TOAST_KEY } from './subscriptionActionKey';
 
 import { formatCustomerOrderReference } from '@/lib/orderRef';
 import { formatCurrencyMinor } from '@/lib/currency/formatMinor';
 import { BffClientError } from '@/lib/bff/client';
 import { stepForToken, trackingPhaseKeyForStep } from '@/domains/fulfillment/statusMap';
 
-/** Generic "could not save" toast; the fallback whenever no specific reason is known. */
-export const SUBSCRIPTION_ACTION_FALLBACK_TOAST_KEY = 'account:dashboard.saveFailed';
+export { subscriptionActionKey, SUBSCRIPTION_ACTION_FALLBACK_TOAST_KEY } from './subscriptionActionKey';
 
 /**
  * The self-service RPC rejections worth an actionable toast. The server carries the
@@ -44,12 +43,6 @@ export function subscriptionActionErrorToastKey(error: unknown): string {
 
 export function idempotencyKey(scope: string): string {
   return `${scope}_${createClientOpaqueId()}`;
-}
-
-export function subscriptionActionKey(scope: string, t: TFunction): string | undefined {
-  const key = tryCreateClientOpaqueId();
-  if (key !== undefined) return `${scope}_${key}`;
-  toast.error(t(SUBSCRIPTION_ACTION_FALLBACK_TOAST_KEY));
 }
 
 /**

@@ -25,7 +25,8 @@ it.each(["commerce", "commerce/contracts", "pricing/browser"].flatMap(entry =>
     .map(path => path.replace("/src/", "/dist/").replace(/\.ts$/, ".js"));
   for (const profile of ["identity", "subscription"]) {
     const { files } = JSON.parse(readFileSync(new URL(`../../../../config/public-reference-${profile}-imports.json`, import.meta.url), "utf8")) as { files: string[] };
-    expect(files).toEqual(expect.arrayContaining(closure));
+    if (profile === "identity") expect(closure.filter(file => files.includes(file))).toEqual([]);
+    else expect(files).toEqual(expect.arrayContaining(closure));
   }
 });
 
@@ -119,7 +120,8 @@ it("admits exactly the built pricing browser closure without its server root", a
   ]);
   for (const profile of ["identity", "subscription"]) {
     const { files } = JSON.parse(readFileSync(new URL(`../../../../config/public-reference-${profile}-imports.json`, import.meta.url), "utf8")) as { files: string[] };
-    expect(files).toEqual(expect.arrayContaining(closure));
+    if (profile === "identity") expect(closure.filter(file => files.includes(file))).toEqual([]);
+    else expect(files).toEqual(expect.arrayContaining(closure));
     expect(files).not.toContain("packages/platform/dist/pricing/index.js");
     expect(files).not.toContain("packages/platform/dist/commerce/server/index.js");
   }

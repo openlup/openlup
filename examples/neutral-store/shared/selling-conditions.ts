@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { env } from 'node:process';
-import type { StoreBrief } from '@openlup/platform/lifecycle';
+import type { StoreBrief } from '@openlup/platform/lifecycle/contracts';
 import type { StoreConfig } from './config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { sellsMode } from './subscription-offer.ts';

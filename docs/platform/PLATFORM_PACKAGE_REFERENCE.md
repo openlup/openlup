@@ -4078,7 +4078,9 @@ settings tool. Checkout consumption is qualified separately.
 
 ## Market packs
 
-`./market-packs` exposes pure settlement/fiscal record readers,
+The stable browser entry `@openlup/platform/market-packs` accepts explicit
+configuration. Its implementation and declarations depend only on files in
+the same module. It exposes pure settlement and fiscal record readers,
 profile comparison, exponent lookup and money formatting. COMMERCE configuration keys and refusal semantics are preserved. Readers require
 explicit fallback facts; the package defines no market defaults. Supply currency, region, fiscal facts
 and display locale independently; formatting historical amounts uses their own
@@ -4688,7 +4690,8 @@ Status: current contract (experimental).
 A store brief describes a new store in one JSON file: brand, market, products,
 plans, shipping and provider names. A person, an agent or a tool writes the same
 file. `checkStoreBrief` from `@openlup/platform/lifecycle` checks it offline and
-writes nothing. In the starter, `./lifecycle up --brief brief.json`
+writes nothing. Import the `StoreBrief` type from `@openlup/platform/lifecycle/contracts`
+when you only need the checked data. In the starter, `./lifecycle up --brief brief.json`
 [creates the store](../../packages/core/docs/guide/start/store-from-a-brief.md).
 
 ```ts

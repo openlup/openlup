@@ -957,6 +957,17 @@
       "entrypoint": "dist/lifecycle/index.d.ts",
       "snapshot": "api/lifecycle.api.md"
     },
+    "./lifecycle/contracts": {
+      "role": "rail",
+      "maturity": "experimental",
+      "compatibilityPolicy": "experimental",
+      "packageSmokeEvidence": [
+        "test/packageBoundary.test.ts",
+        "test/lifecycle/storeBrief.test.ts"
+      ],
+      "entrypoint": "dist/lifecycle/contracts/index.d.ts",
+      "snapshot": "api/lifecycle-contracts.api.md"
+    },
     "./company-identity": {
       "role": "capability",
       "maturity": "stable",
@@ -1299,6 +1310,7 @@
       "./identity/contracts": 4800,
       "./inventory/contracts": 32,
       "./tax/contracts": 8002,
+      "./market-packs": 2048,
       "./pricing/contracts": 464,
       "./promotions/contracts": 32,
       "./shipping/contracts": 32,
@@ -1317,6 +1329,7 @@
       "./risk/contracts": 32,
       "./company-identity/contracts": 23,
       "./channels/contracts": 23,
+      "./lifecycle/contracts": 23,
       "./storefront": 11604
     }
   }

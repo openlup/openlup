@@ -42,5 +42,7 @@ it('static build exposes no auth settings and retains exact import refusal', asy
     expect(() => assertPublicReferenceModuleId(resolve(file), process.cwd(), files)).not.toThrow();
     expect(() => assertPublicReferenceModuleId(resolve(file))).toThrow('outside declared profile');
   }
-  expect(() => assertPublicReferenceModuleId(resolve('src/lib/useAuth.tsx'), process.cwd(), files)).toThrow('outside declared profile');
+  for (const file of ['src/lib/useAuth.tsx', 'src/domains/commerce/contracts.ts', 'src/pages/account/DashboardPanelUtils.ts']) {
+    expect(() => assertPublicReferenceModuleId(resolve(file), process.cwd(), files)).toThrow('outside declared profile');
+  }
 });

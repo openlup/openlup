@@ -167,7 +167,7 @@ async function applyBrief(root: string, brief: StoreBrief, key: string, current:
   const proofFile = resolve(root, 'owned/storefront-proof.json'), proofText = await readFile(proofFile, 'utf8').catch(() => undefined);
   const proof = proofText === undefined ? undefined : JSON.parse(proofText);
   const selectionEntry = proof && !volume ? selectionEntryForBrief(brief) : undefined;
-  const source = `import type { StoreBrief } from '@openlup/platform/lifecycle';
+  const source = `import type { StoreBrief } from '@openlup/platform/lifecycle/contracts';
 
 /** \`./lifecycle up --brief <file>\` writes this file. Change the brief and run that command again. */
 export const hasBrief: boolean = true;

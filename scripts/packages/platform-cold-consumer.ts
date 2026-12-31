@@ -55,6 +55,7 @@ export const NON_ADAPTER_ENTRIES = [
   "tax",
   "tax/contracts",
   "lifecycle",
+  "lifecycle/contracts",
   "portability",
   "operations",
   "operations/contracts",

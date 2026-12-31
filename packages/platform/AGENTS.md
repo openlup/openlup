@@ -91,6 +91,7 @@ Portable summary, detail and the combined read port remain experimental.
 | `./job-ledger` | rail | stable |
 | `./kernel` | rail | stable |
 | `./lifecycle` | rail | experimental |
+| `./lifecycle/contracts` | rail | experimental |
 | `./market-packs` | capability | stable |
 | `./marketing` | capability | stable |
 | `./marketing/contracts` | capability | stable |

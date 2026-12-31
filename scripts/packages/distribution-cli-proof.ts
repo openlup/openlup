@@ -299,9 +299,14 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     site("predecessor_identity", "predecessor_identity", () => assert(/^[a-f0-9]{40}$/u.test(predecessor)));
     const old = site("predecessor_upgrade_snapshot", "predecessor_upgrade_snapshot", () => starterUpgradeSnapshot(from, "1.0.0"));
     const next = site("candidate_upgrade_snapshot", "candidate_upgrade_snapshot", () => starterUpgradeSnapshot(to, "1.0.1"));
-    // The managed upgrade must preserve the store's declaration until its owner opts into sizes.
-    const declaration = join(from, "owned/catalogue.ts");
-    const previousDeclaration = site("owned_catalogue_before", "owned_catalogue_before", () => readFileSync(declaration));
+    // Keep existing store imports intact. Older applications predate the store brief.
+    const declarations = ["owned/catalogue.ts", "owned/store.config.ts"];
+    if (old.files["installation/brief.ts"] !== undefined) declarations.push("owned/brief.ts", "owned/brief-store.ts");
+    const previousDeclarations: Buffer[] = [];
+    for (const [index, path] of declarations.entries()) {
+      previousDeclarations.push(site("owned_declaration_before", "owned_declaration_before",
+        () => readFileSync(join(from, path)), { labels: [index] }));
+    }
     const ownedClient = join(from, "owned/client/index.html");
     const clientBytes = "<!doctype html>\r\n<html><body>Storefront</body></html>\r\n";
     site("owned_client_directory", "owned_client_directory", () => mkdirSync(dirname(ownedClient), { recursive: true }));
@@ -424,8 +429,10 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     site("upgrade_replay_report", "upgrade_replay_report", () => assert(!replayed.applied.length), { exit: 0 });
     const afterReplay = identityOfFiles("after_replay");
     site("replay_wrote_files", "replay_wrote_files", () => assert.deepEqual(applied, afterReplay));
-    const retainedDeclaration = site("owned_catalogue_after", "owned_catalogue_after", () => readFileSync(declaration));
-    site("owned_catalogue_preserved", "owned_catalogue_preserved", () => assert(retainedDeclaration.equals(previousDeclaration)));
+    for (const [index, path] of declarations.entries()) {
+      const retained = site("owned_declaration_after", "owned_declaration_after", () => readFileSync(join(from, path)), { labels: [index] });
+      site("owned_declaration_preserved", "owned_declaration_preserved", () => assert(retained.equals(previousDeclarations[index]!)), { labels: [index] });
+    }
     const ownedClientAfter = site("owned_client_read", "owned_client_read", () => readFileSync(ownedClient, "utf8"));
     site("owned_client_preserved", "owned_client_preserved", () => assert.equal(ownedClientAfter, clientBytes));
     if (candidateReadsPolicy) {
@@ -436,7 +443,7 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     for (const [index, managedPath] of ["shared/operation-types.ts", "shared/checkout-review.ts",
       "shared/rosca-disclosure.ts", "templates/owned-client/unit/src/checkout.tsx",
       "shared/cart-draft.ts", "templates/owned-client/unit/src/main.tsx", "templates/owned-client/unit/src/storefront-views.tsx",
-      "templates/owned-client/unit/src/configurator.tsx", "templates/owned-client/unit/src/cart.tsx"].entries()) {
+      "templates/owned-client/unit/src/configurator.tsx", "templates/owned-client/unit/src/cart.tsx", "installation/brief.ts"].entries()) {
       if (next.files[managedPath] === undefined) continue;
       const installed = site("operation_map_read", "operation_map_read", () => readFileSync(join(from, managedPath), "utf8"), { labels: [index] });
       site("operation_map_installed", "operation_map_installed", () => assert.equal(installed, next.files[managedPath]), { labels: [index] });

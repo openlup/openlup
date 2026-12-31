@@ -45,6 +45,10 @@ const rootConfigFiles = new Set([
   '.dockerignore', '.gitattributes', '.gitignore', '.npmrc', 'Dockerfile', 'README.md', 'artifacts/README.md', 'compose.yaml',
 ]);
 
+const briefEntry = '@openlup/platform/lifecycle/contracts';
+const briefImport = `import type { StoreBrief } from '${briefEntry}';`;
+const legacyBriefImport = "import type { StoreBrief } from '@openlup/platform/lifecycle';";
+
 // Only these ordered modules and static dependencies have a known projection.
 // Keep binding order here beside the module order. A new edge requires checking
 // the target export and initialization order before adding it to this list.
@@ -69,7 +73,7 @@ const ownedBundles = {
       "import type { EditorProduct, SubscriptionEditorConfig } from '../shared/subscription-edit.ts';",
     ],
     'owned/brief-store.ts': [
-      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
+      briefImport,
       "import type { StoreConfig } from '../shared/config.ts';",
       "import type { SubscriptionOffers } from '../shared/subscription-offer.ts';",
       "import { range, set } from '../shared/policy.ts';",
@@ -85,7 +89,7 @@ const ownedBundles = {
       "import { subscriptionEditing } from './subscription-editing.ts';",
       "import { brief, briefKey } from './brief.ts';",
       "import { storeFromBrief } from './brief-store.ts';",
-      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
+      briefImport,
     ],
   },
   'owned/catalogue.ts': {
@@ -96,7 +100,7 @@ const ownedBundles = {
   // `./lifecycle up --brief` writes this file, so it stays separate.
   'owned/brief.ts': {
     'owned/brief.ts': [
-      "import type { StoreBrief } from '@openlup/platform/lifecycle';",
+      briefImport,
     ],
   },
   'owned/copy.ts': {
@@ -355,12 +359,16 @@ function splitImportsAndBody(ts, source, bundle, modules, managed) {
   let edge = 0;
   for (const node of source.statements) {
     if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue;
-    const statement = node.getText(source);
-    if (statement.replace(/\s+/gu, ' ').replace(/, \}/gu, ' }') !== edges[edge++])
+    const statement = node.getText(source).replace(/\s+/gu, ' ').replace(/, \}/gu, ' }');
+    const expected = edges[edge++];
+    // Upgrades retain owned imports. Merge the old type into the current entry
+    // only where this exact binding already belongs in the template.
+    const retainedBrief = expected === briefImport && statement === legacyBriefImport;
+    if (statement !== expected && !retainedBrief)
       portRequired(path, 'A dependency, binding or import order differs from the template.');
     if (!node.moduleSpecifier) continue;
     const spec = node.moduleSpecifier.text;
-    const rewritten = rewriteSpecifier(spec, bundle);
+    const rewritten = retainedBrief ? briefEntry : rewriteSpecifier(spec, bundle);
     if (spec.startsWith('./')) {
       const target = modules.get('owned/' + spec.slice(2));
       if (!target || !node.importClause.namedBindings.elements.every(item => !item.propertyName && target.values.has(item.name.text)))

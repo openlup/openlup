@@ -1162,10 +1162,19 @@ it.each([true, false])("upgrades storefront readiness with the owned proof intac
   const files = ["browser/storefront-proof-kit.ts", "browser/storefront-runner.spec.ts",
     "shared/selling-conditions.ts", "test/storefront-proof-kit.test.ts"];
   const proof = "owned/storefront-proof.json";
-  const ownership = { managed: ["package.json", ...files, "z.ts"], owned: ["owned/store.config.ts", "owned/fragments.ts", proof], generated: [] };
+  const declarations = ["owned/store.config.ts", "owned/brief.ts", "owned/brief-store.ts"];
+  const generator = "installation/brief.ts";
+  const ownership = { managed: ["package.json", ...files, generator, "z.ts"], owned: [...declarations, "owned/fragments.ts", proof], generated: [] };
+  const oldImport = "import type { StoreBrief } from '@openlup/platform/lifecycle';";
+  for (const path of [...declarations, generator]) {
+    const current = readFileSync(resolve("examples/neutral-store", path), "utf8");
+    const previous = current.replace("@openlup/platform/lifecycle/contracts", "@openlup/platform/lifecycle");
+    expect(previous).toContain(oldImport);
+    write(path, previous);
+    candidate(path, current);
+  }
   for (const save of [write, candidate]) {
     save("ownership.json", ownership);
-    save("owned/store.config.ts", "#3d6657");
     save("owned/fragments.ts", "offer-intro");
   }
   const declaration = { formatVersion: 1, configurations: ["retained_profile"], widths: [320, 1280] };
@@ -1201,6 +1210,12 @@ it.each([true, false])("upgrades storefront readiness with the owned proof intac
     expect(evidence.phases.some(({ name }) => name === `storefront-readiness-reconciliation:${path}`)).toBe(!pristine);
     expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
   }
+  for (const path of declarations) {
+    const previous = readFileSync(join(target, path), "utf8").replace("@openlup/platform/lifecycle/contracts", "@openlup/platform/lifecycle");
+    expect(readFileSync(join(app, path), "utf8")).toBe(!pristine && path === "owned/store.config.ts"
+      ? previous.replaceAll("#3d6657", "#663d57") : previous);
+  }
+  expect(readFileSync(join(app, generator))).toEqual(readFileSync(join(target, generator)));
   expect(readFileSync(join(app, proof), "utf8")).toBe(localProof);
   const after = readFileSync(join(app, path), "utf8");
   expect(after).toBe(retainedBytes);

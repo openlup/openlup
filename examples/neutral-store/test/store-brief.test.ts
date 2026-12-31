@@ -189,6 +189,7 @@ test('one command writes the store of a brief, repeats without a change and refu
     assert.match(await settings(root, 'show', 'offer.shippingMinor'), /Change: owned\/store\.config\.ts offer\.shippingMinor\n/u);
   }
 
+  assert.ok(readFileSync(join(app, 'owned/brief.ts'), 'utf8').startsWith("import type { StoreBrief } from '@openlup/platform/lifecycle/contracts';"));
   const written = owned(), stable = draft();
   stable.providers.payments = 'example-pay';
   // The file may have any name.

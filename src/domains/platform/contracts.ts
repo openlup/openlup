@@ -1,26 +1,22 @@
 import { z } from "../../lib/validation/zod.js";
 import { emailFieldSchema } from "../../lib/schemas/fields/identity.js";
+import { adminUserRoleSchema } from "./adminIdentityResponses.js";
 
-export const adminUserRoleSchema = z.enum(["admin", "distributor"]);
+export {
+  adminUserRoleSchema,
+  adminPlatformMeResponseSchema,
+  adminMagicLinkResponseSchema,
+  type AdminPlatformMeResponse,
+  type AdminMagicLinkResponse,
+} from "./adminIdentityResponses.js";
 
 export const adminPlatformMeRequestSchema = z.object({}).strict();
-
-export const adminPlatformMeResponseSchema = z.object({
-  isAdmin: z.boolean(),
-  role: adminUserRoleSchema.nullable(),
-});
 
 export const adminMagicLinkRequestSchema = z
   .object({
     email: emailFieldSchema({ required: true }).refine((email: string) => email.length <= 160, {
       message: "forms:fields.email.tooLong",
     }),
-  })
-  .strict();
-
-export const adminMagicLinkResponseSchema = z
-  .object({
-    accepted: z.literal(true),
   })
   .strict();
 
@@ -67,9 +63,7 @@ export const adminUserRemoveResponseSchema = z.object({
 
 export type AdminUserRole = z.infer<typeof adminUserRoleSchema>;
 export type AdminPlatformMeRequest = z.infer<typeof adminPlatformMeRequestSchema>;
-export type AdminPlatformMeResponse = z.infer<typeof adminPlatformMeResponseSchema>;
 export type AdminMagicLinkRequest = z.infer<typeof adminMagicLinkRequestSchema>;
-export type AdminMagicLinkResponse = z.infer<typeof adminMagicLinkResponseSchema>;
 export type AdminUserRoleUpdateRequest = z.infer<
   typeof adminUserRoleUpdateRequestSchema
 >;

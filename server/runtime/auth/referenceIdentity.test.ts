@@ -274,7 +274,9 @@ it.each([
     for (const page of ["/src/pages/account/LoginPage.tsx", "/src/pages/admin/LoginPage.tsx", "/src/pages/admin/IdentityPrivacyPanel.tsx"]) expect([...modules].some(id => id.endsWith(page))).toBe(true);
     const guard = (config.plugins as Plugin[]).find(plugin => plugin.name === "public-reference-import-closure")!;
     expect(() => (guard.load as (id: string) => void)(resolve("src/public-reference/SubscriptionAccount.tsx"))).toThrow("closed inventory");
-    expect(() => (guard.load as (id: string) => void)(resolve("packages/platform/dist/commerce/server/index.js"))).toThrow("closed inventory");
+    for (const entry of ["commerce/server", "commerce", "operations"]) {
+      expect(() => (guard.load as (id: string) => void)(resolve(`packages/platform/dist/${entry}/index.js`))).toThrow("closed inventory");
+    }
   }
 }, 60000);
 

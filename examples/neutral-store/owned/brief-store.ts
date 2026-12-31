@@ -1,4 +1,4 @@
-import type { StoreBrief } from '@openlup/platform/lifecycle';
+import type { StoreBrief } from '@openlup/platform/lifecycle/contracts';
 import type { StoreConfig } from '../shared/config.ts';
 import type { SubscriptionOffers } from '../shared/subscription-offer.ts';
 import { range, set } from '../shared/policy.ts';
