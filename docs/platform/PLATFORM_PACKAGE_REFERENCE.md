@@ -1385,6 +1385,10 @@ and are excluded from the browser entries. The shared
 `acquisitionOpaqueReferenceSchema` lets those retained contracts reuse the exact
 reference syntax. No entry registers a route automatically.
 
+Use the experimental `./marketing/read-contracts` entry for the acquisition
+case projection and the partner list and transition responses in a browser.
+It shares the schema objects and jitless validation setup with `./marketing`.
+
 `./marketing/contracts` exports only types. Explicit acquisition DTO shapes are
 checked against the runtime schema inference by an executed TypeScript equality
 witness. The tester case port exposes list, get, active count and close; the app
@@ -1762,6 +1766,10 @@ The lower persistence factory remains
 available for trusted composition and does not enforce acquisition admission.
 No route is mounted by either factory. Definition writers must share the same
 row-lock protocol; this adapter adds no schedule-insertion protocol or writer.
+
+The experimental `./commerce/read-contracts` entry exposes the review,
+read result and moderation schemas for browser validation. They are the
+same objects exported by `./commerce`. Keep failure mapping in the host.
 
 `./commerce/contracts` is a type-only, browser-safe entry for commerce-owned
 records and generic persistence, checkout/runtime, availability, recovery and

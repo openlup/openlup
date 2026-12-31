@@ -174,6 +174,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./channels/testing` | capability | testing |
 | `./commerce` | capability | stable |
 | `./commerce/contracts` | capability | stable |
+| `./commerce/read-contracts` | capability | experimental |
 | `./commerce/server` | capability | stable |
 | `./commerce/server/destinations` | capability | stable |
 | `./commerce/server/native-checkout` | capability | stable |
@@ -205,6 +206,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./market-packs` | capability | stable |
 | `./marketing` | capability | stable |
 | `./marketing/contracts` | capability | stable |
+| `./marketing/read-contracts` | capability | experimental |
 | `./marketing/server` | capability | stable |
 | `./marketing/server/postgres` | capability | stable |
 | `./marketing/testing` | capability | testing |

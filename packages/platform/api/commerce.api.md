@@ -2790,6 +2790,7 @@ export declare const COMMERCE_CONTRACT_VERSION = "commerce.v0";
 export * from "./model/customerFulfillmentRecovery.js";
 export * from "./commerceReturnsPort.js";
 export * from "./orderReviewContracts.js";
+export { orderReviewFailure } from "./orderReviewFailure.js";
 export type * from "./orderReviewPorts.js";
 export * from "./orderFeedbackContracts.js";
 export * from "./salesChannelEnvelope.js";
@@ -7620,6 +7621,11 @@ export type OrderReviewInvalid = {
     kind: "invalid";
 };
 export type OrderReviewFailure = OrderReviewUnavailable | OrderReviewConflict | OrderReviewInvalid;
+```
+## dist/commerce/orderReviewFailure.d.ts
+
+```ts
+import type { OrderReviewFailure } from "./orderReviewContracts.js";
 export declare function orderReviewFailure(code: string | undefined): OrderReviewFailure;
 ```
 ## dist/commerce/orderReviewPorts.d.ts

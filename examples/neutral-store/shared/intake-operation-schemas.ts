@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { orderReviewModerationSchema, orderReviewReadResultSchema, orderReviewSchema } from '@openlup/platform/commerce';
-import { acquisitionCaseProjectionSchema, partnerAcquisitionListResponseSchema, partnerAcquisitionTransitionResponseSchema } from '@openlup/platform/marketing';
+import { orderReviewModerationSchema, orderReviewReadResultSchema, orderReviewSchema } from '@openlup/platform/commerce/read-contracts';
+import { acquisitionCaseProjectionSchema, partnerAcquisitionListResponseSchema, partnerAcquisitionTransitionResponseSchema } from '@openlup/platform/marketing/read-contracts';
 
 const text = z.string();
 const partnerTransition = ['contacted', 'qualified', 'disqualified', 'closed_won', 'closed_lost'] as const;
