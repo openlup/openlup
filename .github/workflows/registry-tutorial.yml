@@ -77,7 +77,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.event.workflow_run.head_branch }}
           EVENT_NAME: ${{ github.event_name }}
-        run: node scripts/packages/wait-npm-release-set.mjs
+        run: node scripts/packages/wait-npm-release-set.mjs --warm-postgres
       - name: Verify published npm package presentation
         if: steps.registry.outputs.ready == 'true'
         timeout-minutes: 5

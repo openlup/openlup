@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { SYSTEM_GIT } from "./packages/system-git.ts";
 import { assertSimulatedUpgradePage, documentedAdapters } from "./packages/release-docs-pass.ts";
 import { addReleaseSection } from "./packages/release-bump.ts";
 import { coreGatesWithUpgradeBudget } from "./packages/upgrade-budget-fixture.ts";
-import { allowedPaymentAdapterWords, allowedFulfillmentAdapterWords, documentedAdapterPairs, reviewedPinnedIntroductions, neutralityIncreases, scanSnapshots, seededIntroductions, storeTermCounts, unreviewedPinnedIntroductionIncreases, validateBaseline, validateReviewedPinnedIntroductions } from "./public-ci-neutrality.mjs";
+import { allowedPaymentAdapterWords, allowedFulfillmentAdapterWords, documentedAdapterPairs, reviewedPinnedIntroductions, neutralityIncreases, scanInventory, scanSnapshots, seededIntroductions, storeTermCounts, unreviewedPinnedIntroductionIncreases, validateBaseline, validateReviewedPinnedIntroductions, treeBytes } from "./public-ci-neutrality.mjs";
 
 vi.mock("node:child_process", async importOriginal => {
   const original = await importOriginal<typeof import("node:child_process")>();
@@ -1543,5 +1544,80 @@ describe("starter release snapshot payment adapter word allowance", () => {
       },
     });
     expect(allowedPaymentAdapterWords(snapshotPath, pkgEscapedRaw)).toBe(0);
+  });
+});
+
+describe("bounded Git tree transport", () => {
+  const bytes = Buffer.from([0, 10, 255]);
+  const oid = createHash("sha1").update("blob 3\0").update(bytes).digest("hex");
+  const entry = "100644 blob " + oid + "    3\t";
+  const frame = Buffer.concat([Buffer.from(oid + " blob 3\n"), bytes, Buffer.from("\n")]);
+  const invoke = vi.mocked(execFileSync);
+  afterEach(() => { invoke.mockClear(); });
+
+  it("counts framing and retains duplicate objects at distinct paths across batches", () => {
+    invoke.mockReturnValueOnce(Buffer.from(entry + "a\0" + entry + "b\tc\0" + entry + "d\0"))
+      .mockReturnValueOnce(Buffer.concat([frame, frame])).mockReturnValueOnce(frame);
+    expect([...treeBytes("HEAD", frame.length * 2)]).toEqual([["a", bytes], ["b\tc", bytes], ["d", bytes]]);
+    expect(invoke.mock.calls.slice(-3).map(call => call[0])).toEqual([SYSTEM_GIT, SYSTEM_GIT, SYSTEM_GIT]);
+    expect(invoke.mock.calls.slice(-2).map(call => call[2])).toMatchObject([
+      { input: oid + "\n" + oid + "\n" }, { input: oid + "\n" },
+    ]);
+  });
+
+  it("reports the offending path before requesting a single blob over the hard limit", () => {
+    invoke.mockReturnValueOnce(Buffer.from("100755 blob " + oid + " 268435456\tlarge-file\0"));
+    expect(() => treeBytes("HEAD")).toThrow(/exceeds Git buffer including framing: .*large-file/);
+    expect(invoke.mock.calls.at(-1)?.[1]).toContain("ls-tree");
+  });
+
+  it("retains executable blobs above the batch target and rejects symlinks", () => {
+    invoke.mockReturnValueOnce(Buffer.from(entry.replace("100644", "100755") + "cmd\0")).mockReturnValueOnce(frame);
+    expect([...treeBytes("HEAD", 1)]).toEqual([["cmd", bytes]]);
+    invoke.mockReturnValueOnce(Buffer.from(entry.replace("100644", "120000") + "link\0"));
+    expect(() => treeBytes("HEAD")).toThrow(/unsupported Git inventory object/);
+  });
+
+  it("fails closed on truncated inventory and duplicate paths", () => {
+    for (const inventory of [entry + "a", entry + "a\0" + entry + "a\0"]) {
+      invoke.mockReturnValueOnce(Buffer.from(inventory));
+      expect(() => treeBytes("HEAD")).toThrow(/inventory/);
+    }
+  });
+
+  it("rejects malformed or corrupted final batches even after a valid oversized singleton", () => {
+    for (const bad of [frame.subarray(1), frame.subarray(0, -1), Buffer.concat([frame, bytes]), Buffer.concat([frame.subarray(0, -4), Buffer.from("abc\n")])]) {
+      invoke.mockReturnValueOnce(Buffer.from(entry + "a\0" + entry + "b\0")).mockReturnValueOnce(frame).mockReturnValueOnce(bad);
+      expect(() => treeBytes("HEAD", 1)).toThrow(/inventory blob|blob transport/);
+    }
+  });
+});
+
+describe("cold neutrality partitions", () => {
+  it("preserves global counts, binary order and path keys across the split", async () => {
+    const files = new Map([
+      ["a.md", Buffer.from(debt)], ["b", Buffer.from([0])],
+      ["c", Buffer.from([255])], ["d.md", Buffer.from(debt)],
+    ]);
+    const serial = scanSnapshots(files);
+    expect(serial.binary).toEqual(["b", "c"]);
+    expect(Object.keys(serial.rows)).toHaveLength(2);
+    expect(JSON.stringify(await scanInventory(files, 2, 1))).toBe(JSON.stringify(serial));
+    expect(await scanInventory(files, 1, 1)).toEqual(serial);
+  });
+
+  it("rejects a worker that exits unsuccessfully after sending its result without publishing a cache", () => {
+    const { root, base } = installed();
+    const cacheDir = mkdtempSync(join(tmpdir(), "openlup-neutrality-failed-"));
+    fixtures.push(cacheDir);
+    // Exercise the standalone CLI on a small fixture even on a single-core runner.
+    const script = "scripts/public-ci-neutrality.mjs";
+    const source = readFileSync(join(root, script), "utf8");
+    put(root, script, source.replace("slots = availableParallelism(), threshold = 64 * 1024 * 1024", "slots = 2, threshold = 1")
+      + "\nif (!isMainThread) process.exitCode = 1;\n");
+    const result = cliWithEnv(root, base, { OPENLUP_NEUTRALITY_CACHE_DIR: cacheDir });
+    expect(result.status).toBe(1);
+    expect(result.output).toContain("neutrality worker failed");
+    expect(readdirSync(cacheDir)).toEqual([]);
   });
 });

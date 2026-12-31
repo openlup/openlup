@@ -275,6 +275,81 @@ export function prepareReleasedInputs(root: string, directory: string): boolean 
   }
 }
 
+type RunEvidence = {
+  id: number; run_attempt: number; conclusion: string; path: string; event: string;
+  head_branch: string; repository: { full_name: string }; head_repository: { full_name: string };
+};
+type SetEvidence = {
+  tag: string; tagCommit: string; result: string; upgrade: { result: string }; schemaUpgrade: { result: string }; canary: { result: string };
+};
+const publicRepository = "openlup/openlup";
+
+export function assertFollowUp(run: RunEvidence, id: number, tag: string, commit: string, proof: SetEvidence) {
+  // Artifact names alone cannot distinguish attempts after a partial rerun.
+  if (!Number.isSafeInteger(id) || id < 1 || run.id !== id || run.run_attempt !== 1 || run.conclusion !== "success"
+    || run.path !== ".github/workflows/registry-tutorial.yml" || run.head_branch !== "main"
+    || !["workflow_run", "workflow_dispatch"].includes(run.event)
+    || run.repository.full_name !== publicRepository || run.head_repository.full_name !== publicRepository) {
+    throw new Error("unverified registry tutorial run or ambiguous attempt");
+  }
+  if (!CARRIER_NAME.test(tag) || !/^[0-9a-f]{40}$/u.test(commit) || proof.tag !== tag || proof.tagCommit !== commit
+    || [proof, proof.upgrade, proof.schemaUpgrade, proof.canary].some(row => row?.result !== "PASS")) {
+    throw new Error("qualification does not identify this complete released set");
+  }
+}
+
+type CarrierDigests = { directory: string; snapshotSha256: string; manifestSha256: string; lockfileSha256: string };
+
+export function checkFollowUpBytes(directory: string, tag: string, carrier: CarrierDigests | undefined) {
+  if (carrier?.directory !== STARTER_CARRIER_ROOT + "/" + tag) throw new Error("missing carrier evidence");
+  for (const [name, expected] of [[SNAPSHOT, carrier.snapshotSha256], [MANIFEST, carrier.manifestSha256], [LOCK, carrier.lockfileSha256]] as const) {
+    if (createHash("sha256").update(readFileSync(join(directory, name))).digest("hex") !== expected) throw new Error("carrier digest mismatch: " + name);
+  }
+}
+
+// Contributor tooling. Never resolve a credentialed CLI from the checkout or npm PATH.
+export function githubExecutable(available: (path: string) => boolean = existsSync): string {
+  const paths = process.platform === "win32" ? ["C:\\Program Files\\GitHub CLI\\gh.exe"]
+    : process.platform === "darwin" ? ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
+    : ["/usr/bin/gh", "/usr/local/bin/gh"];
+  const executable = paths.find(available);
+  if (!executable) throw new Error("Install GitHub CLI at " + paths.join(" or ") + " or use the verified manual fallback");
+  return executable;
+}
+
+/** Rebuild locally from the workflow's carrier. Never apply an uploaded patch as code. */
+function prepareFromRun(root: string, tag: string, id: number) {
+  if (!CARRIER_NAME.test(tag) || !Number.isSafeInteger(id) || id <= 0) throw new Error("expected a core tag and run ID");
+  const gh = (...args: string[]) => execFileSync(githubExecutable(), args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const api = (path: string) => JSON.parse(gh("api", "repos/" + publicRepository + "/" + path));
+  const commit = git(root, ["rev-parse", "--verify", "refs/tags/" + tag + "^{commit}"]);
+  const base = git(root, ["rev-parse", "HEAD"]);
+  const clean = () => {
+    if (git(root, ["status", "--porcelain", "--untracked-files=normal"]) || git(root, ["rev-parse", "HEAD"]) !== base || api("commits/main").sha !== base) {
+      throw new Error("prepare in a clean checkout of current main");
+    }
+  };
+  clean();
+  const work = mkdtempSync(join(tmpdir(), "qualified-inputs-"));
+  try {
+    const load = () => api("actions/runs/" + id);
+    const download = (name: string) => gh("run", "download", String(id), "--repo", publicRepository, "--name", name, "--dir", join(work, name));
+    download("exact-set-qualification");
+    const proof = JSON.parse(readFileSync(join(work, "exact-set-qualification/exact-set-qualification.json"), "utf8"));
+    assertFollowUp(load(), id, tag, commit, proof);
+    download("starter-carrier");
+    const directory = join(work, "starter-carrier", tag);
+    for (const name of [SNAPSHOT, ...PAIR]) {
+      const file = join(directory, name);
+      if (realpathSync(dirname(file)) !== join(realpathSync(work), "starter-carrier", tag) || !lstatSync(file).isFile()) throw new Error("invalid carrier file");
+    }
+    clean();
+    assertFollowUp(load(), id, tag, commit, proof);
+    checkFollowUpBytes(directory, tag, proof.starterCarrier);
+    return { tag, commit, base, run: id, attempt: 1, changed: prepareReleasedInputs(root, directory), ci: "full" };
+  } finally { rmSync(work, { recursive: true, force: true }); }
+}
+
 type PreparedBlocker = { reason: string; unsafe?: true };
 
 /** The prepared exception applies to one existing HEAD snapshot, with safe modes on both sides. */
@@ -801,6 +876,7 @@ const USAGE = `usage:
   starter-carrier.ts check [<release-inputs directory>...]
   starter-carrier.ts check-tagged
   starter-carrier.ts prepare-release-inputs <qualified-artifact-carrier-directory>
+  starter-carrier.ts prepare-from-run <tag> <run-id>
   starter-carrier.ts verify-committed [--if-prepared [--base <commit>]]
   starter-carrier.ts verify-published-pairs --base <commit>
   starter-carrier.ts refresh-prepared [--base <commit>]
@@ -847,6 +923,10 @@ export async function main(argv: string[], cwd: string): Promise<number> {
   }
   if (command === "check-tagged" && rest.length === 0) {
     assertTaggedStarterSnapshots(cwd);
+    return 0;
+  }
+  if (command === "prepare-from-run" && rest.length === 2) {
+    console.log(JSON.stringify(prepareFromRun(cwd, rest[0]!, Number(rest[1]))));
     return 0;
   }
   if (command === "prepare-release-inputs" && rest.length === 1) {

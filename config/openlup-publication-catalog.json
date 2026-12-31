@@ -16434,6 +16434,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/release-set.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/release-set.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/release-workflow-authenticity.test.ts",
       "class": "public-output"
     },
@@ -35316,6 +35324,16 @@
       "seededFalsifier": "scripts/oss-published-tree-check.test.ts"
     },
     {
+      "name": "release:set",
+      "command": "node --experimental-strip-types scripts/packages/release-set.ts",
+      "publicDocs": [
+        "CONTRIBUTING.md",
+        "README.md"
+      ],
+      "publicCiEntrypoint": ".github/workflows/published-tree-ci.yml",
+      "seededFalsifier": "scripts/oss-published-tree-check.test.ts"
+    },
+    {
       "name": "release:verify-presentation",
       "command": "node --experimental-strip-types scripts/packages/verify-npm-presentation.ts",
       "publicDocs": [
@@ -35417,7 +35435,7 @@
     },
     {
       "path": "package.json",
-      "digest": "sha256-88dd567a07ead4c1c2c660b20357f37eec10cd74899c44c42835940f88dc125b"
+      "digest": "sha256-4ff8eeb87b88fc258b433a515b7eb38c2dcaa0b419869baa25875c8ccb2dc155"
     },
     {
       "path": "packages/core/package.json",

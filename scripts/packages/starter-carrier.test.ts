@@ -7,7 +7,7 @@ import { env as processEnv } from "node:process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { excludedToolingTests } from "../ci-test-scope.mjs";
-import { assertStarterCarriersAppendOnly, assertTaggedStarterSnapshots, checkStarterCarrier, checkStarterCarriers,
+import { githubExecutable, assertFollowUp, checkFollowUpBytes, assertStarterCarriersAppendOnly, assertTaggedStarterSnapshots, checkStarterCarrier, checkStarterCarriers,
   firstSnapshotDifference, prepareReleasedInputs, snapshotBytesDifference, STARTER_CARRIER_ROOT, verifyCommittedSnapshots, verifyPublishedPairs } from "./starter-carrier.ts";
 import { resolveDocumentationBase } from "../documentation-git.ts";
 import { assertComparisonBase } from "../oss-published-tree-check.ts";
@@ -1058,4 +1058,59 @@ it("DH3-3: mixed mismatches give each carrier its own remedy and the printed ref
   put(tree, preparedPath, released);
   commit(tree, "restore released bytes");
   expect(run(["verify-committed"], tree).status).toBe(0);
+});
+
+it("binds starter follow-up to a successful first attempt and the tagged integration", () => {
+  const repository = { full_name: "openlup/openlup" };
+  const run = { id: 1, run_attempt: 1, conclusion: "success", path: ".github/workflows/registry-tutorial.yml",
+    event: "workflow_run", head_branch: "main", repository, head_repository: repository };
+  const pass = { result: "PASS" };
+  const proof = { tag: "openlup-core-v1.26.0", tagCommit: "a".repeat(40), ...pass, upgrade: pass, schemaUpgrade: pass, canary: pass };
+  const check = (input = run, receipt = proof) => assertFollowUp(input, 1, proof.tag, proof.tagCommit, receipt);
+  check();
+  check({ ...run, event: "workflow_dispatch" });
+  for (const patch of [{ id: 2 }, { run_attempt: 2 }, { conclusion: "failure" }, { head_branch: "topic" }, { path: "other" },
+    { head_repository: { full_name: "other/repo" } }]) expect(() => check({ ...run, ...patch })).toThrow(/unverified/u);
+  for (const patch of [{ tagCommit: "b".repeat(40) }, { tag: "other" }, { canary: { result: "FAIL" } }]) {
+    expect(() => check(run, { ...proof, ...patch })).toThrow(/qualification/u);
+  }
+});
+
+it("checks all three carrier digests before writing release inputs", () => {
+  const tree = temporary("carrier-bytes-"), tag = "openlup-core-v1.26.0";
+  const names = ["snapshot.json", "manifest.json", "package-lock.json"];
+  const proof = { directory: STARTER_CARRIER_ROOT + "/" + tag, snapshotSha256: sha256(Buffer.from("snapshot.json")),
+    manifestSha256: sha256(Buffer.from("manifest.json")), lockfileSha256: sha256(Buffer.from("package-lock.json")) };
+  for (const name of names) put(tree, name, name);
+  expect(() => checkFollowUpBytes(tree, tag, undefined)).toThrow(/missing carrier/u);
+  checkFollowUpBytes(tree, tag, proof);
+  for (const name of names) {
+    put(tree, name, "altered");
+    expect(() => checkFollowUpBytes(tree, tag, proof)).toThrow(/digest mismatch/u);
+    put(tree, name, name);
+  }
+});
+
+it("refuses a dirty follow-up base even with untracked files hidden by Git", () => {
+  const tree = temporary("dirty-base-"), tag = "openlup-core-v1.26.0";
+  git(tree, "init", "-q");
+  commit(tree);
+  git(tree, "tag", tag);
+  git(tree, "config", "status.showUntrackedFiles", "no");
+  put(tree, "unexpected-file", "local");
+  expect(git(tree, "status", "--porcelain")).toBe("");
+  const result = run(["prepare-from-run", tag, "1"], tree, { GH_HOST: "offline.invalid", PATH: dirname(process.execPath) + ":/usr/bin:/bin" });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("clean checkout");
+  expect(readFileSync(join(tree, "unexpected-file"), "utf8")).toBe("local");
+});
+
+it("uses only fixed GitHub CLI locations and refuses a missing installation", () => {
+  const tried: string[] = [];
+  expect(() => githubExecutable(path => { tried.push(path); return false; })).toThrow(/manual fallback/u);
+  expect(tried.length).toBeGreaterThan(0);
+  for (const executable of tried) {
+    expect(resolve(executable)).toBe(executable);
+    expect(githubExecutable(path => path === executable)).toBe(executable);
+  }
 });

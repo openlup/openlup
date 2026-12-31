@@ -50,6 +50,7 @@
     "packages:check": "node --experimental-strip-types scripts/packages/packages-check.ts",
     "release:bump": "node --experimental-strip-types scripts/packages/release-bump.ts",
     "release:docs-pass": "node --experimental-strip-types scripts/packages/release-docs-pass.ts",
+    "release:set": "node --experimental-strip-types scripts/packages/release-set.ts",
     "release:verify-presentation": "node --experimental-strip-types scripts/packages/verify-npm-presentation.ts",
     "pretest": "node scripts/build-packages-incremental.mjs",
     "test": "node scripts/run-vitest.mjs run",

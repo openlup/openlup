@@ -409,6 +409,72 @@ Triage existing findings separately by impact; do not bulk-clean unrelated code
 or turn a pilot gate into a required check without a new decision. If App access
 is revoked, analysis may stop; it is not a new merge blocker in this pilot.
 
+## Release operator record
+
+On the designated host, create `~/.openlup-releases` outside the checkout
+and a private subdirectory for this set, both owned by the operator with mode
+`0700`. Use the direct child name for `--record`, for example `rel-127`.
+Start with an ASCII letter or digit and use at most 96 letters, digits,
+dots, underscores or hyphens. Keep only unlinked files in this directory
+and its packs folder. Preserve the whole directory as restricted evidence. Start the clock
+at preparation and repeat status after an interruption.
+
+```sh
+npm run --silent release:set -- plan --version <version>
+npm run --silent release:set -- prepare --record <directory> --version <version>
+npm run --silent release:set -- status --record <directory>
+```
+
+Continue the [release procedure](#releasing-a-package). On the clean detached
+integration commit with reviewed `notes.md`, use `run --record <directory> --pr <number>`.
+It checks the merged PR when creating the local candidate, cold-packs into a new
+packs directory, and qualifies the candidate. Existing candidate records use the
+same offline verifier. Review the record and notes before any external action.
+Use `verify` to check the local evidence and `resume` to continue with the same
+inputs. Supply the record on every call. Add `--summary` for one line.
+
+The designated host owns live checks and writes. Keep the standing monitor
+active until the next action or record the pending trigger at handoff.
+This CLI never dispatches, approves, publishes, merges or retries an external
+write. With separate authority, record `run --event dispatchIntent` immediately
+before dispatch. Unknown outcomes stay uncertain. Reconcile the run, target,
+notes and attempt using the release procedure even when the run list is empty.
+After reconciliation record `resume --event observeApproval --run <id> --attempt <n>`.
+If main advanced, the log keeps the intent and actual revisions and checks
+first-parent history and the publication audit again. Observe protected approval
+separately. Use the same dispatch for publish and the exact core publisher for
+registry. For qualification through consumer use the same successful registry
+tutorial run and attempt after independently matching its receipt to the set
+and checking each milestone, including starter availability outside Actions.
+Record the verified milestones in order
+with the same options for `publish`, `registry`, `qualification`, `tutorial`,
+`image`, `starter` and `consumer`. For overlapping work keep actual job
+timestamps and retries alongside the log. Use `--lane` only for an interval
+entirely attributable to machine, queue, registry, agent or human time.
+Unclassified gaps remain unknown. Times are milliseconds since epoch or elapsed
+milliseconds. Completion describes the operator log. Independently validate the
+release, all required jobs and clean starter availability before reporting success.
+
+When a writer is active or the record changes during verification, the CLI
+reports `writerBusy`. Reconcile the writer and read again. Use the JSON
+`reason` and `nextAction` on refusal. For `versionMismatch` check the
+selected directory and version without replacing the record. Use a clean
+detached integration for creation and verification. For `checkoutRequired`
+return to the retained target in a clean detached worktree before checking
+the record again. If qualification stopped before the candidate checkpoint,
+find the reviewed target in `candidate.json` and confirm it against the merged
+preparation PR before resuming. Pass `--pr` when creating a candidate. Hosted reads need
+GitHub CLI under /usr/bin or /usr/local/bin, Homebrew under /opt/homebrew/bin
+on macOS, or the GitHub CLI folder under Program Files on Windows. Only an
+authorized host can use `run` to record dispatch intent. A read cannot grant
+permission to dispatch.
+
+Restore the whole directory and detached checkout for inspection. Copies are
+read-only. An abandoned writer lock, a partial artifact, a changed target or loss
+of the original host requires reconciliation. Never clear a lock on a timer.
+Preserve partial evidence separately. Start a new record after a replacement
+integration and retain earlier attempts in the elapsed-time report.
+
 ## Releasing a package
 
 The [OpenLup release skill](../../.agents/skills/openlup-release/SKILL.md)
@@ -421,7 +487,18 @@ determines the publishable set. Source snapshots are separate. The sequence is:
 
 1. Before the bump, run `npm run release:docs-pass`, adding `-- --website <path>`
    when an openlup.com checkout is available, and attach its output to the
-   preparation PR. Before the bump, the preflight refuses an upgrade page above
+   preparation PR. Run `npm run release:docs-pass -- --forecast <version>` before
+   packing or installing, and repeat after editing the prepared page. From the
+   1.26.0 baseline the set bump verifies the preceding package tags at one commit,
+   preserves historical pages with only release-link updates, and reserves one
+   slot for the new page and one for the following simulation. It keeps any larger
+   approved allowance. Byte and whole-package limits still apply. The forecast
+   uses an empty following release and reports provisional pack limits. Confirm
+   sizes on the cold packs. Below 10% or ten typical additions, plan capacity.
+   Below 5% or two additions, report the shortfall in the preparation PR and
+   seek a separate compatibility decision before changing delivery or byte caps.
+   The 1.18–1.27 sample adds about 2025 compressed bytes per median release.
+   Before the bump, the preflight refuses an upgrade page above
    `pack.upgrade.maxPageBytes` in core's `release-gates.json`, or one that would take
    the committed versioned pages over the `pack.upgrade` class caps. Prepare the next set version, above every version npm holds, with
    `npm run release:bump -- --set <version>` in a reviewed ordinary PR, either
@@ -476,7 +553,23 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    It needs the Node version in `.nvmrc` and the npm version in the
    `packageManager` field, which the script requires exactly, and read access to
    the npm registry for third-party dependencies; it publishes nothing. Commit
-   the copied snapshot.
+   the copied snapshot only after verifying that it came from this extraction.
+   Run the following in order on the preparation branch. Commit the generated
+   changes with the snapshot, check for unchanged historical pins, then repeat
+   the checks and cold qualification on the final clean head and integration.
+
+   ```sh
+   node scripts/packages/starter-carrier-digests.mjs
+   node scripts/generate-outcome-projection-cli.ts --write
+   node scripts/source-release-preparation.ts --write
+   node scripts/packages/starter-carrier-digests.mjs --check
+   node scripts/generate-outcome-projection-cli.ts --check
+   node scripts/source-release-preparation.ts --check
+   node scripts/packages/starter-carrier.ts check-tagged
+   node scripts/packages/starter-carrier.ts verify-committed
+   ```
+
+   Never use a bootstrap refusal as passing proof or edit a frozen set.
    Against a current snapshot, the same command continues into the adjacent
    upgrade proof instead. Every set needs a snapshot, patches included. Recheck
    the registry version before dispatch; a conflict requires a reviewed repair.
@@ -584,8 +677,20 @@ determines the publishable set. Source snapshots are separate. The sequence is:
 6. Observe package-workflow success and verify the exact registry version,
    integrity and provenance before offering adoption. A release success alone
    cannot prove npm success.
-7. After a publication-triggered qualification passes, download
-   `starter-inputs-patch` from the same run and apply it with `git apply` in a fresh contribution worktree
+7. After a successful first attempt, fetch the published tag and start in a
+   clean contribution worktree at the current main commit. Run
+   `node scripts/packages/starter-carrier.ts prepare-from-run <tag> <run-id>`.
+   Use a trusted system installation of GitHub CLI in `/usr/bin` or
+   `/usr/local/bin`, Homebrew in `/opt/homebrew/bin` on macOS, or
+   `C:\Program Files\GitHub CLI` on Windows. Only GitHub CLI lookup ignores PATH.
+   This downloads the registry tutorial receipt and carrier from the same
+   run, checks the tag commit and generates the pair and inventories locally.
+   It leaves existing identical inputs untouched. Reconcile any existing
+   contribution for this tag and commit before opening a PR. Keep full CI
+   for both generated and mixed changes. No check is waived by the generator.
+   A rerun needs manual artifact provenance verification because names can
+   refer to different attempts. As a fallback after verifying the attempt,
+   download `starter-inputs-patch` from the same run and apply it with `git apply` in a fresh contribution worktree
    based on `main`. The patch contains the original manifest and lock plus
    both inventory updates. If the branch has moved and the patch no longer
    applies, or if you ran qualification manually, use the original
@@ -601,7 +706,16 @@ workflow runs trusted default-branch code after checking the release tag's
 commit against the completed publication run. A maintainer may also dispatch
 it from the default branch for an existing core release tag. The tutorial
 reads the tagged page and waits up to thirty minutes for the matching npm set;
-automatic runs also require core's `latest` to match. The tutorial is blocking
+automatic runs also require core's `latest` to match.
+Each pass checks up to three packages concurrently and requires all predicates
+to hold in that pass. Read `npmVisibility` log rows by package and probe.
+The first success and last preceding failure bound observed visibility.
+Times start at polling. Join publisher completion timestamps separately when
+available. The same runner warms the pinned PostgreSQL image in parallel
+and checks its digest again before starting the service. Compare the
+`registrySetup` durations for overlap. A failed warmup still requires the
+normal pinned pull. Never start the consumer from a partial response.
+The tutorial is blocking
 after two green release runs: a failure fails its own workflow run and reports
 to the maintainer; a propagation timeout warns and defers the tutorial. It runs
 after publication and cannot affect it. The separate `exact-set-qualification`
