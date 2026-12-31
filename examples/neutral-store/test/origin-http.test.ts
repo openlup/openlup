@@ -572,13 +572,16 @@ test('lifecycle install --target and restore --runtime-role validate arguments b
     assert.notEqual(badTarget.status, 0);
     assert.match(badTarget.stderr, /starter_external_install_target_invalid/u);
 
-    for (const extraArgs of [[], ['--bootstrap-login', 'postgres']]) {
-      const renderNoBootstrap = await children.run(process.execPath, [
+    for (const [targetName, extraArgs] of [
+      ['render', []], ['render', ['--bootstrap-login', 'postgres']],
+      ['rds', []], ['rds', ['--bootstrap-login', 'rdsadmin']],
+    ] as const) {
+      const noBootstrap = await children.run(process.execPath, [
         'lifecycle.mjs', 'install', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db',
-        '--target', 'render', '--runtime-login', 'rt', '--restore-login', 'rs', ...extraArgs,
+        '--target', targetName, '--runtime-login', 'rt', '--restore-login', 'rs', ...extraArgs,
       ], { cwd: directory, env: { PATH: env.PATH ?? '' } });
-      assert.notEqual(renderNoBootstrap.status, 0, extraArgs.join(' '));
-      assert.match(renderNoBootstrap.stderr, /starter_external_install_roles_required/u, extraArgs.join(' '));
+      assert.notEqual(noBootstrap.status, 0, `${targetName} ${extraArgs.join(' ')}`);
+      assert.match(noBootstrap.stderr, /starter_external_install_roles_required/u, `${targetName} ${extraArgs.join(' ')}`);
     }
 
     // Env-only OPENLUP_INSTALL_TARGET enters external installation (never falling through to Compose).

@@ -882,6 +882,11 @@ export async function bootstrapExternalPostgres(config: StoreConfig, options: Ex
       'Render managed PostgreSQL installation requires --bootstrap-login or OPENLUP_BOOTSTRAP_ROLE to name the Render-provisioned database owner role (distinct from postgres).',
       'On Render managed PostgreSQL 16, postgres is a trusted control-plane role and cannot also be the bootstrap login.',
       'Set OPENLUP_BOOTSTRAP_ROLE (or pass --bootstrap-login <role>) to the Render-provisioned owner role that created the OpenLup roles.', 'Repeat `./lifecycle install`.');
+  if (target === 'rds' && (!bootstrapOverride || bootstrapOverride === 'rdsadmin'))
+    throw refusal('starter_external_install_roles_required', '--bootstrap-login',
+      'RDS PostgreSQL installation requires --bootstrap-login or OPENLUP_BOOTSTRAP_ROLE to name the RDS master role (distinct from rdsadmin).',
+      'On RDS PostgreSQL 16, rdsadmin is a trusted control-plane role and cannot also be the bootstrap login.',
+      'Set OPENLUP_BOOTSTRAP_ROLE (or pass --bootstrap-login <role>) to the RDS bootstrap role that created the OpenLup roles.', 'Repeat `./lifecycle install`.');
   const migrations = await import('@openlup/platform/migrations');
   if (typeof migrations.createPlatformPostgresMigrationRunner !== 'function'
     || (target === 'render' && !Array.isArray(migrations.renderControlRoles))

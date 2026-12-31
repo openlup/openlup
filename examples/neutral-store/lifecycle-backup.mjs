@@ -576,6 +576,7 @@ async function reconcileExternalRuntimeGrants(db, facts, databaseName, runtimeRo
     ) AS has_admin,
     count(m.roleid)::int AS edge_count,
     count(m.roleid) FILTER (WHERE m.grantor <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user))::int AS other_grantor_edges,
+    coalesce(array_agg(DISTINCT pg_catalog.pg_get_userbyid(m.grantor)::text ORDER BY pg_catalog.pg_get_userbyid(m.grantor)::text) FILTER (WHERE m.roleid IS NOT NULL), ARRAY[]::text[]) AS grantors,
     coalesce(bool_or(m.admin_option), false) AS has_admin_opt,
     coalesce(bool_or(m.inherit_option), false) AS has_inherit_opt,
     coalesce(bool_or(m.set_option), false) AS has_set_opt
@@ -603,7 +604,9 @@ async function reconcileExternalRuntimeGrants(db, facts, databaseName, runtimeRo
     const finalState = await readGroupState(spec.group);
     if (!isExact(finalState, spec)) {
       const groupIdent = pg.escapeIdentifier(spec.group);
-      if (finalState?.edge_count > 0) missingSql.push(`REVOKE ${groupIdent} FROM ${runtimeIdent};`);
+      for (const grantor of Array.isArray(finalState?.grantors) ? finalState.grantors : []) {
+        missingSql.push(`REVOKE ${groupIdent} FROM ${runtimeIdent} GRANTED BY ${pg.escapeIdentifier(String(grantor))};`);
+      }
       missingSql.push(`GRANT ${groupIdent} TO ${runtimeIdent} WITH ADMIN FALSE, INHERIT ${spec.inherit ? 'TRUE' : 'FALSE'}, SET TRUE;`);
     }
   }
