@@ -27758,6 +27758,10 @@
       "class": "public-output"
     },
     {
+      "path": "src/domains/commerce/quotePrimitives.ts",
+      "class": "public-output"
+    },
+    {
       "path": "src/domains/commerce/quotePromotionEvidence.ts",
       "class": "public-output"
     },
@@ -30583,6 +30587,10 @@
     },
     {
       "path": "src/pages/account/recoveryErrorCopy.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "src/pages/account/subscriptionActionKey.ts",
       "class": "public-output"
     },
     {

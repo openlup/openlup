@@ -11,21 +11,24 @@ describe("subscription reference API", () => {
     const catalog = {
       contractVersion: "catalog.sellable.v1",
       profile: { id: "local", brand: "Reference", country: "PL", currency: "USD", locale: "en", timezone: "UTC" },
-      items: [{ sku: "NORTHSTAR-REFILL-001", title: "Refill", unitPrice: { amountMinor: 1490, currency: "USD" }, permittedPurchaseModes: ["subscription"] }],
+      items: [{ sku: "NORTHSTAR:REFILL-001", title: "Refill", unitPrice: { amountMinor: 1490, currency: "USD" }, permittedPurchaseModes: ["subscription"] }],
     };
     const checkout = { version: "commerce.reference_checkout.v1", orderId: crypto.randomUUID(), clientId: crypto.randomUUID(), paymentIntentId: crypto.randomUUID(), paymentAttemptId: crypto.randomUUID(), paymentStatus: "succeeded", paymentAttemptStatus: "succeeded", replayed: false, total: { amountMinor: 1490, currency: "USD" } };
     const fetcher = vi.fn().mockResolvedValueOnce(response(catalog)).mockImplementation(async () => response(checkout));
     vi.stubGlobal("fetch", fetcher);
-    expect((await loadReferenceItems()).items[0]?.sku).toBe("NORTHSTAR-REFILL-001");
+    expect((await loadReferenceItems()).items[0]?.sku).toBe("NORTHSTAR:REFILL-001");
     const request = { command: {
       version: "commerce.checkout_command.v1" as const,
       idempotencyKey: "reference:fixed-key-123",
       mode: "subscription" as const,
-      lines: [{ sku: "NORTHSTAR-REFILL-001", quantity: 1 }],
+      lines: [{ sku: "NORTHSTAR:REFILL-001", quantity: 1 }],
       customer: { firstName: "A", lastName: "Buyer", email: "a@example.com", phone: "123456789" },
       shippingAddress: { street: "Example 1", postalCode: "00-001", city: "Warsaw", country: "PL" },
       currency: "USD", cadenceDays: 28,
     } };
+    expect(() => createReferenceSubscription({
+      command: { ...request.command, lines: [{ sku: "invalid/sku", quantity: 1 }] },
+    })).toThrow();
     expect((await createReferenceSubscription(request)).paymentStatus).toBe("succeeded");
     expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/bff/catalog/items", "/api/bff/commerce/checkouts"]);
     expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual(request);
