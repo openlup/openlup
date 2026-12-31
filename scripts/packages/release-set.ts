@@ -29,7 +29,7 @@ export function releaseStatus(progress: Progress, now = Date.now()) {
   if (!events.length || events.some((event, index) => event.stage !== stages[index]
     || (event.duration !== undefined && (!Number.isFinite(event.duration) || event.duration < 0))
     || (index > 2 && (!Number.isSafeInteger(event.run) || !Number.isSafeInteger(event.attempt) || !(event.run! > 0) || !(event.attempt! > 0))))) {
-    throw new Error("invalid release history");
+    throw new Refusal("invalid release history");
   }
   const approval = events.find(event => event.stage === "observeApproval");
   const published = events.find(event => event.stage === "publish");
@@ -40,7 +40,7 @@ export function releaseStatus(progress: Progress, now = Date.now()) {
     || (registry && registry.run === published?.run)
     || (qualified && (qualified.run === registry?.run || qualified.run === published?.run
       || events.slice(stages.indexOf("qualification")).some(event => event.run !== qualified.run || event.attempt !== qualified.attempt)))) {
-    throw new Error("invalid release history");
+    throw new Refusal("invalid release history");
   }
   const completed = [...new Set(events.map(event => event.stage))];
   const pending = stages.filter(stage => !completed.includes(stage));
@@ -50,7 +50,7 @@ export function releaseStatus(progress: Progress, now = Date.now()) {
   const timings = { elapsed: end - first, machine: 0, queue: 0, agent: 0, registry: 0, human: 0, unknown: 0 };
   let at = first;
   for (const event of events) {
-    if (!lanes.includes(event.lane) || !stages.includes(event.stage) || !Number.isSafeInteger(event.at) || event.at < at || event.at > now) throw new Error("invalid timeline");
+    if (!lanes.includes(event.lane) || !stages.includes(event.stage) || !Number.isSafeInteger(event.at) || event.at < at || event.at > now) throw new Refusal("invalid timeline");
     const span = event.at - at;
     const attributed = Math.min(span, event.duration ?? span);
     timings[event.lane] += attributed;
@@ -75,7 +75,11 @@ function owner(directory: string) {
 
 export function withWriter<T>(directory: string, operation: () => T): T {
   const lock = join(directory, ".release-writer");
-  mkdirSync(lock, { mode: 0o700 });
+  try { mkdirSync(lock, { mode: 0o700 }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Refusal("writer active");
+    throw error;
+  }
   try { return operation(); } finally { rmdirSync(lock); }
 }
 
@@ -87,34 +91,34 @@ type Observation = { path: string; event: string; head_branch: string; head_sha:
 
 export function checkObservation(progress: Progress, stage: Stage, observed: Observation, reconcile: (sha: string) => void) {
   const workflow = (name: string) => observed.path === ".github/workflows/" + name + ".yml";
-  if (stage !== "observeApproval" && observed.conclusion !== "success") throw new Error("run incomplete");
+  if (stage !== "observeApproval" && observed.conclusion !== "success") throw new Refusal("run incomplete");
   if (stage === "observeApproval" || stage === "publish") {
-    if (!workflow("publish-package") || observed.event !== "workflow_dispatch" || observed.head_branch !== "main") throw new Error("dispatch mismatch");
+    if (!workflow("publish-package") || observed.event !== "workflow_dispatch" || observed.head_branch !== "main") throw new Refusal("dispatch mismatch");
     if (stage === "observeApproval") {
       if (observed.head_sha !== progress.dispatchMain) reconcile(observed.head_sha);
       progress.actualMain = observed.head_sha;
     } else {
       const approval = progress.events.find(event => event.stage === "observeApproval");
-      if (observed.head_sha !== progress.actualMain || observed.id !== approval?.run || observed.run_attempt < approval.attempt!) throw new Error("different dispatch");
+      if (observed.head_sha !== progress.actualMain || observed.id !== approval?.run || observed.run_attempt < approval.attempt!) throw new Refusal("different dispatch");
     }
   } else if (stage === "registry") {
     if (!workflow("publish-packages") || observed.event !== "release" || observed.head_sha !== progress.target
-      || observed.head_branch !== "openlup-core-v" + progress.set) throw new Error("wrong core publisher");
+      || observed.head_branch !== "openlup-core-v" + progress.set) throw new Refusal("wrong core publisher");
   } else {
     if (!workflow("registry-tutorial") || !["workflow_run", "workflow_dispatch"].includes(observed.event)
-      || observed.head_branch !== "main") throw new Error("wrong qualification workflow");
+      || observed.head_branch !== "main") throw new Refusal("wrong qualification workflow");
     const qualification = progress.events.find(event => event.stage === "qualification");
-    if (qualification && (qualification.run !== observed.id || qualification.attempt !== observed.run_attempt)) throw new Error("different qualification");
+    if (qualification && (qualification.run !== observed.id || qualification.attempt !== observed.run_attempt)) throw new Refusal("different qualification");
   }
 }
 
 export function stableRead(directory: string, load: () => Progress, verify: (progress: Progress) => void) {
   const locked = () => existsSync(join(directory, ".release-writer"));
-  if (locked()) throw new Error("writer active");
+  if (locked()) throw new Refusal("writer active");
   const progress = load();
   const before = JSON.stringify(progress);
   verify(progress);
-  if (locked() || JSON.stringify(load()) !== before || locked()) throw new Error("writer active");
+  if (locked() || JSON.stringify(load()) !== before || locked()) throw new Refusal("writer active");
   return releaseStatus(progress);
 }
 
@@ -124,25 +128,33 @@ export function operator(root: string, args: string[]) {
     run: { type: "string" }, attempt: { type: "string" }, summary: { type: "boolean" },
   } });
   const action = positionals[0] ?? "status";
-  if (positionals.length > 1 || !["plan", "prepare", "run", "resume", "verify", "status"].includes(action)) throw new Error("unknown action");
-  if (values.event !== undefined && !["run", "resume"].includes(action)) throw new Error("unexpected checkpoint");
+  if (positionals.length > 1 || !["plan", "prepare", "run", "resume", "verify", "status"].includes(action)) throw new Refusal("unknown action");
+  if (values.event !== undefined && !["run", "resume"].includes(action)) throw new Refusal("unexpected checkpoint");
   const started = Date.now(), clock = performance.now();
-  if ((action === "plan" || values.version !== undefined) && !RELEASE_VERSION.test(values.version ?? "")) throw new Error("invalid set version");
+  if ((action === "plan" || values.version !== undefined) && !RELEASE_VERSION.test(values.version ?? "")) throw new Refusal("invalid set version");
   if (action === "plan") return forecastSet(root, values.version ?? "");
-  if (!values.record) throw new Error("record required");
+  if (!values.record) throw new Refusal("record required");
+  if (!existsSync(values.record)) throw new Refusal("missing directory");
   const dir = realpathSync(values.record);
   const local = realpathSync(root);
-  if (dir === local || dir.startsWith(local + sep) || (lstatSync(dir).mode & 0o077)) throw new Error("use a private directory outside the checkout");
+  if (!lstatSync(dir).isDirectory() || dir === local || dir.startsWith(local + sep) || (lstatSync(dir).mode & 0o077)) throw new Refusal("use a private directory outside the checkout");
   const api = (path: string) => JSON.parse(execFileSync("gh", ["api", "repos/openlup/openlup/" + path], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
   const file = join(dir, "progress.json");
-  if (existsSync(file) && !lstatSync(file).isFile()) throw new Error("invalid progress file");
+  if (existsSync(file) && !lstatSync(file).isFile()) throw new Refusal("invalid progress file");
   const load = (): Progress => {
-    const progress: Progress = JSON.parse(readFileSync(file, "utf8"));
-    if (progress.schemaVersion !== 1 || !RELEASE_VERSION.test(progress.set) || !progress.events.length
-      || (values.version && values.version !== progress.set)) throw new Error("record mismatch");
-    if (progress.events.length > 1 && (!progress.evidence || !progress.target || !progress.policy)) throw new Error("missing candidate binding");
-    if (progress.events.length > 2 && (!progress.dispatchMain || !progress.authorityPR)) throw new Error("missing dispatch binding");
-    releaseStatus(progress);
+    if (!existsSync(file)) throw new Refusal("missing progress");
+    const bytes = readFileSync(file, "utf8");
+    let progress: Progress;
+    try {
+      progress = JSON.parse(bytes);
+      if (progress.schemaVersion !== 1 || typeof progress.set !== "string" || !RELEASE_VERSION.test(progress.set)
+        || !Array.isArray(progress.events) || !progress.owner || !progress.base || !progress.previousTag) throw new Refusal("record mismatch");
+      if (progress.events.length > 1 && (!progress.evidence || !progress.target || !progress.policy)) throw new Refusal("record mismatch");
+      if (progress.events.length > 2 && (!progress.dispatchMain || !progress.authorityPR)) throw new Refusal("record mismatch");
+      if (progress.events.length > 3 && !progress.actualMain) throw new Refusal("record mismatch");
+      releaseStatus(progress);
+    } catch { throw new Refusal("record mismatch"); }
+    if (values.version !== undefined && values.version !== progress.set) throw new Refusal("version disagreement");
     return progress;
   };
   const save = (progress: Progress) => {
@@ -156,7 +168,7 @@ export function operator(root: string, args: string[]) {
     const dispatch = candidateDispatch(root, dir);
     const candidate = JSON.parse(readFileSync(join(dir, "candidate.json"), "utf8"));
     if (dispatch.version !== progress.set || progress.previousTag !== candidate.previousTag
-      || (progress.target && progress.target !== dispatch.target_commit) || (progress.evidence && progress.evidence !== evidence(dir))) throw new Error("candidate drift");
+      || (progress.target && progress.target !== dispatch.target_commit) || (progress.evidence && progress.evidence !== evidence(dir))) throw new Refusal("candidate drift");
     return dispatch.target_commit;
   };
   if (!["prepare", "run", "resume"].includes(action ?? "")) {
@@ -166,32 +178,33 @@ export function operator(root: string, args: string[]) {
   }
   return withWriter(dir, () => {
     if (action === "prepare" && !existsSync(file)) {
-      const set = values.version ?? "";
+      if (!values.version) throw new Refusal("missing version");
+      const set = values.version;
       forecastSet(root, set);
       return save({ schemaVersion: 1, owner: owner(dir), set, previousTag: previousCoreTag(root)!, base: git(root, "rev-parse", "HEAD"),
         events: [{ stage: "prepare", at: started, lane: "unknown" }] });
     }
     const progress = load();
-    if (progress.owner !== owner(dir)) throw new Error("read-only replica");
+    if (progress.owner !== owner(dir)) throw new Refusal("read-only replica");
     const status = releaseStatus(progress);
-    if (values.event !== undefined && (status.phase === "candidate" || status.phase === "complete" || values.event !== status.phase)) throw new Error("unexpected checkpoint");
+    if (values.event !== undefined && (status.phase === "candidate" || status.phase === "complete" || values.event !== status.phase)) throw new Refusal("unexpected checkpoint");
     if (action === "prepare") return status;
     if (status.phase === "candidate") {
       const target = git(root, "rev-parse", "HEAD");
-      if (git(root, "rev-parse", "--abbrev-ref", "HEAD") !== "HEAD" || git(root, "status", "--porcelain")) throw new Error("reviewed detached candidate required");
+      if (git(root, "rev-parse", "--abbrev-ref", "HEAD") !== "HEAD" || git(root, "status", "--porcelain", "--untracked-files=normal")) throw new Refusal("reviewed detached candidate required");
       const manifest = join(dir, "packs/packages-manifest.json");
       if (!existsSync(join(dir, "candidate.json"))) {
         const preparationPR = Number(values.pr);
-        if (!Number.isSafeInteger(preparationPR) || preparationPR <= 0) throw new Error("preparation PR required");
+        if (!Number.isSafeInteger(preparationPR) || preparationPR <= 0) throw new Refusal("preparation PR required");
         const pr = JSON.parse(execFileSync("gh", ["pr", "view", String(preparationPR), "--repo", "openlup/openlup",
-          "--json", "state,baseRefName,mergeCommit"], { encoding: "utf8" }));
-        if (pr.state !== "MERGED" || pr.baseRefName !== "main" || pr.mergeCommit?.oid !== target) throw new Error("wrong integration");
+          "--json", "state,baseRefName,mergeCommit"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+        if (pr.state !== "MERGED" || pr.baseRefName !== "main" || pr.mergeCommit?.oid !== target) throw new Refusal("wrong integration");
         const notesSha256 = digest(readFileSync(join(dir, "notes.md")));
         forecastSet(root, progress.set);
         if (!existsSync(join(dir, "packs"))) {
           mkdirSync(join(dir, "packs"), { mode: 0o700 });
           execFileSync("npm", ["run", "packages:check", "--", "--cold", "--out", join(dir, "packs"), "--release-set", progress.set],
-            { cwd: root, stdio: ["ignore", 2, 2] });
+            { cwd: root, stdio: "ignore" });
         }
         const packs = readCurrentPackManifest(root, manifest, target);
         const packages = Object.fromEntries([...packs].map(([name, pack]) => [name, pack.sha256]));
@@ -200,12 +213,12 @@ export function operator(root: string, args: string[]) {
       }
       const candidate = JSON.parse(readFileSync(join(dir, "candidate.json"), "utf8"));
       if (candidate.target !== target || candidate.version !== progress.set || candidate.previousTag !== progress.previousTag
-        || digest(readFileSync(join(dir, "notes.md"))) !== candidate.notesSha256) throw new Error("candidate mismatch");
+        || digest(readFileSync(join(dir, "notes.md"))) !== candidate.notesSha256) throw new Refusal("candidate mismatch");
       readCurrentPackManifest(root, manifest, target);
       if (!existsSync(join(dir, "qualification.json"))) {
         forecastSet(root, progress.set);
         execFileSync(process.execPath, ["scripts/packages/exact-set-qualification.mjs", "openlup-core-v" + progress.set,
-          target, join(dir, "qualification.json"), "--candidate", manifest], { cwd: root, stdio: ["ignore", 2, 2] });
+          target, join(dir, "qualification.json"), "--candidate", manifest], { cwd: root, stdio: "ignore" });
       }
       progress.target = verify(progress);
       progress.evidence = evidence(dir);
@@ -217,37 +230,38 @@ export function operator(root: string, args: string[]) {
       const lane = (values.lane ?? "unknown") as Lane;
       const stage = values.event as Stage;
       const run = Number(values.run), attempt = Number(values.attempt);
-      if (stage !== status.phase || !lanes.includes(lane)) throw new Error("unexpected checkpoint");
+      if (stage !== status.phase) throw new Refusal("unexpected checkpoint");
+      if (!lanes.includes(lane)) throw new Refusal("invalid lane");
       if (stage === "dispatchIntent") {
-        if (action !== "run") throw new Error("explicit dispatch intent required");
+        if (action !== "run") throw new Refusal("explicit dispatch intent required");
         const { preparationPR } = JSON.parse(readFileSync(join(dir, "candidate.json"), "utf8"));
         const pr = api("pulls/" + preparationPR);
-        if (!pr.merged || pr.base?.ref !== "main" || pr.merge_commit_sha !== progress.target) throw new Error("unverified preparation PR");
+        if (!pr.merged || pr.base?.ref !== "main" || pr.merge_commit_sha !== progress.target) throw new Refusal("unverified preparation PR");
         const main = assertOnFreshMain(root, progress.target!);
         for (const context of REQUIRED_CONTEXTS) {
           const runs = api("commits/" + progress.target + "/check-runs?check_name=" + context + "&filter=latest&per_page=100");
-          if (!contextPassed(runs)) throw new Error("candidate checks incomplete");
+          if (!contextPassed(runs)) throw new Refusal("candidate checks incomplete");
         }
         for (const workflow of RELEASE_WORKFLOWS) {
           for (const active of ACTIVE_RUN_STATUSES) {
             const runs = api("actions/workflows/" + workflow + "/runs?status=" + active + "&per_page=1");
-            if (!Array.isArray(runs.workflow_runs) || runs.workflow_runs.length || runs.total_count !== 0) throw new Error("release in flight");
+            if (!Array.isArray(runs.workflow_runs) || runs.workflow_runs.length || runs.total_count !== 0) throw new Refusal("release in flight");
           }
         }
-        if (api("commits/main").sha !== main) throw new Error("refresh dispatch main");
+        if (api("commits/main").sha !== main) throw new Refusal("refresh dispatch main");
         progress.dispatchMain = main;
         progress.authorityPR = preparationPR;
         progress.events.push({ stage, lane, at: Date.now() });
       } else {
-        if (!Number.isSafeInteger(run) || run <= 0 || !Number.isSafeInteger(attempt) || attempt <= 0) throw new Error("verified run and attempt required");
+        if (!Number.isSafeInteger(run) || run <= 0 || !Number.isSafeInteger(attempt) || attempt <= 0) throw new Refusal("verified run and attempt required");
         const observed = api("actions/runs/" + run);
         if (observed.id !== run || observed.run_attempt !== attempt || observed.repository?.full_name !== "openlup/openlup"
-          || observed.head_repository?.full_name !== "openlup/openlup") throw new Error("run or attempt mismatch");
+          || observed.head_repository?.full_name !== "openlup/openlup") throw new Refusal("run or attempt mismatch");
         checkObservation(progress, stage, observed, sha => {
-          if (!/^[a-f0-9]{40}$/u.test(sha)) throw new Error("dispatch mismatch");
+          if (!/^[a-f0-9]{40}$/u.test(sha)) throw new Refusal("dispatch mismatch");
           const fresh = assertOnFreshMain(root, progress.target!);
           const lineage = git(root, "rev-list", "--first-parent", fresh).split("\n");
-          if (!lineage.includes(sha) || lineage.indexOf(sha) > lineage.indexOf(progress.dispatchMain!)) throw new Error("dispatch outside main");
+          if (!lineage.includes(sha) || lineage.indexOf(sha) > lineage.indexOf(progress.dispatchMain!)) throw new Refusal("dispatch outside main");
           assertOnFreshMain(root, sha);
         });
         progress.events.push({ stage, lane, at: Date.now(), run, attempt });
@@ -257,29 +271,66 @@ export function operator(root: string, args: string[]) {
   });
 }
 
-// Allow only fixed recovery codes. Child process errors can contain private paths and inputs.
-export function recovery(error: unknown): [string, string] {
-  const code = (error as NodeJS.ErrnoException)?.code;
+// A local refusal cannot compile without an explicit, safe recovery instruction.
+const remedies = {
+  "unknown action": ["invalidArguments", "checkUsage"],
+  "invalid set version": ["invalidVersion", "chooseStableVersion"],
+  "missing version": ["missingVersion", "provideVersion"],
+  "version disagreement": ["versionMismatch", "checkVersionAndDirectory"],
+  "record required": ["missingRecord", "provideRecord"],
+  "missing directory": ["missingDirectory", "locatePrivateDirectory"],
+  "missing progress": ["missingProgress", "checkDirectoryOrPrepare"],
+  "use a private directory outside the checkout": ["unsafeDirectory", "usePrivateRecordOutsideCheckout"],
+  "invalid progress file": ["unsafeProgress", "checkRegularProgressFile"],
+  "record mismatch": ["invalidRecord", "verifyRecordAndBackup"],
+  "invalid release history": ["invalidHistory", "verifyRunHistory"],
+  "invalid timeline": ["invalidTimeline", "checkClockAndTimeline"],
+  "writer active": ["writerBusy", "reconcileWriter"],
+  "read-only replica": ["replica", "resumeOnOriginalHost"],
+  "reviewed detached candidate required": ["checkoutRequired", "useCleanDetachedIntegration"],
+  "preparation PR required": ["missingPreparationPR", "providePreparationPR"],
+  "wrong integration": ["integrationMismatch", "checkPreparationMergeCommit"],
+  "unverified preparation PR": ["unverifiedPR", "checkPreparationMergeCommit"],
+  "candidate drift": ["candidateChanged", "verifyFrozenInputs"],
+  "candidate mismatch": ["candidateChanged", "verifyFrozenInputs"],
+  "unexpected checkpoint": ["wrongPhase", "status"],
+  "invalid lane": ["invalidLane", "selectTimingLane"],
+  "explicit dispatch intent required": ["intentRequiresRun", "useRunForAuthorizedIntent"],
+  "candidate checks incomplete": ["checksIncomplete", "inspectCandidateChecks"],
+  "release in flight": ["activeRelease", "reconcileDispatch"],
+  "refresh dispatch main": ["mainDrift", "auditMain"],
+  "verified run and attempt required": ["missingRun", "provideRunAndAttempt"],
+  "run or attempt mismatch": ["runMismatch", "reconcileRun"],
+  "run incomplete": ["runIncomplete", "inspectWorkflowResult"],
+  "dispatch mismatch": ["dispatchMismatch", "reconcileDispatch"],
+  "dispatch outside main": ["dispatchRevisionMismatch", "auditMain"],
+  "different dispatch": ["dispatchChanged", "reconcileDispatch"],
+  "wrong core publisher": ["publisherMismatch", "checkCorePublisher"],
+  "wrong qualification workflow": ["workflowMismatch", "checkTutorialRun"],
+  "different qualification": ["qualificationChanged", "checkTutorialRunAndAttempt"],
+} as const;
+
+export class Refusal extends Error {
+  readonly key: keyof typeof remedies;
+  constructor(key: keyof typeof remedies) { super(key); this.key = key; }
+}
+
+export function recovery(error: unknown): readonly [string, string] {
+  if (error instanceof Refusal) return remedies[error.key];
+  const failure = error as NodeJS.ErrnoException & { status?: number | null; signal?: string };
+  if (failure?.cause instanceof Error && failure.cause !== error) return recovery(failure.cause);
+  if (failure?.status !== undefined || failure?.signal || failure?.syscall?.startsWith("spawn")) return ["commandFailed", "checkCommandAndAccess"];
+  if (failure?.code === "ENOENT") return ["missingInput", "checkRequiredFiles"];
+  if (failure?.code === "EEXIST") return ["existingInput", "reconcileExistingEvidence"];
+  if (failure?.code?.startsWith("ERR_PARSE_ARGS")) return ["invalidArguments", "checkUsage"];
   const message = error instanceof Error ? error.message : "";
-  if (code === "EEXIST" || message === "writer active") return ["writerBusy", "reconcileWriter"];
-  if (code === "ENOENT") return ["missingInput", "restoreInputs"];
-  if (message === "invalid set version") return ["invalidVersion", "chooseStableVersion"];
   if (message.startsWith("forecast requires")) return ["priorSetOrVersion", "checkTagsAndVersion"];
   if (message.startsWith("forecast version")) return ["preparedVersionMismatch", "checkPreparedSet"];
   if (message.startsWith("upgrade capacity")) return ["capacityExceeded", "inspectUpgradeForecast"];
-  if (message === "record required") return ["missingRecord", "provideRecord"];
-  if (message.startsWith("use a private directory")) return ["unsafeDirectory", "usePrivateRecordOutsideCheckout"];
-  if (message === "read-only replica") return ["replica", "resumeOnOriginalHost"];
-  if (message === "release in flight") return ["activeRelease", "reconcileDispatch"];
-  if (message === "candidate checks incomplete") return ["checksIncomplete", "inspectCandidateChecks"];
-  if (message === "refresh dispatch main" || message.startsWith("release gate:")) return ["mainDrift", "auditMain"];
-  if (/^(?:candidate |reviewed notes|invalid previous set|schema qualification|detached|detach |wrong integration|unverified preparation)/u.test(message)) return ["candidateChanged", "verifyFrozenInputs"];
-  if (/^(?:invalid release history|invalid timeline|record mismatch|missing .*binding)/u.test(message)) return ["invalidRecord", "restoreRecord"];
-  if (/^(?:dispatch|run |different |wrong |verified run)/u.test(message)) return ["runMismatch", "reconcileRun"];
-  if (message === "unexpected checkpoint") return ["wrongPhase", "status"];
-  if (message === "unknown action" || code?.startsWith("ERR_PARSE_ARGS")) return ["invalidArguments", "checkUsage"];
-  if ((error as { status?: number })?.status) return ["commandFailed", "checkCommandAndAccess"];
-  return ["unverifiedInputs", "verifyInputsAndEvidence"];
+  if (message.startsWith("release gate:")) return ["gateRefusal", "auditMainAndChecks"];
+  if (/^(?:reviewed notes|invalid previous set|schema qualification|detached|detach |candidate )/u.test(message)) return ["candidateChanged", "verifyFrozenInputs"];
+  if (error instanceof SyntaxError) return ["invalidEvidence", "inspectEvidenceAndRunResponse"];
+  return ["unverifiedInputs", "checkManifestNotesAndQualification"];
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

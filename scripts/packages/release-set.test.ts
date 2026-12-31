@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { checkObservation, operator, recovery, releaseStatus, stableRead, withWriter } from "./release-set.ts";
+import { checkObservation, operator, recovery, Refusal, releaseStatus, stableRead, withWriter } from "./release-set.ts";
 
 vi.mock("./release-docs-pass.ts", () => ({ forecastSet: () => ({}), previousCoreTag: () => "openlup-core-v1.26.0" }));
 
@@ -48,10 +48,45 @@ describe("release operator", () => {
       expect(result.status).toBe(1);
       expect(JSON.parse(result.stdout)).toMatchObject({ state: "blocked", reason, nextAction });
     }
-    expect(recovery(new Error("release in flight"))[1]).toBe("reconcileDispatch");
-    expect(recovery(new Error("candidate checks incomplete"))[1]).toBe("inspectCandidateChecks");
+    expect(recovery(new Refusal("release in flight"))[1]).toBe("reconcileDispatch");
+    expect(recovery(new Refusal("candidate checks incomplete"))[1]).toBe("inspectCandidateChecks");
     expect(recovery(new Error("reviewed notes changed"))[1]).toBe("verifyFrozenInputs");
     expect(recovery(new Error("private input"))).not.toContain("private input");
+  });
+
+  it("gives a specific remedy at each candidate prerequisite and isolates child errors", () => {
+    expect(recovery(new Refusal("reviewed detached candidate required"))[1]).toBe("useCleanDetachedIntegration");
+    expect(recovery(new Refusal("preparation PR required"))[1]).toBe("providePreparationPR");
+    expect(recovery(new Refusal("explicit dispatch intent required"))[1]).toBe("useRunForAuthorizedIntent");
+    expect(recovery(new Refusal("verified run and attempt required"))[1]).toBe("provideRunAndAttempt");
+    expect(recovery(new Refusal("invalid lane"))[1]).toBe("selectTimingLane");
+    expect(recovery({ code: "EEXIST" })[0]).toBe("existingInput");
+    const missing = Object.assign(new Error("private"), { code: "ENOENT", syscall: "spawnSync gh" });
+    expect(recovery(new Error("wrapped", { cause: missing }))[0]).toBe("commandFailed");
+    expect(recovery(new SyntaxError("private"))[0]).toBe("invalidEvidence");
+  });
+
+  it("keeps a valid record byte-identical across a mistaken version and corrected CLI invocation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "set-cli-"));
+    const cli = (...args: string[]) => {
+      const result = spawnSync(process.execPath, ["scripts/packages/release-set.ts", ...args, "--record", dir], { encoding: "utf8" });
+      expect(result.stderr).toBe("");
+      return JSON.parse(result.stdout);
+    };
+    try {
+      expect(cli("prepare")).toMatchObject({ nextAction: "provideVersion" });
+      operator(process.cwd(), ["prepare", "--record", dir, "--version", "1.27.0"]);
+      const path = join(dir, "progress.json"), bytes = readFileSync(path);
+      const initial = releaseStatus(JSON.parse(bytes.toString()));
+      expect(cli("resume", "--version", "1.28.0")).toMatchObject({ reason: "versionMismatch", nextAction: "checkVersionAndDirectory" });
+      expect(existsSync(join(dir, ".release-writer"))).toBe(false);
+      for (const status of [cli(), cli("prepare"), cli("status", "--version", "1.27.0")]) {
+        expect(status).toMatchObject({ nextAction: "candidate", completed: initial.completed, pending: initial.pending });
+      }
+      expect(readFileSync(path)).toEqual(bytes);
+      writeFileSync(path, "{");
+      expect(cli("status", "--version", "1.28.0")).toMatchObject({ reason: "invalidRecord", nextAction: "verifyRecordAndBackup" });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("reconciles main movement and separates release, publisher and qualification identities", () => {
@@ -81,7 +116,7 @@ describe("release operator", () => {
     const dir = join(parent, "record"), copy = join(parent, "copy");
     mkdirSync(dir, { mode: 0o700 });
     try {
-      expect(() => withWriter(dir, () => withWriter(dir, () => true))).toThrow(/EEXIST/u);
+      expect(() => withWriter(dir, () => withWriter(dir, () => true))).toThrow(/writer active/u);
       const prepare = ["prepare", "--version", "1.27.0", "--record", dir];
       operator(process.cwd(), prepare);
       const path = join(dir, "progress.json");

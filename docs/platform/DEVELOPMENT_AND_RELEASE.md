@@ -453,7 +453,11 @@ release, all required jobs and clean starter availability before reporting succe
 
 When a writer is active or the record changes during verification, the CLI
 reports `writerBusy`. Reconcile the writer and read again. Use the JSON
-`reason` and `nextAction` on refusal. A read cannot grant permission to dispatch.
+`reason` and `nextAction` on refusal. For `versionMismatch` check the
+selected directory and version without replacing the record. Use a clean
+detached integration and pass `--pr` when creating a candidate. Only an
+authorized host can use `run` to record dispatch intent. A read cannot grant
+permission to dispatch.
 
 Restore the whole directory and detached checkout for inspection. Copies are
 read-only. An abandoned writer lock, a partial artifact, a changed target or loss
