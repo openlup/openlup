@@ -943,39 +943,19 @@ these managed semantics do not establish native parity or activate a runner. [Da
 owns their schema/backfill prerequisites and explicit mapping for adopters that
 already carry the donor history. The new fixtures add no C94 vocabulary counts.
 
-The selected reference browser profiles admit exact built commerce files,
-including the browser-safe schemas and pure helper closure. The subscription
-profile includes the 31 OMS schema/pure-model files reached when its commerce
-barrel is parsed; the Node-only detail builder and managed adapters stay outside
-that exact inventory. The identity profile also lists the complete reached OMS,
-core fulfillment/payment/subscription and pricing-contracts closure as exact built
-paths. Both inventories also list `commerceReturnsPort.js`,
-`orderReviewContracts.js` and `orderFeedbackContracts.js` under
-`packages/platform/dist/commerce/`, reached through
-`@openlup/platform/commerce`: returns request/approve/reject schemas and port
-types, with a factory for host-bound request reason codes, native order-review
-contracts and hosted-feedback contracts. The subscription inventory additionally
-lists `orderEmailEligibility.js`, `orderEmailLines.js`,
-`outboxDispatchContracts.js`, `outboxOrderDraftEmailPorts.js` and
-`salesChannelEnvelope.js` under the same built commerce directory for the
-browser-safe email helpers, outbox ports and sales-channel envelope modules
-reached through that barrel. The identity browser profile does not reach these
-five files and needs no additional inventory entries for them. Returns and review
-handlers, the raw-upload handler and PostgreSQL/Supabase adapters, including
-hosted-feedback adapters, are exposed only by the Node-only
-`@openlup/platform/commerce/server`
-entry; the profile build refuses that entry. The checkout-engine contribution adds the exact
-built `commerce/checkoutCommandSchemas.js`, `commerce/offerEvidenceSchemas.js` and
-`commerce/paymentContinuation.js` files to both subscription and identity profiles,
-for browser-safe validation and continuation lifetime constants. The list grants
-no directory-wide admission: `commerce/server` and the Node-only pricing root
-remain outside it. `pricing/browser` admits only its thirteen-file runtime closure
-for the existing primitive factory, acquisition validators (including terms and
-resolved terms), the `deriveSubscriptionUnitPrice` display estimate and the pure
-shipping-terms owner. Reference quote context accepts the
-optional shipping/acquisition promises without admitting shipping handlers or
-Node HTTP declarations. A new reference import must have both browser-safe dependency
-closure and an exact inventory entry before that selected profile can build.
+The [browser profiles](IDENTITY_BROWSER_REFERENCE.md#browser-imports) have
+separate inventories. The identity profile uses identity contracts and market
+packs. Only the [subscription inventory](../../config/public-reference-subscription-imports.json)
+admits browser modules for checkout, offer evidence, payment continuation,
+OMS, returns, reviews and feedback. It also lists the email helpers, outbox
+ports and sales channel envelope reached through `@openlup/platform/commerce`.
+The `pricing/browser` entry supplies quote primitives, acquisition validation,
+the `deriveSubscriptionUnitPrice` display estimate and shipping terms.
+
+Review the dependency graph and admit each file individually. Both profiles
+exclude the Node pricing root, shipping handlers and
+`@openlup/platform/commerce/server`. The latter owns the returns, review and
+raw upload handlers and the PostgreSQL and Supabase adapters for these operations.
 
 The invoicing reference capability is default-off and installs no routes or
 scheduler. Its seller migration entries are forward-only introductions of the

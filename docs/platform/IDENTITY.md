@@ -4,15 +4,11 @@ Status: maintainer page: how to change OpenLup. Reader guidance lives in the [Op
 Audience: contributors reviewing the identity boundary and applications composing
 its factories. The owner is the identity module within `@openlup/platform`.
 
-The identity browser profile retains an exact file inventory. Commerce contracts
-and browser-safe runtime files may be admitted individually when reached by the
-profile; the Node-only `@openlup/platform/commerce/server` entry remains refused.
-The inventory also admits the thirteen-file `pricing/browser` runtime closure
-under the emitted pricing directory: `browser/index.js`, `quotePrimitives.js`,
-`acquisitionTermsSchemas.js`, `subscriptionPricePolicy.js`, `validation.js`, the
-`contracts` value modules, and `shipping/thresholdPolicy.js` under the emitted
-shipping directory. Both browser
-profile builds explicitly refuse the pricing root and commerce server entry.
+The [identity browser profile](IDENTITY_BROWSER_REFERENCE.md#browser-imports)
+uses the identity contracts and market packs. It excludes commerce, operations
+and pricing. Only the separate subscription profile admits the browser files
+for checkout and pricing. Both profiles exclude the pricing root and
+`@openlup/platform/commerce/server`.
 
 ## Responsibility and composition
 

@@ -24,8 +24,8 @@ feedback and shipping terms. The starter expectation validator uses the same
 pricing primitives.
 
 Browser bundle checks cover source and built entries. Neither profile admits
-the Node pricing root, `commerce/server`, checkout execution or provider
-adapters. See [operations ownership](ARCHITECTURE_AND_EXTENSIONS.md#operations-and-diagnostics)
+the Node pricing root, `commerce/server`, checkout execution or server-side
+provider adapters. See [operations ownership](ARCHITECTURE_AND_EXTENSIONS.md#operations-and-diagnostics)
 for the server capability.
 
 ## Routes and readiness
