@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { addUpgradeIndexLink, assembleUpgradePage, assertReleaseNotePackagedContent, assertSimulatedUpgradePage, collectApiSurfaceSummary, collectSettingsDelta, extractDeclarationSymbolName, formatReleaseDocumentation, listReleaseDocumentation, previousCoreTag, renderUpgradePage, summarizeApiDiff, summarizeSemanticApiDiff, upgradePagePath } from "./release-docs-pass.ts";
+import { forecastUpgrade, upgradeAllowance, addUpgradeIndexLink, assembleUpgradePage, assertReleaseNotePackagedContent, assertSimulatedUpgradePage, collectApiSurfaceSummary, collectSettingsDelta, extractDeclarationSymbolName, formatReleaseDocumentation, listReleaseDocumentation, previousCoreTag, renderUpgradePage, summarizeApiDiff, summarizeSemanticApiDiff, upgradePagePath } from "./release-docs-pass.ts";
 import { addReleaseSection } from "./release-bump.ts";
 import { isGuidePage, validateGuidePage } from "../oss-publication-policy.ts";
 import { DEFAULT_UPGRADE_BUDGET, coreGatesWithUpgradeBudget } from "./upgrade-budget-fixture.ts";
@@ -1192,5 +1192,44 @@ describe("shift-left simulated upgrade-page audit", () => {
     const f = fixture();
     f.git("tag", "-d", "openlup-core-v0.4.0");
     expect(assertSimulatedUpgradePage(f.root)).toBeNull();
+  });
+});
+
+describe("stable set page allowance", () => {
+  it("derives once from the complete prior set and rejects page, tag and budget drift", () => {
+    const { root, git, write, commit } = fixture();
+    const version = "1.26.0";
+    const next = "1.27.0";
+    const historical = upgradePagePath(version);
+    const page = upgradePagePath(next);
+    const limits = (maxFiles: number, maxPackedBytes = 10000) => JSON.stringify({
+      pack: { maxFiles: 50, upgrade: { maxFiles, maxPackedBytes, maxPageBytes: 500 } },
+    });
+    write(coreGates, limits(2));
+    write("packages/platform/release-gates.json", limits(2));
+    write(historical, "retained");
+    for (const name of ["core", "outbox"]) write("packages/" + name + "/package.json", JSON.stringify({ version }));
+    commit();
+    const tag = (name: string) => git("-c", "user.name=openlup-release[bot]", "-c", "user.email=334697227+openlup-release[bot]@users.noreply.github.com",
+      "tag", "-a", "-m", "OpenLup package @openlup/" + name + " " + version + ".", "openlup-" + name + "-v" + version);
+    tag("core");
+    const derive = (prepared = false) => upgradeAllowance(root, version, next, prepared);
+    expect(() => derive()).toThrow(/prior set/u);
+    tag("outbox");
+    expect(derive()).toEqual({ from: 2, to: 3 });
+    write(page, "current");
+    expect(() => derive()).toThrow(/unexpected upgrade/u);
+    expect(() => derive(true)).toThrow(/maxFiles/u);
+    write(coreGates, limits(3));
+    expect(derive(true)).toEqual(derive(true));
+    const forecast = forecastUpgrade(root, next, "current", 3);
+    expect([forecast.current.files, forecast.simulated.files]).toEqual([2, 3]);
+    expect(() => forecastUpgrade(root, next, "x".repeat(501), 3)).toThrow(/capacity exceeded/u);
+    write(coreGates, limits(3, 1));
+    expect(() => forecastUpgrade(root, next, "current", 3)).toThrow(/capacity exceeded/u);
+    expect(() => derive(true)).toThrow(/byte budget/u);
+    write(coreGates, limits(3));
+    write(historical, "changed");
+    expect(() => derive(true)).toThrow(/historical upgrade/u);
   });
 });

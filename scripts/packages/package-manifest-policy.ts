@@ -209,3 +209,8 @@ export function checkPackageManifest(entry: PackageEntry, manifest: unknown, con
   findings.push(...checkDependencies(entry, manifest, config, versions), ...checkExports(entry.name, manifest.exports), ...checkPublication(entry, manifest));
   return findings;
 }
+
+/** The release App's bot user, which alone creates package release tags and releases. */
+export const RELEASE_APP = { id: 334697227, login: "openlup-release[bot]" } as const;
+/** The tagger of every package release tag: the release App's bot user, as GitHub writes it. */
+export const RELEASE_TAGGER = `${RELEASE_APP.login} <${RELEASE_APP.id}+${RELEASE_APP.login}@users.noreply.github.com>`;

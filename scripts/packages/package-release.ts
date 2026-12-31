@@ -37,13 +37,12 @@ import { assertSourceReleaseSnapshot } from "../oss-source-release-contract.ts";
 import { annotatedTag, type GithubFetch } from "../source-preview-release.ts";
 // eslint-disable-next-line no-restricted-imports -- the release preflight reuses Core's required-starter rule in-process before any install
 import { requiredStarterReleaseViolations } from "../../packages/core/scripts/documentation-guide-content.ts";
-import { PACKAGES_CONFIG_PATH, RELEASE_VERSION, SET_DISPATCH, SET_VERSION, parsePackageReleaseTag, parsePackagesConfig, releaseVersionAbove } from "./package-manifest-policy.ts";
+export { RELEASE_APP, RELEASE_TAGGER } from "./package-manifest-policy.ts";
+import { RELEASE_APP, RELEASE_TAGGER, PACKAGES_CONFIG_PATH, RELEASE_VERSION, SET_DISPATCH, SET_VERSION, parsePackageReleaseTag, parsePackagesConfig, releaseVersionAbove } from "./package-manifest-policy.ts";
 import { PACKAGES_MANIFEST_FILE, runPackagesCheck } from "./packages-check.ts";
 
 const GITHUB_API = "https://api.github.com/repos/openlup/openlup";
 const NPM_REGISTRY = "https://registry.npmjs.org";
-/** The release App's bot user, which alone creates package release tags and releases. */
-export const RELEASE_APP = { id: 334697227, login: "openlup-release[bot]" } as const;
 type Json = Record<string, unknown>;
 
 function record(value: unknown, what: string): Json {
@@ -155,8 +154,6 @@ export function checkReleaseManifests(root: string, tag: string): void {
   if (runPackagesCheck(root, ["--manifest-only", "--release-tag", tag]) !== 0) throw new Error(`packages:check --release-tag ${tag} refused the target`);
 }
 
-/** The tagger of every package release tag: the release App's bot user, as GitHub writes it. */
-export const RELEASE_TAGGER = `${RELEASE_APP.login} <${RELEASE_APP.id}+${RELEASE_APP.login}@users.noreply.github.com>`;
 
 /**
  * The package release tags of `directory` in the checkout that look as the release workflow makes
@@ -354,6 +351,14 @@ export async function preflightSetRelease(root: string, set: SetRelease, manifes
   assertCleanTarget(root, set.target);
   assertSourceReleaseSnapshot(root, set.target);
   manifestCheck(root, set.version);
+  if (releaseVersionAbove(set.version, "1.26.0")) {
+    const { forecastSet } = await import("./release-docs-pass.ts");
+    const tagged = appReleaseTags(root, "packages/core", "openlup-core-v" + set.version);
+    if (!tagged.length) forecastSet(root, set.version);
+    else if (execFileSync(SYSTEM_GIT, ["rev-parse", "refs/tags/" + tagged[0]!.tag + "^{commit}"], { cwd: root, encoding: "utf8" }).trim() !== set.target) {
+      throw new Error("existing Core release does not match the set target");
+    }
+  }
   assertRequiredStarterLines(root, set.version);
   const packages = publishablePackages(root);
   for (const { directory } of packages) assertPatchSetApiUnchanged(root, directory, set.version, set.target);

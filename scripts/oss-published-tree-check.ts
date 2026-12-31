@@ -25,7 +25,7 @@ import { PACKAGES_CONFIG_PATH } from "./packages/package-manifest-policy.ts";
 import { isMigrationSlotAfter, isUtcMigrationSlot, MIGRATION_RAILS, migrationIdentity, migrationSlotFloor } from "./migration-slots.mjs";
 import { assertMigrationBlocks } from "./packages/packages-check.ts";
 import { assertStarterCarriersAppendOnly, checkStarterCarriers } from "./packages/starter-carrier.ts";
-import { RELEASE_NOTE_PACKAGED_CONTENT_REMEDY, assertSimulatedUpgradePage, findReleaseNotePackagedContentViolations, preparedCoreVersion } from "./packages/release-docs-pass.ts";
+import { countedSet, forecastUpgrade, upgradeAllowance, RELEASE_NOTE_PACKAGED_CONTENT_REMEDY, assertSimulatedUpgradePage, findReleaseNotePackagedContentViolations, preparedCoreVersion } from "./packages/release-docs-pass.ts";
 // eslint-disable-next-line no-restricted-imports -- the policy check reports Core's release form of the required-starter rule in-process
 import { requiredStarterReleaseViolations } from "../packages/core/scripts/documentation-guide-content.ts";
 export { assertMaterializedOutputInventory, materializedOutputPaths } from "./oss-published-tree-output.ts";
@@ -617,6 +617,11 @@ function assertDocumentationAndMigrations(root: string, options: ReadonlyMap<str
   if (existsSync(join(root, PACKAGES_CONFIG_PATH))) {
     const audit = assertSimulatedUpgradePage(root, { trackedPaths: trackedFiles(root) });
     if (audit) {
+      const from = audit.since.slice("openlup-core-v".length);
+      if (countedSet(from) && audit.prepared) {
+        const { to } = upgradeAllowance(root, from, audit.version, true);
+        log("- upgrade forecast: " + JSON.stringify(forecastUpgrade(root, audit.version, audit.text, to)));
+      }
       const kind = audit.prepared ? "prepared" : "simulated";
       log(`- ${kind} upgrade page: ${audit.path} (${audit.bytes}/${audit.maxBytes} bytes since ${audit.since})`);
     }

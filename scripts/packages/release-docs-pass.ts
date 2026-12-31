@@ -16,7 +16,7 @@ import { assertGuidePage, assertPackageMarkdown, guideAllowListPath, pinGuideRel
 // eslint-disable-next-line no-restricted-imports -- match the Core contract's npm pack inventory without loading its compiler
 import { UPGRADE_VERSION_PAGE, packDryRun } from "../../packages/core/scripts/release-npm-checks.ts";
 import { isChangelogFragment, parseChangelogFragment, readChangelogFragments, validateChangelogFragment, type ChangelogFragment } from "./changelog-fragments.ts";
-import { PACKAGES_CONFIG_PATH, RELEASE_VERSION, parsePackagesConfig, releaseVersionAbove } from "./package-manifest-policy.ts";
+import { RELEASE_TAGGER, PACKAGES_CONFIG_PATH, RELEASE_VERSION, parsePackagesConfig, releaseVersionAbove } from "./package-manifest-policy.ts";
 export { assertReleaseNotePackagedContent, documentedAdapters, findReleaseNotePackagedContentViolations };
 
 const CORE = "packages/core/";
@@ -682,6 +682,95 @@ function readUpgradeBudget(root: string): UpgradeBudget {
   return budget as UpgradeBudget;
 }
 
+type PackLimits = { code: unknown; docs: unknown; guide: unknown; maxFiles: number; maxPackedBytes: number; maxUnpackedBytes: number; upgrade: UpgradeBudget };
+const packLimits = (source: string): PackLimits => JSON.parse(source).pack;
+const upgradeDirectory = GUIDE + "/upgrade";
+const versionPage = (file: string) => file.startsWith(CORE) && UPGRADE_VERSION_PAGE.test(file.slice(CORE.length));
+
+/** Count allowance only. The tagged set owns the inventory and the other caps. */
+export function upgradeAllowance(root: string, from: string, version: string, prepared: boolean) {
+  const tag = "openlup-core-v" + from;
+  if (previousCoreTag(root) !== tag || !RELEASE_VERSION.test(from)) throw new Error("expected preceding set " + tag);
+  const commit = resolveCommitRef(root, "refs/tags/" + tag);
+  const read = (file: string) => documentationGit(root, ["show", commit + ":" + file]).toString("utf8");
+  const config = parsePackagesConfig(read(PACKAGES_CONFIG_PATH));
+  for (const { directory, name } of config.packages.filter(entry => entry.publish)) {
+    const ref = "refs/tags/openlup-" + directory.slice("packages/".length) + "-v" + from;
+    const evidence = documentationGit(root, ["for-each-ref", "--format=%(taggername) %(taggeremail)%00%(contents)", ref]);
+    if (evidence.toString() !== RELEASE_TAGGER + "\0OpenLup package " + name + " " + from + ".\n\n"
+      || resolveCommitRef(root, ref) !== commit || JSON.parse(read(directory + "/package.json")).version !== from) {
+      throw new Error("incomplete or unrecognized prior set: " + ref);
+    }
+  }
+  const history = documentationGit(root, ["ls-tree", "-r", "--name-only", "-z", commit, "--", upgradeDirectory])
+    .toString().split("\0").filter(versionPage);
+  const page = upgradePagePath(version);
+  if (!history.includes(upgradePagePath(from)) || history.includes(page)) throw new Error("invalid upgrade baseline " + tag);
+  const expected = new Set(prepared ? [...history, page] : history);
+  for (const file of readdirSync(join(root, upgradeDirectory)).map(name => upgradeDirectory + "/" + name).filter(versionPage)) {
+    if (!expected.delete(file) || !lstatSync(join(root, file)).isFile()) throw new Error("unexpected upgrade page " + file);
+    if (file === page) continue;
+    const prior = read(file);
+    const retained = prepared ? pinGuideReleaseLinks(prior, version, isUpgradeVersion) : prior;
+    if (!readFileSync(join(root, file)).equals(Buffer.from(retained))) throw new Error("changed historical upgrade page " + file);
+  }
+  if (expected.size) throw new Error("missing upgrade pages: " + [...expected].join(", "));
+  const before = packLimits(read(CORE_GATES));
+  if (!Number.isSafeInteger(before.maxFiles) || !Number.isSafeInteger(before.upgrade.maxFiles)) throw new Error("invalid tagged file limits");
+  const current = packLimits(readFileSync(join(root, CORE_GATES), "utf8"));
+  const limit = Math.max(before.upgrade.maxFiles, history.length + 2);
+  if (!Number.isSafeInteger(limit) || limit > before.maxFiles || current.upgrade.maxFiles !== (prepared ? limit : before.upgrade.maxFiles)) {
+    throw new Error("expected pack.upgrade.maxFiles " + (prepared ? limit : before.upgrade.maxFiles) + " within " + before.maxFiles);
+  }
+  for (const key of ["maxFiles", "maxPackedBytes", "maxUnpackedBytes", "code", "docs", "guide"] as const) {
+    if (JSON.stringify(current[key]) !== JSON.stringify(before[key])) throw new Error("unrelated pack budget change: " + key);
+  }
+  if (current.upgrade.maxPackedBytes !== before.upgrade.maxPackedBytes || current.upgrade.maxPageBytes !== before.upgrade.maxPageBytes) {
+    throw new Error("upgrade byte budget changed");
+  }
+  return { from: before.upgrade.maxFiles, to: limit };
+}
+
+// Earlier sets predate this count policy and remain replayable.
+export const countedSet = (version: string) => version === "1.26.0" || releaseVersionAbove(version, "1.26.0") === true;
+
+export function forecastUpgrade(root: string, version: string, text: string, maxFiles: number) {
+  const limits = readUpgradeBudget(root);
+  const own = upgradePagePath(version);
+  const pages = new Map<string, Buffer>();
+  for (const name of readdirSync(join(root, upgradeDirectory))) {
+    const path = upgradeDirectory + "/" + name;
+    if (versionPage(path) && path !== own) {
+      pages.set(path, Buffer.from(pinGuideReleaseLinks(readFileSync(join(root, path), "utf8"), version, isUpgradeVersion)));
+    }
+  }
+  const measure = (path: string, page: string) => {
+    const bytes = Buffer.byteLength(page);
+    pages.set(path, Buffer.from(page));
+    const packed = gzipSync(Buffer.concat([...pages].sort(([a], [b]) => bytewise(a, b)).map(([, data]) => data))).length;
+    const remaining = { files: maxFiles - pages.size, packed: limits.maxPackedBytes - packed, page: limits.maxPageBytes - bytes };
+    if (Object.values(remaining).some(value => value < 0)) {
+      const largest = [...pages].sort((a, b) => b[1].length - a[1].length).slice(0, 3).map(([file, data]) => [file, data.length]);
+      throw new Error("upgrade capacity exceeded " + JSON.stringify({ path, remaining, largest }));
+    }
+    const spare = remaining.packed / limits.maxPackedBytes;
+    // Median marginal gzip growth from the 1.18–1.27 replay. Advisory only.
+    const typicalCuts = Math.floor(remaining.packed / 2025);
+    const capacity = spare < 0.05 || typicalCuts < 2 ? "escalate" : spare < 0.10 || typicalCuts < 10 ? "warn" : "ok";
+    return { path, files: pages.size, packed, bytes, remaining, typicalCuts, capacity };
+  };
+  const current = measure(own, pinGuideReleaseLinks(text, version, isUpgradeVersion));
+  const [major, minor] = version.split(".");
+  const next = major + "." + (Number(minor) + 1) + ".0";
+  for (const [file, data] of pages) pages.set(file, Buffer.from(pinGuideReleaseLinks(data.toString(), next, isUpgradeVersion)));
+  const simulated = measure(upgradePagePath(next), renderUpgradePage({ root, version: next, since: "HEAD", fragments: [] }));
+  const provisional = ["core", "platform"].map(name => {
+    const { maxPackedBytes, maxUnpackedBytes, maxFiles, baseline } = JSON.parse(readFileSync(join(root, "packages", name, "release-gates.json"), "utf8")).pack;
+    return { name, maxPackedBytes, maxUnpackedBytes, maxFiles, baseline };
+  });
+  return { current, simulated, provisional };
+}
+
 /** The committed versioned pages plus the candidate, measured as Core's pack check measures the upgrade class. */
 function assertUpgradeClassFits(root: string, path: string, text: string, budget: UpgradeBudget, label: string): void {
   const own = path.slice(CORE.length);
@@ -758,8 +847,8 @@ function renderDeltaSections(root: string, since: string | undefined): string[] 
 function renderUpgradePageSections({ root, version, since, fragments }: { root: string; version: string; since: string | undefined; fragments: readonly ChangelogFragment[] }) {
   if (!isUpgradeVersion(version)) throw new Error(`${version} is not a MAJOR.MINOR.PATCH release version or prerelease`);
   const guideRoot = join(resolve(root), GUIDE);
-  const procedure = existsSync(join(guideRoot, "upgrade/README.md")) ? "; see the [upgrade procedure](README.md)" : "";
-  const intro = [`# Upgrading to ${version}`, `This page lists what changed since the previous release${procedure}.`];
+  const procedure = existsSync(join(guideRoot, "upgrade/README.md")) ? ["Follow the [upgrade procedure](README.md)."] : [];
+  const intro = [`# Upgrading to ${version}`, ...procedure];
   const notesSections: string[] = [];
   const starterNotes: ChangelogFragment[] = [];
   const config = parsePackagesConfig(readFileSync(join(root, PACKAGES_CONFIG_PATH), "utf8"));
@@ -1002,6 +1091,21 @@ export function assertSimulatedUpgradePage(
   return audit;
 }
 
+export function forecastSet(root: string, version: string) {
+  const since = previousCoreTag(root);
+  const from = since?.slice("openlup-core-v".length);
+  if (!from || !countedSet(from) || !RELEASE_VERSION.test(version) || !releaseVersionAbove(version, from)) throw new Error("forecast requires a complete prior stable set and a newer version");
+  const current = readCoreManifestVersion(root);
+  const prepared = current === version;
+  if (!prepared && current !== from) throw new Error("forecast version does not match the prepared set");
+  const allowance = upgradeAllowance(root, from, version, prepared);
+  const text = prepared ? readFileSync(join(root, upgradePagePath(version)), "utf8") : renderUpgradePage({
+    root, version, since, fragments: parsePackagesConfig(readFileSync(join(root, PACKAGES_CONFIG_PATH), "utf8")).packages
+      .filter(entry => entry.publish).flatMap(entry => readChangelogFragments(root, entry.directory)),
+  });
+  return { allowance, ...forecastUpgrade(root, version, text, allowance.to) };
+}
+
 export function formatReleaseDocumentation(listing: ReleaseDocumentationListing): string {
   const lines = [listing.since ? `Documentation changes since ${listing.since}:` : "The previous release could not be determined: no core release tag is an ancestor of HEAD."];
   for (const change of listing.changes) {
@@ -1022,6 +1126,10 @@ export function formatReleaseDocumentation(listing: ReleaseDocumentationListing)
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
     const args = process.argv.slice(2), seen = new Set<string>();
+    if (args.length === 2 && args[0] === "--forecast") {
+      console.log(JSON.stringify(forecastSet(process.cwd(), args[1]!), null, 2));
+      process.exit(0);
+    }
     let since: string | undefined, website: string | undefined;
     for (let index = 0; index < args.length; index++) {
       const arg = args[index]!;
