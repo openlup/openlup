@@ -93,6 +93,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./job-ledger` | rail | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/job-ledger.api.md) |
 | `./kernel` | rail | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/kernel.api.md) |
 | `./lifecycle` | rail | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/lifecycle.api.md) |
+| `./lifecycle/contracts` | rail | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/lifecycle-contracts.api.md) |
 | `./market-packs` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/market-packs.api.md) |
 | `./marketing` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/marketing.api.md) |
 | `./marketing/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/marketing-contracts.api.md) |

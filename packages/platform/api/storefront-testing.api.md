@@ -262,7 +262,7 @@ export declare function evaluateBackgroundWorkPublishGate(input: BackgroundWorkP
 ## dist/lifecycle/brief/check.d.ts
 
 ```ts
-import type { StoreBriefReport } from "./contracts.js";
+import type { StoreBriefReport } from "../contracts/brief.js";
 /**
  * Checks an `openlup.brief/v1` file and every file it names. Works offline,
  * writes nothing and reports all problems together. It does not throw for a
@@ -276,7 +276,70 @@ export declare function checkStoreBrief({ briefPath, recheck }: {
     recheck: string;
 }): Promise<StoreBriefReport>;
 ```
-## dist/lifecycle/brief/contracts.d.ts
+## dist/lifecycle/brief/jsonSchema.d.ts
+
+```ts
+/**
+ * The brief's JSON Schema (draft-07), as data. Frozen. It covers the shape of
+ * each field. `checkStoreBrief` can still refuse a brief that passes, because it
+ * also checks files, the content of a value and rules between fields.
+ *
+ * @experimental
+ */
+export declare const storeBriefJsonSchema: Readonly<Record<string, unknown>>;
+```
+## dist/lifecycle/checkoutGoal.d.ts
+
+```ts
+import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
+import { z } from "zod";
+import type { CheckoutGoal, CheckoutGoalReport, CheckoutGoalRequirement, Finding, StorefrontFlowDescriptor } from "./storefrontContracts.js";
+export type { CheckoutGoal } from "./storefrontContracts.js";
+/** Accepted read-only checkout selection. Mixed carts reach the capability check for an actionable refusal. @experimental */
+export declare const checkoutGoalSchema: z.ZodType<CheckoutGoal>;
+/** All installed v1 flow descriptors, in registry order. @experimental */
+export declare const storefrontFlows: readonly StorefrontFlowDescriptor[];
+/** @internal */
+export declare function checkoutFlows(goal: CheckoutGoal): readonly StorefrontFlowDescriptor[];
+/** Look up the installed result required for one scenario and tier. @experimental */
+export declare function storefrontScenarioResult(id: string, tier: string, goal?: CheckoutGoal): "passed" | "safety_only" | undefined;
+type Observation = Partial<StorefrontReadinessObservation>;
+/** @internal The goal and the detailed flow report consume the same observations and controls. */
+export declare function assessCheckout(goal: CheckoutGoal, input: Observation): {
+    flows: import("./storefrontFlowReadiness.js").StorefrontFlowReadiness[];
+    checkoutGoal: {
+        requirements: CheckoutGoalRequirement[];
+        findings: (Finding & {
+            readonly code: string;
+        })[];
+        scope: "local_profile";
+        limitations: string[];
+        ok: boolean;
+        goal: CheckoutGoal;
+    } | {
+        requirements: CheckoutGoalRequirement[];
+        findings: (Finding & {
+            readonly code: string;
+        })[];
+        scope?: undefined;
+        limitations?: undefined;
+        ok: boolean;
+        goal: CheckoutGoal;
+    } | {
+        requirements: CheckoutGoalRequirement[];
+        findings: (Finding & {
+            readonly code: string;
+        })[];
+        limitations: string[];
+        scope?: undefined;
+        ok: boolean;
+        goal: CheckoutGoal;
+    };
+};
+/** Assess an example purchase using supplied observations only. No order or network call is made. @experimental */
+export declare function evaluateCheckoutGoal(goal: CheckoutGoal, input?: Observation): CheckoutGoalReport;
+```
+## dist/lifecycle/contracts/brief.d.ts
 
 ```ts
 /** Where a finding is. `pointer` always addresses the whole brief, also for a product read from a file. @experimental */
@@ -419,69 +482,6 @@ export type StoreBriefReport = {
     omittedFindings: number;
 };
 ```
-## dist/lifecycle/brief/jsonSchema.d.ts
-
-```ts
-/**
- * The brief's JSON Schema (draft-07), as data. Frozen. It covers the shape of
- * each field. `checkStoreBrief` can still refuse a brief that passes, because it
- * also checks files, the content of a value and rules between fields.
- *
- * @experimental
- */
-export declare const storeBriefJsonSchema: Readonly<Record<string, unknown>>;
-```
-## dist/lifecycle/checkoutGoal.d.ts
-
-```ts
-import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
-import { z } from "zod";
-import type { CheckoutGoal, CheckoutGoalReport, CheckoutGoalRequirement, Finding, StorefrontFlowDescriptor } from "./storefrontContracts.js";
-export type { CheckoutGoal } from "./storefrontContracts.js";
-/** Accepted read-only checkout selection. Mixed carts reach the capability check for an actionable refusal. @experimental */
-export declare const checkoutGoalSchema: z.ZodType<CheckoutGoal>;
-/** All installed v1 flow descriptors, in registry order. @experimental */
-export declare const storefrontFlows: readonly StorefrontFlowDescriptor[];
-/** @internal */
-export declare function checkoutFlows(goal: CheckoutGoal): readonly StorefrontFlowDescriptor[];
-/** Look up the installed result required for one scenario and tier. @experimental */
-export declare function storefrontScenarioResult(id: string, tier: string, goal?: CheckoutGoal): "passed" | "safety_only" | undefined;
-type Observation = Partial<StorefrontReadinessObservation>;
-/** @internal The goal and the detailed flow report consume the same observations and controls. */
-export declare function assessCheckout(goal: CheckoutGoal, input: Observation): {
-    flows: import("./storefrontFlowReadiness.js").StorefrontFlowReadiness[];
-    checkoutGoal: {
-        requirements: CheckoutGoalRequirement[];
-        findings: (Finding & {
-            readonly code: string;
-        })[];
-        scope: "local_profile";
-        limitations: string[];
-        ok: boolean;
-        goal: CheckoutGoal;
-    } | {
-        requirements: CheckoutGoalRequirement[];
-        findings: (Finding & {
-            readonly code: string;
-        })[];
-        scope?: undefined;
-        limitations?: undefined;
-        ok: boolean;
-        goal: CheckoutGoal;
-    } | {
-        requirements: CheckoutGoalRequirement[];
-        findings: (Finding & {
-            readonly code: string;
-        })[];
-        limitations: string[];
-        scope?: undefined;
-        ok: boolean;
-        goal: CheckoutGoal;
-    };
-};
-/** Assess an example purchase using supplied observations only. No order or network call is made. @experimental */
-export declare function evaluateCheckoutGoal(goal: CheckoutGoal, input?: Observation): CheckoutGoalReport;
-```
 ## dist/lifecycle/index.d.ts
 
 ```ts
@@ -505,7 +505,7 @@ export { evaluateBackgroundWorkPublishGate, parseBackgroundWorkVerdict, type Bac
 export { createStorefrontEslintConfig, type StorefrontEslintConfigOptions, type StorefrontEslintFlatConfigEntry, type StorefrontEslintRule, } from "./storefrontGuardrails.js";
 export { checkStoreBrief } from "./brief/check.js";
 export { storeBriefJsonSchema } from "./brief/jsonSchema.js";
-export type { StoreBrief, StoreBriefFinding, StoreBriefImage, StoreBriefLocation, StoreBriefProduct, StoreBriefReport } from "./brief/contracts.js";
+export type { StoreBrief, StoreBriefFinding, StoreBriefImage, StoreBriefLocation, StoreBriefProduct, StoreBriefReport } from "./contracts/brief.js";
 ```
 ## dist/lifecycle/postgresInstallQualification.d.ts
 

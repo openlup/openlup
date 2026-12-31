@@ -462,9 +462,9 @@ describe("package source boundary", () => {
     })).rejects.toThrow(/node:crypto|node:util/);
   });
 
-  it("covers all 24 contract subpaths alongside pricing/browser, company-identity, and market-packs", () => {
-    expect(CONTRACT_ENTRIES).toHaveLength(24);
-    expect(BROWSER_CONTRACT_AND_PORTABLE_ENTRIES).toHaveLength(27);
+  it("covers all 25 contract subpaths alongside pricing/browser, company-identity, and market-packs", () => {
+    expect(CONTRACT_ENTRIES).toHaveLength(25);
+    expect(BROWSER_CONTRACT_AND_PORTABLE_ENTRIES).toHaveLength(28);
   });
 
   it.each(BROWSER_CONTRACT_AND_PORTABLE_ENTRIES)("bundles %s for a browser without Node built-ins, pg, server, or testing modules", async (entry) => {

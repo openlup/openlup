@@ -1,0 +1,3 @@
+- New stores use a type-only entry for the checked store brief.
+
+Migration: Upgrade the starter and Platform together. Existing stores can keep their imports. The upgrade preserves `owned/store.config.ts`, `owned/brief-store.ts` and `owned/brief.ts`. If a file still matches the previous template, you can replace it with its new counterpart. For a customized store, keep your settings and change only the `StoreBrief` type import to `@openlup/platform/lifecycle/contracts` if you want the smaller entry. For a generated `owned/brief.ts`, keep the file and let the next explicit `./lifecycle up --brief <file>` write the import. Existing startup checks still refuse changes to stored brief fields. No new startup refusal or installed policy update is required.

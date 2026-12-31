@@ -80,4 +80,4 @@ export {
 } from "./storefrontGuardrails.js";
 export { checkStoreBrief } from "./brief/check.js";
 export { storeBriefJsonSchema } from "./brief/jsonSchema.js";
-export type { StoreBrief, StoreBriefFinding, StoreBriefImage, StoreBriefLocation, StoreBriefProduct, StoreBriefReport } from "./brief/contracts.js";
+export type { StoreBrief, StoreBriefFinding, StoreBriefImage, StoreBriefLocation, StoreBriefProduct, StoreBriefReport } from "./contracts/brief.js";

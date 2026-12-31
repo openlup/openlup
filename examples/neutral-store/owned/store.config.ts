@@ -8,7 +8,7 @@ import { choices, set, range, type Numbers } from '../shared/policy.ts';
 import { subscriptionEditing } from './subscription-editing.ts';
 import { brief, briefKey } from './brief.ts';
 import { storeFromBrief } from './brief-store.ts';
-import type { StoreBrief } from '@openlup/platform/lifecycle';
+import type { StoreBrief } from '@openlup/platform/lifecycle/contracts';
 
 /** Explicit SKU expansion: new catalogue variants receive no commercial admission automatically. */
 function offers(days: Numbers, defaultDays: number, skus: readonly string[]): SubscriptionOffers {

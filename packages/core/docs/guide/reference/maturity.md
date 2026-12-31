@@ -203,6 +203,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./job-ledger` | rail | stable |
 | `./kernel` | rail | stable |
 | `./lifecycle` | rail | experimental |
+| `./lifecycle/contracts` | rail | experimental |
 | `./market-packs` | capability | stable |
 | `./marketing` | capability | stable |
 | `./marketing/contracts` | capability | stable |

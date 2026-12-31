@@ -652,7 +652,7 @@ it("checks each managed checkout file present in the occupied upgrade target", (
   const files: Record<string, string> = {};
   const check = () => evaluate(site, assert, readFileSync, join, directory, { files });
   expect(check).not.toThrow();
-  for (const [index, path] of ["shared/operation-types.ts", ...checkoutAssets].entries()) {
+  for (const [index, path] of ["shared/operation-types.ts", ...checkoutAssets, "installation/brief.ts"].entries()) {
     files[path] = path + "\n";
     expect(check, path).toThrow(expect.objectContaining({
       message: `operation_map_read.${index} exit=none reason=operation_map_read`,
