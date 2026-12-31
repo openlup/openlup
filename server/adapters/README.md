@@ -108,7 +108,15 @@ other seven stock roles. The fixed eight-role inventory is shared with recipe
 freshness; declaring other names does not widen it. Only predefined-role edges
 whose member and grantor
 are both declared stock RDS roles are excluded from normalized inventory in
-that mode. Other selections retain their existing elevation and graph checks.
+that mode. Separately, an explicit `target: "render"`, `layout: "managed-pg16"`
+selection requires a declared subset of `renderControlRoles` containing
+`postgres` (OID 10) and admits Render's direct non-superuser
+`CREATEROLE`/`CREATEDB` bootstrap login, its stock `pg_monitor` grant to
+`datadog` (without `ADMIN OPTION`), PostgreSQL 16 `CREATEROLE` admin-only edges
+for the migration, runtime and operator logins (never `restoreLogin`), and
+Render's stock `postgres`-owned default privileges (with exact `pg_trgm`
+default-ACL normalization) while keeping the pinned inventory digest unchanged.
+Other selections retain their existing elevation and graph checks.
 An edge into an application principal still refuses. The actual role
 flags and graph are checked before normalization. It reuses
 the existing package executor, advisory lock, per-unit transaction and final

@@ -120,6 +120,7 @@ export { createPlatformPostgresMigrationRunner, applyPlatformCheckoutOwnerGrant,
 export { ADMIN_FILES, assertQualifiedPostgresSelection, qualifiedPostgresStartupOptions, assertQualifiedPostgresSession, qualifiedPostgresCatalogPayload, assertQualifiedAdminPostgresSelection, qualifiedAdminPostgresStartupOptions, qualifiedAdminPrefixPhase, expectedQualifiedAdminMemberships, assertQualifiedAdminPostgresSession, qualifiedAdminPostgresCatalogPayload, type QualifiedPostgresInstallation, type QualifiedAdminPostgresInstallation, type AdminPrefixPhase, type AdminObservedMembership, } from "./qualifiedInstall.js";
 export { readSelectedCatalogProjection, selectedCatalogProjectionPayload, readSelectedCatalogRowsForQualifiedInstall, selectedCatalogRowsPayloadForQualifiedInstall, type CatalogKind, type ObjectIdentity, type AclTargetClass, type AclGrant, type DefaultPrivilege, type RoleMembership, type RoleRecord, type ObjectOwnership, type ProjectedObject, type ValidatedProjection, } from "./selectedCatalogProjection.js";
 export * from "./rdsControlRoles.js";
+export * from "./renderControlRoles.js";
 export { packagedPlatformMigrationPosition } from "./packagedCatalog.js";
 ```
 ## dist/migrations/packagedCatalog.d.ts
@@ -299,8 +300,8 @@ export type QualifiedAdminPostgresInstallation = {
     runtimeLogin: string;
     restoreLogin: string;
     /** Existing recipe target/layout carried into provider admission. */
-    target?: "rds";
-    layout?: "serial-cluster";
+    target?: "rds" | "render";
+    layout?: "serial-cluster" | "managed-pg16";
     /** Host-declared trusted provider role inventory; only this bootstrap may join it. */
     trustedControlPlane?: {
         roleNames: readonly string[];
@@ -356,6 +357,11 @@ export {};
 ```ts
 export declare const rdsControlRoles: readonly string[];
 export declare const rdsAuthorityRoles: readonly string[];
+```
+## dist/migrations/renderControlRoles.d.ts
+
+```ts
+export declare const renderControlRoles: readonly string[];
 ```
 ## dist/migrations/selectedCatalogProjection.d.ts
 
