@@ -8,22 +8,12 @@ import type {
 } from "@openlup/core/payment";
 import type { PaymentAbsencePort, PaymentMoney, PaymentReadbackPort, PaymentVerifyNormalizePort } from "./evidence.js";
 
+import type { PaymentMethodHandoff, TransientSecret } from "./handoff.js";
+
 /** Canonical payment method family identifiers supported across adapters. */
 export type PaymentMethodFamily = "card" | "wallet" | "bank-redirect" | "one-time-code" | "ach";
 
-declare const transientSecret: unique symbol;
-
-/**
- * One-time customer authorization or opaque client handoff, held only in memory.
- * Never persist, log, fingerprint, or include in request/response diagnostics.
- * The host brands a value only at the transient client/server input boundary.
- */
-export type TransientSecret = string & { readonly [transientSecret]: true };
-
-/** Hosted navigation or client confirmation; opaque payloads are transient only. */
-export type PaymentMethodHandoff =
-  | { kind: "redirect"; url: string }
-  | { kind: "client-confirmed"; payload: TransientSecret };
+export type { PaymentMethodHandoff, TransientSecret } from "./handoff.js";
 
 /** Only core neutral taxonomy crosses the adapter boundary; no provider prose. */
 export interface PaymentRefusalEnvelope {

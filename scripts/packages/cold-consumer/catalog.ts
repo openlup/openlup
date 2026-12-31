@@ -323,6 +323,11 @@ assert.equal("createAdminBundleHandlers" in contracts, false);
 import assert from "node:assert/strict";
 import * as pricing from "@openlup/platform/pricing";
 import * as contracts from "@openlup/platform/pricing/contracts";
+import * as offer from "@openlup/platform/pricing/read-contracts";
+for (const name of ["ACQUISITION_TERMS_CAPABILITY", "OFFER_POLICY_V1", "OFFER_POLICY_V2", "OFFER_POLICY_V2_CAPABILITY", "PROMOTION_ENGINE_V1", "PROMOTION_ENGINE_V2"]) {
+  assert.ok(offer[name]);
+  assert.equal(offer[name], contracts[name], name);
+}
 assert.equal(pricing.OFFER_POLICY_V2, contracts.OFFER_POLICY_V2);
 assert.equal(contracts.ACQUISITION_TERMS_CAPABILITY, "subscription-acquisition.v1");
 assert.equal(contracts.COMMERCE_OFFER_PRICING_V3_CONTRACT_VERSION, "commerce.offer-pricing.v3");

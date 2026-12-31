@@ -1779,6 +1779,14 @@ the existing list request, order responses, status fields and control plane
 projections from `./commerce` through this entry. Both paths share the same
 schema objects. The host still decides action eligibility and maps failures.
 
+For payment status alone, import `createPaymentStatusSchemas` from
+`./commerce/read-contracts`. Supply the same client action, intent status,
+attempt status and failure display validators as for checkout. This read
+requires no quote or configurator. The host still authorizes each request.
+Use the experimental `createCheckoutResponseSchema` on `./commerce` for
+checkout results alone. The existing `createCheckoutResponseSchemas` still
+builds the checkout result and both payment status schemas.
+
 `./commerce/contracts` is a type-only, browser-safe entry for commerce-owned
 records and generic persistence, checkout/runtime, availability, recovery and
 offer-policy ports. It imports no pricing module. Consume pricing DTOs from
@@ -1808,6 +1816,12 @@ reader, then binds `stockRpc` over `inventory_new_purchase_stock_read`; without
 either it reports `inventory_new_purchase_stock_reader_required`.
 W2 conformance distinguishes reads, fallback and one-time allocation; real SQL
 atomicity and consumption remain integration obligations.
+
+Use the experimental `./commerce/checkout-contracts` entry for
+`createCheckoutCommandSchemas`, `CHECKOUT_COMMAND_V1`, `REFERENCE_CHECKOUT_V1`
+and the `CheckoutCommandPersistenceResult` type. Supply the same SKU and
+payment status validators as on `./commerce`. The entry validates the wire
+format. Checkout execution remains with the host.
 
 `./commerce` provides neutral cart/order/read, checkout, intent, persistence,
 resume and customer-default schema cores and factories. Bind existing pricing
@@ -2121,6 +2135,11 @@ Omission preserves incumbent behavior. See [parity seams](https://github.com/ope
 
 ## Pricing
 
+Use `./pricing/read-contracts` for the acquisition capability, acquisition
+quote types and offer policy versions in a browser. This experimental
+entry shares the constants and types from `./pricing/contracts` without
+the price authority declarations. The host still determines the quote.
+
 The unbound `createCatalogPriceSetupHandler` and
 `createPostgresCatalogPriceSetupStore` provide human-authorized preview, apply and
 receipt readback for one immediate positive gross base at minimum quantity one.
@@ -2170,7 +2189,9 @@ DTOs and version constants; its only external type comes from the exact
 `createCommerceQuotePrimitives`, `acquisitionCapabilitySchema`,
 `acquisitionTermsExpectationSchema`, `acquisitionTermsSchema`,
 `resolvedAcquisitionTermsSchema`, `shippingTermsSchema` and
-`deriveSubscriptionUnitPrice`, the same objects as on `./pricing`.
+`deriveSubscriptionUnitPrice`, the same objects as on `./pricing`. The display estimator
+imports policy types and its version directly, keeping price authority
+declarations outside this entry.
 `deriveSubscriptionUnitPrice` is a display estimate; the quote is the amount
 charged. Its defining module sets zod to `jitless`, as the server entry does.
 Tree-shaken production bundles that import only the entry's earlier symbols do
@@ -3130,6 +3151,13 @@ artifact evidence.
 ## Payments prepared attempts
 
 `@openlup/platform/payments` exports `executePreparedAttemptMechanism`: validate before durable preparation, refuse prepared replay, dispatch once unless the host proves no charge, and retry one immutable local finalization. The host owns keys, fingerprints, nominal error trust and persistence. An unknown execution never authorizes redispatch. The reference facade retains its existing binding.
+
+For an opt-in repair view, use `import type` from the experimental
+`./payments/read-contracts` entry. It exposes `PaymentRecoveryAction`,
+`PaymentRepairMethodPort`, `PaymentMethodHandoff` and `TransientSecret`
+without loading adapter or test declarations. The host still authorizes
+collection and supplies the method port. Keep the opaque payload in memory.
+A handoff does not confirm payment.
 
 `./payments/contracts` is type-only: execution/dispatch, transient method handoff, capability overlay, verified money/method evidence, bounded readback/absence, neutral refusals, refund observations and multi-subject conformance fixtures. Verification uses receipt time for freshness; ingress starts processing at receipt time and reuses durable first receipt on redelivery. Event identity includes outcome class. Transient authorization and opaque handoffs never enter persisted diagnostics. Capability support is explicit; timeout/truncation is unknown, never exact absence. Refunds require explicit evidence by default; `legacy-assume-full` is an explicit host opt-in. See the [M07 ledger](https://github.com/openlup/openlup/blob/main/docs/platform/plans/oss-m07-payments-money-truth.md).
 

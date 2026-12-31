@@ -1,4 +1,4 @@
-import type { AcquisitionQuote, AcquisitionTermsExpectation, PricingPolicySnapshot } from "@openlup/platform/pricing/contracts";
+import type { AcquisitionQuote, AcquisitionTermsExpectation, PricingPolicySnapshot } from "@openlup/platform/pricing/read-contracts";
 import { isPersistedPricingPolicyAssignment } from "./configuratorPricingPolicyPersistence";
 
 /** Explicit top-level acquisition DTO binding; incumbent quote/cache inputs stay unchanged. */

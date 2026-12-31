@@ -65,6 +65,7 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./channels/server` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/channels-server.api.md) |
 | `./channels/testing` | capability | testing | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/channels-testing.api.md) |
 | `./commerce` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce.api.md) |
+| `./commerce/checkout-contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce-checkout-contracts.api.md) |
 | `./commerce/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce-contracts.api.md) |
 | `./commerce/read-contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce-read-contracts.api.md) |
 | `./commerce/server` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/commerce-server.api.md) |
@@ -112,11 +113,13 @@ Find an import subpath and its API report. API reports list every exported symbo
 | `./operations/server` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/operations-server.api.md) |
 | `./payments` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/payments.api.md) |
 | `./payments/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/payments-contracts.api.md) |
+| `./payments/read-contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/payments-read-contracts.api.md) |
 | `./payments/testing` | capability | testing | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/payments-testing.api.md) |
 | `./portability` | rail | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/portability.api.md) |
 | `./pricing` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/pricing.api.md) |
 | `./pricing/browser` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/pricing-browser.api.md) |
 | `./pricing/contracts` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/pricing-contracts.api.md) |
+| `./pricing/read-contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/pricing-read-contracts.api.md) |
 | `./promotions` | capability | stable | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/promotions.api.md) |
 | `./promotions/contracts` | capability | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/promotions-contracts.api.md) |
 | `./recipe-guardrails` | rail | experimental | [API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/recipe-guardrails.api.md) |

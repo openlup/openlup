@@ -1,4 +1,4 @@
-import type { CatalogPublicationReadResult } from "@openlup/platform/catalog/contracts";
+import type { CatalogPublicationReadResult } from "@openlup/platform/catalog/read-contracts";
 
 /** Observation only: an active row alone is never evidence of publication. */
 export function CatalogLifecycleObservation({ result }: { result: CatalogPublicationReadResult }) {

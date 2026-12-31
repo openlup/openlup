@@ -114,8 +114,24 @@ describe("direct client distribution imports", () => {
   const shared = "examples/neutral-store/shared/config.mts";
   function inventory(root: string, existingImports: string[][] = []) {
     const baseline = JSON.parse(readFileSync(catalog, "utf8"));
-    writeSource(root, catalog, JSON.stringify({ ...baseline, existingImports }));
+    writeSource(root, "src/example.ts", "export {};");
+    writeSource(root, catalog, JSON.stringify({ ...baseline, referenceClients: ["src/example.ts"], existingImports }));
   }
+
+  it("keeps a legacy exception outside the reference client graph, including lazy and erased edges", () => {
+    const root = makeTempRoot();
+    const legacy = "src/legacy.ts";
+    inventory(root, [[legacy, "type", "@openlup/core/payment"]]);
+    writeSource(root, "package.json", JSON.stringify({ imports: { "#presentation": "./src/legacy.ts" } }));
+    writeSource(root, legacy, 'export type { PaymentAttemptStatus } from "@openlup/core/payment";');
+    writeSource(root, "src/card/view.model.ts", 'export type { PaymentAttemptStatus } from "#presentation";');
+    writeSource(root, "src/card/index.ts", 'export type * from "./view.model.js";');
+    expect(checkClientDistributionBoundary(root)).toEqual([]);
+    writeSource(root, "src/example.ts", 'export const load = () => import("@/card");');
+    expect(checkClientDistributionBoundary(root)).toEqual([
+      expect.objectContaining({ file: legacy, message: expect.stringContaining("reference client") }),
+    ]);
+  });
 
   it("requires a valid inventory and rejects stale exceptions", () => {
     const root = makeTempRoot();
@@ -588,10 +604,12 @@ describe("direct client distribution imports", () => {
     const file = "src/lib/analytics/noop.ts";
     writeSource(root, "packages/platform/package.json", JSON.stringify({ exports: {
       "./commerce/contracts": { import: "./dist/commerce/contracts/index.js" },
+      "./commerce/checkout-contracts": { import: "./dist/commerce/checkout-contracts/index.js" },
+      "./marketing/checkout-contracts": { import: "./dist/marketing/checkout-contracts/index.js" },
       "./account-support/read-contracts": { import: "./dist/account-support/read-contracts/index.js" },
       "./marketing/contracts": null,
     } }));
-    const valid = ["@openlup/platform/commerce/contracts", "@openlup/platform/account-support/read-contracts",
+    const valid = ["@openlup/platform/commerce/checkout-contracts", "@openlup/platform/commerce/contracts", "@openlup/platform/account-support/read-contracts",
       "react-dom/client", "openlup-store-payment-element", "react", "zod", "@openlup/platform/storefront",
       "@openlup/core/catalog/identifiers",
       "@openlup/core/subscription/limits", "@openlup/core/commerce-status", "@openlup/platform/market-packs"];
@@ -602,6 +620,7 @@ describe("direct client distribution imports", () => {
       "@modelcontextprotocol/sdk/server/index.js", "react-dom/unclassified",
       "@openlup/core/catalog", "@openlup/core/catalog/identifiers/internal",
       "@openlup/core/subscription", "@openlup/core/subscription/limits/internal", "@openlup/core/commerce-status/internal",
+      "@openlup/platform/commerce/checkout-contracts/internal", "@openlup/platform/marketing/checkout-contracts",
       "@openlup/platform/market-packs/contracts", "@openlup/platform/market-packs/read-contracts",
       "@openlup/platform/marketing/contracts",
       "@openlup/platform/market-packs/settlementProfile", "@openlup/platform/market-packs-extra",

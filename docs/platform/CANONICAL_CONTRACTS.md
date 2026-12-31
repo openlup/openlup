@@ -943,12 +943,18 @@ these managed semantics do not establish native parity or activate a runner. [Da
 owns their schema/backfill prerequisites and explicit mapping for adopters that
 already carry the donor history. The new fixtures add no C94 vocabulary counts.
 
+The [client inventory](../../config/license-boundaries.json) lists browser
+entry points and reference pages offered for reuse under `referenceClients`.
+Add each new example there. The client guard follows local imports, including
+type references and lazy modules. Existing exceptions for internal callers
+cannot enter those graphs.
+
 The [browser profiles](IDENTITY_BROWSER_REFERENCE.md#browser-imports) have
 separate inventories. The identity profile uses identity contracts and market
 packs. Only the [subscription inventory](../../config/public-reference-subscription-imports.json)
-admits browser modules for checkout, offer evidence, payment continuation,
-OMS, returns, reviews and feedback. It also lists the email helpers, outbox
-ports and sales channel envelope reached through `@openlup/platform/commerce`.
+admits checkout commands through `commerce/checkout-contracts`. It keeps
+the broad commerce entry, order management, email helpers and outbox ports
+outside the browser. The catalog list uses `catalog/read-contracts`.
 The `pricing/browser` entry supplies quote primitives, acquisition validation,
 the `deriveSubscriptionUnitPrice` display estimate and shipping terms.
 
@@ -1091,27 +1097,17 @@ new runtime capability. Reference wrappers preserve the shared admin kit/error
 identity, currency validator and managed adapter fences. Sparse SQL 47/48
 projections retain canonical bytes and positions without changing installation.
 
-The subscription reference's closed browser import inventory includes exactly
-`pricing/contracts/index.js`, `acquisitionTerms.js`, `offerPolicy.js`, `policy.js`, `quote.js`,
-`provenance.js` and `offer.js` from the emitted
-platform package. Its retained browser policy schemas consume those version
-constants through the package entry; schema validation and wire pairing remain
-unchanged. The quote and provenance modules retain their wire-version constants; the offer
-module also exposes the additive v3 constant. Money/evidence DTOs erase at build time. The inventory admits no pricing server entry, token crypto, readiness
-or secret configuration. [The pricing package](PLATFORM_PACKAGE_REFERENCE.md#pricing)
-owns the extracted authority and DTOs. Acquisition DTOs and protocol identities
-are additive. `pricing/browser` directly re-exports the existing
-`createCommerceQuotePrimitives`, `acquisitionCapabilitySchema`,
-`acquisitionTermsExpectationSchema`, `acquisitionTermsSchema` and
-`deriveSubscriptionUnitPrice`, the same objects as on `pricing`; the inventories
-additionally admit only `pricing/browser/index.js`, `pricing/quotePrimitives.js`,
-`pricing/acquisitionTermsSchemas.js`, `pricing/subscriptionPricePolicy.js`,
-`pricing/validation.js` and the `pricing/contracts` value modules plus the
-already declared acquisition constant where needed. `deriveSubscriptionUnitPrice`
-is a display estimate; the quote is the amount charged. Required host financial
-policy, selector and readiness remain in the server entry. The reference's four schema imports bind the same
-symbols through this browser entry without changing validation. The reference supplies no acquisition
-configuration and its request admission and token envelopes are unchanged.
+The subscription profile loads only the acquisition terms and policy
+JavaScript from `pricing/contracts` through `pricing/browser`. The display
+estimate reads the policy version directly. Both `pricing/browser` and
+`pricing/read-contracts` still use quote types through the acquisition
+terms. Neither entry imports the price authority declarations. The host
+supplies the quote and decides whether to admit the request.
+
+[The pricing package](PLATFORM_PACKAGE_REFERENCE.md#pricing) lists the exact
+exports and ownership. The entry re-exports the existing quote primitives,
+acquisition and shipping schemas and display estimate. No pricing root,
+readiness checks, token signing or provider configuration enters the browser.
 
 The communications import inventory grants first-party browser imports only to
 the explicitly selected disposable profile. It does not change ordinary public

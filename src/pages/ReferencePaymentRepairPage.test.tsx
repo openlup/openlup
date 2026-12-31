@@ -13,7 +13,9 @@ vi.mock("../../src/lib/currency/platformCurrency.js", async original => ({
   ...await original<object>(), readSettlementProfile: () => ({ acceptedCurrencies: ["XXX"] }),
 }));
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import type * as Handoff from "@openlup/platform/payments/read-contracts";
+import type * as Payment from "@openlup/platform/payments/contracts";
 import { createPaymentRecoverySetupHandler } from "../../server/domains/payment/paymentRecoverySetupHandler.js";
 import { createPaymentRecoveryRedeemHandler } from "../../server/domains/subscription/paymentRecoveryHandler.js";
 import ReferencePaymentRepairPage from "./ReferencePaymentRepairPage";
@@ -48,12 +50,15 @@ const redeemRequest = { method: "POST", headers: {}, body: { idempotencyKey: "re
 
 describe("reference method repair", () => {
   it("scopes collection and redeem to the original obligation and makes unsupported setup visible", async () => {
+    expectTypeOf<Handoff.PaymentRecoveryAction>().toEqualTypeOf<Payment.PaymentRecoveryAction>();
+    expectTypeOf<Handoff.PaymentRepairMethodPort>().toEqualTypeOf<Payment.PaymentRepairMethodPort>();
+    expectTypeOf<string>().not.toMatchTypeOf<Handoff.TransientSecret>();
     const f = setup(), collected = response(), redeemed = response();
     const identity = { orderId: ORDER, clientId: "client-original", paymentIntentId: "intent-original" };
     const setupMethod = vi.fn(async () => {
       await f.collect(collectRequest as never, collected as never);
       return { kind: "ready" as const, setupRef: "setup-original", replayed: false,
-        handoff: { kind: "client-confirmed" as const, payload: "test_handoff" as import("@openlup/platform/payments/contracts").TransientSecret } };
+        handoff: { kind: "client-confirmed" as const, payload: "test_handoff" as Payment.TransientSecret } };
     });
     const confirmAction = vi.fn(async () => { await f.redeem(redeemRequest as never, redeemed as never); });
     const view = render(<ReferencePaymentRepairPage identity={identity} setupMethod={setupMethod} confirmAction={confirmAction} />);

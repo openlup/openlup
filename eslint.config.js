@@ -488,7 +488,7 @@ export function platformModuleRules(_pkg, module, graph = PLATFORM_MODULE_GRAPH)
 // browser without Node built-ins, each proved by its own test: every `/contracts`
 // entry (the contracts boundary rules above), account-support, catalog, commerce and marketing
 // read-contracts (packages/platform/test/packageBoundary.test.ts),
-// pricing/browser and commerce (packages/platform/test/commerce/browserBoundary.test.ts),
+// pricing/browser, commerce and commerce/checkout-contracts (packages/platform/test/commerce/browserBoundary.test.ts),
 // marketing (packages/platform/test/marketing/browserBoundary.test.ts), operations
 // (packages/platform/test/operations/browserSafety.test.ts) and storefront
 // (packages/platform/test/storefront/browserBoundary.test.ts). An entry without such a
@@ -496,7 +496,7 @@ export function platformModuleRules(_pkg, module, graph = PLATFORM_MODULE_GRAPH)
 // Type-only imports are erased and stay allowed.
 const starterBrowserEntries = {
   message: "Starter client and shared code must import @openlup/platform values only from a browser-safe entry "
-    + "(…/contracts, account-support/read-contracts, catalog/read-contracts, commerce/read-contracts, marketing/read-contracts, pricing/browser, commerce, marketing, operations, storefront).\n"
+    + "(…/contracts, account-support/read-contracts, catalog/read-contracts, commerce/read-contracts, marketing/read-contracts, pricing/browser, commerce, commerce/checkout-contracts, marketing, operations, storefront).\n"
     + "Observed: A runtime Platform import is outside those entries.\n"
     + "Cause: The managed browser bundle can use only admitted browser entries.\n"
     + "Fix: Use a browser-safe entry, use `import type` for erased types, or move the value into host/.\n"

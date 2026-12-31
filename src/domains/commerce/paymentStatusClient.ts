@@ -4,7 +4,7 @@ import {
   paymentStatusResponseSchema,
   type PaymentStatusRequest,
   type PaymentStatusResponse,
-} from "./checkoutContracts";
+} from "./paymentStatusContracts";
 
 export function getCommercePaymentStatus(
   request: PaymentStatusRequest,

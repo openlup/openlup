@@ -420,6 +420,7 @@ const inventorySchema = z.strictObject({
     && OWNED_FILES.every(path => surfaces[path].targetTier === "shared")
     && [...Object.keys(CLIENT_HTML_ENTRIES), ...DISTRIBUTION_ROOTS].every(dir => ["browser", "copyable", "generated", "shared"].includes(surfaces[dir].targetTier)),
   "Match browser, server, test and tooling roles to their entry points."),
+  referenceClients: z.array(z.string().regex(/^src\/[\w./-]+\.tsx?$/u)).min(1),
   existingImports: z.array(z.tuple([z.string(), z.enum(["type", "runtime"]), z.string()])),
 });
 
@@ -569,7 +570,7 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   if (existsSync(manifest)) {
     const { exports = {} } = JSON.parse(readFileSync(manifest, "utf8"));
     for (const subpath of Object.keys(exports)) {
-      if (/^\.\/[a-z-]+\/(?:contracts|read-contracts)$/u.test(subpath)
+      if ((subpath === "./commerce/checkout-contracts" || /^\.\/[a-z-]+\/(?:contracts|read-contracts)$/u.test(subpath))
         && exports[subpath]?.import === "./dist/" + subpath.slice(2) + "/index.js") {
         browser.add("@openlup/platform/" + subpath.slice(2));
       }
@@ -577,6 +578,7 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   }
   const reference = referenceEntries(root, browser);
   const stale = new Set(allowed);
+  const localImports = new Map<string, Set<string>>();
   const files = DISTRIBUTION_ROOTS.flatMap(dir => listFiles(join(root, dir)));
   for (const path of [...OWNED_FILES, ...DECLARATION_INPUTS]) if (existsSync(join(root, path))) files.push(join(root, path));
   const originals: Record<string, string> = {};
@@ -603,9 +605,15 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   }
   function scan(rel: string, text: string) {
     const entries = rel.startsWith("src/") ? reference : browser;
+    const targets = new Set<string>();
+    localImports.set(rel, targets);
     const source = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindForPath(rel));
     function check(specifier: string, erased: boolean, pos: number, target = specifier) {
-      if (!restrictedImport(root, rel, target, entries)) return;
+      if (!restrictedImport(root, rel, target, entries)) {
+        const name = target.startsWith("#") ? target : target.replaceAll("\\", "/").split(/[?#]/u, 1)[0]!;
+        if (/^(?:[.#/]|@(?:starter)?\/)/u.test(name)) targets.add(name);
+        return;
+      }
       const edge = JSON.stringify([rel, erased ? "type" : "runtime", specifier]);
       if (allowed.has(edge)) stale.delete(edge);
       else findings.push({ file: rel, line: source.getLineAndCharacterOfPosition(pos).line + 1,
@@ -634,6 +642,32 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
       for (const child of node.getChildren(source)) visit(child);
     }
     visit(source);
+  }
+  // Legacy imports belong to the internal harness. A reference page cannot
+  // inherit one through a lazy component, barrel or declaration.
+  const legacy = new Set(inventory.existingImports.map(([file]) => file));
+  const options: ts.CompilerOptions = {
+    moduleResolution: ts.ModuleResolutionKind.Bundler, allowJs: true, baseUrl: root,
+    paths: { "@/*": ["src/*"], "@starter/*": ["examples/neutral-store/*"] },
+  };
+  const reached = new Set(inventory.referenceClients);
+  for (const file of reached) {
+    const targets = localImports.get(file);
+    if (!targets || legacy.has(file)) {
+      findings.push({ file, line: 1, message: targets
+        ? "Move the legacy import out of the reference client graph."
+        : "Restore the missing reference client source or correct its inventory entry." });
+      continue;
+    }
+    for (const target of targets) {
+      const name = target.startsWith("/") ? join(root, target) : target;
+      const resolved = ts.resolveModuleName(name, join(root, file), options, ts.sys).resolvedModule;
+      if (resolved) reached.add(relative(root, resolved.resolvedFileName).split(sep).join("/"));
+      else if (!/^\.\.?\/.*\.(?:avif|css|jpg|mp4|png|svg|webp)$/u.test(target)
+        || !statSync(join(root, posix.dirname(file), target), { throwIfNoEntry: false })?.isFile()) {
+        findings.push({ file, line: 1, message: "Cannot resolve reference client import " + target });
+      }
+    }
   }
   for (const edge of stale) findings.push({ file: inventoryFile, line: 1, message: "Remove stale client exception " + edge });
   return findings;

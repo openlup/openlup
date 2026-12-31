@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import type { PaymentRecoveryAction, PaymentRepairMethodPort } from "@openlup/platform/payments/contracts";
+import type { PaymentRecoveryAction, PaymentRepairMethodPort } from "@openlup/platform/payments/read-contracts";
 import { PaymentRepairStatus } from "@/components/PaymentRepairStatus";
 import { getCommercePaymentStatus } from "@/domains/commerce/paymentStatusClient";
 import { verifyCommercePaymentNow, type PaymentVerifyRequest } from "@/domains/commerce/paymentVerifyClient";

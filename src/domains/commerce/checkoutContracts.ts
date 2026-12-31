@@ -5,13 +5,11 @@ import {
   createQuoteResponseSchema,
 } from "./contracts.js";
 import { pricingPolicySnapshotSchema } from "./offerPolicyContracts.js";
-import {
-  PAYMENT_ATTEMPT_STATUSES,
-  PAYMENT_EXECUTION_PROVIDERS,
-  PAYMENT_INTENT_STATUSES,
-} from "../payment/types.js";
+import { PAYMENT_EXECUTION_PROVIDERS } from "../payment/types.js";
 import { checkoutPaymentExecutionSchema } from "./paymentExecutionContracts.js";
-import { paymentFailureDisplayReasonSchema } from "./paymentFailureDisplayContracts.js";
+import { checkoutClientActionSchema } from "./paymentStatusContracts.js";
+export { checkoutClientActionSchema, paymentStatusRequestSchema, paymentStatusResponseSchema } from "./paymentStatusContracts.js";
+export type { CheckoutClientAction, PaymentStatusRequest, PaymentStatusResponse } from "./paymentStatusContracts.js";
 import {
   isValidPolishNip,
   normalizePolishNip,
@@ -27,7 +25,7 @@ import {
 
 export { CHECKOUT_CONTRACT_VERSION, ASYNC_CHECKOUT_STATUSES, checkoutKindSchema, checkoutActivationStatusSchema, asyncCheckoutStatusSchema, subscriptionActivationStatusSchema } from "@openlup/platform/commerce";
 export type { AsyncCheckoutStatus } from "@openlup/platform/commerce/contracts";
-import { checkoutKindSchema, invoiceBuyerSnapshotAddressCoreSchema, checkoutRequestCoreSchema, createCheckoutResponseSchemas, createCheckoutQuoteSchemas } from "@openlup/platform/commerce";
+import { checkoutKindSchema, invoiceBuyerSnapshotAddressCoreSchema, checkoutRequestCoreSchema, createCheckoutResponseSchema, createCheckoutQuoteSchemas } from "@openlup/platform/commerce";
 import { acquisitionTermsExpectationSchema } from "@openlup/platform/pricing/browser";
 const { checkoutQuoteExpectationSchema, checkoutQuoteAcceptanceSchema } = createCheckoutQuoteSchemas({ moneySchema: commerceMoneySchema, pricingPolicySchema: pricingPolicySnapshotSchema, acquisitionTermsExpectationSchema });
 const INVOICE_COMPANY_NAME_MAX_LENGTH = 240;
@@ -86,35 +84,6 @@ export const invoiceBuyerSnapshotSchema = z
     address: invoiceBuyerSnapshotAddressSchema,
   })
   .strict();
-
-export const checkoutClientActionSchema = z
-  .discriminatedUnion("kind", [
-    z.object({ kind: z.literal("none") }).strict(),
-    z.object({ kind: z.literal("redirect"), url: z.string().url() }).strict(),
-    z
-      .object({
-        kind: z.literal("provider_embedded"),
-        provider: z.enum(["stripe", "tpay"]),
-        clientSecret: z.string().trim().min(1).optional(),
-        sessionRef: z.string().trim().min(1).optional(),
-      })
-      .strict(),
-    z.object({ kind: z.literal("blik_code_prompt"), provider: z.literal("tpay") }).strict(),
-  ])
-  // Stripe's embedded Payment Element can only mount with a clientSecret. An
-  // embedded action for Stripe WITHOUT one is the strand bug (no card panel ever
-  // renders, /platnosc polls forever) — reject it at the contract boundary so a
-  // malformed server response can never reach the FE. Tpay embedded may instead
-  // carry a `sessionRef`, so the requirement is Stripe-specific.
-  .superRefine((action, ctx) => {
-    if (action.kind === "provider_embedded" && action.provider === "stripe" && !action.clientSecret) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Stripe embedded checkout requires a clientSecret",
-        path: ["clientSecret"],
-      });
-    }
-  });
 
 // Preserve legacy field and issue order while reusing the neutral validators.
 export const checkoutRequestSchema = z
@@ -200,10 +169,9 @@ export const checkoutRequestSchema = z
     }
   });
 
-export const { checkoutResponseSchema, paymentStatusRequestSchema, paymentStatusResponseSchema } = createCheckoutResponseSchemas({
+export const checkoutResponseSchema = createCheckoutResponseSchema({
   quoteSchema: createQuoteResponseSchema, quoteExpectationSchema: checkoutQuoteExpectationSchema,
-  clientActionSchema: checkoutClientActionSchema, paymentIntentStatusSchema: z.enum(PAYMENT_INTENT_STATUSES),
-  paymentAttemptStatusSchema: z.enum(PAYMENT_ATTEMPT_STATUSES), failureDisplaySchema: paymentFailureDisplayReasonSchema,
+  clientActionSchema: checkoutClientActionSchema,
 });
 
 export type CheckoutRequest = z.input<typeof checkoutRequestSchema>;
@@ -211,6 +179,3 @@ export type CheckoutResponse = z.infer<typeof checkoutResponseSchema>;
 export type CheckoutKind = z.infer<typeof checkoutKindSchema>;
 export type CheckoutInvoicePreference = z.infer<typeof checkoutInvoicePreferenceSchema>;
 export type InvoiceBuyerSnapshot = z.infer<typeof invoiceBuyerSnapshotSchema>;
-export type PaymentStatusRequest = z.infer<typeof paymentStatusRequestSchema>;
-export type PaymentStatusResponse = z.infer<typeof paymentStatusResponseSchema>;
-export type CheckoutClientAction = z.infer<typeof checkoutClientActionSchema>;

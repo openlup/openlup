@@ -154,6 +154,17 @@
       "entrypoint": "dist/commerce/contracts/index.d.ts",
       "snapshot": "api/commerce-contracts.api.md"
     },
+    "./commerce/checkout-contracts": {
+      "role": "capability",
+      "maturity": "experimental",
+      "compatibilityPolicy": "experimental",
+      "packageSmokeEvidence": [
+        "test/commerce/browserBoundary.test.ts",
+        "test/commerce/destinationPort.test.ts"
+      ],
+      "entrypoint": "dist/commerce/checkout-contracts/index.d.ts",
+      "snapshot": "api/commerce-checkout-contracts.api.md"
+    },
     "./commerce/read-contracts": {
       "role": "capability",
       "maturity": "experimental",
@@ -463,6 +474,17 @@
       "entrypoint": "dist/pricing/contracts/index.d.ts",
       "snapshot": "api/pricing-contracts.api.md"
     },
+    "./pricing/read-contracts": {
+      "role": "capability",
+      "maturity": "experimental",
+      "compatibilityPolicy": "experimental",
+      "packageSmokeEvidence": [
+        "test/packageBoundary.test.ts",
+        "test/pricing/quoteContracts.test.ts"
+      ],
+      "entrypoint": "dist/pricing/read-contracts/index.d.ts",
+      "snapshot": "api/pricing-read-contracts.api.md"
+    },
     "./promotions": {
       "role": "capability",
       "maturity": "stable",
@@ -578,6 +600,18 @@
       ],
       "entrypoint": "dist/payments/contracts/index.d.ts",
       "snapshot": "api/payments-contracts.api.md"
+    },
+    "./payments/read-contracts": {
+      "role": "capability",
+      "maturity": "experimental",
+      "compatibilityPolicy": "experimental",
+      "packageSmokeEvidence": [
+        "test/packageBoundary.test.ts",
+        "test/payments/contracts.test.ts",
+        "test/payments/transientSecret.test.ts"
+      ],
+      "entrypoint": "dist/payments/read-contracts/index.d.ts",
+      "snapshot": "api/payments-read-contracts.api.md"
     },
     "./payments/stripe": {
       "role": "capability",
@@ -1326,10 +1360,12 @@
       "./promotions/contracts": 32,
       "./shipping/contracts": 32,
       "./payments/contracts": 32,
+      "./payments/read-contracts": 32,
       "./fulfillment/contracts": 32,
       "./subscriptions/contracts": 32,
       "./invoicing/contracts": 32,
       "./commerce/contracts": 32,
+      "./commerce/checkout-contracts": 26624,
       "./pricing/browser": 29000,
       "./account-support/contracts": 32,
       "./operations/contracts": 32,

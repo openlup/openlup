@@ -1,4 +1,4 @@
-import { SUBSCRIPTION_PRICE_POLICY_SCHEMA_VERSION, type SubscriptionPricePolicySemantics, type SubscriptionPricePolicyCanonicalInput, type SubscriptionPricePolicyRevision, type SubscriptionPricePolicyDigestRefusal } from "./contracts/index.js";
+import { SUBSCRIPTION_PRICE_POLICY_SCHEMA_VERSION, type SubscriptionPricePolicySemantics, type SubscriptionPricePolicyCanonicalInput, type SubscriptionPricePolicyRevision, type SubscriptionPricePolicyDigestRefusal } from "./contracts/policy.js";
 
 import { z } from "./validation.js";
 
