@@ -8,9 +8,9 @@ import { formatCurrencyMinor, moneyLang } from "@/lib/currency/formatMinor";
 import { useLocalizedPath } from "@/lib/i18nRoutes";
 
 /**
- * Optional checkout terminal. The host mounts the page. A customer returning
- * in another browser can load the V2 recap with the order and client IDs and
- * the optional recap token. The server owns the totals and recurrence.
+ * The host mounts this optional terminal. The V2 request carries the order
+ * and client IDs. The host can also require a signed recap token. The server
+ * owns the totals and recurrence.
  */
 export default function SubscribeThankYouPage() {
   const { i18n } = useTranslation("common");
