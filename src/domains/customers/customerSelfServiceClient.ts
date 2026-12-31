@@ -13,8 +13,6 @@ import {
   customerPetUpdateRequestSchema,
   customerProfileUpdateRequestSchema,
   customerProfileUpdateResponseSchema,
-  customerSubscriptionActionResponseSchema,
-  customerSubscriptionActionSchema,
   type CustomerAddressDeleteRequest,
   type CustomerAddressUpsertRequest,
   type CustomerPetCreateRequest,
@@ -24,11 +22,8 @@ import {
   type CustomerPetUpdateRequest,
   type CustomerProfileUpdateRequest,
   type CustomerProfileUpdateResponse,
-  type CustomerSubscriptionActionRequest,
-  type CustomerSubscriptionActionResponse,
 } from "./selfServiceContracts";
 import {
-  customerAccountV2ResponseSchema,
   customerBillingProfileDeleteRequestSchema,
   customerBillingProfilesResponseSchema,
   customerBillingProfileUpsertRequestSchema,
@@ -36,7 +31,6 @@ import {
   customerInvoiceCorrectionResponseSchema,
   customerOrderDetailResponseSchema,
   customerOrdersListResponseSchema,
-  type CustomerAccountV2Response,
   type CustomerBillingProfileDeleteRequest,
   type CustomerBillingProfilesResponse,
   type CustomerBillingProfileUpsertRequest,
@@ -57,11 +51,11 @@ import {
   type CustomerSubscriptionPreviewResponse,
 } from "./subscriptionFacadeContracts";
 
-const ACCOUNT_PATH = "/api/bff/customers/account";
+export { getCustomerAccount, applyCustomerSubscriptionAction } from "./accountSubscriptionClient";
+
 const PROFILE_PATH = "/api/bff/customers/profile";
 const PETS_PATH = "/api/bff/customers/pets";
 const ADDRESSES_PATH = "/api/bff/customers/addresses";
-const SUBSCRIPTION_ACTION_PATH = "/api/bff/customers/subscriptions/action";
 const BILLING_PROFILES_PATH = "/api/bff/customers/billing-profiles";
 const ORDERS_PATH = "/api/bff/customers/orders";
 const ORDER_DETAIL_PATH = "/api/bff/customers/orders/detail";
@@ -69,16 +63,6 @@ const INVOICE_CORRECTION_PATH = "/api/bff/customers/invoices/correction-request"
 const INVOICE_DOWNLOAD_PATH = "/api/bff/customers/invoices/download";
 const SUBSCRIPTION_PREVIEW_PATH = "/api/bff/customers/subscriptions/preview";
 const PAYMENT_RECOVERY_START_PATH = "/api/bff/customers/payment-recovery/start";
-
-export function getCustomerAccount(
-  accessToken: string,
-  options: BffRequestOptions = {},
-): Promise<CustomerAccountV2Response> {
-  return requestBff(ACCOUNT_PATH, customerAccountV2ResponseSchema, {
-    ...withBearerAuth(accessToken, options),
-    method: "GET",
-  });
-}
 
 export function upsertCustomerBillingProfile(
   accessToken: string,
@@ -235,18 +219,6 @@ export function deleteCustomerAddress(
     ...withBearerAuth(accessToken, options),
     method: "DELETE",
     body: customerAddressDeleteRequestSchema.parse(body),
-  });
-}
-
-export function applyCustomerSubscriptionAction(
-  accessToken: string,
-  body: CustomerSubscriptionActionRequest,
-  options: BffRequestOptions = {},
-): Promise<CustomerSubscriptionActionResponse> {
-  return requestBff(SUBSCRIPTION_ACTION_PATH, customerSubscriptionActionResponseSchema, {
-    ...withBearerAuth(accessToken, options),
-    method: "POST",
-    body: customerSubscriptionActionSchema.parse(body),
   });
 }
 

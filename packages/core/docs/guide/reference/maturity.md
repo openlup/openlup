@@ -167,6 +167,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./blob/gcs` | rail | experimental |
 | `./catalog` | capability | stable |
 | `./catalog/contracts` | capability | stable |
+| `./catalog/read-contracts` | capability | experimental |
 | `./catalog/testing` | capability | testing |
 | `./channels` | capability | stable |
 | `./channels/contracts` | capability | stable |

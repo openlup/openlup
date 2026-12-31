@@ -17,7 +17,7 @@ vi.mock("./subscriptionApi", () => ({
   loadReferenceItems: mocks.catalog,
   createReferenceSubscription: mocks.checkout,
 }));
-vi.mock("@/domains/customers/customerSelfServiceClient", () => ({
+vi.mock("@/domains/customers/accountSubscriptionClient", () => ({
   getCustomerAccount: mocks.getAccount,
   applyCustomerSubscriptionAction: mocks.applyAction,
 }));

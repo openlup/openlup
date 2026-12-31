@@ -2832,9 +2832,10 @@ Preview target selection remains the existing first active matching-mode row.
 
 `./catalog/contracts` carries dependency-free DTOs, the shared authority error,
 GTIN/authority helpers, quantity/option helpers and the existing draft JSON
-canonicalizer. It imports no Zod, Node runtime or server barrel. Runtime schemas
-use the server entry with jitless Zod; the reference browser keeps its sellable
-schemas locally. Media manifest validation and `resolveProductMedia` are also
+canonicalizer. It imports no Zod, Node runtime or server barrel. The reference
+browser uses the experimental `./catalog/read-contracts` entry for the sellable
+item, profile and list response schemas. These are the same jitless Zod objects
+as on `./catalog`. Keep other catalog schemas in the host. Media manifest validation and `resolveProductMedia` are also
 browser exports: declared product/variant/locale associations resolve to supplied
 URLs with deterministic ordering and neutral fallback, without filename inference.
 The server entry adds bounded source-pack export/validation/restore/import;

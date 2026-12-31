@@ -262,6 +262,11 @@
       "import": "./dist/catalog/contracts/index.js",
       "default": "./dist/catalog/contracts/index.js"
     },
+    "./catalog/read-contracts": {
+      "types": "./dist/catalog/read-contracts/index.d.ts",
+      "import": "./dist/catalog/read-contracts/index.js",
+      "default": "./dist/catalog/read-contracts/index.js"
+    },
     "./tax": {
       "types": "./dist/tax/index.d.ts",
       "import": "./dist/tax/index.js",

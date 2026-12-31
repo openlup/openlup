@@ -53,6 +53,7 @@ Portable summary, detail and the combined read port remain experimental.
 | `./blob/gcs` | rail | experimental |
 | `./catalog` | capability | stable |
 | `./catalog/contracts` | capability | stable |
+| `./catalog/read-contracts` | capability | experimental |
 | `./channels` | capability | stable |
 | `./channels/contracts` | capability | stable |
 | `./channels/server` | capability | stable |

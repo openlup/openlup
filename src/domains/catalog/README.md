@@ -37,10 +37,11 @@ authority and draft store errors retain the package class identity. Neutral
 sellable/envelope read interfaces are type re-exports from the package, while
 rich `CatalogReadPort`, application schemas and rich errors remain here.
 
-The browser still uses the local sellable Zod schemas in `contracts.ts` and
-imports their DTOs as types from `@openlup/platform/catalog/contracts`. Its
-existing wire-version constant stays with those local schemas, keeping the
-subscription profile runtime import closure unchanged. Other
+The subscription profile reads the sellable Zod schemas from the experimental
+`@openlup/platform/catalog/read-contracts` entry and their types from
+`@openlup/platform/catalog/contracts`. The local `contracts.ts` re-exports
+the same schemas and wire version. This keeps slug validation for pet writes
+out of the subscription browser. Other
 selected schemas have server consumers only and are exposed through the server
 entry. The reference handler injects this application's observed BFF responder,
 so request-reference metadata and cache behavior stay intact. Existing suites
