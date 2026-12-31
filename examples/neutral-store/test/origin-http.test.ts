@@ -536,7 +536,9 @@ test('installationFailure surfaces allowlisted qualified-admin and PG/TLS diagno
 });
 
 test('parseExternalDbUrl normalizes uselibpqcompat and sslmode=no-verify for libpq while preserving connectionString', async () => {
-  const { parseExternalDbUrl } = await import('../lifecycle-backup.mjs');
+  const { parseExternalDbUrl } = await import(new URL('../lifecycle-backup.mjs', import.meta.url).href) as {
+    parseExternalDbUrl(raw: string): { connectionString: string; safeUrl: string; database: string; pgEnv: Record<string, string> };
+  };
 
   const renderUrl = 'postgresql://openlup:pw123@dpg-example-a:5432/store?uselibpqcompat=true&sslmode=require&connect_timeout=5';
   const parsedRender = parseExternalDbUrl(renderUrl);
