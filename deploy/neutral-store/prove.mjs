@@ -135,6 +135,7 @@ export function validatePortableBlueprints({ dockerfile, railwayJson, renderYaml
   const roleMode = envOf(web, 'OPENLUP_INSTALL_ROLE_MODE')?.value;
   check('deploy/render/render.yaml', 'install-role-mode', (roleMode === 'installer-managed' && envEntries(web, 'OPENLUP_OPERATOR_ROLE').length === 0)
     || roleMode === 'operator-provisioned');
+  check('deploy/render/render.yaml', 'install-target-render', envOf(web, 'OPENLUP_INSTALL_TARGET')?.value === 'render');
   const webDataDir = envOf(web, 'OPENLUP_DATA_DIR')?.value;
   check('deploy/render/render.yaml', 'data-dir-mount', web?.disk?.mountPath === '/var/data' && webDataDir === '/var/data'
     && bp.services.every(svc => envOf(svc, 'OPENLUP_DATA_DIR')?.value !== '/var/data' || svc.disk?.mountPath === '/var/data'));
@@ -144,12 +145,15 @@ export function validatePortableBlueprints({ dockerfile, railwayJson, renderYaml
     && (webDataDir !== '/var/data' || (Boolean(preDataDir) && preDataDir !== '/var/data')));
   check('deploy/render/render.yaml', 'postgres-16', db?.postgresMajorVersion === '16');
   check('deploy/render/render.yaml', 'postgres-plan-valid', Boolean(db?.plan) && db.plan !== 'starter');
+  const isRenderTarget = envOf(web, 'OPENLUP_INSTALL_TARGET')?.value === 'render';
   for (const key of ALL_SECRET_KEYS) {
     const entries = bp.services.flatMap(svc => envEntries(svc, key));
     const noHardcoded = entries.every(e => !Object.hasOwn(e, 'value'));
     const webEntry = envOf(web, key);
     const present = REQUIRED_SYNC_FALSE_SECRETS.includes(key) ? webEntry?.sync === 'false'
-      : key === 'OPENLUP_INSTALL_DATABASE_URL' ? Boolean(webEntry && (webEntry.sync === 'false' || webEntry.fromDatabase)) : true;
+      : key === 'OPENLUP_INSTALL_DATABASE_URL'
+        ? Boolean(webEntry && (isRenderTarget ? webEntry.sync === 'false' && !webEntry.fromDatabase : webEntry.sync === 'false' || webEntry.fromDatabase))
+        : true;
     check('deploy/render/render.yaml', `secret-${key}`, noHardcoded && present);
   }
   check('deploy/render/render.yaml', 'no-hardcoded-secrets', !HARDCODED_SECRET_PATTERN.test(render));

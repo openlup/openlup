@@ -24,7 +24,7 @@ const configurationName = /^[a-z0-9][a-z0-9_-]{0,63}$/iu;
 const versionName = /^(\d+)\.(\d+)\.(\d+)(?:-[a-zA-Z0-9.-]+)?$/u;
 const usage = {
   backup: './lifecycle backup [--stop] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--out <file>]',
-  restore: './lifecycle restore <file> [--from <store>] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--fence-webhooks]',
+  restore: './lifecycle restore <file> [--from <store>] [--database-url <url>] [--data-dir <dir>] [--configuration <id>] [--runtime-role <role>] [--fence-webhooks]',
 };
 const externalBuildExcludes = [
   '.publication-password', '.publication-*', '.pending-*', 'packs/.pending-*',
@@ -35,6 +35,14 @@ const ignoredDataEntries = /^(?:\.|backups$|catalogue-builds$|captured-messages$
 const allowedArchiveMembers = new Set(['database.dump', 'catalogue-builds.tar', 'media-data.tar']);
 const excludedInnerPath = /(?:^|\/)(?:\.publication-password|\.publication-|\.pending-|\.incoming|\.before-|quote-acceptance-keyring\.json|captured-messages|backups|\.env(?:$|\.)|.*(?:secret|password).*|.*\.(?:tmp|key|pem)$)/iu;
 const preservedOwners = new Set(['platform_acquisition_owner', 'openlup_retained_import_owner']);
+const safeRoleName = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/u;
+const reservedGroupRoles = new Set(['anon', 'authenticated', 'service_role', 'platform_acquisition_owner', 'platform_acquisition_runtime', 'openlup_retained_import_owner']);
+const runtimeGroupSpecs = [
+  { group: 'service_role', inherit: true, set: true },
+  { group: 'anon', inherit: false, set: true },
+  { group: 'authenticated', inherit: false, set: true },
+  { group: 'platform_acquisition_runtime', inherit: false, set: true },
+];
 const alterOwnerLine = /^ALTER (?:SCHEMA|TABLE|SEQUENCE|VIEW|MATERIALIZED VIEW|FUNCTION|PROCEDURE|AGGREGATE|TYPE|DOMAIN|FOREIGN TABLE|COLLATION|CONVERSION|EVENT TRIGGER|EXTENSION|FOREIGN DATA WRAPPER|LARGE OBJECT|PUBLICATION|SERVER|STATISTICS|SUBSCRIPTION|TABLESPACE|TEXT SEARCH (?:CONFIGURATION|DICTIONARY)) .+ OWNER TO (?:"([^"]+)"|([^\s;]+));\r?$/u;
 const externalDbFactsQuery = `SELECT current_database() AS database_name, current_user::text AS login_role,
   (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS is_superuser,
@@ -60,7 +68,7 @@ function storeRequired(observed) {
     `Run \`./lifecycle up\` here with the store's usual configuration, project name and port. For your own database: ${generalSteps}`, 'Repeat the command.');
 }
 function parse(command, argv) {
-  const options = {}, valued = { '--database-url': 'databaseUrl', '--data-dir': 'dataDir', '--configuration': 'configuration', ...(command === 'backup' ? { '--out': 'out' } : {}) };
+  const options = {}, valued = { '--database-url': 'databaseUrl', '--data-dir': 'dataDir', '--configuration': 'configuration', ...(command === 'backup' ? { '--out': 'out' } : { '--runtime-role': 'runtimeRole' }) };
   let hasExternal = false;
   for (let index = 0; index < argv.length; index++) {
     const value = argv[index], eq = value.indexOf('='), flag = eq > 0 ? value.slice(0, eq) : value;
@@ -206,14 +214,22 @@ const stamp = date => date.toISOString().replace(/[-:]/gu, '').replace(/\.\d{3}Z
 const describe = ({ store, configuration, openlupVersion, createdAt }) =>
   `store ${store}, configuration ${configuration}, OpenLup ${openlupVersion}, ${createdAt}`;
 
-function parseExternalDbUrl(raw) {
+export function parseExternalDbUrl(raw) {
   const invalidUrl = () => refusal('starter_external_database_url_invalid', '--database-url', 'The supplied database connection string is not a valid PostgreSQL URL or includes an options parameter.',
     'External backup and restore require a postgresql:// or postgres:// URL with host and database and without `?options=...`.', 'Supply a valid PostgreSQL URL via --database-url or DATABASE_URL without an options query parameter.', 'Repeat the command with a valid --database-url.');
   const trimmed = String(raw ?? '').trim(), parsed = URL.parse(trimmed), database = parsed?.pathname.replace(/^\/+/u, '') ?? '';
   if (!trimmed || (parsed?.protocol !== 'postgresql:' && parsed?.protocol !== 'postgres:') || !parsed.hostname || !database
     || [...parsed.searchParams.keys()].some(key => key.toLowerCase() === 'options')) throw invalidUrl();
-  let queryPassword, password;
-  for (const [key, value] of [...parsed.searchParams.entries()]) if (key.toLowerCase() === 'password') { queryPassword = value; parsed.searchParams.delete(key); }
+  let queryPassword, password, finalSslMode;
+  for (const [key, value] of [...parsed.searchParams.entries()]) {
+    const lower = key.toLowerCase();
+    if (lower === 'password') { queryPassword = value; parsed.searchParams.delete(key); }
+    else if (lower === 'uselibpqcompat') parsed.searchParams.delete(key);
+    else if (lower === 'sslmode') { finalSslMode = value; parsed.searchParams.delete(key); }
+  }
+  if (finalSslMode !== undefined) {
+    parsed.searchParams.set('sslmode', finalSslMode.toLowerCase() === 'no-verify' ? 'require' : finalSslMode);
+  }
   try { password = parsed.password ? decodeURIComponent(parsed.password) : queryPassword; } catch { throw invalidUrl(); }
   parsed.password = '';
   return { connectionString: trimmed, safeUrl: parsed.toString(), database, pgEnv: { ...env, COPYFILE_DISABLE: '1', ...(password !== undefined ? { PGPASSWORD: password } : {}) } };
@@ -534,8 +550,82 @@ async function restoreExternalDump(dumpFile, dbInfo, targetIsEmpty, tools) {
     pipeline(restore.stdout, filterRestoreSql, psql.stdin)])).find(result => result.status === 'rejected');
   if (broken) throw broken.reason;
 }
+async function reconcileExternalRuntimeGrants(db, facts, databaseName, runtimeRole, pg, again) {
+  const dbIdent = pg.escapeIdentifier(databaseName);
+  if (!runtimeRole) {
+    const hasMember = Boolean((await db.query(`SELECT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_auth_members m
+      JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
+      JOIN pg_catalog.pg_roles u ON u.oid = m.member
+      WHERE r.rolname = 'service_role' AND u.rolcanlogin AND NOT u.rolsuper
+        AND m.inherit_option AND m.set_option
+    ) AS ok`)).rows[0]?.ok);
+    if (!hasMember) {
+      say(`Warning: No non-superuser login role has service_role membership (cluster-global role memberships are not included in pg_dump). Pass --runtime-role <role> (or set OPENLUP_RUNTIME_ROLE) during restore, or grant memberships before starting web/worker: GRANT CONNECT ON DATABASE ${dbIdent} TO <runtime_role>; GRANT service_role TO <runtime_role> WITH ADMIN FALSE, INHERIT TRUE, SET TRUE; GRANT anon, authenticated, platform_acquisition_runtime TO <runtime_role> WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;`);
+    }
+    return;
+  }
+  const runtimeIdent = pg.escapeIdentifier(runtimeRole), loginIdent = pg.escapeIdentifier(String(facts.login_role));
+  const readConnect = async () => Boolean((await db.query("SELECT pg_catalog.has_database_privilege($1, $2, 'CONNECT') AS ok", [runtimeRole, databaseName])).rows[0]?.ok);
+  const readGroupState = async group => (await db.query(`SELECT
+    EXISTS (
+      SELECT 1 FROM pg_catalog.pg_auth_members m
+      JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
+      JOIN pg_catalog.pg_roles u ON u.oid = m.member
+      WHERE r.rolname = $1 AND u.rolname = current_user AND m.admin_option
+    ) AS has_admin,
+    count(m.roleid)::int AS edge_count,
+    count(m.roleid) FILTER (WHERE m.grantor <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user))::int AS other_grantor_edges,
+    coalesce(array_agg(DISTINCT pg_catalog.pg_get_userbyid(m.grantor)::text ORDER BY pg_catalog.pg_get_userbyid(m.grantor)::text) FILTER (WHERE m.roleid IS NOT NULL), ARRAY[]::text[]) AS grantors,
+    coalesce(bool_or(m.admin_option), false) AS has_admin_opt,
+    coalesce(bool_or(m.inherit_option), false) AS has_inherit_opt,
+    coalesce(bool_or(m.set_option), false) AS has_set_opt
+    FROM pg_catalog.pg_roles r
+    LEFT JOIN pg_catalog.pg_auth_members m ON m.roleid = r.oid
+      AND m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $2)
+    WHERE r.rolname = $1 GROUP BY r.oid`, [group, runtimeRole])).rows[0];
+  const isExact = (state, spec) => Boolean(state && state.edge_count > 0 && state.has_admin_opt === false
+    && state.has_inherit_opt === spec.inherit && state.has_set_opt === spec.set);
+  if (!(await readConnect())) {
+    const ownsDb = Boolean((await db.query('SELECT pg_catalog.pg_get_userbyid(datdba) = current_user AS ok FROM pg_catalog.pg_database WHERE datname = $1', [databaseName])).rows[0]?.ok);
+    if (facts.is_superuser || ownsDb) await db.query(`GRANT CONNECT ON DATABASE ${dbIdent} TO ${runtimeIdent}`).catch(() => {});
+  }
+  for (const spec of runtimeGroupSpecs) {
+    const state = await readGroupState(spec.group);
+    const safeToGrant = state && !isExact(state, spec) && state.other_grantor_edges === 0
+      && state.has_admin_opt === false && (spec.inherit || state.has_inherit_opt === false);
+    if (safeToGrant && (facts.is_superuser || state.has_admin)) {
+      await db.query(`GRANT ${pg.escapeIdentifier(spec.group)} TO ${runtimeIdent} WITH ADMIN FALSE, INHERIT ${spec.inherit ? 'TRUE' : 'FALSE'}, SET TRUE${facts.is_superuser ? '' : ` GRANTED BY ${loginIdent}`}`).catch(() => {});
+    }
+  }
+  const missingSql = [];
+  if (!(await readConnect())) missingSql.push(`GRANT CONNECT ON DATABASE ${dbIdent} TO ${runtimeIdent};`);
+  for (const spec of runtimeGroupSpecs) {
+    const finalState = await readGroupState(spec.group);
+    if (!isExact(finalState, spec)) {
+      const groupIdent = pg.escapeIdentifier(spec.group);
+      for (const grantor of Array.isArray(finalState?.grantors) ? finalState.grantors : []) {
+        missingSql.push(`REVOKE ${groupIdent} FROM ${runtimeIdent} GRANTED BY ${pg.escapeIdentifier(String(grantor))};`);
+      }
+      missingSql.push(`GRANT ${groupIdent} TO ${runtimeIdent} WITH ADMIN FALSE, INHERIT ${spec.inherit ? 'TRUE' : 'FALSE'}, SET TRUE;`);
+    }
+  }
+  if (missingSql.length) {
+    throw refusal('starter_restore_runtime_grants_required', '/database',
+      `Runtime role ${runtimeRole} is missing required database or group role grants after restore.`,
+      'Cluster-global role memberships are not included in pg_dump, and the restore login could not grant all required runtime memberships.',
+      `Run as a superuser or role admin, then verify runtime startup: ${missingSql.join(' ')}`, again);
+  }
+}
+
 async function loadExternalBackup(options, tools) {
   const dbInfo = parseExternalDbUrl(options.databaseUrl), file = resolve(tools.root, options.file), again = `Run \`${usage.restore}\` again.`;
+  const runtimeRole = options.runtimeRole ?? (env.OPENLUP_RUNTIME_ROLE?.trim() || undefined);
+  if (runtimeRole !== undefined && (!safeRoleName.test(runtimeRole) || runtimeRole.toUpperCase() === 'PUBLIC' || runtimeRole.startsWith('pg_') || reservedGroupRoles.has(runtimeRole))) {
+    throw refusal('starter_argument_unknown', '--runtime-role', `Invalid runtime role name: ${runtimeRole}.`,
+      'The runtime role must be a valid non-reserved PostgreSQL role identifier. Nothing was changed.',
+      `Pass a valid non-superuser login role to --runtime-role or OPENLUP_RUNTIME_ROLE (${usage.restore}).`, again);
+  }
   checkPgTools(['pg_restore', 'psql']);
   const invalid = observed => refusal('starter_restore_file_invalid', '/file', observed, 'The file is incomplete, changed or not a backup of this command. Nothing was changed.', `Use a complete file that \`./lifecycle backup\` wrote. For a plain dump: ${generalSteps}`, again);
   if (!await stat(file).then(found => found.isFile(), () => false)) throw invalid('The backup file was not found.');
@@ -556,6 +646,15 @@ async function loadExternalBackup(options, tools) {
   const { otherInstalledStore } = await import('./host/job-admission.ts'), { holdStoreJobs } = await import('./installation/held-jobs.ts');
   let dbRestored = false, holdWritten = false;
   await withExternalPg16(dbInfo, () => dbRestored ? incomplete(`The target database was restored${holdWritten ? ' and held' : ''}, but finalization failed.`) : untouched('The external PostgreSQL restore could not complete.'), again, async (db, facts, pg) => {
+    if (runtimeRole) {
+      const roleRow = (await db.query('SELECT rolcanlogin, rolsuper FROM pg_catalog.pg_roles WHERE rolname = $1', [runtimeRole])).rows[0];
+      if (!roleRow || !roleRow.rolcanlogin || roleRow.rolsuper || runtimeRole === String(facts.login_role)) {
+        throw refusal('starter_restore_runtime_role_invalid', '--runtime-role',
+          `Runtime role \`${runtimeRole}\` does not exist, cannot log in, is a superuser, or matches the restore login.`,
+          'External restore requires --runtime-role / OPENLUP_RUNTIME_ROLE to name an existing non-superuser login role distinct from the restore login. Nothing was changed.',
+          'Create the restricted runtime login role first or pass the intended --runtime-role.', again);
+      }
+    }
     const databaseName = String(facts.database_name), currentMarker = String(facts.marker ?? ''), targetIsEmpty = !facts.ledger_exists, otherDbFix = 'Point --database-url at an empty database or the matching store database.';
     if (targetIsEmpty && Number(facts.foreign_objects) !== 0) throw refusal('starter_external_database_not_empty', 'database', 'The target database already contains user objects without a platform migration ledger.', 'External restore writes only to an empty database or one already installed for the same store.', 'Point --database-url at an empty PostgreSQL 16 database.', again);
     if ((targetIsEmpty ? currentMarker : true) && currentMarker !== manifest.databaseMarker) {
@@ -582,6 +681,7 @@ async function loadExternalBackup(options, tools) {
       const swaps = [{ name: 'catalogue-builds', staged: stagedBuilds }];
       if (stagedMedia) for (const entry of await readdir(stagedMedia)) if (!ignoredDataEntries.test(entry)) swaps.push({ name: entry, staged: resolve(stagedMedia, entry) });
       await swapDirectories(dataDir, swaps);
+      await reconcileExternalRuntimeGrants(db, facts, databaseName, runtimeRole, pg, again);
       say(`Restored ${basename(file)} into database ${databaseName}. Recurring jobs and provider webhooks are held until released with \`./lifecycle jobs release\`.`);
     } finally { await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
   });

@@ -149,6 +149,14 @@ test('portable blueprint validation accepts committed manifests and refuses drif
   }).some(f => f.rule === 'install-role-mode'));
   assert.ok(validatePortableBlueprints({
     ...baseline,
+    renderYaml: baseline.renderYaml.replace('- key: OPENLUP_INSTALL_TARGET\n        value: render', '- key: OPENLUP_INSTALL_TARGET\n        value: rds'),
+  }).some(f => f.rule === 'install-target-render'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml.replace('- key: OPENLUP_INSTALL_DATABASE_URL\n        sync: false', '- key: OPENLUP_INSTALL_DATABASE_URL\n        fromDatabase:\n          name: openlup-store-db\n          property: connectionString'),
+  }).some(f => f.rule === 'secret-OPENLUP_INSTALL_DATABASE_URL'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
     renderYaml: baseline.renderYaml.replace('- key: OPENLUP_ROLE\n        value: worker', '- key: OPENLUP_ROLE\n        value: worker\n      - key: OPENLUP_DATA_DIR\n        value: /var/data'),
   }).some(f => f.rule === 'data-dir-mount'));
   assert.ok(validatePortableBlueprints({

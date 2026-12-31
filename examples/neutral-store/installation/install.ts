@@ -838,6 +838,7 @@ export async function bootstrapDemonstration(config: StoreConfig, progress: Node
 export interface ExternalPostgresInstallOptions {
   databaseUrl: string;
   roleMode?: 'installer-managed' | 'operator-provisioned';
+  target?: 'rds' | 'render';
   bootstrapLogin?: string;
   runtimeLogin: string;
   restoreLogin: string;
@@ -863,6 +864,11 @@ export function assertPostgresConnectionUrl(raw: string): string {
 export async function bootstrapExternalPostgres(config: StoreConfig, options: ExternalPostgresInstallOptions): Promise<DemonstrationInstallation> {
   const databaseUrl = assertPostgresConnectionUrl(options.databaseUrl);
   const roleMode = options.roleMode ?? 'installer-managed';
+  const target = options.target;
+  if (target !== undefined && target !== 'rds' && target !== 'render')
+    throw refusal('starter_external_install_target_invalid', '--target', `Unsupported external PostgreSQL target: ${String(target)}.`,
+      'External installation supports only the default qualified-admin profile, rds, or render.',
+      'Pass --target rds or --target render (or set OPENLUP_INSTALL_TARGET), or omit it for standard PostgreSQL 16.', 'Repeat `./lifecycle install`.');
   const runtimeLogin = options.runtimeLogin?.trim() ?? '', restoreLogin = options.restoreLogin?.trim() ?? '';
   const operatorLogin = options.operatorLogin?.trim() || undefined, bootstrapOverride = options.bootstrapLogin?.trim() || undefined;
   if ((roleMode !== 'installer-managed' && roleMode !== 'operator-provisioned') || !runtimeLogin || !restoreLogin || runtimeLogin === restoreLogin
@@ -871,10 +877,27 @@ export async function bootstrapExternalPostgres(config: StoreConfig, options: Ex
     throw refusal('starter_external_install_roles_required', '/arguments', 'External qualified-admin installation requires distinct runtime and restore logins.',
       'The qualified-admin profile binds explicit non-superuser database roles.',
       'Pass --runtime-login <role> --restore-login <role> (and --operator-login <role> only with --role-mode operator-provisioned).', 'Repeat `./lifecycle install`.');
+  if (target === 'render' && (!bootstrapOverride || bootstrapOverride === 'postgres'))
+    throw refusal('starter_external_install_roles_required', '--bootstrap-login',
+      'Render managed PostgreSQL installation requires --bootstrap-login or OPENLUP_BOOTSTRAP_ROLE to name the Render-provisioned database owner role (distinct from postgres).',
+      'On Render managed PostgreSQL 16, postgres is a trusted control-plane role and cannot also be the bootstrap login.',
+      'Set OPENLUP_BOOTSTRAP_ROLE (or pass --bootstrap-login <role>) to the Render-provisioned owner role that created the OpenLup roles.', 'Repeat `./lifecycle install`.');
+  if (target === 'rds' && (!bootstrapOverride || bootstrapOverride === 'rdsadmin'))
+    throw refusal('starter_external_install_roles_required', '--bootstrap-login',
+      'RDS PostgreSQL installation requires --bootstrap-login or OPENLUP_BOOTSTRAP_ROLE to name the RDS master role (distinct from rdsadmin).',
+      'On RDS PostgreSQL 16, rdsadmin is a trusted control-plane role and cannot also be the bootstrap login.',
+      'Set OPENLUP_BOOTSTRAP_ROLE (or pass --bootstrap-login <role>) to the RDS bootstrap role that created the OpenLup roles.', 'Repeat `./lifecycle install`.');
   const migrations = await import('@openlup/platform/migrations');
-  if (typeof migrations.createPlatformPostgresMigrationRunner !== 'function')
-    throw refusal('starter_installation_binding_required', 'installation/install.ts', 'The installed @openlup/platform package lacks the qualified migration runner.',
-      'External installation requires createPlatformPostgresMigrationRunner from @openlup/platform/migrations.', 'Install the pinned @openlup/platform version, then retry.');
+  if (typeof migrations.createPlatformPostgresMigrationRunner !== 'function'
+    || (target === 'render' && !Array.isArray(migrations.renderControlRoles))
+    || (target === 'rds' && !Array.isArray(migrations.rdsControlRoles)))
+    throw refusal('starter_installation_binding_required', 'installation/install.ts',
+      target === 'render'
+        ? 'The installed @openlup/platform package lacks Render managed PostgreSQL 16 migration support.'
+        : target === 'rds'
+          ? 'The installed @openlup/platform package lacks RDS PostgreSQL 16 control-plane role support.'
+          : 'The installed @openlup/platform package lacks the qualified migration runner.',
+      'External installation requires the pinned @openlup/platform/migrations contract.', 'Install the pinned @openlup/platform version, then retry.');
   const { default: pg } = await import('pg'), progress = options.progress ?? process.stdout;
   const starterDir = resolve(fileURLToPath(new URL('..', import.meta.url))), configuredDataDir = options.dataDir?.trim() || env.OPENLUP_DATA_DIR?.trim();
   const builds = resolve(configuredDataDir ? resolve(configuredDataDir) : resolve(basename(starterDir) === '_managed' ? dirname(starterDir) : starterDir, '.context'), 'catalogue-builds');
@@ -920,8 +943,16 @@ export async function bootstrapExternalPostgres(config: StoreConfig, options: Ex
       needsMarker = facts.marker !== storeMarker(config);
     } else { assertInstallTarget(facts.marker, config); await admitInstallation(preflight, config); }
   }, () => preflight.end());
-  const shared = { generation: 'qualified-admin' as const, migrationLogin, bootstrapLogin: resolvedBootstrapLogin, runtimeLogin, restoreLogin,
-    ...(options.trustedControlPlane ? { trustedControlPlane: options.trustedControlPlane } : {}) };
+  const trustedControlPlane = options.trustedControlPlane
+    ?? (target === 'render' ? { roleNames: migrations.renderControlRoles }
+      : target === 'rds' ? { roleNames: migrations.rdsControlRoles } : undefined);
+  const shared = {
+    generation: 'qualified-admin' as const,
+    ...(target === 'render' ? { target: 'render' as const, layout: 'managed-pg16' as const }
+      : target === 'rds' ? { target: 'rds' as const, layout: 'serial-cluster' as const } : {}),
+    migrationLogin, bootstrapLogin: resolvedBootstrapLogin, runtimeLogin, restoreLogin,
+    ...(trustedControlPlane ? { trustedControlPlane } : {}),
+  };
   const installation = roleMode === 'operator-provisioned' ? { ...shared, roleMode: 'operator-provisioned' as const, operatorLogin: operatorLogin! } : { ...shared, roleMode: 'installer-managed' as const };
   const runner = migrations.createPlatformPostgresMigrationRunner({ connectionString: databaseUrl }, { installation });
   const applied = await runner.apply(), status = await runner.status();

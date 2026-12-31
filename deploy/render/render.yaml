@@ -24,14 +24,18 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: OPENLUP_INSTALL_DATABASE_URL
-        fromDatabase:
-          name: openlup-store-db
-          property: connectionString
+        sync: false
       - key: OPENLUP_INSTALL_ROLE_MODE
         value: installer-managed
+      - key: OPENLUP_INSTALL_TARGET
+        value: render
+      - key: OPENLUP_BOOTSTRAP_ROLE
+        sync: false
       - key: OPENLUP_RUNTIME_ROLE
         sync: false
       - key: OPENLUP_RESTORE_ROLE
+        sync: false
+      - key: OPENLUP_INITIAL_ADMIN_EMAIL
         sync: false
       - key: OPENLUP_OTP_SECRET
         sync: false
@@ -44,6 +48,8 @@ services:
       - key: OPENLUP_EMAIL_FROM
         sync: false
       - key: OPENLUP_EMAIL_TEST_RECIPIENT
+        sync: false
+      - key: OPENLUP_EMAIL_TEST_RECIPIENTS
         sync: false
       - key: OPENLUP_EMAIL_TEST_WEBHOOK_URL
         sync: false
@@ -71,6 +77,8 @@ services:
       - key: OPENLUP_EMAIL_FROM
         sync: false
       - key: OPENLUP_EMAIL_TEST_RECIPIENT
+        sync: false
+      - key: OPENLUP_EMAIL_TEST_RECIPIENTS
         sync: false
       - key: OPENLUP_EMAIL_TEST_WEBHOOK_URL
         sync: false
