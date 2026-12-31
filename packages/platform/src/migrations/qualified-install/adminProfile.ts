@@ -304,7 +304,20 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
   if (facts.ledger_exists === true && (applied.length === 0 || facts.ledger_owner !== selection.migrationLogin)) refuse("empty_or_differently_owned_ledger");
   const observation = await observeCheckoutCatalog(client, selection);
   const { catalog: rows } = observation;
-  const checkout = checkCheckoutOwner(observation, applied, selection.migrationLogin);
+  const clusterRootLogin = String(facts.bootstrap_login);
+  if (isRenderManagedProfile(selection) && clusterRootLogin !== "postgres") refuse("control_plane_root_undeclared");
+  const extensionMembers = selection.trustedControlPlane ? await trustedExtensionMembers(client) : new Set<string>();
+  const renderExtensionMembers = renderDefaultAclExtensionMembers(rows, selection, clusterRootLogin, extensionMembers);
+  const renderExtensionRoutines = new Set<string>();
+  for (const row of rows) {
+    if (row.kind !== "function" || row.schema !== "public") continue;
+    const a = attributes(row);
+    if (a.securityDefiner !== false) continue;
+    if (renderExtensionMembers.has(stable([row.kind, row.schema, row.name, row.arguments]))) {
+      renderExtensionRoutines.add(`${row.schema}.${row.name}(${row.arguments.join(",")})`);
+    }
+  }
+  const checkout = checkCheckoutOwner(observation, applied, selection.migrationLogin, renderExtensionRoutines);
   if (facts.replication_role !== "origin" || facts.runtime_unsafe !== false || facts.restore_unsafe !== false
     || facts.unsafe_replication_default !== false) refuse("runtime_persistent_ddl_or_replication_unsafe");
   selectedCatalogRowsPayloadForQualifiedInstall(rows);
@@ -326,9 +339,7 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
   }
   const protectedNames = new Set([...GROUPS, ...PREDEFINED, selection.migrationLogin, selection.bootstrapLogin, selection.runtimeLogin, selection.restoreLogin,
     ...(operator ? [operator] : []), ...(checkout.state !== "absent" ? [checkoutOwnerLogin] : [])]);
-  const clusterRootLogin = String(facts.bootstrap_login);
   const controlPlaneNames = new Set(selection.trustedControlPlane?.roleNames ?? []);
-  if (isRenderManagedProfile(selection) && clusterRootLogin !== "postgres") refuse("control_plane_root_undeclared");
   if (selection.trustedControlPlane && facts.bootstrap_login !== selection.bootstrapLogin
     && !controlPlaneNames.has(clusterRootLogin)) refuse("control_plane_root_undeclared");
   for (const name of controlPlaneNames) if (!roles.has(name)) refuse("control_plane_role_missing");
@@ -365,8 +376,6 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
   }
   if (selection.trustedControlPlane && !isRenderManagedProfile(selection) && trustedBootstrapMemberships === 0) refuse("control_plane_membership_missing");
   if (stable(actual.map(stable).sort()) !== stable(expected.map(stable).sort())) refuse("protected_membership_graph_differs");
-  const extensionMembers = selection.trustedControlPlane ? await trustedExtensionMembers(client) : new Set<string>();
-  const renderExtensionMembers = renderDefaultAclExtensionMembers(rows, selection, clusterRootLogin, extensionMembers);
   for (const row of rows) {
     if (row.kind === "role" || row.kind === "role-membership") continue;
     const a = attributes(row);

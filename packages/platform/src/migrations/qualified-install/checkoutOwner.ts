@@ -38,6 +38,7 @@ export function checkCheckoutOwner(
   { catalog: rows, checkout: facts, checkoutPaths }: CheckoutObservation,
   applied: readonly Applied[],
   migrationLogin: string,
+  ignoredExtensionRoutines?: ReadonlySet<string>,
 ) {
   const grants = applied.filter(row => checkoutOwnerGrantPath.test(row.file));
   const definitions = applied.filter(row => checkoutOwnerDefinitionPath.test(row.file));
@@ -105,10 +106,13 @@ export function checkCheckoutOwner(
     if (facts.missing_supported_temp !== false) checkoutLoginUnready("Preserve effective TEMP for the installation roles that use it.");
     if (facts.has_data !== false || facts.has_parameter_access !== false) checkoutLoginUnready("Revoke effective data and privileged parameter access, including PUBLIC grants.");
   }
-  if (facts?.routines.some(signature => !checkoutRoutines.has(signature))) {
+  const observedRoutines = facts?.routines.filter(
+    signature => checkoutRoutines.has(signature) || !ignoredExtensionRoutines?.has(signature),
+  ) ?? [];
+  if (observedRoutines.some(signature => !checkoutRoutines.has(signature))) {
     checkoutLoginUnready("Remove effective EXECUTE on other definer or explicitly granted routines.");
   }
-  if ((facts?.routines.length ?? 0) !== granted.size || facts?.routines.some(signature => !granted.has(signature))) {
+  if (observedRoutines.length !== granted.size || observedRoutines.some(signature => !granted.has(signature))) {
     checkoutAclMismatch("checkout routines");
   }
   const state: CheckoutState = granted.size > 0 ? "granted" : login ? "dormant" : "absent";

@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { describe, expect, it } from "vitest";
 import {
@@ -11,7 +13,16 @@ import {
   type PlatformMigrationManifest,
   type QualifiedAdminPostgresInstallation,
 } from "@openlup/platform/migrations";
-import { selectPlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
+import { checkPlatformMigrationProjection } from "../../scripts/packages/platform-migration-projection.js";
+import {
+  checkoutOwnerDefinitionPath,
+  checkoutOwnerLogin,
+  checkoutOwnerRoutines,
+  renderCheckoutOwnerGrant,
+  selectPlatformMigrationManifest,
+  sha256,
+} from "../../scripts/platform-migration-manifest.js";
+import { grantPath, withPlatformCatalog } from "../helpers/issuedPlatformCatalog.js";
 import {
   closePostgres,
   dockerAvailable,
@@ -161,15 +172,17 @@ describe("Render Managed PostgreSQL 16 qualified-admin admission (real PostgreSQ
           NOREPLICATION NOBYPASSRLS PASSWORD '${PASSWORD}';
         CREATE ROLE openlup_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB
           NOREPLICATION NOBYPASSRLS PASSWORD '${PASSWORD}';
-        CREATE ROLE openlup_restore_provisioner NOLOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB
+        CREATE ROLE openlup_ephemeral_provisioner NOLOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB
           NOREPLICATION NOBYPASSRLS;
-        GRANT openlup_restore_provisioner TO CURRENT_USER WITH SET TRUE;
-        SET ROLE openlup_restore_provisioner;
+        GRANT openlup_ephemeral_provisioner TO CURRENT_USER WITH SET TRUE;
+        SET ROLE openlup_ephemeral_provisioner;
         CREATE ROLE openlup_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB
           NOREPLICATION NOBYPASSRLS PASSWORD '${PASSWORD}';
+        CREATE ROLE ${checkoutOwnerLogin} LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB
+          NOREPLICATION NOBYPASSRLS PASSWORD '${PASSWORD}';
         RESET ROLE;
-        REVOKE openlup_restore_provisioner FROM CURRENT_USER GRANTED BY CURRENT_USER;
-        DROP ROLE openlup_restore_provisioner;
+        REVOKE openlup_ephemeral_provisioner FROM CURRENT_USER GRANTED BY CURRENT_USER;
+        DROP ROLE openlup_ephemeral_provisioner;
         GRANT openlup_install TO CURRENT_USER WITH SET TRUE;
         ALTER DATABASE render_default_db OWNER TO openlup_install;
         REVOKE openlup_install FROM CURRENT_USER GRANTED BY CURRENT_USER;
@@ -201,6 +214,10 @@ describe("Render Managed PostgreSQL 16 qualified-admin admission (real PostgreSQ
       const expectedTotal = 1 + manifest.forward.length;
 
       const installPool = openPool(dbUrl("openlup_install", "render_default_db", qualifiedAdminPostgresStartupOptions(selection)));
+      await installPool.query(`
+        REVOKE TEMP ON DATABASE render_default_db FROM PUBLIC;
+        GRANT TEMP ON DATABASE render_default_db TO openlup_install, openlup_runtime, openlup_restore;
+      `);
       const runner = createPlatformPostgresMigrationRunner(
         { connectionString: dbUrl("openlup_install", "render_default_db") },
         { installation: selection, poolFactory: () => installPool },
@@ -218,19 +235,62 @@ describe("Render Managed PostgreSQL 16 qualified-admin admission (real PostgreSQ
       expect(afterStatus.applied).toHaveLength(expectedTotal);
 
       // 4. Verify the normalized catalog payload hash matches the canonical pinned manifest digest bit-for-bit.
-      const client = await installPool.connect();
-      try {
-        await client.query("SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended($1::pg_catalog.text, 0::pg_catalog.int8))", [MIGRATION_LOCK_NAME]);
+      const assertCanonicalInventoryDigest = async () => {
+        const client = await installPool.connect();
         try {
-          const payload = await qualifiedAdminPostgresCatalogPayload(client, selection, MIGRATION_LOCK_NAME);
-          const digest = createHash("sha256").update(payload).digest("hex");
-          expect(digest).toBe(manifest.objectInventorySha256);
+          await client.query("SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended($1::pg_catalog.text, 0::pg_catalog.int8))", [MIGRATION_LOCK_NAME]);
+          try {
+            const payload = await qualifiedAdminPostgresCatalogPayload(client, selection, MIGRATION_LOCK_NAME);
+            const digest = createHash("sha256").update(payload).digest("hex");
+            expect(digest).toBe(manifest.objectInventorySha256);
+          } finally {
+            await client.query("SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended($1::pg_catalog.text, 0::pg_catalog.int8))", [MIGRATION_LOCK_NAME]);
+          }
         } finally {
-          await client.query("SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended($1::pg_catalog.text, 0::pg_catalog.int8))", [MIGRATION_LOCK_NAME]);
+          client.release();
         }
-      } finally {
-        client.release();
-      }
+      };
+      await assertCanonicalInventoryDigest();
+
+      // 4b. Verify openlup_checkout_owner grant handoff via applyPlatformCheckoutOwnerGrant succeeds with pg_trgm default ACLs present.
+      type FullManifest = Parameters<typeof withPlatformCatalog>[0];
+      const fullManifest = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")) as FullManifest;
+      await withPlatformCatalog(fullManifest, async tempRoot => {
+        const definition = fullManifest.forward.find(unit => checkoutOwnerDefinitionPath.test(unit.file))!;
+        const grantSql = renderCheckoutOwnerGrant(definition.file, definition.sha256);
+        for (const plan of [fullManifest, fullManifest.qualified, fullManifest.qualifiedAdmin]) {
+          plan.forward.push({ file: grantPath, sha256: sha256(grantSql) });
+        }
+        writeFileSync(join(tempRoot, grantPath), grantSql);
+        writeFileSync(join(tempRoot, "config/platform-migration-manifest.json"), JSON.stringify(fullManifest));
+        mkdirSync(join(tempRoot, "scripts"));
+        mkdirSync(join(tempRoot, "packages/platform/src/migrations"), { recursive: true });
+        mkdirSync(join(tempRoot, "packages/platform/sql"));
+        cpSync("scripts/platform-migration-manifest.ts", join(tempRoot, "scripts/platform-migration-manifest.ts"));
+        cpSync("packages/platform/package.json", join(tempRoot, "packages/platform/package.json"));
+        cpSync("packages/platform/dist/_internal", join(tempRoot, "packages/platform/dist/_internal"), { recursive: true });
+        cpSync("packages/platform/dist/migrations", join(tempRoot, "packages/platform/dist/migrations"), { recursive: true });
+        symlinkSync(resolve("node_modules"), join(tempRoot, "node_modules"), "dir");
+        expect(checkPlatformMigrationProjection(tempRoot, true)).toEqual([]);
+        const pkg = await import(pathToFileURL(join(tempRoot, "packages/platform/dist/migrations/index.js")).href) as typeof import("@openlup/platform/migrations");
+        const grantRunner = pkg.createPlatformPostgresMigrationRunner(
+          { connectionString: dbUrl("openlup_install", "render_default_db") },
+          { installation: selection, poolFactory: () => installPool },
+        );
+        expect((await grantRunner.apply()).applied).toEqual([grantPath]);
+        // Revoke EXECUTE so the grant unit is recorded while checkout-owner privileges are dormant, then re-apply via applyPlatformCheckoutOwnerGrant.
+        await installPool.query(`REVOKE EXECUTE ON FUNCTION ${checkoutOwnerRoutines.join(", ")} FROM ${checkoutOwnerLogin}`);
+        expect(await pkg.applyPlatformCheckoutOwnerGrant(
+          { connectionString: dbUrl("openlup_install", "render_default_db") },
+          selection,
+        )).toEqual({ state: "granted" });
+        expect((await grantRunner.status()).pending).toEqual([]);
+        await assertCanonicalInventoryDigest();
+      });
+      // Restore ledger & dormant checkout-owner state for shipped-manifest negative assertions below.
+      await installPool.query("DELETE FROM public.platform_schema_migrations WHERE catalog_path = $1", [grantPath]);
+      await installPool.query(`REVOKE EXECUTE ON FUNCTION ${checkoutOwnerRoutines.join(", ")} FROM ${checkoutOwnerLogin}`);
+      expect((await runner.status()).pending).toEqual([]);
 
       // 5. Negative fail-closed checks on the same installed Render cluster.
 
@@ -310,10 +370,22 @@ describe("Render Managed PostgreSQL 16 qualified-admin admission (real PostgreSQ
       await expect(runner.status()).rejects.toThrow("protected_membership_graph_differs");
       await rootCluster.query("REVOKE service_role FROM render_bootstrap");
 
-      // 5i. Tampering with a pg_trgm function ACL must refuse.
+      // 5i. Tampering with a pg_trgm function ACL must refuse (both checkout-owner and non-checkout paths).
       await rootDefaultDb.query("GRANT EXECUTE ON FUNCTION public.similarity(text, text) TO openlup_runtime");
-      await expect(runner.status()).rejects.toThrow("outside_principal_references_selected_catalog");
+      await expect(runner.status()).rejects.toThrow("checkout_owner_login_unready");
       await rootDefaultDb.query("REVOKE EXECUTE ON FUNCTION public.similarity(text, text) FROM openlup_runtime");
+
+      // 5i-2. Explicitly granting a pg_trgm routine or an unauthorized SECURITY DEFINER routine to openlup_checkout_owner must refuse.
+      await rootDefaultDb.query(`GRANT EXECUTE ON FUNCTION public.similarity(text, text) TO ${checkoutOwnerLogin}`);
+      await expect(runner.status()).rejects.toThrow("checkout_owner_login_unready");
+      await rootDefaultDb.query(`REVOKE EXECUTE ON FUNCTION public.similarity(text, text) FROM ${checkoutOwnerLogin}`);
+
+      await installPool.query(`
+        CREATE FUNCTION public.render_unauthorized_definer() RETURNS integer
+        LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$ SELECT 1 $$;
+      `);
+      await expect(runner.status()).rejects.toThrow("checkout_owner_login_unready");
+      await installPool.query("DROP FUNCTION public.render_unauthorized_definer()");
 
       // Verify cluster returns to clean passing state before testing missing control-plane role.
       expect((await runner.status()).pending).toEqual([]);
