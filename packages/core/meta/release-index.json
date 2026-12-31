@@ -1,7 +1,161 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.26.0",
+  "currentVersion": "1.27.0",
   "releases": [
+    {
+      "version": "1.27.0",
+      "previousVersion": "1.26.0",
+      "actionRequired": true,
+      "subpathsAdded": [
+        "@openlup/core/catalog/identifiers",
+        "@openlup/core/catalog/quantities",
+        "@openlup/core/commerce-status",
+        "@openlup/core/subscription/limits",
+        "@openlup/platform/catalog/read-contracts",
+        "@openlup/platform/commerce/checkout-contracts",
+        "@openlup/platform/commerce/read-contracts",
+        "@openlup/platform/lifecycle/contracts",
+        "@openlup/platform/marketing/read-contracts",
+        "@openlup/platform/payments/read-contracts",
+        "@openlup/platform/pricing/read-contracts",
+        "@openlup/platform/subscriptions/read-contracts"
+      ],
+      "symbolsAdded": [
+        "CUSTOMER_FULFILLMENT_STEPS",
+        "HeadDescriptor",
+        "SubscriptionLifecycleMessagePolicy",
+        "catalogZod",
+        "createCheckoutResponseSchema",
+        "createPaymentStatusSchemas",
+        "renderControlRoles"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261227140020_gross_box_payment.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 1,
+      "changes": [
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "A native store outside the US can test one tax-inclusive v2 box and one loose unit together on a bound test card account. The reviewed selection keeps its payment scope and refund positions....",
+          "migration": "Apply the native SQL through `20261227140020_gross_box_payment.sql` before binding `grossBoxPayment` on the host. Existing stores can leave this option unset."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Browser clients can load the order review, operator order and acquisition schemas through two smaller experimental entries.",
+          "migration": "Existing imports from `@openlup/platform/commerce` and `@openlup/platform/marketing` keep working. After upgrading Platform, use `@openlup/platform/commerce/read-contracts` for review and operator order schemas and..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Browser clients can validate checkout commands without loading the complete commerce module.",
+          "migration": "Existing imports from `@openlup/platform/commerce` keep working. After upgrading Platform, import `createCheckoutCommandSchemas`, `CHECKOUT_COMMAND_V1`, `REFERENCE_CHECKOUT_V1` and the `CheckoutCommandPersistenceResult` type from the..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Browser clients can validate sellable items, profiles and list responses without loading the catalog host.",
+          "migration": "Existing imports from `@openlup/platform/catalog` keep working. After upgrading Platform, use the experimental `@openlup/platform/catalog/read-contracts` entry for the three sellable schemas. The same entry provides the sellable types,..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Browser renderers can use the SEO head descriptor type without importing the marketing builder.",
+          "migration": "Existing `buildHeadDescriptor` and `HeadTag` imports from `@openlup/platform/marketing` keep working. This entry also exports the result type for declaration emit. After upgrading Platform, renderers can import `HeadDescriptor` and..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Catalog quantity types are available without catalog operations.",
+          "migration": "Existing imports from `@openlup/core/catalog` keep working. For types alone, use `import type` from experimental `@openlup/core/catalog/quantities`. Keep conversions and validation on the original path."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Import the checked store brief type without loading the CLI or file readers.",
+          "migration": "After upgrading Platform, use `import type { StoreBrief } from '@openlup/platform/lifecycle/contracts'`. The existing type and `checkStoreBrief` stay available from `@openlup/platform/lifecycle`."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "New stores use a type-only entry for the checked store brief.",
+          "migration": "Upgrade the starter and Platform together. Existing stores can keep their imports. The upgrade preserves `owned/store.config.ts`, `owned/brief-store.ts` and `owned/brief.ts`. If a file still matches the previous template, you can..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Payment status readers can validate their request and response without loading checkout or quote schemas.",
+          "migration": "Keep `createCheckoutResponseSchemas` for the combined result. For separate browser reads, use `createPaymentStatusSchemas` from the experimental `@openlup/platform/commerce/read-contracts` entry. Supply the same client action, intent..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "The browser can read acquisition and offer policy data without price authority declarations.",
+          "migration": "Existing imports still work. For a narrow client, import the acquisition capability, quote types and offer policy versions from experimental `@openlup/platform/pricing/read-contracts`. Keep quote calculation on the host."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "The storefront proof registry now defines its own flow, capability and finding types. The browser entry remains independent of the registry.",
+          "migration": "Keep importing `Finding`, `StorefrontCapability` and `StorefrontFlowDescriptor` from `@openlup/platform/lifecycle`. The same imports work before and after the upgrade. The registry stays private."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "UI code can import method handoff and recovery types without adapter or test declarations.",
+          "migration": "Existing `@openlup/platform/payments/contracts` imports keep working. After upgrading Platform, use `import type` from the experimental `@openlup/platform/payments/read-contracts` for repair views. The host still supplies the method port."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/core/catalog/identifiers",
+          "summary": "Use `@openlup/core/catalog/identifiers` for catalogue identifier validation without loading quantity or subscription logic.",
+          "migration": "Existing `@openlup/core/catalog` imports keep working. Browser code can use the smaller entry after upgrading Core. The accepted formats stay the same."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/core/commerce-status",
+          "summary": "Browser clients can read the payment intent, payment attempt, customer payment failure, subscription lifecycle, stored subscription, subscription cycle and customer fulfillment status lists from...",
+          "migration": "The existing payment, subscription and fulfillment exports keep working. Upgrade Core and Platform together before using the smaller entry. The accepted values and payment retry rules stay the same."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/core/commerce-status",
+          "summary": "Browser clients can read the payment intent, payment attempt, subscription cycle and customer fulfillment status lists from `@openlup/core/commerce-status`. The lists do not determine which...",
+          "migration": "The existing payment, subscription and fulfillment exports keep working. Upgrade Core and Platform together before using the smaller entry. The accepted values and payment retry rules stay the same."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/core/subscription/limits",
+          "summary": "Import `MAX_CADENCE_DAYS` from `@openlup/core/subscription/limits` to check a cadence without loading the subscription engine.",
+          "migration": "Existing imports from `@openlup/core/subscription` keep working. Switch browser code to the smaller entry after upgrading Core. The accepted range is unchanged."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/marketing/contracts",
+          "summary": "Import `ProductOfferFacts` from `@openlup/platform/marketing/contracts` when you only need the formatted offer type. The starter now reads both offer and quantity types from contract entry points.",
+          "migration": "Existing imports from `@openlup/platform/marketing` still work. Upgrade the OpenLup packages together before using the new type export."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/subscriptions/contracts",
+          "summary": "Import the `SubscriptionLifecycleMessagePolicy` type from `@openlup/platform/subscriptions/contracts` to configure message timing and attempt limits without importing host dependencies.",
+          "migration": "Existing hosts can keep using `NativeLifecycleMessagesOptions` from `@openlup/platform/subscriptions`. Its fields and defaults are unchanged."
+        }
+      ]
+    },
     {
       "version": "1.26.0",
       "previousVersion": "1.25.0",
@@ -19,25 +173,25 @@
       "changes": [
         {
           "kind": "feature",
-          "audience": "npm",
-          "summary": "Add an optional `tax` field to `OmsPricingSummary` and `omsPricingSummarySchema`, add an optional `tax_included` discriminator to `OrderMoneyHeaderRow` and `OmsOrderRow`, populate..."
+          "summary": "Add an optional `tax` field to `OmsPricingSummary` and `omsPricingSummarySchema`, add an optional `tax_included` discriminator to `OrderMoneyHeaderRow` and `OmsOrderRow`, populate...",
+          "audience": "npm"
         },
         {
           "kind": "feature",
+          "summary": "Expose `toolInputSchema` from `@openlup/platform/operations` for callers that derive tool schemas without loading the settings server. Input remains the default and repeated fields stay inline.",
           "audience": "npm",
           "subpath": "@openlup/platform/operations",
-          "summary": "Expose `toolInputSchema` from `@openlup/platform/operations` for callers that derive tool schemas without loading the settings server. Input remains the default and repeated fields stay inline.",
           "migration": "Existing imports from `@openlup/platform/operations/server` keep working. With this addition, schema-only consumers can switch the import to `@openlup/platform/operations` and keep the same arguments."
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Link `public.clients.principal_id` atomically via `public.customer_identity_challenge_redeem` when verifying a 6-digit customer OTP in `createPostgresCustomerOtpStore`, generate a fresh principal..."
+          "summary": "Link `public.clients.principal_id` atomically via `public.customer_identity_challenge_redeem` when verifying a 6-digit customer OTP in `createPostgresCustomerOtpStore`, generate a fresh principal...",
+          "audience": "npm"
         },
         {
           "kind": "fix",
-          "audience": "npm",
-          "summary": "Managed installations should stop correction workers, apply `20261227140019_managed_full_correction.sql` and use the matching recovery adapter before resuming. Cancellation and refund now share..."
+          "summary": "Managed installations should stop correction workers, apply `20261227140019_managed_full_correction.sql` and use the matching recovery adapter before resuming. Cancellation and refund now share...",
+          "audience": "npm"
         }
       ]
     },
@@ -945,34 +1099,6 @@
           "summary": "The adapter in `@openlup/platform/payments/stripe` now reads a payment before it cancels it and reads it again afterwards. `close` answers `failed` only for a payment that is cancelled with...",
           "audience": "npm",
           "subpath": "@openlup/platform/payments/stripe"
-        }
-      ]
-    },
-    {
-      "version": "1.17.1",
-      "previousVersion": "1.17.0",
-      "actionRequired": false,
-      "subpathsAdded": [],
-      "symbolsAdded": [],
-      "symbolsDeprecated": [],
-      "sqlAdded": [],
-      "settingsDelta": {
-        "added": [],
-        "removed": [],
-        "changed": []
-      },
-      "starterEntriesCount": 0,
-      "changes": [
-        {
-          "kind": "fix",
-          "summary": "A new platform schema installs on PostgreSQL 16.16 again. With 1.17.0 and earlier, PostgreSQL 16.16 and 17.12 stopped the installation at `20261129160026_commerce_orders_tax_columns.sql` with...",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "The managed starter empties the cart once the order placed from it reads as paid in the same tab.",
-          "audience": "npm",
-          "migration": "Upgrading replaces the managed starter files. If you customized `shared/checkout-flow.ts`, `shared/storefront-bindings.ts`, `shared/cart-draft.ts`, `shared/checkout-browser.ts` or the managed checkout pages, reconcile them together. An..."
         }
       ]
     }
