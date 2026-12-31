@@ -506,6 +506,24 @@ test('installationFailure surfaces allowlisted qualified-admin and PG/TLS diagno
   assert.match(realRoleCode.observed, /\badmin_role_flags_differ\b/u);
   assert.match(realRoleCode.fix, /deployment guide/u);
 
+  const publicSchemaOwner = installationFailure(new Error(`qualified-admin PostgreSQL refused: public_schema_owner_required: ${secretLeak}`));
+  assert.equal(publicSchemaOwner.code, 'starter_installation_failed');
+  assert.equal(publicSchemaOwner.path, '/database');
+  assert.match(publicSchemaOwner.observed, /\bpublic_schema_owner_required\b/u);
+  assert.match(publicSchemaOwner.fix, /ALTER SCHEMA public OWNER TO pg_database_owner;/u);
+  assert.match(publicSchemaOwner.recheck, /\.\/lifecycle install/u);
+  assert.equal(publicSchemaOwner.observed.includes(secretLeak), false);
+
+  const wrappedPerm = installationFailure(new Error(
+    `platform migration db/platform/migrations/qa_00000000000000_platform_baseline.sql failed: permission denied for schema public ${secretLeak}`,
+    { cause: Object.assign(new Error('permission denied for schema public'), { code: '42501' }) },
+  ));
+  assert.equal(wrappedPerm.code, 'starter_installation_failed');
+  assert.equal(wrappedPerm.path, '/database');
+  assert.equal(wrappedPerm.observed, 'The installer login lacked required PostgreSQL privileges (42501).');
+  assert.match(wrappedPerm.recheck, /\.\/lifecycle install/u);
+  assert.equal(wrappedPerm.observed.includes(secretLeak), false);
+
   const genericQualified = installationFailure(new Error('qualified-admin PostgreSQL refused: invalid_selection'));
   assert.match(genericQualified.observed, /\binvalid_selection\b/u);
   assert.match(genericQualified.fix, /qualified-admin/u);
@@ -561,6 +579,90 @@ test('parseExternalDbUrl normalizes uselibpqcompat and sslmode=no-verify for lib
   const parsedDuplicate = parseExternalDbUrl(duplicateSslMode);
   assert.equal(parsedDuplicate.connectionString, duplicateSslMode);
   assert.equal(parsedDuplicate.safeUrl, 'postgresql://openlup@dpg-example-a:5432/store?sslmode=verify-full');
+});
+
+test('filterRestoreSql preserves dollar-quoted function bodies and filters absent-role ACLs and default privileges', async () => {
+  const { filterRestoreSql } = await import(new URL('../lifecycle-backup.mjs', import.meta.url).href) as {
+    filterRestoreSql(
+      source: AsyncIterable<Buffer>,
+      existingRoles: ReadonlySet<string>,
+      facts: { is_superuser: boolean; login_role: string },
+    ): AsyncIterable<string>;
+  };
+  const runFilter = async (sql: string, existingRoles: readonly string[], facts: { is_superuser: boolean; login_role: string }) => {
+    const chunks: string[] = [];
+    for await (const out of filterRestoreSql((async function* () { yield Buffer.from(sql, 'utf8'); })(), new Set(existingRoles), facts)) {
+      chunks.push(out);
+    }
+    return chunks.join('');
+  };
+
+  const sample = [
+    '-- comment with $$ should not open a dollar quote',
+    "SELECT '$$', E'\\'' || '$$', $1, $2;",
+    'SELECT 1 /* $$ */;',
+    'ALTER TABLE public.after_block_comment OWNER TO missing_source_role;',
+    'CREATE TABLE public.price$usd$v1 (id integer);',
+    'ALTER TABLE public.price$usd$v1 OWNER TO missing_source_role;',
+    'CREATE TABLE public."col$tag$" (id integer);',
+    "COMMENT ON TABLE public.t IS 'Price note:",
+    "$$ USD';",
+    "COMMENT ON TABLE public.t IS 'line 1",
+    'GRANT ALL ON TABLE public.t TO missing_source_role;',
+    "line 3';",
+    'CREATE FUNCTION public.body_one() RETURNS void LANGUAGE plpgsql AS $$',
+    'BEGIN',
+    'GRANT EXECUTE ON FUNCTION public.fn() TO missing_source_role;',
+    'REVOKE ALL ON TABLE public.t FROM missing_source_role;',
+    'ALTER TABLE public.t OWNER TO missing_source_role;',
+    'ALTER DEFAULT PRIVILEGES FOR ROLE missing_source_role GRANT SELECT ON TABLES TO missing_source_role;',
+    'COPY public.t FROM stdin;',
+    'END;',
+    '$$;',
+    'CREATE FUNCTION public.body_two() RETURNS void LANGUAGE plpgsql AS $_$',
+    'GRANT ALL ON FUNCTION public.fn() TO missing_source_role;',
+    '$_$;',
+    'ALTER TABLE public.t OWNER TO missing_source_role;',
+    'ALTER TABLE public.t OWNER TO platform_acquisition_owner;',
+    'GRANT ALL ON FUNCTION public.client_import_retained_row() TO missing_source_role;',
+    'REVOKE ALL ON FUNCTION public.client_import_retained_row() FROM PUBLIC;',
+    'GRANT EXECUTE ON FUNCTION public.client_import_retained_row() TO service_role;',
+    'ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON TABLES TO missing_source_role;',
+    'ALTER DEFAULT PRIVILEGES FOR ROLE missing_source_role GRANT SELECT ON TABLES TO service_role;',
+    'ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO service_role;',
+    '',
+  ].join('\n');
+
+  const nonSuperOut = await runFilter(sample, ['postgres', 'service_role', 'platform_acquisition_owner', 'target_migrator'], {
+    is_superuser: false,
+    login_role: 'target_migrator',
+  });
+  // Block comments with $$ and unquoted $ inside identifiers do not open dollar-quotes, so subsequent OWNER lines filter cleanly.
+  assert.doesNotMatch(nonSuperOut, /^ALTER TABLE public\.after_block_comment OWNER TO missing_source_role;$/mu);
+  assert.doesNotMatch(nonSuperOut, /^ALTER TABLE public\.price\$usd\$v1 OWNER TO missing_source_role;$/mu);
+  // Multi-line single-quoted literals preserve internal $$ and unindented GRANT lines without corrupting subsequent dollar-quote tracking.
+  assert.match(nonSuperOut, /COMMENT ON TABLE public\.t IS 'Price note:\n\$\$ USD';/u);
+  assert.match(nonSuperOut, /COMMENT ON TABLE public\.t IS 'line 1\nGRANT ALL ON TABLE public\.t TO missing_source_role;\nline 3';/u);
+  // Unindented statements inside $$ and $_$ function bodies pass through completely untouched.
+  assert.match(nonSuperOut, /BEGIN\nGRANT EXECUTE ON FUNCTION public\.fn\(\) TO missing_source_role;\nREVOKE ALL ON TABLE public\.t FROM missing_source_role;\nALTER TABLE public\.t OWNER TO missing_source_role;\nALTER DEFAULT PRIVILEGES FOR ROLE missing_source_role GRANT SELECT ON TABLES TO missing_source_role;\nCOPY public\.t FROM stdin;\nEND;\n\$\$;/u);
+  assert.match(nonSuperOut, /AS \$_\$\nGRANT ALL ON FUNCTION public\.fn\(\) TO missing_source_role;\n\$_\$;/u);
+  // Outside dollar-quoted bodies: preserved owner, PUBLIC, and existing roles stay; absent roles and non-owned FOR ROLE default ACLs are filtered.
+  assert.match(nonSuperOut, /^ALTER TABLE public\.t OWNER TO platform_acquisition_owner;$/mu);
+  assert.match(nonSuperOut, /^REVOKE ALL ON FUNCTION public\.client_import_retained_row\(\) FROM PUBLIC;$/mu);
+  assert.match(nonSuperOut, /^GRANT EXECUTE ON FUNCTION public\.client_import_retained_row\(\) TO service_role;$/mu);
+  assert.doesNotMatch(nonSuperOut, /^ALTER TABLE public\.t OWNER TO missing_source_role;\nALTER TABLE public\.t OWNER TO platform_acquisition_owner;$/mu);
+  assert.doesNotMatch(nonSuperOut, /^GRANT ALL ON FUNCTION public\.client_import_retained_row\(\) TO missing_source_role;$/mu);
+  assert.doesNotMatch(nonSuperOut, /^ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON TABLES TO missing_source_role;$/mu);
+  assert.doesNotMatch(nonSuperOut, /^ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO service_role;$/mu);
+
+  // Superuser restore still filters ALTER DEFAULT PRIVILEGES FOR ROLE <missing_source_role> while keeping existing FOR ROLE + grantee.
+  const superOut = await runFilter(sample, ['postgres', 'service_role', 'platform_acquisition_owner'], {
+    is_superuser: true,
+    login_role: 'postgres',
+  });
+  assert.doesNotMatch(superOut, /^ALTER DEFAULT PRIVILEGES FOR ROLE missing_source_role GRANT SELECT ON TABLES TO service_role;\nALTER DEFAULT PRIVILEGES FOR ROLE postgres/mu);
+  assert.doesNotMatch(superOut, /^ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON TABLES TO missing_source_role;$/mu);
+  assert.match(superOut, /^ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO service_role;$/mu);
 });
 
 test('lifecycle install --target and restore --runtime-role validate arguments before connecting', { timeout: childTestTimeoutMs }, async t => {

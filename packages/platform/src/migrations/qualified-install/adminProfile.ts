@@ -284,7 +284,7 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
   if (facts.runtime_setting !== selection.runtimeLogin || facts.restore_setting !== selection.restoreLogin
     || facts.mode_setting !== selection.roleMode) refuse("startup_binding_mismatch");
   const operator = selection.roleMode === "operator-provisioned" ? selection.operatorLogin : "";
-  const extra = (await client.query<{ operator_setting: string | null; acquisition_public_create: boolean; import_unsafe: boolean; outside_default_acl: boolean }>(String.raw`
+  const extra = (await client.query<{ operator_setting: string | null; acquisition_public_create: boolean; import_unsafe: boolean; outside_default_acl: boolean; public_schema_owner: string | null; public_schema_create: boolean }>(String.raw`
     SELECT pg_catalog.current_setting('openlup.qualified.operator_login',true) AS operator_setting,
       COALESCE((SELECT pg_catalog.has_schema_privilege(r.oid,'public','CREATE') FROM pg_catalog.pg_roles r
         WHERE r.rolname OPERATOR(pg_catalog.=) 'platform_acquisition_owner'),false) AS acquisition_public_create,
@@ -296,10 +296,13 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
         WHERE d.defaclrole OPERATOR(pg_catalog.<>) 10
           OR d.defaclnamespace OPERATOR(pg_catalog.<>) 0 AND (n.nspname IS NULL OR n.nspname OPERATOR(pg_catalog.<>) 'public')
           OR d.defaclobjtype OPERATOR(pg_catalog.<>) ALL(ARRAY['r','S','f','T']::pg_catalog."char"[])
-          OR pg_catalog.cardinality(d.defaclacl) OPERATOR(pg_catalog.=) 0) AS outside_default_acl`)).rows[0];
+          OR pg_catalog.cardinality(d.defaclacl) OPERATOR(pg_catalog.=) 0) AS outside_default_acl,
+      (SELECT pg_catalog.pg_get_userbyid(nspowner)::pg_catalog.text FROM pg_catalog.pg_namespace WHERE nspname OPERATOR(pg_catalog.=) 'public') AS public_schema_owner,
+      COALESCE((SELECT pg_catalog.has_schema_privilege(current_user,n.oid,'CREATE') FROM pg_catalog.pg_namespace n WHERE n.nspname OPERATOR(pg_catalog.=) 'public'),false) AS public_schema_create`)).rows[0];
   if (!extra || (extra.operator_setting ?? "") !== operator || extra.acquisition_public_create !== phase.acquisitionExecutionOpen
     || extra.import_unsafe !== false) refuse("owner_window_or_operator_transport_invalid");
   if (extra.outside_default_acl !== false) refuse("canonical_default_privileges_required");
+  if (extra.public_schema_owner !== "pg_database_owner" || extra.public_schema_create !== true) refuse("public_schema_owner_required");
   if (facts.ledger_exists !== true && facts.ledger_exists !== false) refuse("malformed_ledger_observation");
   if (facts.ledger_exists === true && (applied.length === 0 || facts.ledger_owner !== selection.migrationLogin)) refuse("empty_or_differently_owned_ledger");
   const observation = await observeCheckoutCatalog(client, selection);

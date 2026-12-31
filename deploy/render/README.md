@@ -42,18 +42,19 @@ CREATE ROLE openlup_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB 
 RESET ROLE;
 REVOKE openlup_restore_provisioner FROM CURRENT_USER GRANTED BY CURRENT_USER;
 DROP ROLE openlup_restore_provisioner;
+ALTER SCHEMA public OWNER TO pg_database_owner;
 GRANT openlup_migrator TO CURRENT_USER WITH SET TRUE;
 ALTER DATABASE <database_name> OWNER TO openlup_migrator;
 REVOKE openlup_migrator FROM CURRENT_USER GRANTED BY CURRENT_USER;
 ```
 
-Using the transient `NOLOGIN CREATEROLE` provisioner ensures `openlup_restore` carries zero `pg_auth_members` edges without superuser privileges. Point `OPENLUP_INSTALL_DATABASE_URL` at `openlup_migrator` (with `?uselibpqcompat=true&sslmode=require` on Render internal URLs) and `DATABASE_URL` at `openlup_runtime`.
+Transferring `SCHEMA public` to `pg_database_owner` before transferring database ownership restores standard PostgreSQL 16 `public` schema ownership so `openlup_migrator` has `CREATE` on `public`. Using the transient `NOLOGIN CREATEROLE` provisioner ensures `openlup_restore` carries zero `pg_auth_members` edges without superuser privileges. Point `OPENLUP_INSTALL_DATABASE_URL` at `openlup_migrator` (with `?uselibpqcompat=true&sslmode=require` on Render internal URLs) and `DATABASE_URL` at `openlup_runtime`.
 
 ## Cross-Host Transfer
 
 Because `render.yaml` uses only standard Docker and environment variables:
 
-1. Back up PostgreSQL 16 and restore it on the target host with `./lifecycle restore <archive> --database-url <target-url> --runtime-role <runtime-role>` so cluster-global runtime memberships are reconciled after restore.
+1. On a brand-new target Render PostgreSQL 16 cluster, run the role bootstrap SQL above (including `ALTER SCHEMA public OWNER TO pg_database_owner;`) first, then restore the backup with `./lifecycle restore <archive> --database-url <target-url> --runtime-role <runtime-role>`. Using a database login with `CREATEROLE` (such as `openlup_migrator`) — or pre-creating the platform `NOLOGIN` group roles with `ADMIN OPTION` for the restore login — creates any missing cluster-global group roles and reconciles runtime memberships automatically. Keeping the same `OPENLUP_RESTORE_ROLE` name across source and target clusters preserves retained-import execute grants.
 2. Copy the contents of `OPENLUP_DATA_DIR` (`/var/data`) if needed.
 3. Carry over the same environment variables (especially `OPENLUP_OTP_SECRET`, `OPENLUP_OAUTH_COOKIE_SECRET`, and `OPENLUP_QUOTE_ACCEPTANCE_KEY`) and point `OPENLUP_PUBLIC_ORIGIN` / DNS to the new host.
 4. Start the same starter container image on Railway or any container host with `OPENLUP_ROLE=web` and `OPENLUP_ROLE=worker`.

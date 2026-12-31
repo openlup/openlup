@@ -143,14 +143,27 @@ describe("Render Managed PostgreSQL 16 qualified-admin admission (real PostgreSQ
           NOREPLICATION NOBYPASSRLS PASSWORD '${PASSWORD}';
       `);
       await rootCluster.query("CREATE DATABASE render_default_db OWNER render_bootstrap");
+      await rootCluster.query("CREATE DATABASE render_unfixed_public_db OWNER render_bootstrap");
 
       const rootDefaultDb = openPool(dbUrl("postgres", "render_default_db"));
-      await rootDefaultDb.query(`
-        ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON TABLES TO render_bootstrap;
-        ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON SEQUENCES TO render_bootstrap;
-        ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON FUNCTIONS TO render_bootstrap;
-        ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON TYPES TO render_bootstrap;
-      `);
+      const rootUnfixedDb = openPool(dbUrl("postgres", "render_unfixed_public_db"));
+      for (const db of [rootDefaultDb, rootUnfixedDb]) {
+        await db.query(`
+          ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON TABLES TO render_bootstrap;
+          ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON SEQUENCES TO render_bootstrap;
+          ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON FUNCTIONS TO render_bootstrap;
+          ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON TYPES TO render_bootstrap;
+          ALTER SCHEMA public OWNER TO render_bootstrap;
+          REVOKE ALL ON SCHEMA public FROM PUBLIC;
+          GRANT USAGE ON SCHEMA public TO PUBLIC;
+        `);
+      }
+      expect((await rootDefaultDb.query(
+        "SELECT pg_catalog.pg_get_userbyid(nspowner) AS owner, nspacl::text[] AS acl FROM pg_catalog.pg_namespace WHERE nspname = 'public'",
+      )).rows).toEqual([{
+        owner: "render_bootstrap",
+        acl: ["render_bootstrap=UC/render_bootstrap", "=U/render_bootstrap"],
+      }]);
 
       // 2. Drop superuser completely and provision installation principals strictly as non-superuser render_bootstrap.
       const bootstrap = openPool(dbUrl("render_bootstrap", "render_default_db"));
@@ -183,10 +196,20 @@ describe("Render Managed PostgreSQL 16 qualified-admin admission (real PostgreSQ
         RESET ROLE;
         REVOKE openlup_ephemeral_provisioner FROM CURRENT_USER GRANTED BY CURRENT_USER;
         DROP ROLE openlup_ephemeral_provisioner;
+        ALTER SCHEMA public OWNER TO pg_database_owner;
         GRANT openlup_install TO CURRENT_USER WITH SET TRUE;
         ALTER DATABASE render_default_db OWNER TO openlup_install;
+        ALTER DATABASE render_unfixed_public_db OWNER TO openlup_install;
         REVOKE openlup_install FROM CURRENT_USER GRANTED BY CURRENT_USER;
       `);
+
+      // Verify Render's documented ALTER SCHEMA public OWNER TO pg_database_owner restored stock PG16 owner & ACL.
+      expect((await bootstrap.query(
+        "SELECT pg_catalog.pg_get_userbyid(nspowner) AS owner, nspacl::text[] AS acl FROM pg_catalog.pg_namespace WHERE nspname = 'public'",
+      )).rows).toEqual([{
+        owner: "pg_database_owner",
+        acl: ["pg_database_owner=UC/pg_database_owner", "=U/pg_database_owner"],
+      }]);
 
       // Confirm PG16 recorded the non-revocable admin-only CREATEROLE edges on direct roles
       // while openlup_restore has zero pg_auth_members rows as required by the retained-import unit.
@@ -204,8 +227,17 @@ describe("Render Managed PostgreSQL 16 qualified-admin admission (real PostgreSQ
         { granted_role: "openlup_runtime", grantor_role: "postgres", admin_option: true, inherit_option: false, set_option: false },
       ]);
 
-      // 3. Apply all qualified-admin migrations as openlup_install using the Render target/layout.
+      // 3. Verify Render DB without SCHEMA public ownership transfer fails fast before migrations,
+      //    then apply all qualified-admin migrations on render_default_db using the Render target/layout.
       const selection = baseRenderSelection();
+      const unfixedInstallPool = openPool(dbUrl("openlup_install", "render_unfixed_public_db", qualifiedAdminPostgresStartupOptions(selection)));
+      const unfixedRunner = createPlatformPostgresMigrationRunner(
+        { connectionString: dbUrl("openlup_install", "render_unfixed_public_db") },
+        { installation: selection, poolFactory: () => unfixedInstallPool },
+      );
+      await expect(unfixedRunner.status()).rejects.toThrow("qualified-admin PostgreSQL refused: public_schema_owner_required");
+      await expect(unfixedRunner.apply()).rejects.toThrow("qualified-admin PostgreSQL refused: public_schema_owner_required");
+
       const manifest = selectPlatformMigrationManifest(
         JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")) as PlatformMigrationManifest,
         "qualified-admin",

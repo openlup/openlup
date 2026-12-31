@@ -36,7 +36,8 @@ const allowedArchiveMembers = new Set(['database.dump', 'catalogue-builds.tar', 
 const excludedInnerPath = /(?:^|\/)(?:\.publication-password|\.publication-|\.pending-|\.incoming|\.before-|quote-acceptance-keyring\.json|captured-messages|backups|\.env(?:$|\.)|.*(?:secret|password).*|.*\.(?:tmp|key|pem)$)/iu;
 const preservedOwners = new Set(['platform_acquisition_owner', 'openlup_retained_import_owner']);
 const safeRoleName = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/u;
-const reservedGroupRoles = new Set(['anon', 'authenticated', 'service_role', 'platform_acquisition_owner', 'platform_acquisition_runtime', 'openlup_retained_import_owner']);
+const requiredClusterGroupRoles = ['anon', 'authenticated', 'service_role', 'platform_acquisition_owner', 'platform_acquisition_runtime', 'openlup_retained_import_owner'];
+const reservedGroupRoles = new Set(requiredClusterGroupRoles);
 const runtimeGroupSpecs = [
   { group: 'service_role', inherit: true, set: true },
   { group: 'anon', inherit: false, set: true },
@@ -44,8 +45,11 @@ const runtimeGroupSpecs = [
   { group: 'platform_acquisition_runtime', inherit: false, set: true },
 ];
 const alterOwnerLine = /^ALTER (?:SCHEMA|TABLE|SEQUENCE|VIEW|MATERIALIZED VIEW|FUNCTION|PROCEDURE|AGGREGATE|TYPE|DOMAIN|FOREIGN TABLE|COLLATION|CONVERSION|EVENT TRIGGER|EXTENSION|FOREIGN DATA WRAPPER|LARGE OBJECT|PUBLICATION|SERVER|STATISTICS|SUBSCRIPTION|TABLESPACE|TEXT SEARCH (?:CONFIGURATION|DICTIONARY)) .+ OWNER TO (?:"([^"]+)"|([^\s;]+));\r?$/u;
+const aclRoleLine = /^(?:GRANT|REVOKE)\s+[^;\n]+\s+ON\s+(?:SCHEMA|TABLE|SEQUENCE|FUNCTION|PROCEDURE|ROUTINE|TYPE|DOMAIN|DATABASE|FOREIGN\s+(?:DATA\s+WRAPPER|SERVER)|LARGE\s+OBJECT|PARAMETER|TABLESPACE)\s+[^;\n]+\s+(?:TO|FROM)\s+(?:"([^"]+)"|([^\s;]+))(?:\s+WITH\s+GRANT\s+OPTION)?;\r?$/u;
+const alterDefaultAclLine = /^ALTER DEFAULT PRIVILEGES (?:FOR ROLE (?:"([^"]+)"|([^\s]+)) )?(?:IN SCHEMA .+ )?(?:GRANT|REVOKE) .+ (?:TO|FROM) (?:"([^"]+)"|([^\s;]+))(?:\s+WITH GRANT OPTION)?;\r?$/u;
 const externalDbFactsQuery = `SELECT current_database() AS database_name, current_user::text AS login_role,
   (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS is_superuser,
+  (SELECT rolcreaterole FROM pg_catalog.pg_roles WHERE rolname = current_user) AS has_createrole,
   pg_catalog.current_setting('server_version') AS server_version, pg_catalog.current_setting('server_version_num')::int4 AS server_version_num,
   pg_catalog.pg_database_size(current_database())::bigint AS database_bytes, pg_catalog.shobj_description(d.oid, 'pg_database') AS marker,
   pg_catalog.to_regclass('public.platform_schema_migrations') IS NOT NULL AS ledger_exists,
@@ -519,11 +523,53 @@ function occupied(port) {
   });
 }
 
-async function* filterRestoreSql(source) {
+function scanSqlLexLine(line, lex) {
+  const startedProtected = lex.dollarTag !== null || lex.quote !== null || lex.blockCommentDepth > 0;
+  let touchedDollar = false, i = 0;
+  while (i < line.length) {
+    if (lex.dollarTag !== null) {
+      const close = line.indexOf(lex.dollarTag, i);
+      if (close < 0) break;
+      i = close + lex.dollarTag.length; lex.dollarTag = null;
+      continue;
+    }
+    if (lex.blockCommentDepth > 0) {
+      if (line[i] === '/' && line[i + 1] === '*') { lex.blockCommentDepth++; i += 2; continue; }
+      if (line[i] === '*' && line[i + 1] === '/') { lex.blockCommentDepth--; i += 2; continue; }
+      i++; continue;
+    }
+    if (lex.quote !== null) {
+      if (lex.quote === "'" && lex.quoteEscape && line[i] === '\\') { i += i + 1 < line.length ? 2 : 1; continue; }
+      if (line[i] === lex.quote) {
+        if (line[i + 1] === lex.quote) { i += 2; continue; }
+        lex.quote = null; lex.quoteEscape = false; i++;
+        continue;
+      }
+      i++; continue;
+    }
+    const ch = line[i];
+    if (ch === '-' && line[i + 1] === '-') break;
+    if (ch === '/' && line[i + 1] === '*') { lex.blockCommentDepth = 1; i += 2; continue; }
+    if (ch === "'" || ch === '"') {
+      lex.quote = ch;
+      lex.quoteEscape = ch === "'" && i > 0 && (line[i - 1] === 'E' || line[i - 1] === 'e') && (i === 1 || !/[A-Za-z0-9_$]/u.test(line[i - 2]));
+      i++; continue;
+    }
+    if (ch === '$' && (i === 0 || !/[A-Za-z0-9_$]/u.test(line[i - 1]))) {
+      const match = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/u.exec(line.slice(i));
+      if (match) { lex.dollarTag = match[0]; touchedDollar = true; i += match[0].length; continue; }
+    }
+    i++;
+  }
+  return startedProtected || touchedDollar || lex.dollarTag !== null || lex.quote !== null || lex.blockCommentDepth > 0;
+}
+export async function* filterRestoreSql(source, existingRoles, facts) {
   const decoder = new StringDecoder('utf8');
+  const lex = { dollarTag: null, quote: null, quoteEscape: false, blockCommentDepth: 0 };
   let carry = '', inHeader = true, inCopy = false;
   const processLine = line => {
     if (inCopy) { if (line === '\\.' || line === '\\.\r') inCopy = false; return line; }
+    if (scanSqlLexLine(line, lex)) return line;
     if (inHeader) {
       const trimmed = line.trim();
       if (trimmed === 'SET transaction_timeout = 0;') return undefined;
@@ -533,6 +579,17 @@ async function* filterRestoreSql(source) {
     if (/^COMMENT ON EXTENSION /u.test(line)) return undefined;
     const owner = alterOwnerLine.exec(line);
     if (owner && !preservedOwners.has(owner[1] ?? owner[2])) return undefined;
+    const acl = aclRoleLine.exec(line);
+    if (acl) {
+      const role = acl[1] ?? acl[2];
+      if (role && role.toUpperCase() !== 'PUBLIC' && !existingRoles.has(role)) return undefined;
+    }
+    const defaultAcl = alterDefaultAclLine.exec(line);
+    if (defaultAcl) {
+      const forRole = defaultAcl[1] ?? defaultAcl[2], grantee = defaultAcl[3] ?? defaultAcl[4];
+      if ((forRole && (!existingRoles.has(forRole) || (!facts.is_superuser && forRole !== String(facts.login_role))))
+        || (grantee && grantee.toUpperCase() !== 'PUBLIC' && !existingRoles.has(grantee))) return undefined;
+    }
     return line;
   };
   for await (const chunk of source) {
@@ -542,12 +599,41 @@ async function* filterRestoreSql(source) {
   const tail = carry + decoder.end();
   if (tail) { const out = processLine(tail); if (out !== undefined) yield out; }
 }
-async function restoreExternalDump(dumpFile, dbInfo, targetIsEmpty, tools) {
+async function inspectExternalClusterRoles(db, facts, pg, again) {
+  const { rows } = await db.query('SELECT rolname::text AS name FROM pg_catalog.pg_roles');
+  const existing = new Set(rows.map(row => String(row.name)));
+  const missing = requiredClusterGroupRoles.filter(role => !existing.has(role));
+  if (missing.length && !facts.is_superuser && !facts.has_createrole) {
+    const loginIdent = pg.escapeIdentifier(String(facts.login_role));
+    const remedySql = missing.flatMap(role => {
+      const groupIdent = pg.escapeIdentifier(role);
+      return [
+        `CREATE ROLE ${groupIdent} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;`,
+        `GRANT ${groupIdent} TO ${loginIdent} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;`,
+      ];
+    });
+    throw refusal('starter_restore_cluster_roles_required', '/database',
+      `Target PostgreSQL cluster is missing required platform group role${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}.`,
+      'Cluster-global NOLOGIN group roles are not included in pg_dump, and the restore login lacks CREATEROLE to create them. Nothing was changed.',
+      `Use a restore login with CREATEROLE (such as openlup_migrator), or pre-create the missing roles with ADMIN OPTION for the restore login as a superuser or role admin before retrying: ${remedySql.join(' ')}`, again);
+  }
+  return { existing, missing };
+}
+async function createMissingClusterGroupRoles(db, existing, missing, pg) {
+  for (const role of missing) {
+    const statement = `CREATE ROLE ${pg.escapeIdentifier(role)} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;`;
+    try { await db.query(statement); } catch (error) {
+      if (error?.code !== '42710') throw error;
+    }
+    existing.add(role);
+  }
+}
+async function restoreExternalDump(dumpFile, dbInfo, targetIsEmpty, tools, existingRoles, facts) {
   const opts = { cwd: tools.root, env: dbInfo.pgEnv };
   const restore = spawn('pg_restore', [...(targetIsEmpty ? [] : ['--clean', '--if-exists']), '-f', '-', dumpFile], { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
   const psql = spawn('psql', ['-X', '-q', '--single-transaction', '-v', 'ON_ERROR_STOP=1', `--dbname=${dbInfo.safeUrl}`], { ...opts, stdio: ['pipe', 'ignore', 'pipe'] });
   const broken = (await Promise.allSettled([finished(psql, 'psql'), finished(restore, 'pg_restore'),
-    pipeline(restore.stdout, filterRestoreSql, psql.stdin)])).find(result => result.status === 'rejected');
+    pipeline(restore.stdout, source => filterRestoreSql(source, existingRoles, facts), psql.stdin)])).find(result => result.status === 'rejected');
   if (broken) throw broken.reason;
 }
 async function reconcileExternalRuntimeGrants(db, facts, databaseName, runtimeRole, pg, again) {
@@ -670,9 +756,11 @@ async function loadExternalBackup(options, tools) {
       await inspectAndStageInnerTar(file, 'catalogue-builds.tar', workDir, stagedBuilds, childOpts, invalid);
       if (stagedMedia) await inspectAndStageInnerTar(file, 'media-data.tar', workDir, stagedMedia, childOpts, invalid);
       await toFile(dumpFile, 'tar', ['-xOf', file, '--', 'database.dump'], childOpts);
+      const { existing: existingRoles, missing: missingGroupRoles } = await inspectExternalClusterRoles(db, facts, pg, again);
       await safePoint(untouched); committed = true;
+      await createMissingClusterGroupRoles(db, existingRoles, missingGroupRoles, pg);
       await withTemporaryRoleGrants(db, dbInfo, facts, ['platform_acquisition_owner', 'openlup_retained_import_owner'], pg, async () => {
-        try { await restoreExternalDump(dumpFile, dbInfo, targetIsEmpty, tools); } catch (error) { if (error.tail) tools.composeOutput(error.tail); throw untouched('PostgreSQL could not load the backup.'); }
+        try { await restoreExternalDump(dumpFile, dbInfo, targetIsEmpty, tools, existingRoles, facts); } catch (error) { if (error.tail) tools.composeOutput(error.tail); throw untouched('PostgreSQL could not load the backup.'); }
       }, true);
       dbRestored = true;
       await holdStoreJobs(db, configuration, { reason: 'transfer', backupAt: manifest.createdAt, fenceWebhooks: true });

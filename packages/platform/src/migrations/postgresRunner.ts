@@ -333,7 +333,7 @@ export function createBoundPostgresMigrationRunner(env: PostgresMigrationRunnerE
             appliedNow.push(unit.catalogPath);
           } catch (error) {
             await client.query("ROLLBACK").catch(() => {});
-            throw new Error(`platform migration ${unit.catalogPath} failed: ${errorMessage(error)}`);
+            throw new Error(`platform migration ${unit.catalogPath} failed: ${errorMessage(error)}`, { cause: error });
           }
         }
         await assertObjectInventory(client, plan, options);
