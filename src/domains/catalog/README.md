@@ -38,11 +38,12 @@ sellable/envelope read interfaces are type re-exports from the package, while
 rich `CatalogReadPort`, application schemas and rich errors remain here.
 
 The subscription profile reads the sellable Zod schemas from the experimental
-`@openlup/platform/catalog/read-contracts` entry and their types from
-`@openlup/platform/catalog/contracts`. The local `contracts.ts` re-exports
+`@openlup/platform/catalog/read-contracts` entry. It also provides the types
+and wire version. The local `contracts.ts` re-exports
 the same schemas and wire version. This keeps slug validation for pet writes
-out of the subscription browser. Other
-selected schemas have server consumers only and are exposed through the server
+out of the subscription browser.
+
+Other selected schemas have server consumers only and are exposed through the server
 entry. The reference handler injects this application's observed BFF responder,
 so request-reference metadata and cache behavior stay intact. Existing suites
 move to `packages/platform/test/catalog/`; the local binding guard checks that

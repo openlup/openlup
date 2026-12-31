@@ -2835,7 +2835,9 @@ GTIN/authority helpers, quantity/option helpers and the existing draft JSON
 canonicalizer. It imports no Zod, Node runtime or server barrel. The reference
 browser uses the experimental `./catalog/read-contracts` entry for the sellable
 item, profile and list response schemas. These are the same jitless Zod objects
-as on `./catalog`. Keep other catalog schemas in the host. Media manifest validation and `resolveProductMedia` are also
+as on `./catalog`. The smaller entry includes their types, wire version and
+`CatalogPublicationReadResult` without pulling in catalog quantity or acceptance
+types. Keep other catalog schemas in the host. Media manifest validation and `resolveProductMedia` are also
 browser exports: declared product/variant/locale associations resolve to supplied
 URLs with deterministic ordering and neutral fallback, without filename inference.
 The server entry adds bounded source-pack export/validation/restore/import;

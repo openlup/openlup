@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { runCatalogExtensionConformance } from "@openlup/platform/catalog/testing";
 import * as sellable from "@openlup/platform/catalog/read-contracts";
 import * as catalogEntry from "@openlup/platform/catalog";
-for (const name of ["sellableCatalogItemSchema", "sellableCatalogProfileSchema", "sellableCatalogListResponseSchema"]) {
+for (const name of ["SELLABLE_CATALOG_CONTRACT_VERSION", "sellableCatalogItemSchema", "sellableCatalogProfileSchema", "sellableCatalogListResponseSchema"]) {
   assert.ok(sellable[name]);
   assert.equal(sellable[name], catalogEntry[name]);
 }

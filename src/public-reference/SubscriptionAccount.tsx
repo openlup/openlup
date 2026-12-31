@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useCustomerAuth } from "@/lib/customerAuthContext";
 import { customerRoutes } from "@/pages/account/login/referenceRoutes";
-import type { SellableCatalogListResponse } from "@openlup/platform/catalog/contracts";
+import type { SellableCatalogListResponse } from "@openlup/platform/catalog/read-contracts";
 import type { ReferenceCheckoutResponse } from "@/domains/commerce/checkoutCommandContracts";
 import type { CustomerAccountV2Response } from "@/domains/customers/accountV2Contracts";
 import { getCustomerAccount, applyCustomerSubscriptionAction } from "@/domains/customers/accountSubscriptionClient";

@@ -15,13 +15,13 @@ import {
 } from "./slugFormat.js";
 
 export const CATALOG_CONTRACT_VERSION = "2026-06-01.ecommerce-0a";
-export { SELLABLE_CATALOG_CONTRACT_VERSION } from "@openlup/platform/catalog/contracts";
 export {
+  SELLABLE_CATALOG_CONTRACT_VERSION,
   sellableCatalogItemSchema,
   sellableCatalogProfileSchema,
   sellableCatalogListResponseSchema,
 } from "@openlup/platform/catalog/read-contracts";
-export type { SellableCatalogItem, SellableCatalogProfile, SellableCatalogListResponse } from "@openlup/platform/catalog/contracts";
+export type { SellableCatalogItem, SellableCatalogProfile, SellableCatalogListResponse } from "@openlup/platform/catalog/read-contracts";
 
 // Slugs are an OPEN value space, validated by format (slugFormat.ts), never a
 // closed enum — so admin/agent-added products and real DB rows validate.
