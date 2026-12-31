@@ -490,14 +490,19 @@ function referenceEntries(root: string, browser: ReadonlySet<string>): ReadonlyS
 
 // Other Platform entries contain mixed runtime and persistence contracts.
 // Keep existing callers explicit until a portable entry replaces each edge.
-function restrictedImport(root: string, file: string, raw: string, entries: ReadonlySet<string>): boolean {
-  if (raw.startsWith("#")) return restrictedAlias(root, file, raw);
+function restrictedImport(root: string, file: string, raw: string, entries: ReadonlySet<string>, targets: Map<string, string>): boolean {
+  if (raw.startsWith("#")) {
+    if (restrictedAlias(root, file, raw)) return true;
+    targets.set(raw, raw);
+    return false;
+  }
   // TypeScript resolves both separators and can normalize a literal ? or #
   // segment away. Vite first removes the query and fragment. Check both.
   const path = raw.replaceAll("\\", "/");
   const name = path.split(/[?#]/u, 1)[0]!;
   const local = name.startsWith(".") || name.startsWith("/") || name.startsWith("@/") || name.startsWith("@starter/");
   if (!local && raw !== path) return true;
+  if (local) targets.set(path, name);
   return restrictedTarget(root, file, name, entries)
     || (local && path !== name && restrictedTarget(root, file, path, entries));
 }
@@ -578,7 +583,7 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   }
   const reference = referenceEntries(root, browser);
   const stale = new Set(allowed);
-  const localImports = new Map<string, Set<string>>();
+  const localImports = new Map<string, Map<string, string>>();
   const files = DISTRIBUTION_ROOTS.flatMap(dir => listFiles(join(root, dir)));
   for (const path of [...OWNED_FILES, ...DECLARATION_INPUTS]) if (existsSync(join(root, path))) files.push(join(root, path));
   const originals: Record<string, string> = {};
@@ -605,15 +610,11 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
   }
   function scan(rel: string, text: string) {
     const entries = rel.startsWith("src/") ? reference : browser;
-    const targets = new Set<string>();
+    const targets = new Map<string, string>();
     localImports.set(rel, targets);
     const source = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindForPath(rel));
     function check(specifier: string, erased: boolean, pos: number, target = specifier) {
-      if (!restrictedImport(root, rel, target, entries)) {
-        const name = target.startsWith("#") ? target : target.replaceAll("\\", "/").split(/[?#]/u, 1)[0]!;
-        if (/^(?:[.#/]|@(?:starter)?\/)/u.test(name)) targets.add(name);
-        return;
-      }
+      if (!restrictedImport(root, rel, target, entries, targets)) return;
       const edge = JSON.stringify([rel, erased ? "type" : "runtime", specifier]);
       if (allowed.has(edge)) stale.delete(edge);
       else findings.push({ file: rel, line: source.getLineAndCharacterOfPosition(pos).line + 1,
@@ -659,11 +660,17 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
         : "Restore the missing reference client source or correct its inventory entry." });
       continue;
     }
-    for (const target of targets) {
+    function follow(target: string) {
       const name = target.startsWith("/") ? join(root, target) : target;
       const resolved = ts.resolveModuleName(name, join(root, file), options, ts.sys).resolvedModule;
       if (resolved) reached.add(relative(root, resolved.resolvedFileName).split(sep).join("/"));
-      else if (!/^\.\.?\/.*\.(?:avif|css|jpg|mp4|png|svg|webp)$/u.test(target)
+      return resolved;
+    }
+    for (const [path, target] of targets) {
+      // A suffix can be inert to Vite but resolve to another file in TypeScript.
+      if (path !== target) follow(path);
+      if (follow(target)) continue;
+      if (!/^\.\.?\/.*\.(?:avif|css|jpg|mp4|png|svg|webp)$/u.test(target)
         || !statSync(join(root, posix.dirname(file), target), { throwIfNoEntry: false })?.isFile()) {
         findings.push({ file, line: 1, message: "Cannot resolve reference client import " + target });
       }

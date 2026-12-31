@@ -127,10 +127,17 @@ describe("direct client distribution imports", () => {
     writeSource(root, "src/card/view.model.ts", 'export type { PaymentAttemptStatus } from "#presentation";');
     writeSource(root, "src/card/index.ts", 'export type * from "./view.model.js";');
     expect(checkClientDistributionBoundary(root)).toEqual([]);
-    writeSource(root, "src/example.ts", 'export const load = () => import("@/card");');
-    expect(checkClientDistributionBoundary(root)).toEqual([
-      expect.objectContaining({ file: legacy, message: expect.stringContaining("reference client") }),
-    ]);
+    writeSource(root, "src/view.ts", "export {};");
+    for (const source of [
+      'export const load = () => import("@/card");',
+      'export type { PaymentAttemptStatus } from "@/view?x/../legacy";',
+      'export type { PaymentAttemptStatus } from "@/view#x/../legacy";',
+    ]) {
+      writeSource(root, "src/example.ts", source);
+      expect(checkClientDistributionBoundary(root), source).toEqual([
+        expect.objectContaining({ file: legacy, message: expect.stringContaining("reference client") }),
+      ]);
+    }
   });
 
   it("requires a valid inventory and rejects stale exceptions", () => {
