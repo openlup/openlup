@@ -18,7 +18,8 @@ Use the [package release policy](../../../.github/VERSIONING_AND_EOL.md#package-
 
 Use `npm run --silent release:set -- plan --version <version>` before the bump.
 At the first preparation action run `prepare --version <version> --record <dir>`
-through the same command with one private directory outside the checkout.
+through the same command. Use the name of a private child directory of
+`~/.openlup-releases` outside the checkout. Both directories require mode `0700`.
 Use `status --record <dir>` at handoff. Follow the
 [operator procedure](../../../docs/platform/DEVELOPMENT_AND_RELEASE.md#release-operator-record).
 Recorded observations never grant authority or replace live checks.

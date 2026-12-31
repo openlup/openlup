@@ -1,8 +1,8 @@
 /** Local operator record. External decisions and side effects stay with the release host. */
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -141,6 +141,53 @@ function verifiedDispatch(root: string, dir: string) {
   }
 }
 
+// The CLI selects an existing entry by name. Only the host chooses the storage root.
+function privateRecord(root: string, selection: string) {
+  const parent = join(homedir(), ".openlup-releases");
+  const prefix = parent + sep;
+  const name = selection.startsWith(prefix) ? selection.slice(prefix.length) : selection;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/u.test(name)) throw new Refusal("use a private directory outside the checkout");
+  const privateDirectory = (path: string) => {
+    if (!existsSync(path)) throw new Refusal("missing directory");
+    const stat = lstatSync(path);
+    if (!stat.isDirectory() || (stat.mode & 0o077) || (process.getuid && stat.uid !== process.getuid())) throw new Refusal("use a private directory outside the checkout");
+  };
+  privateDirectory(parent);
+  const local = realpathSync(root);
+  const base = realpathSync(parent);
+  if (base === local || base.startsWith(local + sep)) throw new Refusal("use a private directory outside the checkout");
+  const entry = readdirSync(base, { withFileTypes: true }).find(item => item.name === name);
+  if (!entry) throw new Refusal("missing directory");
+  if (!entry.isDirectory()) throw new Refusal("use a private directory outside the checkout");
+  const dir = join(base, entry.name);
+  privateDirectory(dir);
+  const checkFiles = (path: string) => {
+    for (const item of readdirSync(path, { withFileTypes: true })) {
+      if (item.isSymbolicLink() || (item.isFile() && lstatSync(join(path, item.name)).nlink !== 1)) throw new Refusal("linked input");
+    }
+  };
+  checkFiles(dir);
+  const packs = join(dir, "packs");
+  if (existsSync(packs)) {
+    if (!lstatSync(packs).isDirectory()) throw new Refusal("linked input");
+    checkFiles(packs);
+  }
+  return dir;
+}
+
+function checkBindings(progress: Progress) {
+  const sha = (value: string) => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
+  const hash = (value: string) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+  if (!sha(progress.base) || !hash(progress.owner) || typeof progress.previousTag !== "string"
+    || !progress.previousTag.startsWith("openlup-core-v") || !RELEASE_VERSION.test(progress.previousTag.slice("openlup-core-v".length))
+    || [progress.target, progress.policy, progress.dispatchMain, progress.actualMain].some(value => value !== undefined && !sha(value))
+    || (progress.evidence !== undefined && !hash(progress.evidence))
+    || (progress.authorityPR !== undefined && (!Number.isSafeInteger(progress.authorityPR) || progress.authorityPR <= 0))
+    || progress.events.some(event => Object.keys(event).some(key => !["stage", "at", "lane", "duration", "run", "attempt"].includes(key)))) {
+    throw new Refusal("record mismatch");
+  }
+}
+
 export function operator(root: string, args: string[]) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     record: { type: "string" }, pr: { type: "string" }, version: { type: "string" }, event: { type: "string" }, lane: { type: "string" },
@@ -153,10 +200,7 @@ export function operator(root: string, args: string[]) {
   if ((action === "plan" || values.version !== undefined) && !RELEASE_VERSION.test(values.version ?? "")) throw new Refusal("invalid set version");
   if (action === "plan") return forecastSet(root, values.version ?? "");
   if (!values.record) throw new Refusal("record required");
-  if (!existsSync(values.record)) throw new Refusal("missing directory");
-  const dir = realpathSync(values.record);
-  const local = realpathSync(root);
-  if (!lstatSync(dir).isDirectory() || dir === local || dir.startsWith(local + sep) || (lstatSync(dir).mode & 0o077)) throw new Refusal("use a private directory outside the checkout");
+  const dir = privateRecord(root, values.record);
   const api = (path: string) => JSON.parse(execFileSync(githubCli(), ["api", "repos/openlup/openlup/" + path], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
   const file = join(dir, "progress.json");
   if (existsSync(file) && !lstatSync(file).isFile()) throw new Refusal("invalid progress file");
@@ -171,12 +215,14 @@ export function operator(root: string, args: string[]) {
       if (progress.events.length > 1 && (!progress.evidence || !progress.target || !progress.policy)) throw new Refusal("record mismatch");
       if (progress.events.length > 2 && (!progress.dispatchMain || !progress.authorityPR)) throw new Refusal("record mismatch");
       if (progress.events.length > 3 && !progress.actualMain) throw new Refusal("record mismatch");
+      checkBindings(progress);
       releaseStatus(progress);
     } catch { throw new Refusal("record mismatch"); }
     if (values.version !== undefined && values.version !== progress.set) throw new Refusal("version disagreement");
     return progress;
   };
   const save = (progress: Progress) => {
+    checkBindings(progress);
     const status = releaseStatus(progress);
     const temporary = file + "." + randomUUID();
     writeFileSync(temporary, JSON.stringify(progress, null, 2) + "\n", { flag: "wx", mode: 0o600 });
@@ -300,6 +346,7 @@ const remedies = {
   "missing version": ["missingVersion", "provideVersion"],
   "version disagreement": ["versionMismatch", "checkVersionAndDirectory"],
   "record required": ["missingRecord", "provideRecord"],
+  "linked input": ["linkedEvidence", "useUnlinkedPrivateFiles"],
   "missing directory": ["missingDirectory", "locatePrivateDirectory"],
   "missing progress": ["missingProgress", "checkDirectoryOrPrepare"],
   "use a private directory outside the checkout": ["unsafeDirectory", "usePrivateRecordOutsideCheckout"],
@@ -358,7 +405,9 @@ export function recovery(error: unknown): readonly [string, string] {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
     const result = operator(process.cwd(), process.argv.slice(2));
-    console.log(process.argv.includes("--summary") && "phase" in result ? [result.set, result.state, result.nextAction].join(" ") : JSON.stringify(result));
+    const output = process.argv.includes("--summary") && "phase" in result
+      ? [result.set, result.state, result.nextAction].join(" ") : JSON.stringify(result);
+    process.stdout.write(output + "\n");
   } catch (error) {
     const [reason, nextAction] = recovery(error);
     const state = reason === "writerBusy" ? "uncertain" : reason === "commandFailed" ? "failed" : "blocked";

@@ -1,13 +1,29 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SYSTEM_GIT } from "./system-git.ts";
 import { checkObservation, operator, recovery, Refusal, releaseStatus, stableRead, withWriter } from "./release-set.ts";
 
+// Worker-local environment stubs do not update libuv's cached home directory.
+vi.mock("node:os", async original => {
+  const os = await original<typeof import("node:os")>();
+  return { ...os, homedir: () => process.env.HOME ?? os.homedir() };
+});
+
 vi.mock("./release-docs-pass.ts", () => ({ forecastSet: () => ({}), previousCoreTag: () => "openlup-core-v1.26.0" }));
+
+function records(home: string) {
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+  const parent = join(home, ".openlup-releases");
+  mkdirSync(parent, { mode: 0o700 });
+  return parent;
+}
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("release operator", () => {
   const progress: Parameters<typeof releaseStatus>[0] = {
@@ -68,8 +84,33 @@ describe("release operator", () => {
     expect(recovery(new SyntaxError("private"))[0]).toBe("invalidEvidence");
   });
 
+  it("selects only existing private host records and refuses links and unexpected output fields", () => {
+    const home = mkdtempSync(join(tmpdir(), "set-host-"));
+    try {
+      const storage = records(home), dir = join(storage, "run-1");
+      mkdirSync(dir, { mode: 0o700 });
+      const read = (name: string) => operator(process.cwd(), ["status", "--record", name]);
+      operator(process.cwd(), ["prepare", "--record", "run-1", "--version", "1.27.0"]);
+      expect(read(dir)).toMatchObject({ nextAction: "candidate" });
+      expect(() => read(home)).toThrow(/private directory/u);
+      symlinkSync(dir, join(storage, "copy"));
+      expect(() => read("copy")).toThrow(/private directory/u);
+      symlinkSync(join(dir, "progress.json"), join(dir, "notes.md"));
+      expect(() => read("run-1")).toThrow(/linked input/u);
+      rmSync(join(dir, "notes.md"));
+      const path = join(dir, "progress.json");
+      const progress = JSON.parse(readFileSync(path, "utf8"));
+      for (const patch of [{ base: "unexpected" }, { events: [{ ...progress.events[0], note: "unexpected" }] }]) {
+        writeFileSync(path, JSON.stringify({ ...progress, ...patch }));
+        expect(() => read("run-1")).toThrow(/record mismatch/u);
+      }
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
   it("keeps a valid record byte-identical across a mistaken version and corrected CLI invocation", () => {
-    const dir = mkdtempSync(join(tmpdir(), "set-cli-"));
+    const home = mkdtempSync(join(tmpdir(), "set-cli-"));
+    const dir = join(records(home), "record");
+    mkdirSync(dir, { mode: 0o700 });
     const cli = (...args: string[]) => {
       const result = spawnSync(process.execPath, ["scripts/packages/release-set.ts", ...args, "--record", dir], { encoding: "utf8" });
       expect(result.stderr).toBe("");
@@ -88,12 +129,12 @@ describe("release operator", () => {
       expect(readFileSync(path)).toEqual(bytes);
       writeFileSync(path, "{");
       expect(cli("status", "--version", "1.28.0")).toMatchObject({ reason: "invalidRecord", nextAction: "verifyRecordAndBackup" });
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   it("points an existing candidate at the clean detached integration before inspecting pack evidence", () => {
     const parent = mkdtempSync(join(tmpdir(), "set-checkout-"));
-    const root = join(parent, "checkout"), dir = join(parent, "record");
+    const root = join(parent, "checkout"), dir = join(records(parent), "record");
     mkdirSync(root);
     mkdirSync(dir, { mode: 0o700 });
     const git = (...args: string[]) => execFileSync(SYSTEM_GIT, ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
@@ -110,7 +151,7 @@ describe("release operator", () => {
         preparationPR: 1, notesSha256: createHash("sha256").update(notes).digest("hex") }));
       operator(root, ["prepare", "--record", dir, "--version", progress.set]);
       const prepared = readFileSync(join(dir, "progress.json"), "utf8");
-      let bytes = JSON.stringify({ ...progress, owner: JSON.parse(prepared).owner, target, evidence: "retained", policy: "retained" });
+      let bytes = JSON.stringify({ ...progress, base: target, owner: JSON.parse(prepared).owner, target, evidence: "a".repeat(64), policy: target });
       writeFileSync(join(dir, "progress.json"), bytes);
       const check = (action: string, reason = "checkoutRequired", nextAction = "useCleanDetachedIntegration") => {
         const result = spawnSync(process.execPath, [join(process.cwd(), "scripts/packages/release-set.ts"), action, "--record", dir], { cwd: root, encoding: "utf8" });
@@ -161,7 +202,7 @@ describe("release operator", () => {
 
   it("prevents concurrent resume, releases on failure, and makes a copy read-only", () => {
     const parent = mkdtempSync(join(tmpdir(), "set-"));
-    const dir = join(parent, "record"), copy = join(parent, "copy");
+    const storage = records(parent), dir = join(storage, "record"), copy = join(storage, "copy");
     mkdirSync(dir, { mode: 0o700 });
     try {
       expect(() => withWriter(dir, () => withWriter(dir, () => true))).toThrow(/writer active/u);

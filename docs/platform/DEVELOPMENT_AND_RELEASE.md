@@ -411,8 +411,12 @@ is revoked, analysis may stop; it is not a new merge blocker in this pilot.
 
 ## Release operator record
 
-Create one private directory outside the checkout with mode `0700` on the
-designated host. Keep it with the restricted release evidence. Start the clock
+On the designated host, create `~/.openlup-releases` outside the checkout
+and a private subdirectory for this set, both owned by the operator with mode
+`0700`. Use the direct child name for `--record`, for example `rel-127`.
+Start with an ASCII letter or digit and use at most 96 letters, digits,
+dots, underscores or hyphens. Keep only unlinked files in this directory
+and its packs folder. Preserve the whole directory as restricted evidence. Start the clock
 at preparation and repeat status after an interruption.
 
 ```sh
