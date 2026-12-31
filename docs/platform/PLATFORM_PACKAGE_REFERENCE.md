@@ -4068,7 +4068,9 @@ settings tool. Checkout consumption is qualified separately.
 
 ## Market packs
 
-`./market-packs` exposes pure settlement/fiscal record readers,
+The stable browser entry `@openlup/platform/market-packs` accepts explicit
+configuration. Its implementation and declarations depend only on files in
+the same module. It exposes pure settlement and fiscal record readers,
 profile comparison, exponent lookup and money formatting. COMMERCE configuration keys and refusal semantics are preserved. Readers require
 explicit fallback facts; the package defines no market defaults. Supply currency, region, fiscal facts
 and display locale independently; formatting historical amounts uses their own

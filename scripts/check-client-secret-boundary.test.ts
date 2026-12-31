@@ -587,13 +587,14 @@ describe("direct client distribution imports", () => {
     inventory(root);
     const file = "src/lib/analytics/noop.ts";
     const valid = ["react-dom/client", "openlup-store-payment-element", "react", "zod", "@openlup/platform/storefront",
-      "@openlup/core/subscription/limits", "@openlup/core/commerce-status"];
+      "@openlup/core/subscription/limits", "@openlup/core/commerce-status", "@openlup/platform/market-packs"];
     const blocked = [
       "@/domains/commerce/omsClient.fixtures", "@/domains/subscription/subscriptionEngineTestHelpers.js",
       "@/pages/admin/OrdersPage.testHelpers", "@/domains/commerce/outboxEventEquivalence.fixture.json",
       "react-dom/test-utils", "@axe-core/playwright", "tsx/esm/api", "eslint", "jsdom", "node-cron",
       "@modelcontextprotocol/sdk/server/index.js", "react-dom/unclassified",
       "@openlup/core/subscription", "@openlup/core/subscription/limits/internal", "@openlup/core/commerce-status/internal",
+      "@openlup/platform/market-packs/settlementProfile", "@openlup/platform/market-packs-extra",
     ];
     writeSource(root, file, [...blocked, ...valid].map(name => 'import "' + name + '";').join("\n"));
     expect(checkClientDistributionBoundary(root).map(f => f.line)).toEqual(blocked.map((_, i) => i + 1));

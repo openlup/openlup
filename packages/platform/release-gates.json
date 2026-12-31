@@ -1276,6 +1276,7 @@
       "./identity/contracts": 4800,
       "./inventory/contracts": 32,
       "./tax/contracts": 8002,
+      "./market-packs": 2048,
       "./pricing/contracts": 464,
       "./promotions/contracts": 32,
       "./shipping/contracts": 32,
