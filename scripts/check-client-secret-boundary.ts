@@ -504,7 +504,8 @@ function restrictedImport(root: string, file: string, raw: string, entries: Read
 function restrictedTarget(root: string, file: string, name: string, entries: ReadonlySet<string>): boolean {
   if (name.startsWith("/@") || isBuiltin(name) || /^(?:node:|file:|react-dom\/server(?:\.|$))/u.test(name)) return true;
   if (name.startsWith("@openlup/")) {
-    return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|core\/(?:subscription\/limits|commerce-status)|platform\/(?:market-packs|storefront|[a-z-]+\/(?:contracts|read-contracts)|pricing\/browser))$/u.test(name);
+    if (name.startsWith("@openlup/platform/") && entries.has(name)) return false;
+    return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|core\/(?:subscription\/limits|commerce-status)|platform\/(?:market-packs|storefront|pricing\/browser))$/u.test(name);
   }
   if (name.startsWith("@/")) return restrictedPath(root, posix.join("src", name.slice(2)));
   if (name.startsWith("@starter/")) return restrictedPath(root, posix.join("examples/neutral-store", name.slice("@starter/".length)));
@@ -561,7 +562,19 @@ export function checkClientDistributionBoundary(root = process.cwd()): BoundaryF
     return [{ file: inventoryFile, line: 1, message: "Remove duplicate client exceptions." }];
   }
   checkHtmlEntries(root, findings);
-  const browser = new Set(inventory.browserEntries);
+  // Platform contracts must be real exports of the checked tree. A name
+  // ending in /contracts or a third-party inventory row cannot grant one.
+  const browser = new Set(inventory.browserEntries.filter(name => !name.startsWith("@openlup/")));
+  const manifest = join(root, "packages/platform/package.json");
+  if (existsSync(manifest)) {
+    const { exports = {} } = JSON.parse(readFileSync(manifest, "utf8"));
+    for (const subpath of Object.keys(exports)) {
+      if (/^\.\/[a-z-]+\/(?:contracts|read-contracts)$/u.test(subpath)
+        && exports[subpath]?.import === "./dist/" + subpath.slice(2) + "/index.js") {
+        browser.add("@openlup/platform/" + subpath.slice(2));
+      }
+    }
+  }
   const reference = referenceEntries(root, browser);
   const stale = new Set(allowed);
   const files = DISTRIBUTION_ROOTS.flatMap(dir => listFiles(join(root, dir)));
