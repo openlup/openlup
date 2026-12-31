@@ -763,6 +763,8 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
   const environment = { ...env, npm_config_cache: join(temporary, 'cache'), npm_config_registry: 'https://registry.npmjs.org', npm_config_fetch_retries: '0' };
   for (const name of ['NODE_PATH', 'NODE_OPTIONS', 'npm_config_node_options', 'NPM_CONFIG_NODE_OPTIONS', 'NODE_TEST_CONTEXT']) delete environment[name];
   const shared = options[publishedPair];
+  const slots = availableParallelism();
+  console.log('Starter runner slots', slots);
   // Keep command timings out of qualification receipts. Never log arguments or environment values.
   const started = performance.now();
   const timings = new Map();
@@ -771,7 +773,10 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
     const check = { command: [command, ...args], result: 'FAIL' }; (upgrade ? receipt.upgrade.checks : receipt.checks).push(check);
     const start = performance.now();
     try {
-      const output = execFileSync(command, args, { cwd, env: commandEnv, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+      const childEnv = command === 'npm' && args[0] === 'test' && options.starterCompileCache === true
+        ? { ...commandEnv, NODE_COMPILE_CACHE: mkdtempSync(join(temporary, 'compile-')) }
+        : commandEnv;
+      const output = execFileSync(command, args, { cwd, env: childEnv, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
       check.result = 'PASS'; return output;
     } finally {
       const task = command === 'npm' ? (args[0] === 'run' ? args[1] : args[0]) : args.includes('browser/dev-loop.proof.ts') ? 'dev-loop' : 'other';
@@ -814,7 +819,8 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
       });
       const applications = inputs.map(input => input.application);
       if (trial) {
-        const pending = supportsPairedTests(applications, options) ? [] : undefined;
+        const pending = supportsPairedTests(applications, options, slots) ? [] : undefined;
+        console.log('Starter candidate scheduling', pending ? 'paired' : 'serial');
         for (const [index, release] of releases.entries()) {
           role = index === 0 ? 'previous' : 'fresh';
           proveReleasedStarter(release, inputs[index], run, environment, pending);

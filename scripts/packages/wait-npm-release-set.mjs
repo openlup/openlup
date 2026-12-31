@@ -14,50 +14,37 @@ function remainingSignal(deadlineMs, now) {
   return AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remaining));
 }
 
-async function fetchJson(url, deadlineMs, fetchImpl, now) {
-  const signal = remainingSignal(deadlineMs, now);
-  if (!signal) return undefined;
-  try {
-    const response = await fetchImpl(url, { headers: { accept: "application/json" }, signal });
-    if (!response.ok) return undefined;
-    return await response.json();
-  } catch {
-    return undefined;
-  }
+function networkReason(error) {
+  return ["TimeoutError", "AbortError"].includes(error?.name) ? "timeout" : "network";
 }
 
-async function verifyHttpsTarball(tarballUrl, deadlineMs, fetchImpl, now) {
-  let current;
-  try {
-    current = new URL(tarballUrl);
-  } catch {
-    return false;
+function httpFailure(response, now, backoff) {
+  const hint = response.headers.get("retry-after");
+  if (hint !== null) {
+    const until = /^\d+$/u.test(hint) ? now() + Number(hint) * 1000 : Date.parse(hint);
+    if (!Number.isNaN(until)) backoff(until);
   }
-  if (current.protocol !== "https:") return false;
+  return "http-" + response.status;
+}
+
+async function archive(url, deadline, fetchImpl, now, backoff) {
+  let current;
+  try { current = new URL(url); } catch { return "invalid-url"; }
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const signal = remainingSignal(deadlineMs, now);
-    if (!signal) return false;
+    if (current.protocol !== "https:") return "redirect-refused";
+    const signal = remainingSignal(deadline, now);
+    if (!signal) return "timeout";
     let response;
     try {
       response = await fetchImpl(current.toString(), { method: "HEAD", redirect: "manual", signal });
-    } catch {
-      return false;
-    }
-    if (response.status >= 200 && response.status < 300) return true;
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get("location");
-      if (!location || hop === MAX_REDIRECTS) return false;
-      try {
-        current = new URL(location, current);
-      } catch {
-        return false;
-      }
-      if (current.protocol !== "https:") return false;
-      continue;
-    }
-    return false;
+    } catch (error) { return networkReason(error); }
+    if (response.ok) return "ok";
+    if (response.status < 300 || response.status >= 400) return httpFailure(response, now, backoff);
+    const location = response.headers.get("location");
+    if (!location) return "redirect-refused";
+    try { current = new URL(location, current); } catch { return "redirect-refused"; }
   }
-  return false;
+  return "redirect-refused";
 }
 
 /**
@@ -90,37 +77,60 @@ export async function waitForPublishedSet({
   log = (line) => console.log(line),
 }) {
   const version = releaseTag.slice(releaseTag.lastIndexOf("-v") + 2);
-  const deadlineMs = now() + visibilitySeconds * 1000;
-  let delaySeconds = 5;
+  const start = now(), deadlineMs = start + visibilitySeconds * 1000;
+  let delaySeconds = 5, attempt = 0, retryAt = 0;
+  const backoff = until => { retryAt = Math.max(retryAt, until); };
+  const observations = new Map();
+  function observe(pkg, probe, result, began) {
+    const elapsedMs = now() - start;
+    const key = pkg + "/" + probe;
+    const prior = observations.get(key) ?? {};
+    if (prior.firstSuccessMs === undefined) {
+      if (result === "ok") prior.firstSuccessMs = elapsedMs;
+      else prior.lastFailureMs = elapsedMs;
+    }
+    observations.set(key, prior);
+    log(JSON.stringify({ event: "npmVisibility", eventName, pkg, probe, result, attempt, elapsedMs,
+      latencyMs: elapsedMs - (began - start), ...prior }));
+    return result === "ok";
+  }
+  async function check(pkg) {
+    const began = now(), signal = remainingSignal(deadlineMs, now);
+    if (!signal) return false;
+    let response;
+    try {
+      response = await fetchImpl("https://registry.npmjs.org/" + encodeURIComponent(pkg), { headers: { accept: "application/json" }, signal });
+    } catch (error) { return observe(pkg, "version", networkReason(error), began); }
+    if (!response.ok) return observe(pkg, "version", httpFailure(response, now, backoff), began);
+    let doc;
+    try { doc = await response.json(); } catch (error) {
+      return observe(pkg, "version", signal.aborted ? "timeout" : "invalid-metadata", began);
+    }
+    const exact = doc?.versions?.[version];
+    const visible = observe(pkg, "version", exact?.version === version ? "ok" : "missing", began);
+    const current = pkg !== "@openlup/core" || eventName === "workflow_dispatch"
+      || observe(pkg, "latest", doc?.["dist-tags"]?.latest === version ? "ok" : "wrong-tag", began);
+    if (!visible || retryAt > now()) return false;
+    const head = now();
+    const url = exact.dist?.tarball;
+    const result = typeof url === "string" ? await archive(url, deadlineMs, fetchImpl, now, backoff) : "missing-url";
+    return observe(pkg, "tarball", result, head) && current;
+  }
   while (now() < deadlineMs) {
-    let ready = true;
-    let coreLatest;
-    for (const pkg of packages) {
-      const doc = await fetchJson(`https://registry.npmjs.org/${encodeURIComponent(pkg)}`, deadlineMs, fetchImpl, now);
-      const versionDoc = doc?.versions && typeof doc.versions === "object" ? doc.versions[version] : undefined;
-      const tarball = versionDoc?.dist?.tarball;
-      if (versionDoc?.version !== version || typeof tarball !== "string") {
-        ready = false;
-        break;
-      }
-      if (!(await verifyHttpsTarball(tarball, deadlineMs, fetchImpl, now))) {
-        ready = false;
-        break;
-      }
-      if (pkg === "@openlup/core") {
-        coreLatest = doc?.["dist-tags"]?.latest;
-      }
+    attempt++;
+    const results = [];
+    for (let index = 0; index < packages.length && retryAt <= now(); index += 3) {
+      results.push(...await Promise.all(packages.slice(index, index + 3).map(check)));
     }
-    if (ready && eventName !== "workflow_dispatch" && coreLatest !== version) {
-      ready = false;
-    }
+    const ready = packages.length > 0 && results.length === packages.length && results.every(Boolean)
+      && (eventName === "workflow_dispatch" || packages.includes("@openlup/core"));
     if (ready && now() < deadlineMs) {
       if (githubOutput) appendFileSync(githubOutput, "ready=true\n");
       return { ready: true, version };
     }
     const remainingMs = deadlineMs - now();
     if (remainingMs <= 0) break;
-    await sleep(Math.min(delaySeconds * 1000, remainingMs));
+    await sleep(Math.min(Math.max(delaySeconds * 1000, retryAt - now()), remainingMs));
     if (delaySeconds < 30) delaySeconds += 5;
   }
   const minutes = Math.floor(visibilitySeconds / 60);
@@ -135,10 +145,18 @@ export async function waitForPublishedSet({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const started = performance.now();
+  // Only warm the pinned public image. The gated service step rechecks its digest.
+  const warm = process.argv[2] === "--warm-postgres"
+    ? import("../ci-image-pull.mjs").then(({ pullWithRetry, readCiImage }) => pullWithRetry(readCiImage("install-proof-postgres")))
+        .then(() => "ready", () => "unavailable").then(result => ({ result, ms: Math.round(performance.now() - started) }))
+    : undefined;
   await waitForPublishedSet({
     releaseTag: env.RELEASE_TAG ?? "",
     eventName: env.EVENT_NAME ?? "workflow_run",
     githubOutput: env.GITHUB_OUTPUT ?? "",
     githubStepSummary: env.GITHUB_STEP_SUMMARY ?? "",
   });
+  const visibilityMs = Math.round(performance.now() - started);
+  if (warm) console.log(JSON.stringify({ event: "registrySetup", visibilityMs, postgres: await warm }));
 }
