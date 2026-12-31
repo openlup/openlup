@@ -2131,18 +2131,12 @@ test('verification reports the purchase modes of each configuration', async () =
 });
 
 test('verification reports an unbuilt owned client as client-unbuilt while storefrontBuildIdentity still refuses it', async () => {
-  const store = structuredClone(selectDemoConfiguration());
-  const baseProof = await buildShippedProofFromConfigurations({ [store.id]: store });
-  const unbuiltProof = {
-    ...baseProof,
-    host: { client: { directory: 'owned/client', buildCommand: 'vite build', outputDirectory: 'dist', paths: 'all' as const } },
-  };
   const app = await application({
     ...verificationPackages,
-    'owned/storefront-proof.json': JSON.stringify(unbuiltProof),
+    'owned/storefront-proof.json': JSON.stringify(ownedDeclaration(null, 'all')),
     'owned/client/src/main.tsx': 'export {};\n',
   });
-  const input = await createVerificationInput(app, undefined, undefined, { configurations: { [store.id]: store } });
+  const input = await createVerificationInput(app);
   assert.equal(input.candidate.artifact, 'client-unbuilt');
   assert.deepEqual(input.storefront?.build?.clients, []);
   const readProof = await readStorefrontProof(app);
