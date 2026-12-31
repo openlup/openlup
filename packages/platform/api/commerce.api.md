@@ -626,6 +626,10 @@ export declare const configuratorIntentPersistenceResponseCoreSchema: z.ZodObjec
 
 ```ts
 import { z } from "zod";
+/** Client asks do not establish trusted checkout admission. */
+export declare function commerceMinimumUnits(input: {
+    minimumUnits?: number | null;
+}, defaultMinimumUnits: number): number;
 export declare const CONFIGURATOR_INTENT_VERSION = "commerce.configurator_intent.v1";
 export declare const configuratorModeSchema: z.ZodEnum<{
     one_time: "one_time";
@@ -738,10 +742,6 @@ export declare const commerceSizeConstraintCoreSchema: z.ZodObject<{
 /** Opaque offer tokens are transported, never interpreted by commerce. */
 export declare const commerceOfferVersionSchema: z.ZodString;
 export declare const commerceMinimumUnitsSchema: z.ZodNumber;
-/** Client asks do not establish trusted checkout admission. */
-export declare function commerceMinimumUnits(input: {
-    minimumUnits?: number | null;
-}, defaultMinimumUnits: number): number;
 ```
 ## dist/commerce/contracts/availability.d.ts
 
@@ -3772,6 +3772,104 @@ import { z } from "zod";
 export { omsCommunicationDeliverySchema, omsCommunicationDeliveryStatusSchema, omsDeliveryContactProjectionSchema, omsDeliveryContactSchema, omsDeliverySelectionSchema, omsPricingSummarySchema } from "./omsContractReadAuxSchemas.js";
 export { omsFulfillmentSummarySchema, omsFulfillmentTimelineEventSchema, omsFulfillmentTrackingReferenceSchema, omsInventorySummarySchema, omsProviderOpsSlaSchema, omsReplacementChainSchema, omsSubscriptionContextSchema, omsSupersededParcelSchema } from "./omsFulfillmentContractSchemas.js";
 export { omsFulfillmentHealthDigestSchema, omsFulfillmentHealthSchema } from "./omsFulfillmentHealthSchemas.js";
+export declare const adminCommerceOrdersListRequestSchema: z.ZodObject<{
+    page: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
+    pageSize: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
+    search: z.ZodOptional<z.ZodString>;
+    status: z.ZodOptional<z.ZodEnum<{
+        failed: "failed";
+        cancelled: "cancelled";
+        paid: "paid";
+        pending_payment: "pending_payment";
+        draft: "draft";
+        expired: "expired";
+        fulfillment_pending: "fulfillment_pending";
+        fulfilled: "fulfilled";
+        refunded: "refunded";
+    }>>;
+    mode: z.ZodOptional<z.ZodEnum<{
+        one_time: "one_time";
+        subscription_cycle: "subscription_cycle";
+    }>>;
+    paymentStatus: z.ZodOptional<z.ZodEnum<{
+        requires_action: "requires_action";
+        failed: "failed";
+        cancelled: "cancelled";
+        created: "created";
+        expired: "expired";
+        refunded: "refunded";
+        not_started: "not_started";
+        processing: "processing";
+        partially_refunded: "partially_refunded";
+        disputed: "disputed";
+        succeeded: "succeeded";
+    }>>;
+    fulfillmentStatus: z.ZodOptional<z.ZodEnum<{
+        cancelled: "cancelled";
+        delivered: "delivered";
+        exception: "exception";
+        created: "created";
+        packed: "packed";
+        label_pending: "label_pending";
+        label_created: "label_created";
+        handed_over: "handed_over";
+        in_transit: "in_transit";
+    }>>;
+    inventoryStatus: z.ZodOptional<z.ZodEnum<{
+        missing: "missing";
+        expired: "expired";
+        not_checked: "not_checked";
+        reserved: "reserved";
+        released: "released";
+        consumed: "consumed";
+        review_required: "review_required";
+    }>>;
+    accountingStatus: z.ZodOptional<z.ZodString>;
+    providerOpsStatus: z.ZodOptional<z.ZodString>;
+    attentionReason: z.ZodOptional<z.ZodEnum<{
+        fulfillment_blocked: "fulfillment_blocked";
+        none: "none";
+        fulfillment_pending: "fulfillment_pending";
+        active_hold: "active_hold";
+        missing_shipping_address: "missing_shipping_address";
+        fulfillment_exception: "fulfillment_exception";
+        payment_required: "payment_required";
+        inventory_missing: "inventory_missing";
+        invoice_missing: "invoice_missing";
+        invoice_issue_failed: "invoice_issue_failed";
+        invoice_buyer_data_invalid: "invoice_buyer_data_invalid";
+    }>>;
+    attentionOnly: z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodPipe<z.ZodEnum<{
+        true: "true";
+        false: "false";
+    }>, z.ZodTransform<boolean, "true" | "false">>]>>;
+    nextAction: z.ZodOptional<z.ZodEnum<{
+        none: "none";
+        review_payment: "review_payment";
+        release_hold: "release_hold";
+        review_address: "review_address";
+        review_inventory: "review_inventory";
+        review_fulfillment: "review_fulfillment";
+        create_fulfillment: "create_fulfillment";
+        record_label: "record_label";
+        hand_off: "hand_off";
+        review_tracking: "review_tracking";
+        review_invoice: "review_invoice";
+    }>>;
+    from: z.ZodOptional<z.ZodString>;
+    to: z.ZodOptional<z.ZodString>;
+    sort: z.ZodDefault<z.ZodEnum<{
+        created_desc: "created_desc";
+        created_asc: "created_asc";
+        updated_desc: "updated_desc";
+        updated_asc: "updated_asc";
+        attention_priority_desc: "attention_priority_desc";
+    }>>;
+    includeWithdrawn: z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodPipe<z.ZodEnum<{
+        true: "true";
+        false: "false";
+    }>, z.ZodTransform<boolean, "true" | "false">>]>>;
+}, z.core.$strict>;
 export declare const omsCustomerSummarySchema: z.ZodObject<{
     id: z.ZodGUID;
     email: z.ZodString;
@@ -6054,105 +6152,8 @@ export declare const adminCommerceOrderMarkRefundedResponseSchema: z.ZodObject<{
 
 ```ts
 import { z } from "zod";
+export { adminCommerceOrdersListRequestSchema } from "./omsContractReadSchemas.js";
 export type { AdminCommerceOrderPaymentLinkRefusal } from "../contracts/omsTypes.js";
-export declare const adminCommerceOrdersListRequestSchema: z.ZodObject<{
-    page: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
-    pageSize: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
-    search: z.ZodOptional<z.ZodString>;
-    status: z.ZodOptional<z.ZodEnum<{
-        failed: "failed";
-        cancelled: "cancelled";
-        paid: "paid";
-        pending_payment: "pending_payment";
-        draft: "draft";
-        expired: "expired";
-        fulfillment_pending: "fulfillment_pending";
-        fulfilled: "fulfilled";
-        refunded: "refunded";
-    }>>;
-    mode: z.ZodOptional<z.ZodEnum<{
-        one_time: "one_time";
-        subscription_cycle: "subscription_cycle";
-    }>>;
-    paymentStatus: z.ZodOptional<z.ZodEnum<{
-        requires_action: "requires_action";
-        failed: "failed";
-        cancelled: "cancelled";
-        created: "created";
-        expired: "expired";
-        refunded: "refunded";
-        not_started: "not_started";
-        processing: "processing";
-        partially_refunded: "partially_refunded";
-        disputed: "disputed";
-        succeeded: "succeeded";
-    }>>;
-    fulfillmentStatus: z.ZodOptional<z.ZodEnum<{
-        cancelled: "cancelled";
-        delivered: "delivered";
-        exception: "exception";
-        created: "created";
-        packed: "packed";
-        label_pending: "label_pending";
-        label_created: "label_created";
-        handed_over: "handed_over";
-        in_transit: "in_transit";
-    }>>;
-    inventoryStatus: z.ZodOptional<z.ZodEnum<{
-        missing: "missing";
-        expired: "expired";
-        not_checked: "not_checked";
-        reserved: "reserved";
-        released: "released";
-        consumed: "consumed";
-        review_required: "review_required";
-    }>>;
-    accountingStatus: z.ZodOptional<z.ZodString>;
-    providerOpsStatus: z.ZodOptional<z.ZodString>;
-    attentionReason: z.ZodOptional<z.ZodEnum<{
-        fulfillment_blocked: "fulfillment_blocked";
-        none: "none";
-        fulfillment_pending: "fulfillment_pending";
-        active_hold: "active_hold";
-        missing_shipping_address: "missing_shipping_address";
-        fulfillment_exception: "fulfillment_exception";
-        payment_required: "payment_required";
-        inventory_missing: "inventory_missing";
-        invoice_missing: "invoice_missing";
-        invoice_issue_failed: "invoice_issue_failed";
-        invoice_buyer_data_invalid: "invoice_buyer_data_invalid";
-    }>>;
-    attentionOnly: z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodPipe<z.ZodEnum<{
-        true: "true";
-        false: "false";
-    }>, z.ZodTransform<boolean, "true" | "false">>]>>;
-    nextAction: z.ZodOptional<z.ZodEnum<{
-        none: "none";
-        review_payment: "review_payment";
-        release_hold: "release_hold";
-        review_address: "review_address";
-        review_inventory: "review_inventory";
-        review_fulfillment: "review_fulfillment";
-        create_fulfillment: "create_fulfillment";
-        record_label: "record_label";
-        hand_off: "hand_off";
-        review_tracking: "review_tracking";
-        review_invoice: "review_invoice";
-    }>>;
-    from: z.ZodOptional<z.ZodString>;
-    to: z.ZodOptional<z.ZodString>;
-    sort: z.ZodDefault<z.ZodEnum<{
-        created_desc: "created_desc";
-        created_asc: "created_asc";
-        updated_desc: "updated_desc";
-        updated_asc: "updated_asc";
-        attention_priority_desc: "attention_priority_desc";
-    }>>;
-    includeWithdrawn: z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodPipe<z.ZodEnum<{
-        true: "true";
-        false: "false";
-    }>, z.ZodTransform<boolean, "true" | "false">>]>>;
-}, z.core.$strict>;
 export declare const adminCommerceOrderDetailRequestSchema: z.ZodObject<{
     orderId: z.ZodGUID;
 }, z.core.$strict>;
@@ -6262,8 +6263,14 @@ export * from "./omsContractRequests.js";
 ## dist/commerce/oms/omsControlPlane.d.ts
 
 ```ts
-import { z } from "zod";
 import type { OmsControlPlaneOrder } from "../contracts/omsTypes.js";
+export * from "./omsControlPlaneSchemas.js";
+export declare function omsControlPlaneActions(status: OmsControlPlaneOrder["status"], activeHoldCount: number): OmsControlPlaneOrder["actions"];
+```
+## dist/commerce/oms/omsControlPlaneSchemas.d.ts
+
+```ts
+import { z } from "zod";
 export type { CommerceOmsControlPlanePort, CommerceOmsOperatorResolver, OmsControlPlaneDetailRequest, OmsControlPlaneDetailResponse, OmsControlPlaneListRequest, OmsControlPlaneListResponse, OmsControlPlaneOrder } from "../contracts/omsTypes.js";
 export declare const OMS_CONTROL_PLANE_VERSION: "commerce.oms_control_plane.v1";
 export declare const OMS_CONTROL_PLANE_VIEW: "control_plane_v1";
@@ -6538,7 +6545,6 @@ export declare const omsControlPlaneDetailResponseSchema: z.ZodObject<{
         occurredAt: z.ZodString;
     }, z.core.$strict>>;
 }, z.core.$strict>;
-export declare function omsControlPlaneActions(status: OmsControlPlaneOrder["status"], activeHoldCount: number): OmsControlPlaneOrder["actions"];
 ```
 ## dist/commerce/oms/omsFulfillmentContractSchemas.d.ts
 

@@ -13,6 +13,17 @@ describe("OMS control-plane contract", () => {
     expect(() => omsControlPlaneListRequestSchema.parse({ view: "control_plane_v1", provider: "private" })).toThrow();
   });
 
+  it("keeps release available for an active hold even on a terminal order", () => {
+    expect(omsControlPlaneActions("cancelled", 1)).toEqual({
+      createHold: { allowed: false, reason: "order_terminal" },
+      releaseHold: { allowed: true, reason: null },
+      cancelOrder: { allowed: false, reason: "payment_state_ineligible" },
+      markRefunded: { allowed: false, reason: "payment_state_ineligible" },
+    });
+    expect(omsControlPlaneActions("pending_payment", 0).cancelOrder.allowed).toBe(true);
+    expect(omsControlPlaneActions("paid", 0).markRefunded.allowed).toBe(true);
+  });
+
   it("keeps provider, customer and address facts outside the strict projection", () => {
     const neutral = {
       orderId: "42222222-2222-4222-8222-222222222221", status: "paid", sourceKind: "storefront",

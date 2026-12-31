@@ -1773,9 +1773,11 @@ available for trusted composition and does not enforce acquisition admission.
 No route is mounted by either factory. Definition writers must share the same
 row-lock protocol; this adapter adds no schedule-insertion protocol or writer.
 
-The experimental `./commerce/read-contracts` entry exposes the review,
-read result and moderation schemas for browser validation. They are the
-same objects exported by `./commerce`. Keep failure mapping in the host.
+Use the experimental `./commerce/read-contracts` entry for review,
+moderation and operator order schemas in the browser. The starter uses
+the existing list request, order responses, status fields and control plane
+projections from `./commerce` through this entry. Both paths share the same
+schema objects. The host still decides action eligibility and maps failures.
 
 `./commerce/contracts` is a type-only, browser-safe entry for commerce-owned
 records and generic persistence, checkout/runtime, availability, recovery and

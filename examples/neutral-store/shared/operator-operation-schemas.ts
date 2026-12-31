@@ -4,7 +4,7 @@ import { adminCommerceOrderDetailResponseSchema, adminCommerceOrderHoldResponseS
   adminCommerceOrderRequestReplacementShipmentResponseSchema, adminCommerceOrdersListRequestSchema, adminCommerceOrdersListResponseSchema,
   omsControlPlaneDetailResponseSchema, omsControlPlaneListResponseSchema,
   omsFulfillmentBlockReasonSchema, omsFulfillmentStatusSchema, omsInventoryStatusSchema, omsPaymentStatusSchema,
-} from '@openlup/platform/commerce';
+} from '@openlup/platform/commerce/read-contracts';
 import { customer360SearchResponseSchema, customer360SnapshotResponseSchema } from '@openlup/platform/account-support/read-contracts';
 import { buyerSnapshot, invoiceDate, orderRefunds, purchaseLines, refundBalance, returnContents, returnedLine, returnResult as returnLifecycleResult } from './account-operation-schemas.ts';
 

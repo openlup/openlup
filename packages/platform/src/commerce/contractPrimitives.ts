@@ -23,8 +23,3 @@ export const commerceSizeConstraintCoreSchema = z.object({
 /** Opaque offer tokens are transported, never interpreted by commerce. */
 export const commerceOfferVersionSchema = z.string().max(40).regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/);
 export const commerceMinimumUnitsSchema = z.number().int().min(1).max(99);
-
-/** Client asks do not establish trusted checkout admission. */
-export function commerceMinimumUnits(input: { minimumUnits?: number | null }, defaultMinimumUnits: number): number {
-  return input.minimumUnits ?? defaultMinimumUnits;
-}

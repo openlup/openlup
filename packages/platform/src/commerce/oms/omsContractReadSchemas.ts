@@ -24,6 +24,35 @@ omsInventorySummarySchema,omsProviderOpsSlaSchema,omsReplacementChainSchema,
 omsSubscriptionContextSchema,omsSupersededParcelSchema
 } from "./omsFulfillmentContractSchemas.js";
 export { omsFulfillmentHealthDigestSchema,omsFulfillmentHealthSchema } from "./omsFulfillmentHealthSchemas.js";
+const booleanQuerySchema = z.union([
+  z.boolean(),
+  z.enum(["true", "false"]).transform((value) => value === "true"),
+]);
+
+export const adminCommerceOrdersListRequestSchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  search: z.string().trim().min(1).max(120).optional(),
+  status: orderStatusSchema.optional(),
+  mode: commerceOrderModeSchema.optional(),
+  paymentStatus: omsPaymentStatusSchema.optional(),
+  fulfillmentStatus: omsFulfillmentStatusSchema.optional(),
+  inventoryStatus: omsInventoryStatusSchema.optional(),
+  accountingStatus: omsAccountingStatusSchema.optional(),
+  providerOpsStatus: omsProviderOpsStatusSchema.optional(),
+  attentionReason: omsAttentionReasonSchema.optional(),
+  attentionOnly: booleanQuerySchema.optional(),
+  nextAction: omsNextActionSchema.optional(),
+  from: z.string().trim().min(1).max(40).optional(),
+  to: z.string().trim().min(1).max(40).optional(),
+  sort: z.enum(["created_desc", "created_asc", "updated_desc", "updated_asc", "attention_priority_desc"]).default("created_desc"),
+  // Withdrawn rows are the cancelled residue of a checkout journey that was
+  // declined and retried on another payment method. They are hidden by default
+  // and never deleted; this asks for them back. Absent means false, which is why
+  // it is the operator's explicit act rather than a remembered preference.
+  includeWithdrawn: booleanQuerySchema.optional(),
+}).strict();
+
 export const omsCustomerSummarySchema = z.object({
   id: uuidSchema,
   email: z.string().min(1),

@@ -101,7 +101,6 @@
     "src/test": {"owner": "Public reference", "targetTier": "test"}
   },
   "existingImports": [
-    ["examples/neutral-store/shared/operator-operation-schemas.ts", "runtime", "@openlup/platform/commerce"],
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "import(file.href)"],
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "node:fs"],
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "node:process"],
