@@ -39,9 +39,9 @@ rich `CatalogReadPort`, application schemas and rich errors remain here.
 
 The subscription profile reads the sellable Zod schemas from the experimental
 `@openlup/platform/catalog/read-contracts` entry. It also provides the types
-and wire version. The local `contracts.ts` re-exports
-the same schemas and wire version. This keeps slug validation for pet writes
-out of the subscription browser.
+and wire version. The local `contracts.ts` re-exports the same
+bindings. The subscription browser no longer loads slug validation for
+unrelated profile changes.
 
 Other selected schemas have server consumers only and are exposed through the server
 entry. The reference handler injects this application's observed BFF responder,
