@@ -39,6 +39,7 @@ case, read the declaration.
 | --- | --- | --- |
 | `./bundle` | kernel | stable |
 | `./catalog` | kernel | stable |
+| `./catalog/identifiers` | kernel | stable |
 | `./commerce-status` | kernel | stable |
 | `./company-identity` | kernel | experimental |
 | `./fulfillment` | kernel | stable |
@@ -167,6 +168,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./blob/gcs` | rail | experimental |
 | `./catalog` | capability | stable |
 | `./catalog/contracts` | capability | stable |
+| `./catalog/read-contracts` | capability | experimental |
 | `./catalog/testing` | capability | testing |
 | `./channels` | capability | stable |
 | `./channels/contracts` | capability | stable |

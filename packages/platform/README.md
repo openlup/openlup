@@ -211,6 +211,7 @@ Provision your PostgreSQL 16 host profile first (`qualified-admin` or `qualified
 | `./blob/gcs` | rail | experimental |
 | `./catalog` | capability | stable |
 | `./catalog/contracts` | capability | stable |
+| `./catalog/read-contracts` | capability | experimental |
 | `./catalog/testing` | capability | testing |
 | `./channels` | capability | stable |
 | `./channels/contracts` | capability | stable |

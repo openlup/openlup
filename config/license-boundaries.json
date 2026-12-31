@@ -126,7 +126,6 @@
     ["src/domains/catalog/catalogFoundationContracts.ts", "runtime", "@openlup/platform/catalog"],
     ["src/domains/catalog/catalogFoundationContracts.ts", "type", "@openlup/platform/catalog"],
     ["src/domains/catalog/ports.ts", "type", "@openlup/platform/catalog"],
-    ["src/domains/catalog/slugFormat.ts", "runtime", "@openlup/core/catalog"],
     ["src/domains/channels/bundleLineExpansion.ts", "runtime", "@openlup/platform/channels"],
     ["src/domains/channels/channelIngestStorePort.ts", "runtime", "@openlup/platform/channels"],
     ["src/domains/channels/channelOpsClient.ts", "runtime", "@openlup/platform/channels"],

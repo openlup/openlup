@@ -2,7 +2,7 @@ import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 
 import { useTranslation } from "react-i18next";
 import { ArrowRight } from "lucide-react";
 
-import type { CustomerSubscriptionActionRequest } from "@/domains/customers/selfServiceContracts";
+import type { CustomerSubscriptionActionRequest } from "@/domains/customers/accountSubscriptionContracts";
 import { cn } from "@/lib/utils";
 import { subscriptionActionKey } from "../../../subscriptionActionKey";
 import {

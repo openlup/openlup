@@ -115,6 +115,17 @@
       "entrypoint": "dist/catalog/contracts/index.d.ts",
       "snapshot": "api/catalog-contracts.api.md"
     },
+    "./catalog/read-contracts": {
+      "role": "capability",
+      "maturity": "experimental",
+      "compatibilityPolicy": "experimental",
+      "packageSmokeEvidence": [
+        "test/packageBoundary.test.ts",
+        "test/catalog/referenceCatalogHandler.test.ts"
+      ],
+      "entrypoint": "dist/catalog/read-contracts/index.d.ts",
+      "snapshot": "api/catalog-read-contracts.api.md"
+    },
     "./commerce": {
       "role": "capability",
       "maturity": "stable",

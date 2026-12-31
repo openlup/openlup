@@ -4154,6 +4154,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/api/catalog-identifiers.api.md",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/api/catalog.api.md",
       "class": "public-output"
     },
@@ -4502,7 +4506,7 @@
       "class": "public-output"
     },
     {
-      "path": "packages/core/src/catalog/identifiers.ts",
+      "path": "packages/core/src/catalog/identifiers/index.ts",
       "class": "public-output"
     },
     {
@@ -5243,6 +5247,10 @@
     },
     {
       "path": "packages/platform/api/catalog-contracts.api.md",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/api/catalog-read-contracts.api.md",
       "class": "public-output"
     },
     {
@@ -6343,6 +6351,10 @@
     },
     {
       "path": "packages/platform/src/catalog/publicationValidation.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/catalog/read-contracts/index.ts",
       "class": "public-output"
     },
     {
@@ -28195,6 +28207,14 @@
     },
     {
       "path": "src/domains/customers/accountOrderDeliveryContracts.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "src/domains/customers/accountSubscriptionClient.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "src/domains/customers/accountSubscriptionContracts.ts",
       "class": "public-output"
     },
     {

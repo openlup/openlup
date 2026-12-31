@@ -1,5 +1,5 @@
 import { requestBff } from "@/lib/bff/client";
-import { sellableCatalogListResponseSchema } from "@/domains/catalog/contracts";
+import { sellableCatalogListResponseSchema } from "@openlup/platform/catalog/read-contracts";
 import {
   referenceCheckoutRequestSchema,
   referenceCheckoutResponseSchema,

@@ -4,4 +4,4 @@ export {
   skuSchema,
   slugSchema,
   variantIdSchema,
-} from "@openlup/core/catalog";
+} from "@openlup/core/catalog/identifiers";

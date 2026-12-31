@@ -37,6 +37,11 @@ describe("subscription reference API", () => {
     await createReferenceSubscription(request, "synthetic-session");
     expect(fetcher.mock.calls[2]?.[1]?.headers.get("authorization")).toBe("Bearer synthetic-session");
     expect(JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body))).toEqual(request);
+
+    for (const invalid of [{ sku: "invalid/sku" }, { internalCost: 42 }]) {
+      fetcher.mockResolvedValueOnce(response({ ...catalog, items: [{ ...catalog.items[0], ...invalid }] }));
+      await expect(loadReferenceItems()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    }
   });
 
 });

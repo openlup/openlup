@@ -16,6 +16,12 @@ import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { runCatalogExtensionConformance } from "@openlup/platform/catalog/testing";
+import * as sellable from "@openlup/platform/catalog/read-contracts";
+import * as catalogEntry from "@openlup/platform/catalog";
+for (const name of ["SELLABLE_CATALOG_CONTRACT_VERSION", "sellableCatalogItemSchema", "sellableCatalogProfileSchema", "sellableCatalogListResponseSchema"]) {
+  assert.ok(sellable[name]);
+  assert.equal(sellable[name], catalogEntry[name]);
+}
 import { CATALOG_CONFORMANCE_RULES, validateCatalogAttributes, prepareCatalogAttributeProjection, validateCatalogCombinationChangesV2, CatalogCombinationError } from "@openlup/platform/catalog";
 const guideRoot = join(process.cwd(), "node_modules/@openlup/core/docs/guide");
 const owned = join(process.cwd(), "catalogue-skeleton");

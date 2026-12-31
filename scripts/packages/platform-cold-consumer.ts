@@ -89,6 +89,7 @@ export const NON_ADAPTER_ENTRIES = [
   "bff",
   "blob/gcs",
   "catalog/contracts",
+  "catalog/read-contracts",
   "communications/contracts",
   "communications/testing",
   "composition",

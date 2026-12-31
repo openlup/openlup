@@ -27,6 +27,9 @@ token-authenticated abandoned-checkout recovery.
   optional `nextCharge` states the amount the renewal engine will charge next,
   including a starter-pack delivery 2 or graduation, next to the regular
   `recurringPrice`; the adopter supplies its `facts.nextCharge` copy.
+- `accountSubscriptionClient.ts` and `accountSubscriptionContracts.ts` let the
+  subscription reference read the account and submit actions without loading
+  unrelated profile edits. The original self-service modules re-export the same bindings.
 - `selfServiceContracts.ts` (src) — hidden account read model and profile/pet/address mutation schemas.
 - `subscriptionFacadeContracts.ts` (src) — customer-authenticated facade over
   subscription-owned self-service preview/action contracts.

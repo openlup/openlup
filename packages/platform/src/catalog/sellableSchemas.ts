@@ -1,4 +1,4 @@
-import { z } from "./validation.js";
+import { catalogZod as z } from "./validation.js";
 import { SELLABLE_CATALOG_CONTRACT_VERSION } from "./contracts/sellable.js";
 export { SELLABLE_CATALOG_CONTRACT_VERSION } from "./contracts/sellable.js";
 export type { SellableCatalogItem, SellableCatalogProfile, SellableCatalogListResponse } from "./contracts/sellable.js";

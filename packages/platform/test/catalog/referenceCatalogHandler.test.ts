@@ -1,3 +1,6 @@
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { rolldown } from "rolldown";
 import { describe, expect, it, vi } from "vitest";
 
 import type { HttpRequest, HttpResponse } from "../../src/http/index.js";
@@ -27,6 +30,24 @@ const items = [{
   unitPrice: { amountMinor: 2_500, currency: "XXX" },
   permittedPurchaseModes: ["one_time", "subscription"],
 }] satisfies SellableCatalogItem[];
+
+it("validates the catalog in an isolated browser bundle without dynamic compilation", async () => {
+  const bundle = await rolldown({
+    input: fileURLToPath(new URL("../../dist/catalog/read-contracts/index.js", import.meta.url)),
+    platform: "browser",
+  });
+  try {
+    const { output } = await bundle.generate({ format: "iife", name: "catalog", minify: true });
+    const data = { contractVersion: SELLABLE_CATALOG_CONTRACT_VERSION, profile, items };
+    const compile = vi.fn(() => { throw new Error("synthetic CSP refusal"); });
+    const parsed = runInNewContext(
+      output[0].code + "\ncatalog.sellableCatalogListResponseSchema.parse(data)",
+      { data, Function: compile },
+    );
+    expect(parsed).toEqual(data);
+    expect(compile).not.toHaveBeenCalled();
+  } finally { await bundle.close(); }
+});
 
 function response(): HttpResponse {
   const res = { status: vi.fn(), json: vi.fn(), setHeader: vi.fn() } as unknown as HttpResponse;

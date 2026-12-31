@@ -36,7 +36,7 @@ const expectedSmokeFiles = [
 const expectedCoreFiles = [
   "src/bundle/contracts.ts",
   "src/bundle/ports.ts",
-  "src/catalog/identifiers.ts",
+  "src/catalog/identifiers/index.ts",
   "src/catalog/index.ts",
   "src/company-identity/contracts.ts",
   "src/company-identity/index.ts",

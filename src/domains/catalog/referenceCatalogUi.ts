@@ -1,5 +1,5 @@
 import type { SellableCatalogItem, SellableCatalogProfile } from "./contracts.js";
-import type { CatalogPublicationReadResult } from "@openlup/platform/catalog/contracts";
+import type { CatalogPublicationReadResult } from "@openlup/platform/catalog/read-contracts";
 import type { ReferenceBuilderBindings } from "../../checkout/composer/referenceBuilderModel.js";
 import type { StorefrontSsgMedia } from "./storefrontSsgCatalog.js";
 

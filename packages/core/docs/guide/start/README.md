@@ -52,6 +52,7 @@ The [tutorial](tutorial.md) shows one subscription event. It does not build a st
 | --- | --- | --- |
 | `./bundle` | kernel | stable |
 | `./catalog` | kernel | stable |
+| `./catalog/identifiers` | kernel | stable |
 | `./commerce-status` | kernel | stable |
 | `./company-identity` | kernel | experimental |
 | `./fulfillment` | kernel | stable |

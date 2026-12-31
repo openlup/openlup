@@ -505,7 +505,7 @@ function restrictedTarget(root: string, file: string, name: string, entries: Rea
   if (name.startsWith("/@") || isBuiltin(name) || /^(?:node:|file:|react-dom\/server(?:\.|$))/u.test(name)) return true;
   if (name.startsWith("@openlup/")) {
     if (name.startsWith("@openlup/platform/") && entries.has(name)) return false;
-    return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|core\/(?:subscription\/limits|commerce-status)|platform\/(?:market-packs|storefront|pricing\/browser))$/u.test(name);
+    return !/^@openlup\/(?:ui(?:\/(?:tokens|primitives|a11y))?|core\/(?:catalog\/identifiers|subscription\/limits|commerce-status)|platform\/(?:market-packs|storefront|pricing\/browser))$/u.test(name);
   }
   if (name.startsWith("@/")) return restrictedPath(root, posix.join("src", name.slice(2)));
   if (name.startsWith("@starter/")) return restrictedPath(root, posix.join("examples/neutral-store", name.slice("@starter/".length)));

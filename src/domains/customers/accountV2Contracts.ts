@@ -22,7 +22,7 @@ const safeHttpUrlSchema = z.string().refine(isSafeHttpUrl, {
   message: "URL must use http: or https:",
 });
 import { customerAddressSchema, customerDeliveryPreferenceSchema, customerOrdererProfileSchema, customerPaymentPreferenceSchema } from "./contracts.js";
-import { customerAccountEventSchema, customerAccountPetSchema, customerAccountProfileSchema, customerAccountRequestSchema } from "./selfServiceContracts.js";
+import { customerAccountEventSchema, customerAccountPetSchema, customerAccountProfileSchema, customerAccountRequestSchema } from "./accountSubscriptionContracts.js";
 import { customerAccountActionRequiredSchema } from "./accountActionRequiredContracts.js";
 import { customerOrderDeliverySelectionSchema } from "./accountOrderDeliveryContracts.js";
 import { isValidPolishNip, normalizePolishNip } from "../../lib/schemas/fields/taxId.js";

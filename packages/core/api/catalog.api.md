@@ -101,7 +101,7 @@ export interface CatalogAcceptanceV2 {
     admission?: CatalogAdmissionEvidence;
 }
 ```
-## dist/catalog/identifiers.d.ts
+## dist/catalog/identifiers/index.d.ts
 
 ```ts
 import { z } from "zod";
@@ -140,7 +140,7 @@ export declare const variantIdSchema: z.ZodString;
 
 ```ts
 /** @beta */
-export * from "./identifiers.js";
+export * from "./identifiers/index.js";
 export * from "./quantities.js";
 export type { CatalogAcceptanceV2, CatalogAcceptedReferenceV2, CatalogAdmissionEvidence, CatalogAdmissionHead, CatalogAdmissionLine, CatalogAdmissionLegacyReview } from "./acceptedReferences.js";
 export * from "./subscriptionProfile.js";

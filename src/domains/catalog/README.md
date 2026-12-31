@@ -37,11 +37,13 @@ authority and draft store errors retain the package class identity. Neutral
 sellable/envelope read interfaces are type re-exports from the package, while
 rich `CatalogReadPort`, application schemas and rich errors remain here.
 
-The browser still uses the local sellable Zod schemas in `contracts.ts` and
-imports their DTOs as types from `@openlup/platform/catalog/contracts`. Its
-existing wire-version constant stays with those local schemas, keeping the
-subscription profile runtime import closure unchanged. Other
-selected schemas have server consumers only and are exposed through the server
+The subscription profile reads the sellable Zod schemas from the experimental
+`@openlup/platform/catalog/read-contracts` entry. It also provides the types
+and wire version. The local `contracts.ts` re-exports the same
+bindings. The subscription browser no longer loads slug validation for
+unrelated profile changes.
+
+Other selected schemas have server consumers only and are exposed through the server
 entry. The reference handler injects this application's observed BFF responder,
 so request-reference metadata and cache behavior stay intact. Existing suites
 move to `packages/platform/test/catalog/`; the local binding guard checks that
@@ -115,8 +117,10 @@ own installation and acceptance evidence when selected; it is distinct from the
 portable draft and publication ports.
 
 ## Where the code lives
-- Engine: `packages/core/src/catalog/identifiers.ts`, exposed as
-  `@openlup/core/catalog` — the slug, SKU, product-id and variant-id primitives.
+- `packages/core/src/catalog/identifiers/index.ts` defines the slug, SKU,
+  product ID and variant ID formats. The browser uses
+  `@openlup/core/catalog/identifiers`. The original `@openlup/core/catalog`
+  entry exports the same validators.
   They validate shape only; membership belongs to the read port, so a
   runtime-editable catalogue never needs a package release to accept a new slug.
   `slugFormat.ts` in this directory is a re-export shim over them, not a second
