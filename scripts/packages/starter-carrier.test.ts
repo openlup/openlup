@@ -7,7 +7,7 @@ import { env as processEnv } from "node:process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { excludedToolingTests } from "../ci-test-scope.mjs";
-import { assertFollowUp, checkFollowUpBytes, assertStarterCarriersAppendOnly, assertTaggedStarterSnapshots, checkStarterCarrier, checkStarterCarriers,
+import { githubExecutable, assertFollowUp, checkFollowUpBytes, assertStarterCarriersAppendOnly, assertTaggedStarterSnapshots, checkStarterCarrier, checkStarterCarriers,
   firstSnapshotDifference, prepareReleasedInputs, snapshotBytesDifference, STARTER_CARRIER_ROOT, verifyCommittedSnapshots, verifyPublishedPairs } from "./starter-carrier.ts";
 import { resolveDocumentationBase } from "../documentation-git.ts";
 import { assertComparisonBase } from "../oss-published-tree-check.ts";
@@ -1103,4 +1103,14 @@ it("refuses a dirty follow-up base even with untracked files hidden by Git", () 
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("clean checkout");
   expect(readFileSync(join(tree, "unexpected-file"), "utf8")).toBe("local");
+});
+
+it("uses only fixed GitHub CLI locations and refuses a missing installation", () => {
+  const tried: string[] = [];
+  expect(() => githubExecutable(path => { tried.push(path); return false; })).toThrow(/manual fallback/u);
+  expect(tried.length).toBeGreaterThan(0);
+  for (const executable of tried) {
+    expect(resolve(executable)).toBe(executable);
+    expect(githubExecutable(path => path === executable)).toBe(executable);
+  }
 });

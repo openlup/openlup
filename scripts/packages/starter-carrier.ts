@@ -307,10 +307,20 @@ export function checkFollowUpBytes(directory: string, tag: string, carrier: Carr
   }
 }
 
+// Contributor tooling. Never resolve a credentialed CLI from the checkout or npm PATH.
+export function githubExecutable(available: (path: string) => boolean = existsSync): string {
+  const paths = process.platform === "win32" ? ["C:\\Program Files\\GitHub CLI\\gh.exe"]
+    : process.platform === "darwin" ? ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
+    : ["/usr/bin/gh", "/usr/local/bin/gh"];
+  const executable = paths.find(available);
+  if (!executable) throw new Error("Install GitHub CLI at " + paths.join(" or ") + " or use the verified manual fallback");
+  return executable;
+}
+
 /** Rebuild locally from the workflow's carrier. Never apply an uploaded patch as code. */
 function prepareFromRun(root: string, tag: string, id: number) {
   if (!CARRIER_NAME.test(tag) || !Number.isSafeInteger(id) || id <= 0) throw new Error("expected a core tag and run ID");
-  const gh = (...args: string[]) => execFileSync("gh", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const gh = (...args: string[]) => execFileSync(githubExecutable(), args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const api = (path: string) => JSON.parse(gh("api", "repos/" + publicRepository + "/" + path));
   const commit = git(root, ["rev-parse", "--verify", "refs/tags/" + tag + "^{commit}"]);
   const base = git(root, ["rev-parse", "HEAD"]);
