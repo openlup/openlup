@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -483,12 +484,20 @@ export function validateBaseline(baseline) {
     }
   }
 }
+// Keep this bootstrap script self-contained in standalone scanner fixtures.
+const gitExecutable = process.platform === "win32" ? "C:\\Program Files\\Git\\cmd\\git.exe" : "/usr/bin/git";
+const gitBufferBytes = 256 * 1024 * 1024;
 function git(args, options = {}) {
-  try { return execFileSync("git", args, { cwd: root, maxBuffer: 256 * 1024 * 1024, ...options }); }
+  try { return execFileSync(gitExecutable, args, { cwd: root, maxBuffer: gitBufferBytes, ...options }); }
   catch { throw new Error("neutrality Git inventory or object unavailable"); }
 }
 function inventoryRecords(args) {
-  try { return new TextDecoder("utf-8", { fatal: true }).decode(git(args)).split("\0").filter(Boolean); }
+  try {
+    const data = new TextDecoder("utf-8", { fatal: true }).decode(git(args));
+    if (!data) return [];
+    if (!data.endsWith("\0")) throw new Error("truncated inventory");
+    return data.slice(0, -1).split("\0");
+  }
   catch { throw new Error("unsupported or unavailable UTF-8 Git inventory"); }
 }
 function validPath(path) {
@@ -511,27 +520,49 @@ function readLocal(path, deletionAllowed = false) {
   try { return readFileSync(join(root, path)); }
   catch { throw new Error(`unreadable inventory path: ${label(path)}`); }
 }
-function treeBytes(ref) {
-  const entries = inventoryRecords(["ls-tree", "-r", "-z", ref]).map((entry) => {
-    const match = /^(\d{6}) (\w+) ([a-f0-9]{40})\t([\s\S]+)$/.exec(entry);
-    if (!match) throw new Error("unsupported Git inventory record");
-    if (!["100644", "100755"].includes(match[1]) || match[2] !== "blob") throw new Error(`unsupported Git inventory object: ${label(match[4])}`);
-    return { oid: match[3], path: validPath(match[4]) };
-  });
-  // Requests contain object identities, never pathname expressions or delimiters.
-  const output = git(["cat-file", "--batch"], { input: entries.map(({ oid }) => `${oid}\n`).join("") });
+function readBlobBatch(entries, snapshots) {
+  // Requests contain only immutable object identities, never path expressions.
+  const output = git(["cat-file", "--batch"], { input: entries.map(({ oid }) => oid + "\n").join("") });
   let offset = 0;
-  const snapshots = new Map();
-  for (const { oid, path } of entries) {
-    const end = output.indexOf(10, offset);
-    const match = /^([a-f0-9]{40}) blob (\d+)$/.exec(output.subarray(offset, end).toString("utf8"));
-    if (!match || match[1] !== oid) throw new Error(`unreadable inventory blob: ${label(path)}`);
-    const size = Number(match[2]);
-    if (!Number.isSafeInteger(size) || end + size + 1 >= output.length || output[end + size + 1] !== 10) throw new Error(`invalid inventory blob: ${label(path)}`);
-    snapshots.set(path, output.subarray(end + 1, end + size + 1));
-    offset = end + size + 2;
+  for (const { oid, path, size } of entries) {
+    const header = Buffer.from(oid + " blob " + size + "\n");
+    if (!output.subarray(offset, offset + header.length).equals(header)) throw new Error(`unreadable inventory blob: ${label(path)}`);
+    offset += header.length;
+    const bytes = output.subarray(offset, offset + size);
+    if (output[offset + size] !== 10 || blobIdentity(bytes) !== oid) throw new Error(`invalid inventory blob: ${label(path)}`);
+    snapshots.set(path, bytes);
+    offset += size + 1;
   }
   if (offset !== output.length) throw new Error("invalid Git blob transport");
+}
+
+export function treeBytes(ref, batchBytes = 32 * 1024 * 1024) {
+  const snapshots = new Map();
+  const paths = new Set();
+  let batch = [];
+  let total = 0;
+  for (const entry of inventoryRecords(["ls-tree", "-r", "-l", "-z", ref])) {
+    const match = /^(\d{6}) (\w+) ([a-f0-9]{40}) +(\d+|-)\t([\s\S]+)$/.exec(entry);
+    if (!match) throw new Error("unsupported Git inventory record");
+    const [, mode, type, oid, length, name] = match;
+    const size = Number(length);
+    const path = validPath(name);
+    if (!["100644", "100755"].includes(mode) || type !== "blob" || !Number.isSafeInteger(size) || paths.has(path)) {
+      throw new Error(`unsupported Git inventory object: ${label(path)}`);
+    }
+    paths.add(path);
+    // Include the header and trailing LF. Larger single blobs retain git()'s hard limit.
+    const framed = size + oid.length + " blob ".length + length.length + 2;
+    if (framed > gitBufferBytes) throw new Error(`inventory blob exceeds Git buffer including framing: ${label(path)}`);
+    if (batch.length && total + framed > batchBytes) {
+      readBlobBatch(batch, snapshots);
+      batch = [];
+      total = 0;
+    }
+    batch.push({ oid, path, size });
+    total += framed;
+  }
+  if (batch.length) readBlobBatch(batch, snapshots);
   return snapshots;
 }
 function workingBytes() {
@@ -748,10 +779,48 @@ function projectIncrementalSnapshot(currentBytes, measuredBase, scannedDelta, ba
   }
   return { rows: Object.fromEntries(Object.entries(rows).sort()), paths, textFiles, binaryFiles: binary.length, binary };
 }
-function scanVerifiedPair(baseBytes, currentBytes, scannerPins) {
+// A cold cache scans the complete release history. Keep each file intact and
+// wait for the worker to exit before allowing either result into the cache.
+function scanWorker(entries) {
+  return new Promise((resolveScan, reject) => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: entries });
+    let result, failure;
+    worker.once("message", value => { result = value; });
+    worker.once("error", error => { failure = error; });
+    worker.once("exit", code => {
+      if (failure || code !== 0 || !result) reject(failure ?? new Error("neutrality worker failed"));
+      else resolveScan(result);
+    });
+  });
+}
+
+export async function scanInventory(snapshots, slots = availableParallelism(), threshold = 64 * 1024 * 1024) {
+  if (slots < 2 || snapshots.size < 2) return scanSnapshots(snapshots);
+  const entries = [...snapshots];
+  const total = entries.reduce((sum, [, bytes]) => sum + bytes.length, 0);
+  if (total < threshold) return scanSnapshots(snapshots);
+  let split = 0, remaining = total / 2;
+  do { remaining -= entries[split++][1].length; } while (remaining > 0 && split < entries.length - 1);
+  const [right, left] = await Promise.allSettled([
+    scanWorker(entries.slice(split)),
+    Promise.resolve().then(() => scanSnapshots(new Map(entries.slice(0, split)))),
+  ]);
+  if (left.status === "rejected") throw left.reason;
+  if (right.status === "rejected") throw right.reason;
+  const a = left.value, b = right.value;
+  return {
+    rows: Object.fromEntries([...Object.entries(a.rows), ...Object.entries(b.rows)].sort()),
+    paths: { ...a.paths, ...b.paths },
+    textFiles: a.textFiles + b.textFiles,
+    binaryFiles: a.binaryFiles + b.binaryFiles,
+    binary: [...a.binary, ...b.binary],
+  };
+}
+
+async function scanVerifiedPair(baseBytes, currentBytes, scannerPins) {
   const rawCacheSetting = processEnvironment.OPENLUP_NEUTRALITY_CACHE_DIR?.trim();
   if (rawCacheSetting === "off") {
-    const measuredBase = scanSnapshots(baseBytes);
+    const measuredBase = await scanInventory(baseBytes);
     const identicalSnapshots = baseBytes.size === currentBytes.size
       && [...baseBytes].every(([path, bytes]) => currentBytes.get(path)?.equals(bytes));
     if (identicalSnapshots) return { measuredBase, current: measuredBase };
@@ -759,7 +828,7 @@ function scanVerifiedPair(baseBytes, currentBytes, scannerPins) {
     for (const [path, bytes] of currentBytes) {
       if (!baseBytes.get(path)?.equals(bytes)) changedCurrent.set(path, bytes);
     }
-    const scannedDelta = scanSnapshots(changedCurrent);
+    const scannedDelta = await scanInventory(changedCurrent);
     return {
       measuredBase,
       current: projectIncrementalSnapshot(currentBytes, measuredBase, scannedDelta, baseBytes),
@@ -792,7 +861,7 @@ function scanVerifiedPair(baseBytes, currentBytes, scannerPins) {
   let updated = false;
   for (const batch of batches) {
     if (batch.size === 0) continue;
-    const scanned = scanSnapshots(batch);
+    const scanned = await scanInventory(batch);
     const binarySet = new Set(scanned.binary);
     for (const [path, bytes] of batch) {
       const key = entryCacheKey(path, bytes);
@@ -811,7 +880,7 @@ function scanVerifiedPair(baseBytes, currentBytes, scannerPins) {
     current: projectCachedSnapshot(currentBytes, cached),
   };
 }
-function main() {
+async function main() {
   const options = process.argv.slice(2);
   const base = baseCommit(options);
   if (options.length > 1 || (options[0] !== undefined && options[0] !== "--write-baseline")) throw new Error("expected no option or --write-baseline");
@@ -819,7 +888,7 @@ function main() {
   const parent = baseBytes.has(baselinePath) ? parseBaseline(baseBytes.get(baselinePath)) : undefined;
   const currentBytes = workingBytes();
   const scannerPins = verifyPins(parent, currentBytes, baseBytes);
-  const { measuredBase, current } = scanVerifiedPair(baseBytes, currentBytes, scannerPins);
+  const { measuredBase, current } = await scanVerifiedPair(baseBytes, currentBytes, scannerPins);
   for (const path of current.binary) if (Object.keys(measuredBase.rows[hash(path)] ?? {}).length) throw new Error(`contaminated text became binary: ${label(path)}`);
   const baseIncreases = unreviewedPinnedIntroductionIncreases(neutralityIncreases(measuredBase.rows, current.rows), currentBytes);
   if (options[0] === "--write-baseline") {
@@ -848,5 +917,8 @@ function main() {
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { main(); } catch (error) { console.error(error.message); process.exitCode = 1; }
+  try {
+    if (isMainThread) await main();
+    else parentPort.postMessage(scanSnapshots(new Map(workerData)));
+  } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
