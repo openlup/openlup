@@ -421,7 +421,18 @@ determines the publishable set. Source snapshots are separate. The sequence is:
 
 1. Before the bump, run `npm run release:docs-pass`, adding `-- --website <path>`
    when an openlup.com checkout is available, and attach its output to the
-   preparation PR. Before the bump, the preflight refuses an upgrade page above
+   preparation PR. Run `npm run release:docs-pass -- --forecast <version>` before
+   packing or installing, and repeat after editing the prepared page. From the
+   1.26.0 baseline the set bump verifies the preceding package tags at one commit,
+   preserves historical pages with only release-link updates, and reserves one
+   slot for the new page and one for the following simulation. It keeps any larger
+   approved allowance. Byte and whole-package limits still apply. The forecast
+   uses an empty following release and reports provisional pack limits. Confirm
+   sizes on the cold packs. Below 10% or ten typical additions, plan capacity.
+   Below 5% or two additions, report the shortfall in the preparation PR and
+   seek a separate compatibility decision before changing delivery or byte caps.
+   The 1.18–1.27 sample adds about 2025 compressed bytes per median release.
+   Before the bump, the preflight refuses an upgrade page above
    `pack.upgrade.maxPageBytes` in core's `release-gates.json`, or one that would take
    the committed versioned pages over the `pack.upgrade` class caps. Prepare the next set version, above every version npm holds, with
    `npm run release:bump -- --set <version>` in a reviewed ordinary PR, either
@@ -476,7 +487,23 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    It needs the Node version in `.nvmrc` and the npm version in the
    `packageManager` field, which the script requires exactly, and read access to
    the npm registry for third-party dependencies; it publishes nothing. Commit
-   the copied snapshot.
+   the copied snapshot only after verifying that it came from this extraction.
+   Run the following in order on the preparation branch. Commit the generated
+   changes with the snapshot, check for unchanged historical pins, then repeat
+   the checks and cold qualification on the final clean head and integration.
+
+   ```sh
+   node scripts/packages/starter-carrier-digests.mjs
+   node scripts/generate-outcome-projection-cli.ts --write
+   node scripts/source-release-preparation.ts --write
+   node scripts/packages/starter-carrier-digests.mjs --check
+   node scripts/generate-outcome-projection-cli.ts --check
+   node scripts/source-release-preparation.ts --check
+   node scripts/packages/starter-carrier.ts check-tagged
+   node scripts/packages/starter-carrier.ts verify-committed
+   ```
+
+   Never use a bootstrap refusal as passing proof or edit a frozen set.
    Against a current snapshot, the same command continues into the adjacent
    upgrade proof instead. Every set needs a snapshot, patches included. Recheck
    the registry version before dispatch; a conflict requires a reviewed repair.

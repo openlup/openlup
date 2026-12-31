@@ -35,7 +35,7 @@ import { PACKAGES_CONFIG_PATH, RELEASE_VERSION, SET_VERSION, parsePackagesConfig
 
 import { parseChangelogFragment, readChangelogFragments, type ChangelogFragment } from "./changelog-fragments.ts";
 import { documentationGit } from "../documentation-routing.ts";
-import { STARTER_SECTION_HEADING, addUpgradeIndexLink, assembleUpgradePage, rebaseCoreGuideLinks, planReleaseGuide, previousCoreTag, upgradePagePath } from "./release-docs-pass.ts";
+import { countedSet, forecastSet, STARTER_SECTION_HEADING, addUpgradeIndexLink, assembleUpgradePage, rebaseCoreGuideLinks, planReleaseGuide, previousCoreTag, upgradePagePath } from "./release-docs-pass.ts";
 import { RELEASE_INDEX_PATH, deriveReleaseIndexEntry, formatReleaseIndex, parseReleaseIndex, updateReleaseIndex } from "./release-index.ts";
 
 type Json = Record<string, unknown>;
@@ -183,7 +183,7 @@ const pins = (node: unknown, base: readonly string[], bumped: ReadonlySet<string
   PIN_FIELDS.flatMap((field) => Object.keys((at(node, [field]) ?? {}) as Json).filter((name) => bumped.has(name)).map((name) => ({ path: [...base, field, name], from, to })));
 
 /** The rewritten files that bring `entries` from `from` to `version`, with every internal pin on them. */
-function bumpFiles(root: string, config: PackagesConfig, entries: readonly PackageEntry[], from: string, version: string, packed: PublishedPackedBytes): { writes: Array<[string, string]>; consumed: string[]; fragments: ChangelogFragment[] } {
+function bumpFiles(root: string, config: PackagesConfig, entries: readonly PackageEntry[], from: string, version: string, packed: PublishedPackedBytes, allowance?: { from: number; to: number }): { writes: Array<[string, string]>; consumed: string[]; fragments: ChangelogFragment[] } {
   const consumed: string[] = [];
   const fragments: ChangelogFragment[] = [];
   const read = (file: string) => readFileSync(join(root, file), "utf8");
@@ -223,7 +223,10 @@ function bumpFiles(root: string, config: PackagesConfig, entries: readonly Packa
         if (typeof was !== "string" || !Number.isSafeInteger(packedBytes)) throw new Error(`${gates}: pack.baseline needs a version string and an integer packedBytes`);
         const bytes = packed(entry.name, from);
         if (bytes === undefined) console.warn(`release:bump: kept ${gates}: ${entry.name}@${from} is not published, so its baseline stays`);
-        else writes.push([gates, setStringFields(gates, read(gates), [{ path: ["pack", "baseline", "version"], from: was, to: from }, { path: ["pack", "baseline", "packedBytes"], from: packedBytes as number, to: bytes }])]);
+        const edits: Edit[] = [];
+        if (entry.directory === "packages/core" && allowance && allowance.from !== allowance.to) edits.push({ path: ["pack", "upgrade", "maxFiles"], ...allowance });
+        if (bytes !== undefined) edits.push({ path: ["pack", "baseline", "version"], from: was, to: from }, { path: ["pack", "baseline", "packedBytes"], from: packedBytes as number, to: bytes });
+        if (edits.length) writes.push([gates, setStringFields(gates, read(gates), edits)]);
       }
     }
   }
@@ -281,7 +284,10 @@ export function bumpSet(root: string, version: string, packed: PublishedPackedBy
   }
   const page = upgradePagePath(version);
   if (lstatSync(join(root, page), { throwIfNoEntry: false })) throw new Error(`${page}: upgrade page already exists`);
-  const planned = bumpFiles(root, config, publishable, from, version, packed);
+  const forecast = countedSet(from) ? forecastSet(root, version) : undefined;
+  if (forecast) console.log("Upgrade forecast", JSON.stringify(forecast));
+  const allowance = forecast?.allowance;
+  const planned = bumpFiles(root, config, publishable, from, version, packed, allowance);
   const since = previousCoreTag(root);
   const upgrade = assembleUpgradePage({ root, version, since, fragments: planned.fragments });
   for (const violation of upgrade.violations) console.warn(`release:bump: warning: ${violation}`);
