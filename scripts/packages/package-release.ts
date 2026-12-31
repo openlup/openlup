@@ -133,8 +133,8 @@ function assertNoneAbove(name: string, version: string, held: readonly string[])
 
 /** The checkout is `target` (or, without one, its own HEAD) with no tracked changes; returns that commit. */
 function assertCleanTarget(root: string, target?: string): string {
-  const head = execFileSync(SYSTEM_GIT, ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-  const dirty = execFileSync(SYSTEM_GIT, ["status", "--porcelain", "--untracked-files=no"], { cwd: root, encoding: "utf8" });
+  const head = execFileSync(SYSTEM_GIT, ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
+  const dirty = execFileSync(SYSTEM_GIT, ["status", "--porcelain", "--untracked-files=no"], { cwd: root, encoding: "utf8", stdio: "pipe" });
   if ((target !== undefined && head !== target) || dirty !== "") throw new Error("the checkout must be the target commit without tracked changes");
   return head;
 }
@@ -522,7 +522,7 @@ export function candidateDispatch(root: string, directory: string) {
   const notes = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   setReleaseInputs(version, target, notes);
   assertCleanTarget(root, target);
-  const git = (...args: string[]) => execFileSync(SYSTEM_GIT, args, { cwd: root, encoding: "utf8" }).trim();
+  const git = (...args: string[]) => execFileSync(SYSTEM_GIT, args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
   if (git("rev-parse", "--abbrev-ref", "HEAD") !== "HEAD") throw new Error("detach the candidate checkout");
   assertSourceReleaseSnapshot(root, target);
   const previous = parsePackageReleaseTag(previousTag);

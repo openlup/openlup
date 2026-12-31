@@ -8,14 +8,16 @@ import { SYSTEM_GIT } from "./system-git.ts";
 import { checkObservation, operator, recovery, Refusal, releaseStatus, stableRead, withWriter } from "./release-set.ts";
 
 // Worker-local environment stubs do not update libuv's cached home directory.
+const fixture = vi.hoisted(() => ({ home: "" }));
 vi.mock("node:os", async original => {
   const os = await original<typeof import("node:os")>();
-  return { ...os, homedir: () => process.env.HOME ?? os.homedir() };
+  return { ...os, homedir: () => fixture.home || os.homedir() };
 });
 
 vi.mock("./release-docs-pass.ts", () => ({ forecastSet: () => ({}), previousCoreTag: () => "openlup-core-v1.26.0" }));
 
 function records(home: string) {
+  fixture.home = home;
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   const parent = join(home, ".openlup-releases");
@@ -23,7 +25,7 @@ function records(home: string) {
   return parent;
 }
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { fixture.home = ""; vi.unstubAllEnvs(); });
 
 describe("release operator", () => {
   const progress: Parameters<typeof releaseStatus>[0] = {
@@ -159,6 +161,14 @@ describe("release operator", () => {
         expect(JSON.parse(result.stdout)).toMatchObject({ state: "blocked", reason, nextAction });
         expect(readFileSync(join(dir, "progress.json"), "utf8")).toBe(bytes);
       };
+      const offline = join(parent, "unavailable");
+      mkdirSync(offline);
+      const unavailable = spawnSync(process.execPath, [join(process.cwd(), "scripts/packages/release-set.ts"), "verify", "--record", dir],
+        { cwd: offline, encoding: "utf8" });
+      expect(unavailable.status).toBe(1);
+      expect(unavailable.stderr).toBe("");
+      expect(JSON.parse(unavailable.stdout)).toMatchObject({ state: "failed", reason: "commandFailed" });
+      expect(unavailable.stdout).not.toContain(parent);
       check("status");
       git("checkout", "-q", "--detach", target);
       writeFileSync(join(root, "tracked"), "change");
