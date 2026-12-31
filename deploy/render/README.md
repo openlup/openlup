@@ -54,7 +54,7 @@ Transferring `SCHEMA public` to `pg_database_owner` before transferring database
 
 Because `render.yaml` uses only standard Docker and environment variables:
 
-1. On a brand-new target Render PostgreSQL 16 cluster, run the role bootstrap SQL above (including `ALTER SCHEMA public OWNER TO pg_database_owner;`) first, then restore the backup with `./lifecycle restore <archive> --database-url <target-url> --runtime-role <runtime-role>`. Using a database login with `CREATEROLE` (such as `openlup_migrator`) — or pre-creating the platform `NOLOGIN` group roles — creates any missing cluster-global group roles and reconciles runtime memberships automatically.
+1. On a brand-new target Render PostgreSQL 16 cluster, run the role bootstrap SQL above (including `ALTER SCHEMA public OWNER TO pg_database_owner;`) first, then restore the backup with `./lifecycle restore <archive> --database-url <target-url> --runtime-role <runtime-role>`. Using a database login with `CREATEROLE` (such as `openlup_migrator`) — or pre-creating the platform `NOLOGIN` group roles with `ADMIN OPTION` for the restore login — creates any missing cluster-global group roles and reconciles runtime memberships automatically. Keeping the same `OPENLUP_RESTORE_ROLE` name across source and target clusters preserves retained-import execute grants.
 2. Copy the contents of `OPENLUP_DATA_DIR` (`/var/data`) if needed.
 3. Carry over the same environment variables (especially `OPENLUP_OTP_SECRET`, `OPENLUP_OAUTH_COOKIE_SECRET`, and `OPENLUP_QUOTE_ACCEPTANCE_KEY`) and point `OPENLUP_PUBLIC_ORIGIN` / DNS to the new host.
 4. Start the same starter container image on Railway or any container host with `OPENLUP_ROLE=web` and `OPENLUP_ROLE=worker`.

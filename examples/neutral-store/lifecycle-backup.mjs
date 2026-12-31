@@ -523,11 +523,46 @@ function occupied(port) {
   });
 }
 
-async function* filterRestoreSql(source, existingRoles, facts) {
+function scanDollarQuoteLine(line, currentTag) {
+  let tag = currentTag, touched = currentTag !== null, i = 0;
+  while (i < line.length) {
+    if (tag !== null) {
+      const close = line.indexOf(tag, i);
+      if (close < 0) break;
+      i = close + tag.length; tag = null;
+      continue;
+    }
+    const ch = line[i];
+    if (ch === '-' && line[i + 1] === '-') break;
+    if (ch === "'" || ch === '"') {
+      const quote = ch, esc = quote === "'" && i > 0 && (line[i - 1] === 'E' || line[i - 1] === 'e') && (i === 1 || !/[A-Za-z0-9_$]/u.test(line[i - 2]));
+      i++;
+      while (i < line.length) {
+        if (esc && line[i] === '\\' && i + 1 < line.length) { i += 2; continue; }
+        if (line[i] === quote) {
+          if (line[i + 1] === quote) { i += 2; continue; }
+          i++; break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '$') {
+      const match = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/u.exec(line.slice(i));
+      if (match) { tag = match[0]; touched = true; i += tag.length; continue; }
+    }
+    i++;
+  }
+  return { tag, touched };
+}
+export async function* filterRestoreSql(source, existingRoles, facts) {
   const decoder = new StringDecoder('utf8');
-  let carry = '', inHeader = true, inCopy = false;
+  let carry = '', inHeader = true, inCopy = false, dollarTag = null;
   const processLine = line => {
     if (inCopy) { if (line === '\\.' || line === '\\.\r') inCopy = false; return line; }
+    const dollar = scanDollarQuoteLine(line, dollarTag);
+    dollarTag = dollar.tag;
+    if (dollar.touched) return line;
     if (inHeader) {
       const trimmed = line.trim();
       if (trimmed === 'SET transaction_timeout = 0;') return undefined;
@@ -545,7 +580,7 @@ async function* filterRestoreSql(source, existingRoles, facts) {
     const defaultAcl = alterDefaultAclLine.exec(line);
     if (defaultAcl) {
       const forRole = defaultAcl[1] ?? defaultAcl[2], grantee = defaultAcl[3] ?? defaultAcl[4];
-      if ((forRole && !facts.is_superuser && forRole !== String(facts.login_role))
+      if ((forRole && (!existingRoles.has(forRole) || (!facts.is_superuser && forRole !== String(facts.login_role))))
         || (grantee && grantee.toUpperCase() !== 'PUBLIC' && !existingRoles.has(grantee))) return undefined;
     }
     return line;
@@ -557,25 +592,34 @@ async function* filterRestoreSql(source, existingRoles, facts) {
   const tail = carry + decoder.end();
   if (tail) { const out = processLine(tail); if (out !== undefined) yield out; }
 }
-async function ensureExternalClusterGroupRoles(db, facts, pg, again) {
+async function inspectExternalClusterRoles(db, facts, pg, again) {
   const { rows } = await db.query('SELECT rolname::text AS name FROM pg_catalog.pg_roles');
   const existing = new Set(rows.map(row => String(row.name)));
   const missing = requiredClusterGroupRoles.filter(role => !existing.has(role));
-  if (!missing.length) return existing;
-  const statements = missing.map(role => `CREATE ROLE ${pg.escapeIdentifier(role)} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;`);
-  if (!facts.is_superuser && !facts.has_createrole) {
+  if (missing.length && !facts.is_superuser && !facts.has_createrole) {
+    const loginIdent = pg.escapeIdentifier(String(facts.login_role));
+    const remedySql = missing.flatMap(role => {
+      const groupIdent = pg.escapeIdentifier(role);
+      return [
+        `CREATE ROLE ${groupIdent} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;`,
+        `GRANT ${groupIdent} TO ${loginIdent} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;`,
+      ];
+    });
     throw refusal('starter_restore_cluster_roles_required', '/database',
       `Target PostgreSQL cluster is missing required platform group role${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}.`,
       'Cluster-global NOLOGIN group roles are not included in pg_dump, and the restore login lacks CREATEROLE to create them. Nothing was changed.',
-      `Use a restore login with CREATEROLE (such as openlup_migrator), or pre-create the missing roles as a superuser or role admin before retrying: ${statements.join(' ')}`, again);
+      `Use a restore login with CREATEROLE (such as openlup_migrator), or pre-create the missing roles with ADMIN OPTION for the restore login as a superuser or role admin before retrying: ${remedySql.join(' ')}`, again);
   }
-  for (const [index, statement] of statements.entries()) {
+  return { existing, missing };
+}
+async function createMissingClusterGroupRoles(db, existing, missing, pg) {
+  for (const role of missing) {
+    const statement = `CREATE ROLE ${pg.escapeIdentifier(role)} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;`;
     try { await db.query(statement); } catch (error) {
       if (error?.code !== '42710') throw error;
     }
-    existing.add(missing[index]);
+    existing.add(role);
   }
-  return existing;
 }
 async function restoreExternalDump(dumpFile, dbInfo, targetIsEmpty, tools, existingRoles, facts) {
   const opts = { cwd: tools.root, env: dbInfo.pgEnv };
@@ -705,8 +749,9 @@ async function loadExternalBackup(options, tools) {
       await inspectAndStageInnerTar(file, 'catalogue-builds.tar', workDir, stagedBuilds, childOpts, invalid);
       if (stagedMedia) await inspectAndStageInnerTar(file, 'media-data.tar', workDir, stagedMedia, childOpts, invalid);
       await toFile(dumpFile, 'tar', ['-xOf', file, '--', 'database.dump'], childOpts);
-      const existingRoles = await ensureExternalClusterGroupRoles(db, facts, pg, again);
+      const { existing: existingRoles, missing: missingGroupRoles } = await inspectExternalClusterRoles(db, facts, pg, again);
       await safePoint(untouched); committed = true;
+      await createMissingClusterGroupRoles(db, existingRoles, missingGroupRoles, pg);
       await withTemporaryRoleGrants(db, dbInfo, facts, ['platform_acquisition_owner', 'openlup_retained_import_owner'], pg, async () => {
         try { await restoreExternalDump(dumpFile, dbInfo, targetIsEmpty, tools, existingRoles, facts); } catch (error) { if (error.tail) tools.composeOutput(error.tail); throw untouched('PostgreSQL could not load the backup.'); }
       }, true);

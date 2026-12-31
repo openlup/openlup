@@ -979,7 +979,8 @@ it('restores onto a genuinely fresh PG16 cluster without pre-existing group role
   }
   for (const role of [...groupRoles, 'render_migrator', 'render_runtime', 'render_restore', 'render_bootstrap',
     'primaryuser', 'datadog', 'render_mgmt', 'render_conn', 'op_operator', 'op_migrator', 'op_runtime', 'op_restore',
-    'fresh_src_migrator', 'fresh_src_runtime', 'fresh_src_restore', 'fresh_migrator', 'fresh_target_runtime', 'fresh_nocreaterole']) {
+    'fresh_src_migrator', 'fresh_src_runtime', 'fresh_src_restore', 'fresh_migrator', 'fresh_target_runtime',
+    'fresh_nocreaterole', 'fresh_nocreaterole_runtime']) {
     await admin.query(`DROP ROLE IF EXISTS ${role}`);
   }
 
@@ -1004,27 +1005,76 @@ it('restores onto a genuinely fresh PG16 cluster without pre-existing group role
   expect((await admin.query('SELECT count(*)::int AS count FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[])', [groupRoles])).rows[0]?.count).toBe(0);
 
   await admin.query(`CREATE ROLE fresh_nocreaterole LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE fresh_nocreaterole_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
   await admin.query(`CREATE ROLE fresh_migrator LOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
   await admin.query(`CREATE ROLE fresh_target_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
   await admin.query('CREATE DATABASE fresh_nocreaterole_db OWNER fresh_nocreaterole');
+  await admin.query('REVOKE CONNECT ON DATABASE fresh_nocreaterole_db FROM PUBLIC');
+  await admin.query('GRANT CONNECT ON DATABASE fresh_nocreaterole_db TO fresh_nocreaterole');
   await admin.query('CREATE DATABASE fresh_target_db OWNER fresh_migrator');
   await admin.query('REVOKE CONNECT ON DATABASE fresh_target_db FROM PUBLIC');
   await admin.query('GRANT CONNECT ON DATABASE fresh_target_db TO fresh_migrator');
 
-  // 3. Negative control: non-CREATEROLE login fails closed pre-write with starter_restore_cluster_roles_required.
-  await expect(runCli([
-    'restore', archive,
-    '--database-url', dbUrlFor('fresh_nocreaterole', 'fresh_nocreaterole_db', '?sslmode=disable'),
-    '--data-dir', negDir, '--configuration', configA.id,
-    '--runtime-role', 'fresh_target_runtime', '--fence-webhooks',
-  ])).rejects.toMatchObject({
-    stderr: expect.stringMatching(/starter_restore_cluster_roles_required[\s\S]*CREATE ROLE "anon" NOLOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;/u),
-  });
-  const negPool = new Pool({ connectionString: dbUrlFor('fresh_nocreaterole', 'fresh_nocreaterole_db', '?sslmode=disable') });
+  // 3. Negative control: non-CREATEROLE login fails closed pre-write with starter_restore_cluster_roles_required,
+  //    and executing its EXACT emitted Fix SQL as superuser makes the retry succeed cleanly!
+  const nocreateroleUrl = dbUrlFor('fresh_nocreaterole', 'fresh_nocreaterole_db', '?sslmode=disable');
+  let nocreateroleStderr = '';
+  try {
+    await runCli([
+      'restore', archive,
+      '--database-url', nocreateroleUrl,
+      '--data-dir', negDir, '--configuration', configA.id,
+      '--runtime-role', 'fresh_nocreaterole_runtime', '--fence-webhooks',
+    ]);
+    throw new Error('Expected non-CREATEROLE fresh restore to fail closed');
+  } catch (error) {
+    nocreateroleStderr = String((error as { stderr?: string }).stderr ?? '');
+  }
+  expect(nocreateroleStderr).toMatch(/starter_restore_cluster_roles_required[\s\S]*CREATE ROLE "anon" NOLOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS; GRANT "anon" TO "fresh_nocreaterole" WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;/u);
+  const negPool = new Pool({ connectionString: nocreateroleUrl });
   try {
     expect((await negPool.query("SELECT to_regclass('public.platform_schema_migrations') AS ledger, shobj_description(oid, 'pg_database') AS marker FROM pg_database WHERE datname = current_database()")).rows[0])
       .toEqual({ ledger: null, marker: null });
   } finally { await negPool.end(); }
+  expect((await admin.query('SELECT count(*)::int AS count FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[])', [groupRoles])).rows[0]?.count).toBe(0);
+
+  const clusterRoleFixMatch = /^Fix: .*before retrying: (.+)$/mu.exec(nocreateroleStderr);
+  expect(clusterRoleFixMatch?.[1]).toBeTruthy();
+  await admin.query(clusterRoleFixMatch![1]!);
+  await runCli([
+    'restore', archive,
+    '--database-url', nocreateroleUrl,
+    '--data-dir', negDir, '--configuration', configA.id,
+    '--runtime-role', 'fresh_nocreaterole_runtime', '--fence-webhooks',
+  ]);
+  const remediatedPool = new Pool({ connectionString: nocreateroleUrl });
+  try {
+    expect((await remediatedPool.query(`SELECT
+      (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'acquisition_private') AS acq_owner,
+      (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE proname = 'client_import_retained_row') AS import_owner,
+      pg_catalog.has_database_privilege('fresh_nocreaterole_runtime', 'fresh_nocreaterole_db', 'CONNECT') AS can_connect`)).rows[0]).toEqual({
+      acq_owner: 'platform_acquisition_owner',
+      import_owner: 'openlup_retained_import_owner',
+      can_connect: true,
+    });
+  } finally { await remediatedPool.end(); }
+  expect((await admin.query(`SELECT r.rolname AS group_name, m.admin_option, m.inherit_option, m.set_option
+    FROM pg_catalog.pg_auth_members m
+    JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
+    JOIN pg_catalog.pg_roles u ON u.oid = m.member
+    WHERE u.rolname = 'fresh_nocreaterole_runtime'
+    ORDER BY r.rolname`)).rows).toEqual([
+    { group_name: 'anon', admin_option: false, inherit_option: false, set_option: true },
+    { group_name: 'authenticated', admin_option: false, inherit_option: false, set_option: true },
+    { group_name: 'platform_acquisition_runtime', admin_option: false, inherit_option: false, set_option: true },
+    { group_name: 'service_role', admin_option: false, inherit_option: true, set_option: true },
+  ]);
+
+  // Reset cluster roles back to 0 group roles before proving the CREATEROLE fresh_migrator path!
+  await admin.query('DROP DATABASE fresh_nocreaterole_db WITH (FORCE)');
+  for (const role of [...groupRoles, 'fresh_nocreaterole', 'fresh_nocreaterole_runtime']) {
+    await admin.query(`DROP ROLE ${role}`);
+  }
   expect((await admin.query('SELECT count(*)::int AS count FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[])', [groupRoles])).rows[0]?.count).toBe(0);
 
   // 4. Positive control: CREATEROLE fresh_migrator creates all 6 NOLOGIN group roles, restores the dump,
