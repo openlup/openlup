@@ -2,7 +2,7 @@ import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/cl
 import {
   adminPlatformMeResponseSchema,
   type AdminPlatformMeResponse,
-} from "./contracts";
+} from "./adminIdentityResponses";
 
 const PATH = "/api/bff/admin/platform/me";
 
