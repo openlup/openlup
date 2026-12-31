@@ -276,7 +276,7 @@ needing an owner decision in the
 [M05 ledger](../../../docs/platform/plans/oss-m05-catalog-offers-pricing.md#p6-acceptance-obligation).
 
 ## Public surface (import cross-domain ONLY these)
-- UI/BFF clients: `commerceClient.ts`, `omsClient.ts`,
+- UI/BFF clients: `commerceClient.ts`, `orderRecapClient.ts`, `omsClient.ts`,
   `adminPromotionsClient.ts` (admin "Rabaty" editor),
   `adminCatalogClient.ts`, and `customerEligibilityClient.ts`.
 - Public contracts/helpers: `checkout*`, `quoteContracts.ts`,

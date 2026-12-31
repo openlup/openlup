@@ -1,6 +1,6 @@
 import { platformCurrencySchema } from "../../lib/currency/platformCurrency.js";
 import { z } from "../../lib/validation/zod.js";
-import { commerceSkuSchema } from "./contractPrimitives.js";
+import { commerceSkuSchema } from "./quotePrimitives.js";
 
 /**
  * Anonymous post-checkout order recap (W11.8).

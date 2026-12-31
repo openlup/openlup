@@ -25794,6 +25794,10 @@
       "class": "public-output"
     },
     {
+      "path": "src/checkout/machine/checkoutUrls.ts",
+      "class": "public-output"
+    },
+    {
       "path": "src/checkout/machine/commerceRequestCache.test.ts",
       "class": "public-output"
     },
@@ -27643,6 +27647,10 @@
     },
     {
       "path": "src/domains/commerce/orderMoney.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "src/domains/commerce/orderRecapClient.ts",
       "class": "public-output"
     },
     {

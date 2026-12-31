@@ -2,34 +2,15 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
-import { getCommerceOrderRecap } from "@/domains/commerce/commerceClient";
+import { getCommerceOrderRecap } from "@/domains/commerce/orderRecapClient";
 import type { OrderRecapResponse } from "@/domains/commerce/orderRecapContracts";
 import { formatCurrencyMinor, moneyLang } from "@/lib/currency/formatMinor";
 import { useLocalizedPath } from "@/lib/i18nRoutes";
 
 /**
- * The platform's neutral checkout terminal — the last page of the subscribe
- * funnel that gap **a1** of the subscription-axis audit left open.
- *
- * a1 published an entry and two payment terminals and routed the SUCCESS case to
- * a route key whose only component lives in a withheld tree. A published
- * deployment therefore charged the customer and then handed them a route it does
- * not mount. This is that missing page, and `#checkout-terminal-route` is what
- * makes the published payment adapter and the published recovery hook find it
- * without changing where a deployment with its own terminal sends people.
- *
- * ⛔ Scaffolding on purpose, in the same sense as `SubscribeEntryPage` beside it:
- * the twenty per cent an adopter replaces. It reads no deployment vocabulary and
- * authors no receipt of its own — the numbers come from the SAME authoritative
- * server recap (`/api/bff/commerce/order-recap`) the platform already owns, so
- * this page cannot disagree with the order the customer paid for. Local
- * storage is deliberately not consulted: the customer may be returning from a
- * bank in a different browser, and a terminal that only works on the device that
- * started the payment is not a terminal.
- *
- * The V2 contract is requested rather than the newest one because V2 is the
- * neutral shape — reference, lines, totals, recurrence. The later revisions add
- * offer presentation a deployment negotiates for itself.
+ * The host mounts this optional terminal. The V2 request carries the order
+ * and client IDs. The host can also require a signed recap token. The server
+ * owns the totals and recurrence.
  */
 export default function SubscribeThankYouPage() {
   const { i18n } = useTranslation("common");

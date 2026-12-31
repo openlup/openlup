@@ -15,7 +15,7 @@ import type {
 import {
   paymentFailedUrlFor,
   paymentStatusUrlFor,
-} from "@/checkout/machine/checkoutNavigation";
+} from "@/checkout/machine/checkoutUrls";
 import {
   buildSubscribeEntryCommand,
   DEFAULT_SUBSCRIBE_ENTRY_PATHS,
@@ -31,20 +31,9 @@ import {
 } from "./subscribeEntryModel";
 
 /**
- * The platform's neutral subscribe entry — the front door line γ left off the published
- * checkout machine (gap **a1** of the subscription-axis audit).
- *
- * ⛔ Scaffolding on purpose. This is the twenty per cent an adopter replaces: one page
- * that lists what the deployment permits subscribing to, takes a quantity, a recurrence
- * and the details the neutral command demands, and then hands the customer to the
- * PUBLISHED payment page (`src/checkout/adapters/PlatnoscPage`) through the machine's own
- * URL builders. It is not a second composer: it reads no subject profile, no ration and
- * no vertical vocabulary, and it authors no catalog — every row comes from this
- * deployment's `/api/bff/catalog/items`.
- *
- * The deployment gates itself by data rather than by a switch: a catalog whose items do
- * not declare `subscription` in `permittedPurchaseModes` renders the empty state, so this
- * page is inert on a deployment that sells no subscriptions and needs no flag to be.
+ * Optional subscription example. The host supplies the routes for payment and
+ * failure. This page builds their URLs without loading checkout resume storage.
+ * Only items that declare subscription in permittedPurchaseModes are eligible.
  */
 
 type LoadState = "loading" | "ready" | "unavailable";
