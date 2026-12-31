@@ -1385,12 +1385,11 @@ and are excluded from the browser entries. The shared
 `acquisitionOpaqueReferenceSchema` lets those retained contracts reuse the exact
 reference syntax. No entry registers a route automatically.
 
-For SEO rendering, import the `HeadDescriptor` type from the experimental
-`./marketing/read-contracts` entry. It describes the output of
+For SEO rendering, import the `HeadDescriptor` and `HeadTag` types from the
+experimental `./marketing/read-contracts` entry. They describe the output of
 `buildHeadDescriptor` without importing the builder, route facts or JSON-LD
-generation. The original `./marketing` entry exports the builder, `HeadTag` and
-the same `HeadDescriptor` type so downstream libraries can emit declarations
-using their existing import path.
+generation. The original `./marketing` entry exports the builder and both
+types. Libraries can emit declarations through either public import path.
 
 Use the experimental `./marketing/read-contracts` entry for the acquisition
 case projection and the partner list and transition responses in a browser.

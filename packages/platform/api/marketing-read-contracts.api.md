@@ -270,5 +270,5 @@ export declare const partnersB2BInquirySubmitResponseSchema: z.ZodObject<{
 ```ts
 export { acquisitionCaseProjectionSchema } from "../acquisitionCaseSchemas.js";
 export { partnerAcquisitionListResponseSchema, partnerAcquisitionTransitionResponseSchema } from "../partnerAcquisitionSchemas.js";
-export type { HeadDescriptor } from "../contracts/headDescriptor.js";
+export type { HeadDescriptor, HeadTag } from "../contracts/headDescriptor.js";
 ```
