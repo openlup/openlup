@@ -358,7 +358,7 @@ export function authPage(context: PageContext): HTMLElement {
           sendOtpButton.removeAttribute(storefrontAnchor.attribute.action);
           verifyOtpButton.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.sign_in);
           if (cooldownTimer !== undefined) window.clearTimeout(cooldownTimer);
-          cooldownLeft = 30;
+          cooldownLeft = 60;
           tickCooldown();
         } else {
           sendOtpButton.disabled = false;
