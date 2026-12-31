@@ -730,6 +730,52 @@ it('isolates dual external PG16 stores, transfers Store A across DBs with webhoo
       .toBe('openlup_retained_import_owner');
   } finally { await inPlacePool.end(); }
 
+  // 8b. Post-restore --runtime-role reconciliation: fresh bare runtime role gets CONNECT + 4 group grants automatically
+  //     and boots composeNativeBindings with ZERO manual post-restore SQL; unauthorized restorer fails closed.
+  await admin.query(`CREATE ROLE fresh_bare_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await runCli([
+    'restore', archiveA, '--database-url', urlXMigrator, '--data-dir', dirTransfer,
+    '--configuration', configA.id, '--runtime-role', 'fresh_bare_runtime',
+  ]);
+  const bareRuntimeBindings = await composeNativeBindings(
+    dbUrlFor('fresh_bare_runtime', 'dual_store_a_transfer', '?sslmode=disable'),
+    createOriginPolicy({ publicOrigin: 'https://store-a-transfer.example.test' }, 4319),
+    configA,
+    { current: secretA },
+  );
+  try {
+    expect(await bareRuntimeBindings.checkHealth?.()).toBe(true);
+  } finally {
+    await bareRuntimeBindings.close();
+  }
+
+  // Negative control: restorer lacking ADMIN OPTION on service_role fails closed with starter_restore_runtime_grants_required.
+  await admin.query(`CREATE ROLE limited_restorer LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query(`CREATE ROLE ungranted_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+  await admin.query('CREATE DATABASE dual_store_limited_restore OWNER limited_restorer');
+  await admin.query('REVOKE CONNECT ON DATABASE dual_store_limited_restore FROM PUBLIC');
+  await admin.query('GRANT CONNECT ON DATABASE dual_store_limited_restore TO limited_restorer');
+  const limitedGrantOp = new Pool({ connectionString: dbUrlFor('op_operator', 'postgres') });
+  try {
+    for (const ownerGroup of ['platform_acquisition_owner', 'openlup_retained_import_owner'] as const) {
+      await limitedGrantOp.query(`GRANT ${ownerGroup} TO limited_restorer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE GRANTED BY op_operator`);
+    }
+  } finally { await limitedGrantOp.end(); }
+  const dirLimited = await mkdtemp(join(tmpdir(), 'openlup-limited-restore-'));
+  tempDirs.push(dirLimited);
+  await expect(runCli([
+    'restore', archiveA,
+    '--database-url', dbUrlFor('limited_restorer', 'dual_store_limited_restore', '?sslmode=disable'),
+    '--data-dir', dirLimited, '--configuration', configA.id, '--runtime-role', 'ungranted_runtime',
+  ])).rejects.toMatchObject({
+    stderr: expect.stringMatching(/starter_restore_runtime_grants_required[\s\S]*GRANT "service_role" TO "ungranted_runtime" WITH ADMIN FALSE, INHERIT TRUE, SET TRUE;/u),
+  });
+  await admin.query('DROP DATABASE dual_store_limited_restore WITH (FORCE)');
+  await admin.query('REVOKE CONNECT ON DATABASE dual_store_a_transfer FROM fresh_bare_runtime');
+  for (const role of ['fresh_bare_runtime', 'ungranted_runtime', 'limited_restorer']) {
+    await admin.query(`DROP ROLE ${role}`);
+  }
+
   // 9. Remove per-store test runtime roles and prove the restored DB passes full qualified-admin migration runner status/apply!
   for (const role of ['dual_a_runtime', 'dual_b_runtime', 'dual_x_runtime']) {
     await admin.query(`REVOKE CONNECT ON DATABASE dual_store_a, dual_store_b, dual_store_a_transfer FROM ${role}`);
@@ -752,3 +798,109 @@ it('isolates dual external PG16 stores, transfers Store A across DBs with webhoo
     expect((await finalPoolB.query('SELECT id FROM public.commerce_orders')).rows.map(row => row.id)).toEqual([orderB]);
   } finally { await finalPoolB.end(); }
 }, 180_000);
+
+it('installs on simulated Render Managed PG16 with --target render and surfaces qualified-admin refusal codes cleanly', async () => {
+  const primaryConfig = structuredClone(Object.values(configurations)[0]!);
+  const renderDir = await mkdtemp(join(tmpdir(), 'openlup-render-install-'));
+  tempDirs.push(renderDir);
+
+  // Clean prior test databases and roles on the shared PG16 container.
+  for (const dbName of ['dual_store_a', 'dual_store_b', 'dual_store_a_transfer', 'ext_store_operator']) {
+    await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+  }
+  for (const role of [...groupRoles, 'op_operator', 'op_migrator', 'op_runtime', 'op_restore']) {
+    await admin.query(`DROP ROLE IF EXISTS ${role}`);
+  }
+
+  // Provision simulated Render Managed PG16 stock roles + non-superuser bootstrap role.
+  await admin.query(`
+    CREATE ROLE primaryuser NOLOGIN REPLICATION;
+    CREATE ROLE datadog NOLOGIN;
+    GRANT pg_monitor TO datadog;
+    CREATE ROLE render_mgmt NOLOGIN;
+    CREATE ROLE render_conn NOLOGIN;
+    CREATE ROLE render_bootstrap LOGIN INHERIT NOSUPERUSER CREATEROLE CREATEDB
+      NOREPLICATION NOBYPASSRLS PASSWORD '${password}';
+  `);
+  await admin.query('CREATE DATABASE render_starter_db OWNER render_bootstrap');
+  const rootRenderDb = new Pool({ connectionString: dbUrlFor('postgres', 'render_starter_db') });
+  try {
+    await rootRenderDb.query(`
+      ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON TABLES TO render_bootstrap;
+      ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON SEQUENCES TO render_bootstrap;
+      ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON FUNCTIONS TO render_bootstrap;
+      ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON TYPES TO render_bootstrap;
+    `);
+  } finally { await rootRenderDb.end(); }
+
+  const bootstrapPool = new Pool({ connectionString: dbUrlFor('render_bootstrap', 'render_starter_db') });
+  try {
+    await bootstrapPool.query(`
+      CREATE ROLE render_migrator LOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}';
+      CREATE ROLE render_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}';
+      CREATE ROLE render_restore_provisioner NOLOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
+      GRANT render_restore_provisioner TO CURRENT_USER WITH SET TRUE;
+      SET ROLE render_restore_provisioner;
+      CREATE ROLE render_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}';
+      RESET ROLE;
+      REVOKE render_restore_provisioner FROM CURRENT_USER GRANTED BY CURRENT_USER;
+      DROP ROLE render_restore_provisioner;
+      GRANT render_migrator TO CURRENT_USER WITH SET TRUE;
+      ALTER DATABASE render_starter_db OWNER TO render_migrator;
+      REVOKE render_migrator FROM CURRENT_USER GRANTED BY CURRENT_USER;
+    `);
+  } finally { await bootstrapPool.end(); }
+
+  const renderMigratorUrl = dbUrlFor('render_migrator', 'render_starter_db', '?sslmode=disable');
+
+  // 1. Without --target render, CLI surfaces the exact qualified-admin refusal code in --json (never leaking DB URL/password).
+  let failedStdout = '';
+  try {
+    await execFileAsync(process.execPath, [
+      'lifecycle.mjs', 'install', '--json',
+      '--configuration', primaryConfig.id,
+      '--database-url', renderMigratorUrl,
+      '--bootstrap-login', 'render_bootstrap',
+      '--runtime-login', 'render_runtime',
+      '--restore-login', 'render_restore',
+      '--data-dir', renderDir,
+    ], { cwd: starterRoot, env: { PATH: env.PATH ?? '' } });
+    throw new Error('Expected install without --target render to fail');
+  } catch (error) {
+    failedStdout = String((error as { stdout?: string }).stdout ?? '');
+  }
+  const refusedReport = JSON.parse(failedStdout) as {
+    state: string; exitCode: number; findings: Array<{ code: string; observed: string; fix: string }>;
+  };
+  expect(refusedReport.state).toBe('violated');
+  expect(refusedReport.exitCode).toBe(2);
+  expect(refusedReport.findings[0]?.code).toBe('starter_installation_failed');
+  expect(refusedReport.findings[0]?.observed).toContain('(actual_login_or_owner_mismatch)');
+  expect(refusedReport.findings[0]?.fix).toContain('--target render');
+  expect(failedStdout).not.toContain(password);
+
+  // 2. With --target render + --bootstrap-login render_bootstrap, install succeeds cleanly and runtime boots.
+  const renderInstall = await execFileAsync(process.execPath, [
+    'lifecycle.mjs', 'install', '--json',
+    '--configuration', primaryConfig.id,
+    '--target', 'render',
+    '--bootstrap-login', 'render_bootstrap',
+    '--database-url', renderMigratorUrl,
+    '--runtime-login', 'render_runtime',
+    '--restore-login', 'render_restore',
+    '--data-dir', renderDir,
+  ], { cwd: starterRoot, env: { PATH: env.PATH ?? '' } });
+  expect(JSON.parse(renderInstall.stdout)).toMatchObject({ state: 'satisfied', exitCode: 0, configuration: primaryConfig.id, findings: [] });
+
+  const renderBindings = await composeNativeBindings(
+    dbUrlFor('render_runtime', 'render_starter_db', '?sslmode=disable'),
+    createOriginPolicy({ publicOrigin: 'https://render-store.example.test' }, 4319),
+    primaryConfig,
+    { current: randomBytes(24).toString('hex') },
+  );
+  try {
+    expect(await renderBindings.checkHealth?.()).toBe(true);
+  } finally {
+    await renderBindings.close();
+  }
+}, 120_000);

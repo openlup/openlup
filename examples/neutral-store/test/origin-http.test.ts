@@ -473,3 +473,103 @@ test('webhook recovery-hold fence refuses paymentWebhook and providerWebhookRout
     await new Promise<void>(done => server.close(() => done()));
   }
 });
+
+test('installationFailure surfaces allowlisted qualified-admin and PG/TLS diagnostics without leaking raw text or URLs', async () => {
+  const { installationFailure } = await import('../installation/refusals.ts');
+  const secretLeak = 'postgresql://secret_user:top-secret-pw@db.example.test:5432/prod';
+
+  const profileRefusal = installationFailure(new Error(`qualified-admin PostgreSQL refused: unexpected_control_plane_roles: ${secretLeak}`));
+  assert.equal(profileRefusal.code, 'starter_installation_failed');
+  assert.equal(profileRefusal.path, '/database');
+  assert.match(profileRefusal.observed, /\bunexpected_control_plane_roles\b/u);
+  assert.match(profileRefusal.fix, /--target render/u);
+  assert.match(profileRefusal.fix, /OPENLUP_BOOTSTRAP_ROLE/u);
+  assert.match(profileRefusal.fix, /--trusted-control-plane/u);
+  assert.equal(profileRefusal.observed.includes(secretLeak), false);
+  assert.equal(profileRefusal.fix.includes(secretLeak), false);
+
+  const roleRefusal = installationFailure(new Error(`qualified PostgreSQL installation refused: restore_login_unexpected_membership: ${secretLeak}`));
+  assert.match(roleRefusal.observed, /\brestore_login_unexpected_membership\b/u);
+  assert.match(roleRefusal.fix, /deployment guide/u);
+  assert.equal(roleRefusal.observed.includes(secretLeak), false);
+
+  const genericQualified = installationFailure(new Error('qualified-admin PostgreSQL refused: invalid_selection'));
+  assert.match(genericQualified.observed, /\binvalid_selection\b/u);
+  assert.match(genericQualified.fix, /qualified-admin/u);
+
+  const tlsDirect = installationFailure(Object.assign(new Error(`TLS failed for ${secretLeak}`), { code: 'SELF_SIGNED_CERT_IN_CHAIN' }));
+  assert.match(tlsDirect.observed, /SELF_SIGNED_CERT_IN_CHAIN/u);
+  assert.match(tlsDirect.fix, /\?uselibpqcompat=true&sslmode=require/u);
+  assert.equal(tlsDirect.observed.includes(secretLeak), false);
+
+  const tlsCause = installationFailure(new Error(`wrapped ${secretLeak}`, { cause: Object.assign(new Error('cert'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }) }));
+  assert.match(tlsCause.observed, /DEPTH_ZERO_SELF_SIGNED_CERT/u);
+  assert.equal(tlsCause.observed.includes(secretLeak), false);
+
+  for (const [code, pattern] of [
+    ['ECONNREFUSED', /could not be reached \(ECONNREFUSED\)/u],
+    ['28P01', /rejected the installer credentials \(28P01\)/u],
+    ['3D000', /does not exist \(3D000\)/u],
+    ['42501', /lacked required PostgreSQL privileges \(42501\)/u],
+  ] as const) {
+    const res = installationFailure(Object.assign(new Error(`details ${secretLeak}`), { code }));
+    assert.match(res.observed, pattern, code);
+    assert.equal(res.observed.includes(secretLeak), false, code);
+  }
+
+  const fallback = installationFailure(new Error(`opaque failure ${secretLeak}`));
+  assert.equal(fallback.observed, 'The demonstration installation did not complete.');
+  assert.equal(fallback.observed.includes(secretLeak), false);
+});
+
+test('parseExternalDbUrl normalizes uselibpqcompat and sslmode=no-verify for libpq while preserving connectionString', async () => {
+  const { parseExternalDbUrl } = await import('../lifecycle-backup.mjs');
+
+  const renderUrl = 'postgresql://openlup:pw123@dpg-example-a:5432/store?uselibpqcompat=true&sslmode=require&connect_timeout=5';
+  const parsedRender = parseExternalDbUrl(renderUrl);
+  assert.equal(parsedRender.connectionString, renderUrl);
+  assert.equal(parsedRender.safeUrl, 'postgresql://openlup@dpg-example-a:5432/store?sslmode=require&connect_timeout=5');
+  assert.equal(parsedRender.pgEnv.PGPASSWORD, 'pw123');
+
+  const noVerifyUrl = 'postgresql://openlup:pw123@dpg-example-a:5432/store?SSLMODE=NO-VERIFY&USELIBPQCOMPAT=TRUE';
+  const parsedNoVerify = parseExternalDbUrl(noVerifyUrl);
+  assert.equal(parsedNoVerify.connectionString, noVerifyUrl);
+  assert.equal(parsedNoVerify.safeUrl, 'postgresql://openlup@dpg-example-a:5432/store?sslmode=require');
+
+  const verifyFullUrl = 'postgresql://openlup@dpg-example-a:5432/store?sslmode=verify-full&password=qpw';
+  const parsedVerifyFull = parseExternalDbUrl(verifyFullUrl);
+  assert.equal(parsedVerifyFull.connectionString, verifyFullUrl);
+  assert.equal(parsedVerifyFull.safeUrl, 'postgresql://openlup@dpg-example-a:5432/store?sslmode=verify-full');
+  assert.equal(parsedVerifyFull.pgEnv.PGPASSWORD, 'qpw');
+});
+
+test('lifecycle install --target and restore --runtime-role validate arguments before connecting', { timeout: childTestTimeoutMs }, async t => {
+  const children = childScope(t);
+  const directory = await fixture();
+  try {
+    const badTarget = await children.run(process.execPath, [
+      'lifecycle.mjs', 'install', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db',
+      '--target', 'invalid', '--runtime-login', 'rt', '--restore-login', 'rs',
+    ], { cwd: directory, env: { PATH: env.PATH ?? '' } });
+    assert.notEqual(badTarget.status, 0);
+    assert.match(badTarget.stderr, /starter_external_install_target_invalid/u);
+
+    for (const extraArgs of [[], ['--bootstrap-login', 'postgres']]) {
+      const renderNoBootstrap = await children.run(process.execPath, [
+        'lifecycle.mjs', 'install', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db',
+        '--target', 'render', '--runtime-login', 'rt', '--restore-login', 'rs', ...extraArgs,
+      ], { cwd: directory, env: { PATH: env.PATH ?? '' } });
+      assert.notEqual(renderNoBootstrap.status, 0, extraArgs.join(' '));
+      assert.match(renderNoBootstrap.stderr, /starter_external_install_roles_required/u, extraArgs.join(' '));
+    }
+
+    for (const badRole of ['pg_monitor', 'service_role', 'PUBLIC', 'bad-role!']) {
+      const badRuntime = await children.run(process.execPath, [
+        'lifecycle.mjs', 'restore', 'missing.tar', '--database-url', 'postgresql://m:pw@127.0.0.1:5432/db',
+        '--runtime-role', badRole,
+      ], { cwd: directory, env: { PATH: env.PATH ?? '' } });
+      assert.notEqual(badRuntime.status, 0, badRole);
+      assert.match(badRuntime.stderr, /starter_argument_unknown/u, badRole);
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

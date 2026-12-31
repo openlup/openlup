@@ -679,7 +679,7 @@ if (command === 'refusals') {
     let rest = args;
     const take = flag => { const taken = takeOption(rest, flag); rest = taken.rest; return taken.value; };
     const ext = {
-      databaseUrl: take('--database-url'), roleMode: take('--role-mode'), runtimeLogin: take('--runtime-login'),
+      databaseUrl: take('--database-url'), roleMode: take('--role-mode'), target: take('--target'), runtimeLogin: take('--runtime-login'),
       restoreLogin: take('--restore-login'), operatorLogin: take('--operator-login'), bootstrapLogin: take('--bootstrap-login'),
       trustedControlPlane: take('--trusted-control-plane'), dataDir: take('--data-dir'),
     };
@@ -711,9 +711,11 @@ if (command === 'refusals') {
       if (trustedRoles && (!trustedRoles.length || trustedRoles.some(name => !name)))
         throw refusal('starter_external_install_roles_required', '--trusted-control-plane', 'Trusted control-plane roles must be a non-empty comma-separated list of role names.',
           'An empty or comma-only trusted control-plane value cannot declare provider roles.', 'Pass a comma-separated list of role names to --trusted-control-plane or omit it.', 'Repeat `./lifecycle install`.');
+      const target = ext.target ?? (env.OPENLUP_INSTALL_TARGET?.trim() || undefined);
       const operatorLogin = ext.operatorLogin ?? (env.OPENLUP_OPERATOR_ROLE?.trim() || undefined), bootstrapLogin = ext.bootstrapLogin ?? (env.OPENLUP_BOOTSTRAP_ROLE?.trim() || undefined), dataDir = ext.dataDir ?? (env.OPENLUP_DATA_DIR?.trim() || undefined);
       packs = await installation.installExternalPostgres(config, {
         databaseUrl: ext.databaseUrl ?? envInstallUrl ?? '', roleMode: ext.roleMode ?? (env.OPENLUP_INSTALL_ROLE_MODE?.trim() || 'installer-managed'),
+        ...(target ? { target } : {}),
         runtimeLogin: ext.runtimeLogin ?? env.OPENLUP_RUNTIME_ROLE?.trim() ?? '', restoreLogin: ext.restoreLogin ?? env.OPENLUP_RESTORE_ROLE?.trim() ?? '',
         ...(operatorLogin ? { operatorLogin } : {}), ...(bootstrapLogin ? { bootstrapLogin } : {}),
         ...(trustedRoles ? { trustedControlPlane: { roleNames: trustedRoles } } : {}), ...(dataDir ? { dataDir } : {}), progress,

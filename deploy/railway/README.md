@@ -34,6 +34,8 @@ Set these variables in Railway service settings (never commit secrets into the r
 - `OPENLUP_PUBLIC_ORIGIN` — canonical external HTTPS origin (for example `https://store.example.com`).
 - `OPENLUP_TRUSTED_PROXY` — set to `private-cidr` on the `web` service so Railway's reverse proxy forwards client addresses safely.
 - `OPENLUP_DATA_DIR` — set to `/var/data` **only** on a service with its own Railway Volume mounted at `/var/data` (typically `web`). Because Railway Volumes attach to a single service only and the image runs as `USER node`, omit `OPENLUP_DATA_DIR` on `worker` and `install` (so they use writable `/application/.context`) unless you attach a dedicated volume to that service.
+- `RAILWAY_RUN_UID` — set to `0` on any service with a Railway Volume attached at `/var/data`, because Railway mounts volumes owned by `root:root` while the starter container runs as `USER node`. Omit `OPENLUP_DATA_DIR` on services without a volume.
+- `OPENLUP_INITIAL_ADMIN_EMAIL` — optional initial operator OTP email address bootstrapped on startup.
 
 ### Runtime secrets (persist across deploys and host moves)
 
@@ -45,15 +47,28 @@ Set these variables in Railway service settings (never commit secrets into the r
 
 - `OPENLUP_RENEWAL_EVERY_SECONDS` — override standalone worker renewal cadence (integer `1`–`86400`).
 - `OPENLUP_EMAIL_MODE` — `capture` (default), `disabled`, or `test`.
-- `OPENLUP_EMAIL_FROM`, `OPENLUP_EMAIL_TEST_RECIPIENT` (or `OPENLUP_EMAIL_TEST_RECIPIENTS`), `OPENLUP_EMAIL_TEST_WEBHOOK_URL`, `OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN` (or `OPENLUP_EMAIL_API_KEY`) — guarded non-production test email delivery.
+- `OPENLUP_EMAIL_FROM`, `OPENLUP_EMAIL_TEST_RECIPIENT`, `OPENLUP_EMAIL_TEST_RECIPIENTS` (comma-separated recipient allowlist), `OPENLUP_EMAIL_TEST_WEBHOOK_URL`, `OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN` (or `OPENLUP_EMAIL_API_KEY`) — guarded non-production test email delivery.
+
+## External PostgreSQL 16 Role Bootstrap
+
+> **Warning:** Railway's default PostgreSQL template may provision PostgreSQL 18, which is refused by the qualified-admin PostgreSQL 16 schema. Provision PostgreSQL 16 explicitly (for example using `ghcr.io/railwayapp-templates/postgres-ssl:16`).
+
+Before running `OPENLUP_ROLE=install`, connect as the PostgreSQL 16 superuser and create the distinct non-superuser logins and target database:
+
+```sql
+CREATE ROLE openlup_migrator LOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '<migrator-password>';
+CREATE ROLE openlup_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '<runtime-password>';
+CREATE ROLE openlup_restore LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '<restore-password>';
+CREATE DATABASE openlup_store OWNER openlup_migrator;
+```
 
 ## Deployment Sequence
 
-1. Provision a PostgreSQL 16 database in the Railway project.
+1. Provision a PostgreSQL 16 database in the Railway project (using a PostgreSQL 16 image such as `ghcr.io/railwayapp-templates/postgres-ssl:16`, not Railway's default PostgreSQL 18 template) and run the role bootstrap SQL above.
 2. Run the one-shot installation (`OPENLUP_ROLE=install`, without `/healthz` healthcheck) before first boot and before schema-changing releases.
-3. Deploy the `web` service (`OPENLUP_ROLE=web`, `OPENLUP_TRUSTED_PROXY=private-cidr`, Config-as-Code path set to `deploy/railway/railway.json`, volume mounted at `/var/data` with `OPENLUP_DATA_DIR=/var/data`) and verify `GET /healthz` returns HTTP 200.
+3. Deploy the `web` service (`OPENLUP_ROLE=web`, `OPENLUP_TRUSTED_PROXY=private-cidr`, Config-as-Code path set to `deploy/railway/railway.json`, volume mounted at `/var/data` with `OPENLUP_DATA_DIR=/var/data` and `RAILWAY_RUN_UID=0`) and verify `GET /healthz` returns HTTP 200.
 4. Deploy the `worker` service (`OPENLUP_ROLE=worker`, without `/healthz` healthcheck and without `OPENLUP_DATA_DIR=/var/data` unless it has its own volume) using the same image and restricted `DATABASE_URL`.
 
 ## Portability
 
-No Railway-specific SDK or application code is used. Moving a store to Render or any other container host requires only migrating the PostgreSQL 16 database, transferring `OPENLUP_DATA_DIR` state, and supplying the same environment variables.
+No Railway-specific SDK or application code is used. Moving a store to Render or any other container host requires only backing up and restoring the PostgreSQL 16 database (using `./lifecycle restore <archive> --database-url <target-url> --runtime-role <runtime-role>` so cluster-global runtime memberships are reconciled after restore), transferring `OPENLUP_DATA_DIR` state, and supplying the same environment variables.
