@@ -140,7 +140,7 @@ export function createConsumerFixture(scratch: () => string): string {
   mkdirSync(join(platformRoot, "seo"), { recursive: true });
   for (const file of ["metadata", "jsonLd", "urls"]) copyFileSync(join(root, `packages/platform/dist/marketing/seo/${file}.d.ts`), join(platformRoot, `seo/${file}.d.ts`));
   mkdirSync(join(platformRoot, "contracts"), { recursive: true });
-  copyFileSync(join(root, "packages/platform/dist/marketing/contracts/contactLegal.d.ts"), join(platformRoot, "contracts/contactLegal.d.ts"));
+  for (const file of ["contactLegal", "offer"]) copyFileSync(join(root, `packages/platform/dist/marketing/contracts/${file}.d.ts`), join(platformRoot, `contracts/${file}.d.ts`));
   // The lifecycle entry is copied from the build and loads zod at runtime, so the consumer gets the real package.
   cpSync(join(root, "node_modules/zod"), join(consumer, "node_modules/zod"), { recursive: true });
   return consumer;

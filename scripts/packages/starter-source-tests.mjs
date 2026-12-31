@@ -39,6 +39,15 @@ export function runStarterSourceTests(starter, files, environment, { spawn = exe
       output = spawn(process.execPath, ["--experimental-strip-types", "--test", file], { cwd: starter, env: environment, encoding: "utf8", timeout: bound, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       if (/** @type {NodeJS.ErrnoException} */ (error)?.code === "ETIMEDOUT") throw new Error(`Starter source test ${file} exceeded its ${bound / 1000} s bound`, { cause: error });
+      // Node truncates long child output before the failure summary, including nested store suites.
+      const stdout = /** @type {{stdout?: string}} */ (error)?.stdout;
+      const locations = new Set();
+      for (const line of typeof stdout === "string" ? stdout.split("\n") : []) {
+        const frame = /^(?:test at |at [^(]{1,140}\(file:\/\/.{1,1024}\/)test\/([\w.-]{1,120}\.test\.[cm]?[jt]s:\d{1,7}:\d{1,7})\)?$/.exec(line.trim());
+        if (frame) locations.add(frame[1]);
+        if (locations.size === 10) break;
+      }
+      if (locations.size) throw new Error(`Starter source test ${file} failed at ${[...locations].join(", ")}`, { cause: error });
       throw error;
     }
     const seconds = (performance.now() - started) / 1000;

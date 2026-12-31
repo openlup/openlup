@@ -17,9 +17,8 @@ import { createCatalogPriceSetupHandler, createCommercePriceAuthorityPort, creat
 import { boundOneTimePurchase } from "./acquisitionAdmissionFixture.js";
 import { hash, transaction } from "./catalogPublicationFixture.js";
 import { composeOperatorCapabilities } from "../../examples/neutral-store/host/operator-composition.js";
-import { composeCatalogueStorefront } from "../../examples/neutral-store/host/catalogue-storefront.js";
+import { composeCatalogueStorefront, readStarterProducts } from "../../examples/neutral-store/host/catalogue-storefront.js";
 import { configurations } from "../../examples/neutral-store/owned/store.config.js";
-import { readStarterProducts } from "../../examples/neutral-store/shared/catalogue-products.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 

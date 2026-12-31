@@ -1,6 +1,8 @@
+import type { ProductOfferFacts } from "../contracts/offer.js";
 import type { OrganizationFacts } from "../contracts/contactLegal.js";
 import { isRestrictedCirculationNumber } from "./restrictedCirculationNumber.js";
 
+export type { ProductOfferFacts } from "../contracts/offer.js";
 export type JsonLdNode = Record<string, unknown> & { "@context"?: string; "@id"?: string };
 
 export function jsonLdGraph(...nodes: JsonLdNode[]) {
@@ -122,23 +124,6 @@ export function productLd(origin: string, product: ProductFacts) {
     ...(product.netContent ? { weight: schemaWeight(product.netContent) } : {}),
     url: product.url,
   };
-}
-
-/**
- * Pre-formatted server quote offer facts for Schema.org `Offer` structured data.
- * Callers pass formatted strings derived from the server quote/view so marketing SEO
- * helpers remain pure and free of pricing math.
- */
-export interface ProductOfferFacts {
-  mode: "one_time" | "subscription";
-  price: string;
-  priceCurrency: string;
-  availability: "InStock" | "OutOfStock" | "PreOrder";
-  url: string;
-  recurringPrice?: string;
-  billingDurationDays?: number;
-  shippingDetailsId?: string;
-  returnPolicyId?: string;
 }
 
 const DECIMAL_PRICE = /^\d+(?:\.\d{1,4})?$/u;

@@ -734,6 +734,27 @@ export type * from "./analytics.js";
 export type * from "./contactLegal.js";
 export type * from "./partnerAcquisition.js";
 export type * from "./conversionEvents.js";
+export type { ProductOfferFacts } from "./offer.js";
+```
+## dist/marketing/contracts/offer.d.ts
+
+```ts
+/**
+ * Pre-formatted server quote offer facts for Schema.org `Offer` structured data.
+ * Callers pass formatted strings derived from the server quote/view so marketing SEO
+ * helpers remain pure and free of pricing math.
+ */
+export interface ProductOfferFacts {
+    mode: "one_time" | "subscription";
+    price: string;
+    priceCurrency: string;
+    availability: "InStock" | "OutOfStock" | "PreOrder";
+    url: string;
+    recurringPrice?: string;
+    billingDurationDays?: number;
+    shippingDetailsId?: string;
+    returnPolicyId?: string;
+}
 ```
 ## dist/marketing/contracts/partnerAcquisition.d.ts
 

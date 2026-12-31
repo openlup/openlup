@@ -65,6 +65,7 @@
     "examples/neutral-store/owned/store.config.ts": {"owner": "Neutral starter", "targetTier": "shared"},
     "examples/neutral-store/owned/subscription-editing.ts": {"owner": "Neutral starter", "targetTier": "shared"},
     "examples/neutral-store/shared": {"owner": "Neutral starter", "targetTier": "shared"},
+    "examples/neutral-store/shared/catalogue-presentation.ts": {"owner": "Neutral starter", "targetTier": "server"},
     "examples/neutral-store/shared/commerce-expectations.ts": {"owner": "Neutral starter", "targetTier": "test"},
     "examples/neutral-store/shared/fulfillment-port.ts": {"owner": "Neutral starter", "targetTier": "server"},
     "examples/neutral-store/shared/selling-conditions.ts": {"owner": "Neutral starter", "targetTier": "tooling"},
@@ -100,10 +101,8 @@
     "src/test": {"owner": "Public reference", "targetTier": "test"}
   },
   "existingImports": [
-    ["examples/neutral-store/shared/catalogue-products.ts", "type", "@openlup/platform/catalog"],
     ["examples/neutral-store/shared/intake-operation-schemas.ts", "runtime", "@openlup/platform/commerce"],
     ["examples/neutral-store/shared/intake-operation-schemas.ts", "runtime", "@openlup/platform/marketing"],
-    ["examples/neutral-store/shared/offer.ts", "type", "@openlup/platform/marketing"],
     ["examples/neutral-store/shared/operator-operation-schemas.ts", "runtime", "@openlup/platform/commerce"],
     ["examples/neutral-store/shared/renewal-config.ts", "type", "@openlup/platform/subscriptions"],
     ["examples/neutral-store/shared/selling-conditions.ts", "runtime", "import(file.href)"],
