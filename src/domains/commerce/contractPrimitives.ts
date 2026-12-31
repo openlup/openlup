@@ -1,15 +1,12 @@
 // Browser binding: pricing owns money; the host owns profile sizing.
 import { z } from "../../lib/validation/zod.js";
-import { platformCurrencySchema } from "../../lib/currency/platformCurrency.js";
 import { catalogProductSlugSchema } from "../catalog/contracts.js";
-import { createCommerceQuotePrimitives } from "@openlup/platform/pricing/browser";
 import { commerceSizeConstraintCoreSchema } from "@openlup/platform/commerce";
 export { cartStatusSchema, checkoutStatusSchema, orderDraftStatusSchema, orderStatusSchema, paymentStatusSchema, commerceIdempotencyKeySchema } from "@openlup/platform/commerce";
-const primitives = createCommerceQuotePrimitives(platformCurrencySchema);
-export const { commerceTaxCountrySchema, commerceTaxCategorySchema, commerceTaxLegalBasisSchema, commerceSkuSchema } = primitives;
-// Keep the exact host schema type: the existing pricing factory widens input.
-export const commerceCurrencySchema = platformCurrencySchema;
-export const commerceMoneySchema = primitives.commerceMoneySchema.extend({ currency: commerceCurrencySchema });
+export {
+  commerceCurrencySchema, commerceMoneySchema, commerceSkuSchema,
+  commerceTaxCategorySchema, commerceTaxCountrySchema, commerceTaxLegalBasisSchema,
+} from "./quotePrimitives.js";
 export const commerceProductSlugSchema = catalogProductSlugSchema;
 
 export const commerceSizeConstraintSchema = commerceSizeConstraintCoreSchema

@@ -285,7 +285,9 @@ needing an owner decision in the
   `orderDraftSnapshotContracts.ts`, `runtimeContracts.ts`, `recommendation*`,
   `productCompatibility*`, `offerAvailability*`, `paymentStatus.ts`, `oms*`, `configuratorIntent*`,
   `customerDefaultsSnapshotContracts.ts`, `outboxEventContracts.ts`,
-  `contractPrimitives.ts`, and `basketSizeConstraint.ts`.
+  `quotePrimitives.ts`, `contractPrimitives.ts`, and `basketSizeConstraint.ts`.
+  Use `quotePrimitives.ts` for the host currency, money, tax and SKU schemas
+  without importing sizing or order helpers.
 - Frozen completed-order money seam: `orderMoney.ts` exports shared select
   columns and `deriveOrderMoney()`. It validates persisted catalog, allocated,
   effective, VAT, delivery, and total equations but never allocates a discount

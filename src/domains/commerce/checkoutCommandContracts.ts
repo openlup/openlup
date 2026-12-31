@@ -1,5 +1,5 @@
 import { z } from "../../lib/validation/zod.js";
-import { commerceSkuSchema } from "./contracts.js";
+import { commerceSkuSchema } from "./quotePrimitives.js";
 import { PAYMENT_ATTEMPT_STATUSES, PAYMENT_INTENT_STATUSES } from "@openlup/core/commerce-status";
 import { createCheckoutCommandSchemas } from "@openlup/platform/commerce";
 export { CHECKOUT_COMMAND_V1, REFERENCE_CHECKOUT_V1 } from "@openlup/platform/commerce";

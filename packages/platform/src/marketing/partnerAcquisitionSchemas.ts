@@ -77,5 +77,3 @@ export const partnersB2BInquirySubmitResponseSchema = z
     skipped: z.string().min(1).optional(),
   })
   .strict();
-
-export type * from "./contracts/partnerAcquisition.js";

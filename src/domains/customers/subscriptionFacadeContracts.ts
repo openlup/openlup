@@ -11,8 +11,8 @@ import {
   type SubscriptionPaymentMethodStatus,
   type SubscriptionRenewalBlockStatus,
 } from "../subscription/selfServiceContracts.js";
-import { commerceMoneySchema } from "../commerce/contracts.js";
-import type { CommerceMoney } from "../commerce/types.js";
+import { commerceMoneySchema } from "../commerce/quotePrimitives.js";
+import type { CommerceMoney } from "@openlup/platform/pricing/contracts";
 
 const uuidSchema = z.guid();
 const datetimeSchema = z.string().datetime({ offset: true });
