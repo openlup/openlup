@@ -1,4 +1,4 @@
-import type { PaymentAttemptStatus } from "@openlup/core/payment";
+import type { PaymentAttemptStatus } from "@openlup/core/commerce-status";
 import type { AttemptNumber, CommandKey, ContinuationId } from "./identity.js";
 
 /**

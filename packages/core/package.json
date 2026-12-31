@@ -254,6 +254,16 @@
       "import": "./dist/subscription/limits/index.js",
       "default": "./dist/subscription/limits/index.js"
     },
+    "./commerce-status": {
+      "core-source": "./src/commerce-status/index.ts",
+      "types": "./dist/commerce-status/index.d.ts",
+      "module": "./dist/commerce-status/index.js",
+      "node": "./dist/commerce-status/index.js",
+      "development": "./dist/commerce-status/index.js",
+      "production": "./dist/commerce-status/index.js",
+      "import": "./dist/commerce-status/index.js",
+      "default": "./dist/commerce-status/index.js"
+    },
     "./testing": {
       "core-source": "./src/testing.ts",
       "types": "./dist/testing.d.ts",

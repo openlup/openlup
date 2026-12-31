@@ -1,6 +1,9 @@
 /** Catalog, pricing, and promotions installed-consumer proofs. */
 import { execFileSync } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PLATFORM_MIGRATION_MANIFEST, type PlatformMigrationPlan } from "../../platform-migration-manifest.ts";
 import { isolatedConsumerEnv } from "../pack-manifest-input.ts";
 import { command, consumerNode, root } from "./harness.ts";
@@ -143,7 +146,13 @@ export function packagedPlatformMigrationPosition(path, sha256) {
 }
 `;
   let tuples: CatalogMigrationTuple[];
+  // A fixed EOF avoids synchronous pipe shutdown stalls on large manifests.
+  const directory = mkdtempSync(join(tmpdir(), "openlup-catalog-"));
+  let fd: number | undefined;
   try {
+    const input = join(directory, "input.json");
+    writeFileSync(input, JSON.stringify({ source: stripTypeScriptTypes(descriptor), stub }), { flag: "wx", mode: 0o600 });
+    fd = openSync(input, "r");
     const result = execFileSync(process.execPath, ["--input-type=module", "--eval", `
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -179,13 +188,15 @@ try {
   process.exitCode = 1;
 }
 `], {
-      cwd: root, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 120_000, stdio: ["pipe", "pipe", "pipe"],
-      input: JSON.stringify({ source: stripTypeScriptTypes(descriptor), stub }),
+      cwd: root, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 120_000, stdio: [fd, "pipe", "pipe"],
     });
     tuples = JSON.parse(result);
   } catch (error) {
     const failure = error as Error & { stderr?: string };
     throw new Error(`committed ${catalogDescriptor} does not evaluate: ${failure.stderr?.trim() || failure.message}`);
+  } finally {
+    try { if (fd !== undefined) closeSync(fd); }
+    finally { rmSync(directory, { recursive: true, force: true }); }
   }
   for (const tuple of tuples) {
     const position = entries.findIndex(entry => entry.file === tuple.catalogPath);

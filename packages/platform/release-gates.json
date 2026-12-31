@@ -143,6 +143,17 @@
       "entrypoint": "dist/commerce/contracts/index.d.ts",
       "snapshot": "api/commerce-contracts.api.md"
     },
+    "./commerce/read-contracts": {
+      "role": "capability",
+      "maturity": "experimental",
+      "compatibilityPolicy": "experimental",
+      "packageSmokeEvidence": [
+        "test/packageBoundary.test.ts",
+        "test/commerce/orderReviewContracts.test.ts"
+      ],
+      "entrypoint": "dist/commerce/read-contracts/index.d.ts",
+      "snapshot": "api/commerce-read-contracts.api.md"
+    },
     "./commerce/server/destinations": {
       "role": "capability",
       "maturity": "stable",
@@ -817,6 +828,18 @@
       ],
       "entrypoint": "dist/marketing/contracts/index.d.ts",
       "snapshot": "api/marketing-contracts.api.md"
+    },
+    "./marketing/read-contracts": {
+      "role": "capability",
+      "maturity": "experimental",
+      "compatibilityPolicy": "experimental",
+      "packageSmokeEvidence": [
+        "test/packageBoundary.test.ts",
+        "test/marketing/schemas.test.ts",
+        "test/marketing/partnerAcquisition.test.ts"
+      ],
+      "entrypoint": "dist/marketing/read-contracts/index.d.ts",
+      "snapshot": "api/marketing-read-contracts.api.md"
     },
     "./marketing/server": {
       "role": "capability",

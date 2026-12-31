@@ -954,7 +954,7 @@ export interface CommerceCustomerDefaultsSnapshot<Scope, Method> {
 ## dist/commerce/contracts/omsTypes.d.ts
 
 ```ts
-import type { PaymentIntentStatus } from "@openlup/core/payment";
+import type { PaymentIntentStatus } from "@openlup/core/commerce-status";
 import type { OmsPaymentStatus } from "./state.js";
 import type { CanonicalOrderMoney } from "./orderMoney.js";
 export type { OrderMoneyIssueCode, OrderMoneyHeaderRow, OrderMoneyItemRow, CanonicalOrderMoneyLine, CanonicalOrderMoney, OrderMoneyDiagnostic } from "./orderMoney.js";
@@ -2790,6 +2790,7 @@ export declare const COMMERCE_CONTRACT_VERSION = "commerce.v0";
 export * from "./model/customerFulfillmentRecovery.js";
 export * from "./commerceReturnsPort.js";
 export * from "./orderReviewContracts.js";
+export { orderReviewFailure } from "./orderReviewFailure.js";
 export type * from "./orderReviewPorts.js";
 export * from "./orderFeedbackContracts.js";
 export * from "./salesChannelEnvelope.js";
@@ -3768,7 +3769,6 @@ export declare const omsDeliveryContactProjectionSchema: z.ZodObject<{
 
 ```ts
 import { z } from "zod";
-import { type CustomerFulfillmentStep } from "@openlup/core/fulfillment";
 export { omsCommunicationDeliverySchema, omsCommunicationDeliveryStatusSchema, omsDeliveryContactProjectionSchema, omsDeliveryContactSchema, omsDeliverySelectionSchema, omsPricingSummarySchema } from "./omsContractReadAuxSchemas.js";
 export { omsFulfillmentSummarySchema, omsFulfillmentTimelineEventSchema, omsFulfillmentTrackingReferenceSchema, omsInventorySummarySchema, omsProviderOpsSlaSchema, omsReplacementChainSchema, omsSubscriptionContextSchema, omsSupersededParcelSchema } from "./omsFulfillmentContractSchemas.js";
 export { omsFulfillmentHealthDigestSchema, omsFulfillmentHealthSchema } from "./omsFulfillmentHealthSchemas.js";
@@ -3955,7 +3955,7 @@ export declare const omsOrderListItemSchema: z.ZodObject<{
         handed_over: "handed_over";
         in_transit: "in_transit";
     }>>;
-    customerFulfillmentStep: z.ZodCustom<CustomerFulfillmentStep, CustomerFulfillmentStep>;
+    customerFulfillmentStep: z.ZodCustom<"accepted" | "cancelled" | "paid" | "packing" | "transit" | "delivered" | "exception", "accepted" | "cancelled" | "paid" | "packing" | "transit" | "delivered" | "exception">;
     inventoryStatus: z.ZodEnum<{
         missing: "missing";
         expired: "expired";
@@ -4259,7 +4259,7 @@ export declare const omsOrderDetailSchema: z.ZodObject<{
         handed_over: "handed_over";
         in_transit: "in_transit";
     }>>;
-    customerFulfillmentStep: z.ZodCustom<CustomerFulfillmentStep, CustomerFulfillmentStep>;
+    customerFulfillmentStep: z.ZodCustom<"accepted" | "cancelled" | "paid" | "packing" | "transit" | "delivered" | "exception", "accepted" | "cancelled" | "paid" | "packing" | "transit" | "delivered" | "exception">;
     inventoryStatus: z.ZodEnum<{
         missing: "missing";
         expired: "expired";
@@ -4995,7 +4995,7 @@ export declare const adminCommerceOrdersListResponseSchema: z.ZodObject<{
             handed_over: "handed_over";
             in_transit: "in_transit";
         }>>;
-        customerFulfillmentStep: z.ZodCustom<CustomerFulfillmentStep, CustomerFulfillmentStep>;
+        customerFulfillmentStep: z.ZodCustom<"accepted" | "cancelled" | "paid" | "packing" | "transit" | "delivered" | "exception", "accepted" | "cancelled" | "paid" | "packing" | "transit" | "delivered" | "exception">;
         inventoryStatus: z.ZodEnum<{
             missing: "missing";
             expired: "expired";
@@ -5210,7 +5210,7 @@ export declare const adminCommerceOrderDetailResponseSchema: z.ZodObject<{
             handed_over: "handed_over";
             in_transit: "in_transit";
         }>>;
-        customerFulfillmentStep: z.ZodCustom<CustomerFulfillmentStep, CustomerFulfillmentStep>;
+        customerFulfillmentStep: z.ZodCustom<"accepted" | "cancelled" | "paid" | "packing" | "transit" | "delivered" | "exception", "accepted" | "cancelled" | "paid" | "packing" | "transit" | "delivered" | "exception">;
         inventoryStatus: z.ZodEnum<{
             missing: "missing";
             expired: "expired";
@@ -7621,6 +7621,11 @@ export type OrderReviewInvalid = {
     kind: "invalid";
 };
 export type OrderReviewFailure = OrderReviewUnavailable | OrderReviewConflict | OrderReviewInvalid;
+```
+## dist/commerce/orderReviewFailure.d.ts
+
+```ts
+import type { OrderReviewFailure } from "./orderReviewContracts.js";
 export declare function orderReviewFailure(code: string | undefined): OrderReviewFailure;
 ```
 ## dist/commerce/orderReviewPorts.d.ts

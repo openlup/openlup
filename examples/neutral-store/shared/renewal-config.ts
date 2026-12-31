@@ -1,7 +1,6 @@
 import type { OperationValue } from './operation-types.ts';
 import { starterDiagnostic } from './refusals.ts';
-import type { SubscriptionCommandAdmission, SubscriptionLifecycleTerms } from '@openlup/platform/subscriptions/contracts';
-import type { NativeLifecycleMessagesOptions } from '@openlup/platform/subscriptions';
+import type { SubscriptionCommandAdmission, SubscriptionLifecycleMessagePolicy, SubscriptionLifecycleTerms } from '@openlup/platform/subscriptions/contracts';
 import { assertChoice, type Choice } from './policy.ts';
 import { assertLocaleCopy, supportedLocales, configuredLocales, isPolish, type Locale, type LocaleCopy } from './locales.ts';
 
@@ -67,7 +66,7 @@ export interface SubscriptionCareConfig {
   enabled: boolean;
   batchLimit: number;
   leaseSeconds: number;
-  recovered: { windowSeconds: number };
+  recovered: Required<NonNullable<SubscriptionLifecycleMessagePolicy['recovered']>>;
   terms: SubscriptionLifecycleTerms;
   retentionReasons: readonly string[];
   retention: { offerByReason: Readonly<Record<string, SaveOfferKind>>; defaultOffer: SaveOfferKind;
@@ -77,8 +76,8 @@ export interface SubscriptionCareConfig {
   actions: Record<'active' | 'paused' | 'cancelled' | 'whilePaymentBlocked' | 'whilePaymentExpired', readonly CareAction[]>;
   pausePresets: Choice<PausePreset>;
   rescheduleOfferDays: number;
-  dispatch: Required<NonNullable<NativeLifecycleMessagesOptions['dispatch']>>;
-  notices: Required<NonNullable<NativeLifecycleMessagesOptions['notices']>>;
+  dispatch: Required<NonNullable<SubscriptionLifecycleMessagePolicy['dispatch']>>;
+  notices: Required<NonNullable<SubscriptionLifecycleMessagePolicy['notices']>>;
 }
 export function assertSubscriptionCare(config: SubscriptionCareConfig): void {
   const positive = (value: number) => Number.isInteger(value) && value > 0 && value <= 2147483647;

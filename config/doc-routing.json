@@ -948,6 +948,15 @@
       "anchor": "#pure-contract-limits"
     },
     {
+      "id": "core-commerce-status",
+      "when": "Payment, subscription cycle and customer fulfillment status lists",
+      "paths": [
+        "packages/core/src/commerce-status/**"
+      ],
+      "doc": "packages/core/docs/guide/reference/limits.md",
+      "anchor": "#pure-contract-limits"
+    },
+    {
       "id": "core-inventory",
       "when": "Core stock and inventory contracts",
       "paths": [

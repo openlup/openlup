@@ -51,6 +51,16 @@
       "entrypoint": "dist/subscription/limits/index.d.ts",
       "snapshot": "api/subscription-limits.api.md"
     },
+    "./commerce-status": {
+      "role": "kernel",
+      "maturity": "stable",
+      "compatibilityPolicy": "stable",
+      "packageSmokeEvidence": [
+        "smoke/paymentStandalone.test.ts"
+      ],
+      "entrypoint": "dist/commerce-status/index.d.ts",
+      "snapshot": "api/commerce-status.api.md"
+    },
     "./bundle": {
       "role": "kernel",
       "maturity": "stable",

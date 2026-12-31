@@ -928,6 +928,7 @@ export * from "./seo/jsonLd.js";
 export type * from "./contracts/contactLegal.js";
 export * from "./contactLegal.js";
 export * from "./partnerAcquisitionSchemas.js";
+export type * from "./contracts/partnerAcquisition.js";
 export type * from "./contracts/conversionEvents.js";
 export * from "./conversionEvents.js";
 ```
@@ -1058,7 +1059,6 @@ export declare const partnersB2BInquirySubmitResponseSchema: z.ZodObject<{
     id: z.ZodOptional<z.ZodString>;
     skipped: z.ZodOptional<z.ZodString>;
 }, z.core.$strict>;
-export type * from "./contracts/partnerAcquisition.js";
 ```
 ## dist/marketing/prelaunchAcquisitionSchemas.d.ts
 

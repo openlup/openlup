@@ -15,5 +15,6 @@ export * from "./seo/jsonLd.js";
 export type * from "./contracts/contactLegal.js";
 export * from "./contactLegal.js";
 export * from "./partnerAcquisitionSchemas.js";
+export type * from "./contracts/partnerAcquisition.js";
 export type * from "./contracts/conversionEvents.js";
 export * from "./conversionEvents.js";

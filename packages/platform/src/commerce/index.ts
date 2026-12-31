@@ -56,6 +56,7 @@ export * from "./model/customerFulfillmentRecovery.js";
 
 export * from "./commerceReturnsPort.js";
 export * from "./orderReviewContracts.js";
+export { orderReviewFailure } from "./orderReviewFailure.js";
 export type * from "./orderReviewPorts.js";
 export * from "./orderFeedbackContracts.js";
 

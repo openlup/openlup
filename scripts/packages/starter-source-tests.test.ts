@@ -22,6 +22,19 @@ describe("starter source-only tests", () => {
     for (const call of spawn.mock.calls) expect(call[2]).toMatchObject({ cwd: "/starter", env: { PATH: "/bin" }, timeout: STARTER_SOURCE_TEST_BOUND_MS });
   });
 
+  it("surfaces nested failure locations beyond the child output preview without copying assertion values", () => {
+    const stdout = "✔ passed\n".repeat(1500) + "✖ failing tests:\n\ntest at test/extract.test.ts:1792:3\n"
+      + "  AssertionError: report-example.test.ts:123:7\n"
+      + "  actual: 'row.test.ts:1:2',\n"
+      + "  test at test/catalogue-products.test.ts:80:1\n"
+      + "      at TestContext.<anonymous> (file:///tmp/store/test/catalogue-products.test.ts:81:25)\n"
+      + "  test at test/noise.test.ts:" + "1".repeat(25_000) + ":1\n";
+    const failure = Object.assign(new Error("command failed"), { stdout });
+    const spawn = () => { throw failure; };
+    expect(() => runStarterSourceTests("/starter", ["test/extract.test.ts"], {}, { spawn }))
+      .toThrow(/^Starter source test test\/extract\.test\.ts failed at extract\.test\.ts:1792:3, catalogue-products\.test\.ts:80:1, catalogue-products\.test\.ts:81:25$/);
+  });
+
   it("names the file and its bound when one file times out", () => {
     const starter = mkdtempSync(join(tmpdir(), "starter-source-timeout-"));
     try {
