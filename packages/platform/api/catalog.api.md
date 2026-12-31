@@ -6487,52 +6487,51 @@ export declare function toSellableBundle(composition: ActiveBundleComposition, a
 ## dist/catalog/sellableSchemas.d.ts
 
 ```ts
-import { z } from "./validation.js";
 export { SELLABLE_CATALOG_CONTRACT_VERSION } from "./contracts/sellable.js";
 export type { SellableCatalogItem, SellableCatalogProfile, SellableCatalogListResponse } from "./contracts/sellable.js";
-export declare const sellableCatalogItemSchema: z.ZodObject<{
-    sku: z.ZodString;
-    title: z.ZodString;
-    unitPrice: z.ZodObject<{
-        amountMinor: z.ZodNumber;
-        currency: z.ZodString;
-    }, z.core.$strict>;
-    permittedPurchaseModes: z.ZodArray<z.ZodEnum<{
+export declare const sellableCatalogItemSchema: import("zod").ZodObject<{
+    sku: import("zod").ZodString;
+    title: import("zod").ZodString;
+    unitPrice: import("zod").ZodObject<{
+        amountMinor: import("zod").ZodNumber;
+        currency: import("zod").ZodString;
+    }, import("zod/v4/core").$strict>;
+    permittedPurchaseModes: import("zod").ZodArray<import("zod").ZodEnum<{
         one_time: "one_time";
         subscription: "subscription";
     }>>;
-}, z.core.$strict>;
-export declare const sellableCatalogProfileSchema: z.ZodObject<{
-    id: z.ZodString;
-    brand: z.ZodString;
-    country: z.ZodString;
-    currency: z.ZodString;
-    locale: z.ZodString;
-    timezone: z.ZodString;
-}, z.core.$strict>;
-export declare const sellableCatalogListResponseSchema: z.ZodObject<{
-    contractVersion: z.ZodLiteral<"catalog.sellable.v1">;
-    profile: z.ZodObject<{
-        id: z.ZodString;
-        brand: z.ZodString;
-        country: z.ZodString;
-        currency: z.ZodString;
-        locale: z.ZodString;
-        timezone: z.ZodString;
-    }, z.core.$strict>;
-    items: z.ZodArray<z.ZodObject<{
-        sku: z.ZodString;
-        title: z.ZodString;
-        unitPrice: z.ZodObject<{
-            amountMinor: z.ZodNumber;
-            currency: z.ZodString;
-        }, z.core.$strict>;
-        permittedPurchaseModes: z.ZodArray<z.ZodEnum<{
+}, import("zod/v4/core").$strict>;
+export declare const sellableCatalogProfileSchema: import("zod").ZodObject<{
+    id: import("zod").ZodString;
+    brand: import("zod").ZodString;
+    country: import("zod").ZodString;
+    currency: import("zod").ZodString;
+    locale: import("zod").ZodString;
+    timezone: import("zod").ZodString;
+}, import("zod/v4/core").$strict>;
+export declare const sellableCatalogListResponseSchema: import("zod").ZodObject<{
+    contractVersion: import("zod").ZodLiteral<"catalog.sellable.v1">;
+    profile: import("zod").ZodObject<{
+        id: import("zod").ZodString;
+        brand: import("zod").ZodString;
+        country: import("zod").ZodString;
+        currency: import("zod").ZodString;
+        locale: import("zod").ZodString;
+        timezone: import("zod").ZodString;
+    }, import("zod/v4/core").$strict>;
+    items: import("zod").ZodArray<import("zod").ZodObject<{
+        sku: import("zod").ZodString;
+        title: import("zod").ZodString;
+        unitPrice: import("zod").ZodObject<{
+            amountMinor: import("zod").ZodNumber;
+            currency: import("zod").ZodString;
+        }, import("zod/v4/core").$strict>;
+        permittedPurchaseModes: import("zod").ZodArray<import("zod").ZodEnum<{
             one_time: "one_time";
             subscription: "subscription";
         }>>;
-    }, z.core.$strict>>;
-}, z.core.$strict>;
+    }, import("zod/v4/core").$strict>>;
+}, import("zod/v4/core").$strict>;
 ```
 ## dist/catalog/sql.d.ts
 
@@ -6694,6 +6693,7 @@ export declare const CATALOG_MIGRATIONS: readonly [
 ```ts
 import { z } from "zod";
 export { z };
+export declare const catalogZod: typeof z;
 ```
 ## dist/catalog/variantCombination.d.ts
 
