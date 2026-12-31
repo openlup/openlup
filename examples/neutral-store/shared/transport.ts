@@ -13,7 +13,7 @@ export { actionPath, quoteOnDeviceClock };
 // Account pages and optional account carts share one invalidation. No account data crosses tabs.
 export const cartSessionEvent = 'openlup:cart-session-changed';
 let cartChannel: BroadcastChannel | undefined;
-function notifyCartSessionChange() {
+export function notifyCartSessionChange() {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new Event(cartSessionEvent));
   // Older tabs may still have the feature enabled after a configuration change.

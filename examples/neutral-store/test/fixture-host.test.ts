@@ -1983,7 +1983,7 @@ test('demo journey: fixture state APIs, dot-in-slug routing, data CSP, partition
   // CLI dev.mjs --serve-single-port starts once (no double-start EADDRINUSE) and serves Vite + SPA routes
   // without leaking inherited OPENLUP_DEV_DATA_MODE=fixture into preview transforms.
   const scope = childScope(t, childTestTimeoutMs);
-  const cliChild = scope.watch(process.execPath, ['--experimental-strip-types', 'dev.mjs', '--serve-single-port', '--port', '0'], {
+  const cliChild = scope.watch(process.execPath, ['--experimental-strip-types', ...useDemoStore, 'dev.mjs', '--serve-single-port', '--port', '0'], {
     cwd: root, env: { ...env, OPENLUP_DEV_DATA_MODE: 'fixture' },
   });
   let cliStderr = '';

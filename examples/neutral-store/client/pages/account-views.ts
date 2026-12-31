@@ -10,14 +10,14 @@ import type { CopyKey } from '../../owned/copy.ts';
 import { purchaseSummary } from '../../shared/checkout-browser.ts';
 import { selectionEntryPath } from '../../shared/selection-entry.ts';
 import { isRecord } from '../../shared/offer.ts';
-import { careTarget, orderFacts, refundFacts, orderTarget, readAccountData, readOrderDetail, safeAccountReturn } from '../../shared/account-client.ts';
+import { careTarget, friendlyAccountError, orderFacts, refundFacts, orderTarget, readAccountData, readOrderDetail, requestCustomerOtp, resolvePostAuthDestination, safeAccountReturn, verifyCustomerOtp } from '../../shared/account-client.ts';
 import type { PortalSubscription } from '../../shared/renewal-config.ts';
 import { isPolish, routes } from '../../shared/routes.ts';
 import { returnForm } from './destinations.ts';
 import { downloadInvoice } from '../invoice-download.ts';
 import { el, link, append, button } from '../dom.ts';
 import { buyerCopy, buyerStatuses, dateText, invoiceView, orderView, recordView, showsDiagnostics, statusText } from '../buyer-view.ts';
-import { actionForm, lockGroup, nativeActions, oneAtATime, readPanel, refusal, type FieldSpec, type FormSend } from '../forms.ts';
+import { actionForm, field, lockGroup, nativeActions, oneAtATime, readPanel, refusal, type FieldSpec, type FormSend } from '../forms.ts';
 
 export function invoicesPage(context: PageContext): HTMLElement {
   const back = link(context.t('account'), routes.account[context.locale]);
@@ -286,18 +286,152 @@ export function addressOutcomeMessage(value: unknown): CopyKey | undefined {
 }
 
 export function authPage(context: PageContext): HTMLElement {
-  return el('div', {}, el('h1', {}, context.t('signIn')),
-    el('p', {}, context.t('signInBody')),
-    actionForm(context, {
-      operation: 'auth.request', submit: 'sendSignIn', success: 'codeRequested',
-      fields: [{ name: 'email', maxLength: context.config.purchase.inputLimits.email, label: 'email', type: 'email', demo: 'customer@example.test' }],
-    }),
-    actionForm(context, {
-      operation: 'auth.verify', submit: 'verifyOtp',
-      onSuccess: () => { if (currentRecoveryToken()) context.navigate(routes.repair[context.locale]);
-        else { const path = context.query.get('returnTo'); context.navigate(path && (path === routes.account[context.locale] || path.startsWith(routes.account[context.locale] + '?')) ? path : routes.account[context.locale]); } },
-      fields: [{ name: 'token', label: 'otp', type: 'password', maxLength: 43 }],
-    }),
+  const pl = isPolish(context.locale);
+  const customerOtpEnabled = context.capabilities?.auth.customerOtp ?? true;
+  const socialProviders = context.capabilities?.auth.socialProviders ?? [];
+  const nextDestination = () => resolvePostAuthDestination(context.locale, context.query.get('returnTo'), currentRecoveryToken());
+  const finish = () => { context.navigate(nextDestination()); };
+  const sendOtpLabel = pl ? 'Wyślij 6-cyfrowy kod logowania' : 'Send 6-digit sign-in code';
+  const otpSent = pl
+    ? 'Jeśli istnieje konto dla tego adresu, wysłano 6-cyfrowy kod (ważny 10 minut).'
+    : 'If an account exists for that email, a 6-digit code was sent (valid for 10 minutes).';
+  const otpLocked = pl
+    ? 'Zbyt wiele błędnych prób. Odczekaj przed wygenerowaniem nowego kodu.'
+    : 'Too many incorrect attempts. Request a new code after waiting.';
+  let primaryEmailInput: HTMLInputElement | undefined;
+  const fallbackEmail = { current: undefined as HTMLInputElement | undefined };
+
+  let otpSection: HTMLElement | null = null;
+  if (customerOtpEnabled) {
+    const otpStatus = el('p', { class: 'notice', 'data-otp-status': '', role: 'status', 'aria-live': 'polite' });
+    otpStatus.hidden = true;
+    const showOtpMessage = (text: string, isError: boolean) => {
+      otpStatus.className = isError ? 'refusal' : 'notice';
+      otpStatus.setAttribute('role', isError ? 'alert' : 'status');
+      otpStatus.textContent = text;
+      otpStatus.hidden = false;
+    };
+    const emailItem = field(context, {
+      name: 'email', maxLength: context.config.purchase.inputLimits.email, label: 'email', type: 'email',
+      autocomplete: 'email', anchor: storefrontAnchor.field.email, demo: 'customer@example.test',
+      onEdit: value => { if (fallbackEmail.current) fallbackEmail.current.value = value; },
+    });
+    primaryEmailInput = emailItem.control as HTMLInputElement;
+    const sendOtpButton = el('button', { type: 'submit', [storefrontAnchor.attribute.action]: storefrontAnchor.action.sign_in }, sendOtpLabel);
+    let cooldownTimer: number | undefined;
+    let cooldownLeft = 0;
+    context.onDispose(() => { if (cooldownTimer !== undefined) window.clearTimeout(cooldownTimer); });
+    const tickCooldown = () => {
+      if (cooldownLeft <= 0) {
+        sendOtpButton.disabled = false;
+        sendOtpButton.textContent = sendOtpLabel;
+        return;
+      }
+      sendOtpButton.disabled = true;
+      sendOtpButton.textContent = `${pl ? 'Ponowne wysłanie za' : 'Send a new code in'} ${cooldownLeft}s`;
+      cooldownLeft -= 1;
+      cooldownTimer = window.setTimeout(tickCooldown, 1000);
+    };
+    const codeItem = field(context, {
+      name: 'code', label: { label: pl ? 'Kod 6-cyfrowy' : '6-digit code' }, type: 'text',
+      maxLength: 6, pattern: '\\d{6}', autocomplete: 'one-time-code',
+    });
+    const codeInput = codeItem.control as HTMLInputElement;
+    codeInput.setAttribute('inputmode', 'numeric');
+    codeInput.addEventListener('input', () => { codeInput.value = codeInput.value.replace(/\D/gu, '').slice(0, 6); });
+    const verifyOtpButton = el('button', { type: 'submit' }, pl ? 'Zweryfikuj 6-cyfrowy kod' : 'Verify 6-digit code');
+    const verifyOtpForm = el('form', { class: 'action-form', 'data-otp-verify-form': '' },
+      codeItem.wrapper, el('div', { class: 'actions' }, verifyOtpButton));
+    verifyOtpForm.hidden = true;
+    const requestOtpForm = el('form', { class: 'action-form', 'data-otp-request-form': '' },
+      emailItem.wrapper, el('div', { class: 'actions' }, sendOtpButton));
+    otpSection = el('section', { class: 'panel', 'data-testid': 'customer-otp-auth' }, otpStatus, requestOtpForm, verifyOtpForm);
+    requestOtpForm.addEventListener('submit', event => {
+      event.preventDefault();
+      if (sendOtpButton.disabled || !requestOtpForm.isConnected || !requestOtpForm.reportValidity()) return;
+      sendOtpButton.disabled = true;
+      void requestCustomerOtp(primaryEmailInput!.value.trim()).then(result => {
+        if (!otpSection?.isConnected) return;
+        if (result.ok) {
+          showOtpMessage(otpSent, false);
+          verifyOtpForm.hidden = false;
+          sendOtpButton.removeAttribute(storefrontAnchor.attribute.action);
+          verifyOtpButton.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.sign_in);
+          if (cooldownTimer !== undefined) window.clearTimeout(cooldownTimer);
+          cooldownLeft = 30;
+          tickCooldown();
+        } else {
+          sendOtpButton.disabled = false;
+          showOtpMessage(result.status === 429 && result.retryAfterSeconds
+            ? `${otpLocked} (${result.retryAfterSeconds}s)`
+            : friendlyAccountError(result.code, context.locale), true);
+        }
+      }).catch(() => {
+        if (!otpSection?.isConnected) return;
+        sendOtpButton.disabled = false;
+        showOtpMessage(friendlyAccountError('starter_transport_unavailable', context.locale), true);
+      });
+    });
+    verifyOtpForm.addEventListener('submit', event => {
+      event.preventDefault();
+      if (verifyOtpForm.hidden || verifyOtpButton.disabled || !verifyOtpForm.isConnected || !verifyOtpForm.reportValidity()) return;
+      verifyOtpButton.disabled = true;
+      void verifyCustomerOtp(primaryEmailInput!.value.trim(), codeInput.value.trim()).then(result => {
+        if (!otpSection?.isConnected) return;
+        if (result.ok) {
+          finish();
+        } else {
+          verifyOtpButton.disabled = false;
+          showOtpMessage(result.code === 'otp_locked' ? otpLocked : friendlyAccountError(result.code, context.locale), true);
+        }
+      }).catch(() => {
+        if (!otpSection?.isConnected) return;
+        verifyOtpButton.disabled = false;
+        showOtpMessage(friendlyAccountError('starter_transport_unavailable', context.locale), true);
+      });
+    });
+  }
+
+  const socialSection = socialProviders.length > 0
+    ? el('section', { class: 'panel', 'data-testid': 'customer-social-auth' },
+      el('h2', {}, pl ? 'Kontynuuj z połączonym kontem' : 'Continue with a connected account'),
+      el('div', { class: 'actions' }, ...socialProviders.map(provider => el('a', {
+        class: 'button-link secondary',
+        href: `/api/auth/oauth/${encodeURIComponent(provider.id)}/start?next=${encodeURIComponent(nextDestination())}`,
+      }, provider.label))))
+    : null;
+
+  const fallbackRequestForm = actionForm(context, {
+    operation: 'auth.request', submit: 'sendSignIn', success: 'codeRequested',
+    fields: [{
+      name: 'email', maxLength: context.config.purchase.inputLimits.email,
+      label: customerOtpEnabled ? { label: pl ? 'Adres e-mail dla linku logowania' : 'Email for sign-in link' } : 'email',
+      type: 'email',
+      ...(customerOtpEnabled ? {} : { demo: 'customer@example.test', anchor: storefrontAnchor.field.email }),
+      onEdit: value => { if (primaryEmailInput) primaryEmailInput.value = value; },
+    }],
+  });
+  fallbackEmail.current = fallbackRequestForm.querySelector<HTMLInputElement>('input[name="email"]') ?? undefined;
+  const fallbackVerifyForm = actionForm(context, {
+    operation: 'auth.verify', submit: 'verifyOtp',
+    ...(customerOtpEnabled ? {} : { submitAnchor: storefrontAnchor.action.sign_in }),
+    onSuccess: finish,
+    fields: [{ name: 'token', label: 'otp', type: 'password', maxLength: 43 }],
+  });
+  const tokenFallback = customerOtpEnabled
+    ? el('details', { class: 'panel', open: true },
+      el('summary', {}, pl ? 'Lub zaloguj się tokenem bezpośrednim' : 'Or sign in with a direct token'),
+      fallbackRequestForm, fallbackVerifyForm)
+    : el('div', {}, fallbackRequestForm, fallbackVerifyForm);
+
+  return el('div', {},
+    el('h1', {}, context.t('signIn')),
+    el('p', {}, customerOtpEnabled
+      ? (pl ? 'Wpisz swój adres e-mail, aby otrzymać 6-cyfrowy kod logowania.' : 'Enter your email address to receive a 6-digit sign-in code.')
+      : (pl ? 'Wpisz swój adres e-mail, aby otrzymać kod logowania.' : 'Enter your email address to receive a sign-in code.')),
+    otpSection,
+    socialSection,
+    tokenFallback,
     nativeActions(context, ['N10']));
 }
 

@@ -983,7 +983,7 @@ type BuildIdentity = {
 export async function storefrontBuildIdentity(root: string, proof: StorefrontProof, staticRoot?: string, tier: ProofTier = defaultTier): Promise<BuildIdentity> {
   const identity = await observeStorefrontBuild(root, proof.digest, staticRoot, tier, proof.client);
   if (!identity.build.clients.length) {
-    throw unavailableBuild(`The client build ${clientRoot} is missing.`, 'Run `npm run build` in the application.', tier);
+    throw unavailableBuild(`The client build ${proof.client?.outputPath ?? clientRoot} is missing.`, 'Run `npm run build` in the application.', tier);
   }
   return identity;
 }
@@ -993,7 +993,7 @@ function unavailableBuild(observed: string, fix: string, tier: ProofTier) {
     'A verdict names the exact build it proved: the installed packages and the served client.', fix, tierRecheck(tier));
 }
 
-/** An unbuilt default client is an absent observation. A supplied static root must be a readable build. */
+/** An unbuilt client is an absent observation. A supplied static root must be a readable build. */
 export async function observeStorefrontBuild(root: string, proofFile: string | null, staticRoot?: string, tier: ProofTier = defaultTier, unit?: ClientUnit): Promise<BuildIdentity> {
   let lock: { packages?: Record<string, { integrity?: unknown }> } = {};
   try { lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8')); } catch { /* No lock: no integrity. */ }
@@ -1009,8 +1009,14 @@ export async function observeStorefrontBuild(root: string, proofFile: string | n
   let builds: Awaited<ReturnType<typeof inspectClientBuilds>>;
   if (unit && staticRoot) throw refusal('starter_client_static_root_conflict', proofPath, 'The proof has both host.client and --static-root.',
     'Each proof uses one routing declaration.', 'Remove --static-root to prove the declared client.', tierRecheck(tier));
-  if (unit) builds = await inspectClientBuilds(join(root, clientRoot), unit);
-  else {
+  if (unit) {
+    try {
+      builds = await inspectClientBuilds(join(root, clientRoot), unit);
+    } catch (error) {
+      if ((error as { code?: string })?.code !== 'starter_static_root_invalid') throw error;
+      builds = [];
+    }
+  } else {
     try {
       const build = await inspectClientBuild(staticRoot ?? join(root, clientRoot), 'managed', Boolean(staticRoot));
       builds = build ? [build] : [];

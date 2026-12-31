@@ -61,7 +61,7 @@ function buyerFields(config: StoreConfig) {
     { name: 'line2', label: 'Address line 2', autoComplete: 'address-line2', anchor: field.address_line2, maxLength: limits.text, optional: true },
     { name: 'city', label: 'City', autoComplete: 'address-level2', anchor: field.city, maxLength: limits.text },
     ...(region ? [{ name: 'subdivisionCode', label: 'State or region', autoComplete: 'address-level1', anchor: field.address_region,
-      maxLength: 16, pattern: '^[A-Z0-9-]{1,16}$', optional: config.market.country !== 'US' }] : []),
+      maxLength: 16, pattern: '^[A-Z0-9\\-]{1,16}$', optional: config.market.country !== 'US' }] : []),
     { name: 'postalCode', label: 'Postal code', autoComplete: 'postal-code', anchor: field.postal_code, maxLength: limits.postalCode },
   ] as const;
 }
