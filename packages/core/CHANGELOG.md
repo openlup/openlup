@@ -10,6 +10,31 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.27.0]
+
+- Publishable on the npm `latest` dist-tag as `1.27.0`, from tag
+  `openlup-core-v1.27.0`.
+
+- New stores use a type-only entry for the checked store brief.
+
+Migration: Upgrade the starter and Platform together. Existing stores can keep their imports. The upgrade preserves `owned/store.config.ts`, `owned/brief-store.ts` and `owned/brief.ts`. If a file still matches the previous template, you can replace it with its new counterpart. For a customized store, keep your settings and change only the `StoreBrief` type import to `@openlup/platform/lifecycle/contracts` if you want the smaller entry. For a generated `owned/brief.ts`, keep the file and let the next explicit `./lifecycle up --brief <file>` write the import. Existing startup checks still refuse changes to stored brief fields. No new startup refusal or installed policy update is required.
+
+- Import `MAX_CADENCE_DAYS` from `@openlup/core/subscription/limits` to check a cadence without loading the subscription engine.
+
+Migration: Existing imports from `@openlup/core/subscription` keep working. Switch browser code to the smaller entry after upgrading Core. The accepted range is unchanged.
+
+- Use `@openlup/core/catalog/identifiers` for catalogue identifier validation without loading quantity or subscription logic.
+
+Migration: Existing `@openlup/core/catalog` imports keep working. Browser code can use the smaller entry after upgrading Core. The accepted formats stay the same.
+
+- Catalog quantity types are available without catalog operations.
+
+Migration: Existing imports from `@openlup/core/catalog` keep working. For types alone, use `import type` from experimental `@openlup/core/catalog/quantities`. Keep conversions and validation on the original path.
+
+- Browser clients can read the payment intent, payment attempt, customer payment failure, subscription lifecycle, stored subscription, subscription cycle and customer fulfillment status lists from `@openlup/core/commerce-status`. The lists do not determine which transitions are allowed.
+
+Migration: The existing payment, subscription and fulfillment exports keep working. Upgrade Core and Platform together before using the smaller entry. The accepted values and payment retry rules stay the same.
+
 ## [1.26.0]
 
 - Publishable on the npm `latest` dist-tag as `1.26.0`, from tag
@@ -34,22 +59,3 @@ Migration: Keep owned files. Plan and rehearse the upgrade before applying it, t
 - Add an optional US tax-exclusive test renewal check to the starter job. Collection stays manual unless the owner supplies the exact test rail, exclusive collection policy and current fiscal evidence.
 
 Migration: Apply the sale and dispatch forwards and update the worker, payment ingress and tax processor together before considering opt-in. For pristine starters use the candidate `owned/settings-host.ts` and `owned/renewal.config.ts`. For customized starters keep your files and copy the `renewal.usSaleRetry` entry from the candidate settings host. Omit `usSaleRetry` or set it to false in your renewal configuration. Verify the file value with `openlup settings --app ./owned/settings-host.ts show renewal.usSaleRetry --json`. No installed policy write is required. Existing startup refusals for invalid renewal settings and missing provider bindings still apply. A missing test owner, unsupported database or absent evidence leaves declined renewals manual. Never enable this during upgrade.
-
-## [1.24.0]
-
-- Publishable on the npm `latest` dist-tag as `1.24.0`, from tag
-  `openlup-core-v1.24.0`.
-
-Extend `StorefrontReadinessObservation` in `@openlup/core/readiness` with optional `providers` and `readinessMeta` fields so hosts can report requested vs effective providers, recurring work, target qualification, commercial profile exclusions, digest-bound proof metadata, and sellable stock observations.
-
-Migration: no action required; all added fields on `StorefrontReadinessObservation` are optional.
-
-Preserve `1.23.0` brief-store `owned/` files (`owned/brief.ts`, `owned/brief-store.ts`, `owned/store.config.ts`, `owned/settings-host.ts`) across upgrades without overwriting store-owned edits. Existing `1.23.0` briefs continue to typecheck, reapply, and enforce unbound external provider refusals automatically in both full-starter and thin-skeleton (`_managed/`) layouts.
-
-For the full starter, keep your local files during managed apply. Before running the 1.24.0 suite or using the new defaults, compare each of `owned/acquisition-policy.ts` (US EIN), `owned/brief-store.ts` (purchase modes and tax) and `owned/store.config.ts` (briefs without demo supplements) against clean 1.23.0 and 1.24.0 starters. Take the new version only for unchanged defaults. For local edits, use 1.23.0 as the three-way merge base. Resolve all conflicts and review policy and theme changes before saving any file. Keep your brief and settings. Run the starter tests and typecheck after installing the new set.
-
-Existing brief fields remain supported. If you adopt newer brief fields (`offer.leadingMode: "subscription"`, per-product `oneTime: false`, `tax.mode: "us_exclusive_test_table"`, custom `returns`, or `operator.email`), update `storeFromBrief()` in `owned/brief-store.ts` (full starter) or the merged `storeFromBrief()` / `store.config.ts` configuration in `owned/store.config.ts` alongside `owned/policies.ts` and root `owned/brief.ts` (thin skeleton) to project them onto `StoreConfig`. To manage policies directly in PostgreSQL with `openlup settings apply`, set `policyAuthority: 'database'` in `owned/store.config.ts` and (in full-starter layouts) forward `policyAuthority: resolvePolicyAuthority(config)` from `owned/settings-host.ts`.
-
-### Starter application (examples/neutral-store)
-
-Unify the managed `AGENTS.md` rules block across `@openlup/core`, the adopter kit, the starter template, and the thin skeleton extractor; add a one-page goal-to-command map (`docs/guide/start/goal-to-command-map.md`) and bundled store configuration skill (`skills/openlup-configure-store/SKILL.md`); emit `.mcp.json` on starter extraction with the three read-only MCP servers (`openlup-context`, `openlup-settings`, `openlup-recipe`); print the absolute target path when `extract.mjs` writes outside the working directory; and report unmounted `storeJobs` clearly in `openlup jobs doctor`.

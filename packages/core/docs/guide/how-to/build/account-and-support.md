@@ -10,14 +10,14 @@ routes and operator routes separately authorized.
 
 Use `@openlup/platform/account-support` for runtime composition and
 `@openlup/platform/account-support/contracts` for browser-shareable types.
-See the [runtime API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/account-support.api.md) and
-[contracts API report](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/api/account-support-contracts.api.md)
+See the [runtime API report](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/platform/api/account-support.api.md) and
+[contracts API report](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/platform/api/account-support-contracts.api.md)
 for their inventories. Contribution descriptors come from
 `@openlup/platform/composition`. Owner DTOs retain generic frozen money and
 private extensions.
 
 For the declared selection boundary, consult the
-[package reference](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/packages/platform/AGENTS.md#subpath-maturity).
+[package reference](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/packages/platform/AGENTS.md#subpath-maturity).
 
 ## Bind reads to the customer
 
@@ -173,12 +173,12 @@ profile does not select it for checkout.
 
 Select the mutation port as the self-service facade's `profile` lane. It also
 supplies `requestInvoiceCorrection` and metadata-only `readEvents` for the
-recent events within the [mutation port's read bound](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#customer-account-events-and-mutations). Profile names collapse whitespace; empty or null clears a
+recent events within the [mutation port's read bound](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#customer-account-events-and-mutations). Profile names collapse whitespace; empty or null clears a
 field, and omission preserves it. Email is not an editable field. Your phone
 policy supplies the calling prefix and must preserve the native phone shape.
 
 The schema policy may narrow the native text and collection limits, but cannot
-widen them. Consult the [mutation schema contract](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#customer-account-events-and-mutations)
+widen them. Consult the [mutation schema contract](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#customer-account-events-and-mutations)
 for the exact bounds and phone shape. Invalid policy construction throws
 `customer_account_policy_invalid`.
 
@@ -208,7 +208,7 @@ signatures require no driver types. Tax-ID format and checksum validation are
 delegated to the caller-supplied `BillingProfileTaxPolicy` (normalized non-empty
 text within the fixed schema length limits; no hardcoded 10-digit checksum is
 enforced natively). Exact validation belongs to the
-[billing schema contract](https://github.com/openlup/openlup/blob/openlup-core-v1.26.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#customer-billing-profiles-and-frozen-invoice-buyers). Client-supplied
+[billing schema contract](https://github.com/openlup/openlup/blob/openlup-core-v1.27.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#customer-billing-profiles-and-frozen-invoice-buyers). Client-supplied
 `companyVerificationLevel` (`registry_verified`, `provider_verified`),
 `companyIdentitySource`, and `companyIdentityEvidenceHash` are coerced to
 `manual_unverified` with `null` source and evidence hash on self-service
