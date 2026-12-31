@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { checkoutOwnerLogin } from "../catalog.js";
 import { rdsAuthorityRoles, rdsControlRoles } from "../rdsControlRoles.js";
+import { renderControlRoles } from "../renderControlRoles.js";
 import { selectedCatalogRowsPayloadForQualifiedInstall } from "../selectedCatalogProjection.js";
 import { checkCheckoutOwner, observeCheckoutCatalog, type CheckedCatalog } from "./checkoutOwner.js";
 import {
@@ -39,8 +40,10 @@ function refuse(code: string): never {
 export function assertQualifiedAdminPostgresSelection(input: QualifiedAdminPostgresInstallation): void {
   if (!input || typeof input !== "object" || Array.isArray(input)) refuse("invalid_selection");
   if (input.generation !== "qualified-admin" || !["installer-managed", "operator-provisioned"].includes(input.roleMode)) refuse("invalid_selection");
+  const hasProviderTargetLayout = input.target === "rds" && input.layout === "serial-cluster"
+    || isRenderManagedProfile(input);
   const keys = ["generation", "roleMode", "migrationLogin", "bootstrapLogin", "runtimeLogin", "restoreLogin",
-    ...(input.target === "rds" && input.layout === "serial-cluster" ? ["target", "layout"] : []),
+    ...(hasProviderTargetLayout ? ["target", "layout"] : []),
     ...(input.roleMode === "operator-provisioned" ? ["operatorLogin"] : []),
     ...(input.trustedControlPlane === undefined ? [] : ["trustedControlPlane"])].sort();
   if (JSON.stringify(Object.keys(input).sort()) !== JSON.stringify(keys)) refuse("invalid_selection_keys");
@@ -50,6 +53,7 @@ export function assertQualifiedAdminPostgresSelection(input: QualifiedAdminPostg
   if (names.some(name => typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(name)
     || name.toUpperCase() === "PUBLIC" || name.startsWith("pg_") || groups.includes(name as typeof groups[number]))) refuse("invalid_principal_name");
   if (new Set(names).size !== names.length) refuse("principal_alias_not_permitted");
+  if (isRenderManagedProfile(input) && input.trustedControlPlane === undefined) refuse("invalid_control_plane_declaration");
   if (input.trustedControlPlane !== undefined) {
     const plane = input.trustedControlPlane;
     if (Array.isArray(plane?.roleNames) && plane.roleNames.includes(checkoutOwnerLogin)) checkoutLoginUnready("Use distinct trusted control-plane principals.");
@@ -58,8 +62,89 @@ export function assertQualifiedAdminPostgresSelection(input: QualifiedAdminPostg
       || !Array.isArray(plane.roleNames) || plane.roleNames.length === 0 || plane.roleNames.length > 64
       || plane.roleNames.some(name => typeof name !== "string" || !SAFE_NAME.test(name)
         || name.toUpperCase() === "PUBLIC" || name.startsWith("pg_") || groups.includes(name as typeof groups[number])
-        || names.includes(name)) || new Set(plane.roleNames).size !== plane.roleNames.length) refuse("invalid_control_plane_declaration");
+        || names.includes(name)) || new Set(plane.roleNames).size !== plane.roleNames.length
+      || isRenderManagedProfile(input)
+        && (!plane.roleNames.includes("postgres") || plane.roleNames.some(name => !renderControlRoles.includes(name)))) refuse("invalid_control_plane_declaration");
   }
+}
+
+function isRenderManagedProfile(selection: QualifiedAdminPostgresInstallation): boolean {
+  return selection.target === "render" && selection.layout === "managed-pg16";
+}
+
+function isRenderStockMonitorMembership(selection: QualifiedAdminPostgresInstallation, clusterRootLogin: string, a: Record<string, unknown>): boolean {
+  return isRenderManagedProfile(selection)
+    && selection.trustedControlPlane?.roleNames.includes("datadog") === true
+    && a.memberRole === "datadog"
+    && a.grantorRole === clusterRootLogin
+    && a.grantedRole === "pg_monitor"
+    && a.adminOption === false
+    && a.inheritOption === true
+    && a.setOption === true;
+}
+
+function isRenderCreatorAdminMembership(selection: QualifiedAdminPostgresInstallation, clusterRootLogin: string, a: Record<string, unknown>): boolean {
+  if (!isRenderManagedProfile(selection)) return false;
+  const managedLogins = selection.roleMode === "operator-provisioned"
+    ? [selection.migrationLogin, selection.runtimeLogin, selection.operatorLogin]
+    : [selection.migrationLogin, selection.runtimeLogin];
+  return a.memberRole === selection.bootstrapLogin
+    && a.grantorRole === clusterRootLogin
+    && a.adminOption === true
+    && a.inheritOption === false
+    && a.setOption === false
+    && managedLogins.includes(String(a.grantedRole));
+}
+
+const renderDefaultPrivilegeClasses = new Set(["relation", "sequence", "routine", "type"]);
+
+function isRenderStockDefaultPrivilege(selection: QualifiedAdminPostgresInstallation, clusterRootLogin: string, a: Record<string, unknown>): boolean {
+  if (!isRenderManagedProfile(selection)) return false;
+  if (a.ownerRole !== clusterRootLogin || a.grantor !== clusterRootLogin || a.isGrantable !== false) return false;
+  if (a.schema !== null && a.schema !== "public") return false;
+  const objectClass = String(a.objectClass);
+  if (!renderDefaultPrivilegeClasses.has(objectClass)) return false;
+  if (a.grantee === selection.bootstrapLogin || a.grantee === clusterRootLogin) return true;
+  return a.grantee === "PUBLIC"
+    && (objectClass === "routine" && a.privilege === "execute"
+      || objectClass === "type" && a.privilege === "usage");
+}
+
+function renderDefaultAclExtensionMembers(
+  rows: readonly CatalogRow[],
+  selection: QualifiedAdminPostgresInstallation,
+  clusterRootLogin: string,
+  extensionMembers: ReadonlySet<string>,
+): ReadonlySet<string> {
+  if (!isRenderManagedProfile(selection) || extensionMembers.size === 0) return new Set();
+  const candidates = new Map<string, "function" | "type">();
+  const acls = new Map<string, string[]>();
+  for (const row of rows) {
+    const a = attributes(row);
+    if ((row.kind === "function" || row.kind === "type") && row.schema === "public"
+      && a.owner === clusterRootLogin && a.aclStored === true) {
+      const key = stable([row.kind, row.schema, row.name, row.arguments]);
+      if (extensionMembers.has(key)) candidates.set(key, row.kind);
+    } else if (row.kind === "acl-grant") {
+      const target = a.targetIdentity as Record<string, unknown> | undefined;
+      if (!target || typeof target !== "object") continue;
+      const key = stable([target.kind, target.schema, target.name, target.arguments]);
+      if (!extensionMembers.has(key)) continue;
+      const list = acls.get(key) ?? [];
+      list.push(stable([a.targetClass, a.grantor, a.grantee, a.privilege, a.isGrantable, a.aclOrigin]));
+      acls.set(key, list);
+    }
+  }
+  const normalized = new Set<string>();
+  for (const [key, kind] of candidates) {
+    const targetClass = kind === "function" ? "routine" : "type";
+    const privilege = kind === "function" ? "execute" : "usage";
+    const expected = ["PUBLIC", clusterRootLogin, selection.bootstrapLogin]
+      .map(grantee => stable([targetClass, clusterRootLogin, grantee, privilege, false, "stored"])).sort();
+    const observed = (acls.get(key) ?? []).sort();
+    if (stable(observed) === stable(expected)) normalized.add(key);
+  }
+  return normalized;
 }
 
 function isRdsStockControlPlaneRole(selection: QualifiedAdminPostgresInstallation, name: string): boolean {
@@ -140,7 +225,7 @@ export function expectedQualifiedAdminMemberships(input: QualifiedAdminPostgresI
 // The new strict session/projector uses these rows only after actual role flags,
 // owner, lock, defaults, DDL/replication and canonical visibility have been checked.
 // The importer temporary edge is never a committed-prefix state: its unit is atomic.
-type AdminCheckedCatalog = CheckedCatalog & { phase: AdminPrefixPhase; clusterRootLogin: string };
+type AdminCheckedCatalog = CheckedCatalog & { phase: AdminPrefixPhase; clusterRootLogin: string; renderExtensionMembers: ReadonlySet<string> };
 
 function assertAdminFlags(row: CatalogRow | undefined, createRole: boolean): void {
   if (!row) refuse("required_role_missing");
@@ -195,25 +280,44 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
     || selection.trustedControlPlane === undefined && facts.bootstrap_login !== selection.bootstrapLogin) refuse("actual_login_or_owner_mismatch");
   if (typeof facts.server_version_num !== "number" || Math.trunc(facts.server_version_num / 10_000) !== 16) refuse("postgresql_16_required");
   if (facts.session_lock_held !== true) refuse("migration_session_lock_not_held");
-  if (facts.default_privileges_exist !== false) refuse("canonical_default_privileges_required");
+  if (facts.default_privileges_exist !== false && !isRenderManagedProfile(selection)) refuse("canonical_default_privileges_required");
   if (facts.runtime_setting !== selection.runtimeLogin || facts.restore_setting !== selection.restoreLogin
     || facts.mode_setting !== selection.roleMode) refuse("startup_binding_mismatch");
   const operator = selection.roleMode === "operator-provisioned" ? selection.operatorLogin : "";
-  const extra = (await client.query<{ operator_setting: string | null; acquisition_public_create: boolean; import_unsafe: boolean }>(String.raw`
+  const extra = (await client.query<{ operator_setting: string | null; acquisition_public_create: boolean; import_unsafe: boolean; outside_default_acl: boolean }>(String.raw`
     SELECT pg_catalog.current_setting('openlup.qualified.operator_login',true) AS operator_setting,
       COALESCE((SELECT pg_catalog.has_schema_privilege(r.oid,'public','CREATE') FROM pg_catalog.pg_roles r
         WHERE r.rolname OPERATOR(pg_catalog.=) 'platform_acquisition_owner'),false) AS acquisition_public_create,
       COALESCE((SELECT pg_catalog.has_database_privilege(r.oid,pg_catalog.current_database(),'CREATE')
         OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE pg_catalog.has_schema_privilege(r.oid,n.oid,'CREATE'))
         OR pg_catalog.has_parameter_privilege(r.oid,'session_replication_role','SET,ALTER SYSTEM')
-        FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) 'openlup_retained_import_owner'),false) AS import_unsafe`)).rows[0];
+        FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) 'openlup_retained_import_owner'),false) AS import_unsafe,
+      EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl d LEFT JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) d.defaclnamespace
+        WHERE d.defaclrole OPERATOR(pg_catalog.<>) 10
+          OR d.defaclnamespace OPERATOR(pg_catalog.<>) 0 AND (n.nspname IS NULL OR n.nspname OPERATOR(pg_catalog.<>) 'public')
+          OR d.defaclobjtype OPERATOR(pg_catalog.<>) ALL(ARRAY['r','S','f','T']::pg_catalog."char"[])
+          OR pg_catalog.cardinality(d.defaclacl) OPERATOR(pg_catalog.=) 0) AS outside_default_acl`)).rows[0];
   if (!extra || (extra.operator_setting ?? "") !== operator || extra.acquisition_public_create !== phase.acquisitionExecutionOpen
     || extra.import_unsafe !== false) refuse("owner_window_or_operator_transport_invalid");
+  if (extra.outside_default_acl !== false) refuse("canonical_default_privileges_required");
   if (facts.ledger_exists !== true && facts.ledger_exists !== false) refuse("malformed_ledger_observation");
   if (facts.ledger_exists === true && (applied.length === 0 || facts.ledger_owner !== selection.migrationLogin)) refuse("empty_or_differently_owned_ledger");
   const observation = await observeCheckoutCatalog(client, selection);
   const { catalog: rows } = observation;
-  const checkout = checkCheckoutOwner(observation, applied, selection.migrationLogin);
+  const clusterRootLogin = String(facts.bootstrap_login);
+  if (isRenderManagedProfile(selection) && clusterRootLogin !== "postgres") refuse("control_plane_root_undeclared");
+  const extensionMembers = selection.trustedControlPlane ? await trustedExtensionMembers(client) : new Set<string>();
+  const renderExtensionMembers = renderDefaultAclExtensionMembers(rows, selection, clusterRootLogin, extensionMembers);
+  const renderExtensionRoutines = new Set<string>();
+  for (const row of rows) {
+    if (row.kind !== "function" || row.schema !== "public") continue;
+    const a = attributes(row);
+    if (a.securityDefiner !== false) continue;
+    if (renderExtensionMembers.has(stable([row.kind, row.schema, row.name, row.arguments]))) {
+      renderExtensionRoutines.add(`${row.schema}.${row.name}(${row.arguments.join(",")})`);
+    }
+  }
+  const checkout = checkCheckoutOwner(observation, applied, selection.migrationLogin, renderExtensionRoutines);
   if (facts.replication_role !== "origin" || facts.runtime_unsafe !== false || facts.restore_unsafe !== false
     || facts.unsafe_replication_default !== false) refuse("runtime_persistent_ddl_or_replication_unsafe");
   selectedCatalogRowsPayloadForQualifiedInstall(rows);
@@ -237,7 +341,7 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
     ...(operator ? [operator] : []), ...(checkout.state !== "absent" ? [checkoutOwnerLogin] : [])]);
   const controlPlaneNames = new Set(selection.trustedControlPlane?.roleNames ?? []);
   if (selection.trustedControlPlane && facts.bootstrap_login !== selection.bootstrapLogin
-    && !controlPlaneNames.has(String(facts.bootstrap_login))) refuse("control_plane_root_undeclared");
+    && !controlPlaneNames.has(clusterRootLogin)) refuse("control_plane_root_undeclared");
   for (const name of controlPlaneNames) if (!roles.has(name)) refuse("control_plane_role_missing");
   const elevatedControlPlaneNames = new Set([...controlPlaneNames].filter(name => {
     const a = attributes(roles.get(name)!);
@@ -249,7 +353,7 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
     if (name.startsWith("pg_") || ["superuser", "createRole", "createDb", "replication", "bypassRls"].some(key => a[key] !== false)) refuse("outside_role_has_host_authority");
   }
   const expected = expectedQualifiedAdminMemberships(selection, phase,
-    selection.trustedControlPlane ? String(facts.bootstrap_login) : selection.bootstrapLogin);
+    selection.trustedControlPlane ? clusterRootLogin : selection.bootstrapLogin);
   const actual: AdminObservedMembership[] = [];
   let trustedBootstrapMemberships = 0;
   for (const row of rows.filter(row => row.kind === "role-membership")) {
@@ -261,6 +365,8 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
     }
     if (isRdsStockControlPlaneRole(selection, String(a.memberRole)) && isRdsStockControlPlaneRole(selection, String(a.grantorRole))
       && PREDEFINED.includes(String(a.grantedRole))) continue;
+    if (isRenderStockMonitorMembership(selection, clusterRootLogin, a)) continue;
+    if (isRenderCreatorAdminMembership(selection, clusterRootLogin, a)) continue;
     if (protectedNames.has(String(a.grantedRole)) || protectedNames.has(String(a.memberRole))) actual.push({
       grantedRole: String(a.grantedRole), memberRole: String(a.memberRole), grantorRole: String(a.grantorRole),
       adminOption: a.adminOption as boolean, inheritOption: a.inheritOption as boolean, setOption: a.setOption as boolean,
@@ -268,25 +374,31 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
     else if (protectedNames.has(String(a.grantorRole)) && a.grantorRole !== selection.bootstrapLogin
       && a.grantorRole !== selection.migrationLogin && a.grantorRole !== operator) refuse("protected_grantor_has_outside_edge");
   }
-  if (selection.trustedControlPlane && trustedBootstrapMemberships === 0) refuse("control_plane_membership_missing");
+  if (selection.trustedControlPlane && !isRenderManagedProfile(selection) && trustedBootstrapMemberships === 0) refuse("control_plane_membership_missing");
   if (stable(actual.map(stable).sort()) !== stable(expected.map(stable).sort())) refuse("protected_membership_graph_differs");
-  const extensionMembers = selection.trustedControlPlane ? await trustedExtensionMembers(client) : new Set<string>();
   for (const row of rows) {
     if (row.kind === "role" || row.kind === "role-membership") continue;
     const a = attributes(row);
-    if (row.kind === "default-privilege") refuse("canonical_default_privileges_required");
+    if (row.kind === "default-privilege") {
+      if (isRenderStockDefaultPrivilege(selection, clusterRootLogin, a)) continue;
+      refuse("canonical_default_privileges_required");
+    }
     const principals = [a.owner, a.ownerRole, a.grantor, a.grantee, ...(row.kind === "policy" && Array.isArray(a.roles) ? a.roles : [])];
     const trustedBuiltinOwner = row.kind === "extension" && row.name === "plpgsql"
       && controlPlaneNames.has(String(a.owner)) && a.owner === facts.bootstrap_login;
     const identity = row.kind === "acl-grant" ? a.targetIdentity as Record<string, unknown> : row;
-    const extensionMember = identity && typeof identity === "object"
-      && extensionMembers.has(stable([identity.kind, identity.schema, identity.name, identity.arguments]));
+    const targetKey = identity && typeof identity === "object"
+      ? stable([identity.kind, identity.schema, identity.name, identity.arguments]) : "";
+    const extensionMember = extensionMembers.has(targetKey);
+    const renderDefaultExtensionAcl = row.kind === "acl-grant" && renderExtensionMembers.has(targetKey);
     const trustedExtensionReference = extensionMember && row.schema === "public"
       && (row.kind === "function" || row.kind === "type" ? a.owner === facts.bootstrap_login
-        : row.kind === "acl-grant" && a.grantor === facts.bootstrap_login && a.grantee !== facts.bootstrap_login);
+        : row.kind === "acl-grant" && a.grantor === facts.bootstrap_login
+          && (a.grantee !== facts.bootstrap_login || renderDefaultExtensionAcl));
     if (principals.some(name => typeof name === "string" && name !== "PUBLIC" && !protectedNames.has(name)
       && !(trustedBuiltinOwner && name === a.owner)
-      && !(trustedExtensionReference && name === (row.kind === "acl-grant" ? a.grantor : a.owner)))) refuse("outside_principal_references_selected_catalog");
+      && !(trustedExtensionReference && (name === (row.kind === "acl-grant" ? a.grantor : a.owner)
+        || renderDefaultExtensionAcl && name === a.grantee)))) refuse("outside_principal_references_selected_catalog");
     if (typeof a.owner === "string" && ![selection.migrationLogin, selection.bootstrapLogin, "pg_database_owner", "platform_acquisition_owner", "openlup_retained_import_owner"].includes(a.owner)
       && !trustedBuiltinOwner && !trustedExtensionReference) refuse("runtime_operator_or_actor_owns_selected_object");
     if (a.owner === "openlup_retained_import_owner" && (!phase.retainedImportPresent || row.kind !== "function" || row.schema !== "public"
@@ -297,10 +409,11 @@ export async function checkedQualifiedAdminCatalog(client: PoolClient, selection
     const a = attributes(row);
     if (row.kind === "role" || row.kind === "role-membership" || row.kind === "extension" && row.name === "plpgsql"
       || row.kind === "schema" && row.name === "public"
-      || row.kind === "acl-grant" && a.targetClass === "schema" && row.name === "public") continue;
+      || row.kind === "acl-grant" && a.targetClass === "schema" && row.name === "public"
+      || row.kind === "default-privilege" && isRenderStockDefaultPrivilege(selection, clusterRootLogin, a)) continue;
     refuse("fresh_generation_requires_empty_database");
   }
-  return { rows, protectedNames, checkout, phase, clusterRootLogin: String(facts.bootstrap_login) };
+  return { rows, protectedNames, checkout, phase, clusterRootLogin, renderExtensionMembers };
 }
 
 export async function assertQualifiedAdminPostgresSession(client: PoolClient, applied: readonly Applied[], selection: QualifiedAdminPostgresInstallation, lockName: string): Promise<void> {
@@ -310,7 +423,7 @@ export async function assertQualifiedAdminPostgresSession(client: PoolClient, ap
 /** Distinct payload; checks above precede all principal field normalization. */
 export async function qualifiedAdminPostgresCatalogPayload(client: PoolClient, selection: QualifiedAdminPostgresInstallation, lockName: string): Promise<string> {
   const applied = (await client.query<{ file: string; sha256: string; position: number }>("SELECT catalog_path AS file,sha256,position FROM ONLY public.platform_schema_migrations ORDER BY position")).rows;
-  const { rows, protectedNames, checkout, clusterRootLogin } = await checkedQualifiedAdminCatalog(client, selection, applied, lockName);
+  const { rows, protectedNames, checkout, clusterRootLogin, renderExtensionMembers } = await checkedQualifiedAdminCatalog(client, selection, applied, lockName);
   const bindings = new Map<string, string>([
     [selection.migrationLogin, "@qa:migrator"], [selection.bootstrapLogin, "@qa:bootstrap"],
     [selection.runtimeLogin, "@qa:runtime"], [selection.restoreLogin, "@qa:restore"],
@@ -328,9 +441,16 @@ export async function qualifiedAdminPostgresCatalogPayload(client: PoolClient, s
       && a.memberRole === selection.bootstrapLogin) continue;
     if (row.kind === "role-membership" && isRdsStockControlPlaneRole(selection, String(a.memberRole))
       && isRdsStockControlPlaneRole(selection, String(a.grantorRole)) && PREDEFINED.includes(String(a.grantedRole))) continue;
+    if (row.kind === "role-membership" && isRenderStockMonitorMembership(selection, clusterRootLogin, a)) continue;
+    if (row.kind === "role-membership" && isRenderCreatorAdminMembership(selection, clusterRootLogin, a)) continue;
     if (row.kind === "role-membership" && !protectedNames.has(String(a.grantedRole)) && !protectedNames.has(String(a.memberRole))) continue;
+    if (row.kind === "default-privilege" && isRenderStockDefaultPrivilege(selection, clusterRootLogin, a)) continue;
     let name = row.name; const args = [...row.arguments];
     if (typeof a.owner === "string") a.owner = principal(a.owner);
+    if ((row.kind === "function" || row.kind === "type")
+      && renderExtensionMembers.has(stable([row.kind, row.schema, row.name, row.arguments]))) {
+      a.aclStored = false;
+    }
     if (row.kind === "role") name = String(principal(name));
     if (row.kind === "role" && row.name === selection.bootstrapLogin && selection.trustedControlPlane) {
       // The trusted external control plane occupies the canonical bootstrap
@@ -341,6 +461,15 @@ export async function qualifiedAdminPostgresCatalogPayload(client: PoolClient, s
       name = String(principal(name)); args[0] = String(principal(args[0])); args[1] = String(principal(args[1]));
       a.grantedRole = principal(a.grantedRole); a.memberRole = principal(a.memberRole); a.grantorRole = principal(a.grantorRole);
     } else if (row.kind === "acl-grant") {
+      const target = a.targetIdentity as Record<string, unknown> | undefined;
+      if (target && typeof target === "object"
+        && renderExtensionMembers.has(stable([target.kind, target.schema, target.name, target.arguments]))) {
+        if (a.grantee === clusterRootLogin || a.grantee === selection.bootstrapLogin) continue;
+        if (a.grantee === "PUBLIC") {
+          a.aclOrigin = "built-in-default";
+          args[args.length - 1] = "built-in-default";
+        }
+      }
       args[args.length - 5] = String(principal(args[args.length - 5])); args[args.length - 4] = String(principal(args[args.length - 4]));
       a.grantor = principal(a.grantor); a.grantee = principal(a.grantee);
     } else if (row.kind === "default-privilege") {

@@ -1108,6 +1108,7 @@
       "tests/postgres/destinationReceiptFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/renderManagedPg16.test.ts": [],
     "tests/postgres/renewalOrderDestinationV2.test.ts": [
       "@src",
       "tests/postgres/commerceQuoteV2StorageFixture.ts",

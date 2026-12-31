@@ -610,9 +610,19 @@ requires an elevated flag, including the other seven stock RDS roles. The fixed
 eight-role stock inventory is shared with the recipe freshness check.
 In that RDS mode, memberships into fixed PostgreSQL predefined roles are outside
 the application graph and its normalized inventory only when both member and
-grantor are declared stock RDS roles. Other selections retain the elevated-role
+grantor are declared stock RDS roles. Separately, an explicit
+`target: "render"`, `layout: "managed-pg16"` selection requires a declared subset
+of the fixed five-role `renderControlRoles` inventory containing `postgres`
+(verified as OID 10) and admits Render's direct non-superuser
+`CREATEROLE`/`CREATEDB` bootstrap principal without a control-plane group
+membership, its stock `pg_monitor` grant to `datadog` (`ADMIN FALSE`,
+`INHERIT TRUE`, `SET TRUE`), PostgreSQL 16 `CREATEROLE` admin-only edges from
+`postgres` to the bootstrap login for the migration, runtime and operator logins
+(never `restoreLogin`), and Render's stock `postgres`-owned default privileges
+(plus exact `pg_trgm` default-ACL normalization) while preserving the pinned
+manifest inventory digest. Other selections retain the elevated-role
 requirement and exact predefined-role comparison. Edges into application roles
-remain subject to exact comparison; this exception cannot grant a migration,
+remain subject to exact comparison; these exceptions cannot grant a migration,
 runtime or restore login provider membership. Local PG16 role emulation leaves
 actual hosted privilege behavior and provider inventory for hosted receipts.
 

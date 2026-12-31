@@ -9638,6 +9638,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/migrations/renderControlRoles.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/migrations/selectedCatalogProjection.ts",
       "class": "public-output"
     },
@@ -34607,6 +34611,10 @@
     },
     {
       "path": "tests/postgres/qualifiedRuntimeLockCompletion.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/renderManagedPg16.test.ts",
       "class": "public-output"
     },
     {

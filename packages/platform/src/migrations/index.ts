@@ -27,5 +27,6 @@ export {
   type DefaultPrivilege, type RoleMembership, type RoleRecord, type ObjectOwnership, type ProjectedObject, type ValidatedProjection,
 } from "./selectedCatalogProjection.js";
 export * from "./rdsControlRoles.js";
+export * from "./renderControlRoles.js";
 
 export { packagedPlatformMigrationPosition } from "./packagedCatalog.js";

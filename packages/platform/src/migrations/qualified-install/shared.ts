@@ -17,8 +17,8 @@ export type QualifiedAdminPostgresInstallation = {
   runtimeLogin: string;
   restoreLogin: string;
   /** Existing recipe target/layout carried into provider admission. */
-  target?: "rds";
-  layout?: "serial-cluster";
+  target?: "rds" | "render";
+  layout?: "serial-cluster" | "managed-pg16";
   /** Host-declared trusted provider role inventory; only this bootstrap may join it. */
   trustedControlPlane?: { roleNames: readonly string[] };
 } & ({ roleMode: "installer-managed"; operatorLogin?: never }
