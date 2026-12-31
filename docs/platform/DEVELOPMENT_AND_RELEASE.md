@@ -589,7 +589,7 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    `node scripts/packages/starter-carrier.ts prepare-from-run <tag> <run-id>`.
    Use a trusted system installation of GitHub CLI in `/usr/bin` or
    `/usr/local/bin`, Homebrew in `/opt/homebrew/bin` on macOS, or
-   `C:\Program Files\GitHub CLI` on Windows. The command ignores PATH.
+   `C:\Program Files\GitHub CLI` on Windows. Only GitHub CLI lookup ignores PATH.
    This downloads the registry tutorial receipt and carrier from the same
    run, checks the tag commit and generates the pair and inventories locally.
    It leaves existing identical inputs untouched. Reconcile any existing
