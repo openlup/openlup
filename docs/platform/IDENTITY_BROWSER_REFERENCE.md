@@ -4,51 +4,29 @@ Status: current reference-application behaviour. This composition
 adds no package API, database object, identity transfer or release authority.
 The package [identity guide](IDENTITY.md) owns server identity contracts.
 
-The browser import inventory lists the exact built files reached through
-`@openlup/platform/commerce` and its type-only contracts entry. The complete
-commerce runtime is checked with a browser bundle. The Node-only
-`@openlup/platform/commerce/server` entry remains outside the closed inventory;
-the profile build test explicitly proves that it is refused, alongside the
-Node-only pricing root. The additive `pricing/browser` entry contributes exactly
-its built entry, quote primitives, acquisition validators, the subscription
-unit-price estimate with its validation and pricing contract value modules, plus
-the existing pure shipping-terms owner. The latter lets
-the strict reference quote context carry optional shipping/acquisition promises;
-shipping handlers and Node HTTP declarations remain outside this closure. No
-directory wildcard or other pricing implementation is admitted.
-The commerce barrel also reaches pure OMS schemas and read-model helpers, plus
-their core fulfillment, payment and subscription runtime dependencies. It also
-exports returns request/approve/reject schemas and port types, with a factory for
-host-bound request reason codes, native order-review contracts and hosted-feedback
-contracts. Both identity and subscription inventories list each emitted module
-in that complete browser-safe closure as an exact built path, including
-`commerceReturnsPort.js`, `orderReviewContracts.js` and `orderFeedbackContracts.js`
-under `packages/platform/dist/commerce/`. Returns and review
-handlers, the raw-upload handler and PostgreSQL/Supabase adapters, including
-hosted-feedback adapters, remain outside the closure, exposed only by
-`@openlup/platform/commerce/server`.
-The checkout-engine contribution adds exactly `commerce/checkoutCommandSchemas.js`,
-`commerce/offerEvidenceSchemas.js` and `commerce/paymentContinuation.js` to the
-identity inventory. The stock-composition contribution adds exactly
-`commerce/offerAvailability.js` to both identity and subscription inventories.
-These helpers supply browser-safe validation and lifetime constants;
-checkout execution remains outside this profile in `commerce/server`.
-The subscription profile also lists the pure commerce checkout-command, offer-
-evidence and payment-continuation helpers by exact built file. Its starter
-expectation validator binds the existing `pricing/browser` export by identity.
-Source and built browser bundles verify complete closure coverage in both inventories.
-The identity inventory also enumerates the existing browser-safe OMS model,
-contract, pricing-contract and effect-helper closure reachable through commerce;
-all paths are exact built files, with no server module or directory wildcard.
+## Browser imports
 
-The existing platform admin-contract compatibility path also reaches the
-browser-safe `@openlup/platform/operations` entry. The closed identity inventory
-lists its exact emitted schemas, validation, alert-view/policy, client and DTO
-barrel modules. The entry constructs no transport, route or scheduler on import.
-The identity builds exercise both PostgreSQL and Supabase browser selections;
-Node-only operations server code and provider infrastructure remain outside this
-exact closure. [Operations ownership](ARCHITECTURE_AND_EXTENSIONS.md#operations-and-diagnostics)
-explains the separate injected server capability.
+Both PostgreSQL and Supabase builds use the same
+[identity inventory](../../config/public-reference-identity-imports.json).
+It admits individual package files from `@openlup/platform/identity/contracts`
+and `@openlup/platform/market-packs`. The latter supplies currency, fiscal and
+settlement rules. The admin session and magic-link clients read their response
+schemas from `src/domains/platform/adminIdentityResponses.ts`. The existing
+admin contracts entry re-exports those schemas for other callers. Importing
+that entry in the identity browser would also load operations code.
+
+The identity build refuses the operations and commerce entries. The separate
+[subscription inventory](../../config/public-reference-subscription-imports.json)
+admits the browser modules reached through `@openlup/platform/commerce`,
+`commerce/contracts` and `pricing/browser`. These include checkout and offer
+validation, payment continuation, OMS and returns schemas, order reviews,
+feedback and shipping terms. The starter expectation validator uses the same
+pricing primitives.
+
+Browser bundle checks cover source and built entries. Neither profile admits
+the Node pricing root, `commerce/server`, checkout execution or provider
+adapters. See [operations ownership](ARCHITECTURE_AND_EXTENSIONS.md#operations-and-diagnostics)
+for the server capability.
 
 ## Routes and readiness
 

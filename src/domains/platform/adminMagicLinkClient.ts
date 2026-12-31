@@ -2,7 +2,7 @@ import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminMagicLinkResponseSchema,
   type AdminMagicLinkResponse,
-} from "./contracts";
+} from "./adminIdentityResponses";
 
 const PATH = "/api/bff/admin/platform/magic-link";
 

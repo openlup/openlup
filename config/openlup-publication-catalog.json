@@ -28682,6 +28682,10 @@
       "class": "public-output"
     },
     {
+      "path": "src/domains/platform/adminIdentityResponses.ts",
+      "class": "public-output"
+    },
+    {
       "path": "src/domains/platform/adminMagicLinkClient.test.ts",
       "class": "public-output"
     },
