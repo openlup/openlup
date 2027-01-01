@@ -7,7 +7,7 @@ import { env as processEnv } from "node:process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { excludedToolingTests } from "../ci-test-scope.mjs";
-import { githubExecutable, assertFollowUp, checkFollowUpBytes, assertStarterCarriersAppendOnly, assertTaggedStarterSnapshots, checkStarterCarrier, checkStarterCarriers,
+import { followUpDocumentation, followUpEvidence, shadowFollowUp, githubExecutable, assertFollowUp, checkFollowUpBytes, assertStarterCarriersAppendOnly, assertTaggedStarterSnapshots, checkStarterCarrier, checkStarterCarriers,
   firstSnapshotDifference, prepareReleasedInputs, snapshotBytesDifference, STARTER_CARRIER_ROOT, verifyCommittedSnapshots, verifyPublishedPairs } from "./starter-carrier.ts";
 import { resolveDocumentationBase } from "../documentation-git.ts";
 import { assertComparisonBase } from "../oss-published-tree-check.ts";
@@ -1113,4 +1113,95 @@ it("uses only fixed GitHub CLI locations and refuses a missing installation", ()
     expect(resolve(executable)).toBe(executable);
     expect(githubExecutable(path => path === executable)).toBe(executable);
   }
+});
+
+it("binds the release claims to the published pair, rollback, canary and both workflow attestations", () => {
+  const work = temporary("follow-up-"), tag = "openlup-core-v1.2.0", sha = "a".repeat(40), repository = { full_name: "openlup/openlup" };
+  const run = { id: 1, run_attempt: 1, conclusion: "success", path: ".github/workflows/registry-tutorial.yml", head_sha: sha,
+    event: "workflow_run", head_branch: "main", repository, head_repository: repository };
+  const version = "1.2.0", packages = ["core", "outbox", "platform"].map(key => ({ name: "@openlup/" + key, version, integrity: sha512(key) }));
+  const manifest = JSON.stringify({ schemaVersion: 2, commit: sha, packages });
+  const lock = JSON.stringify({ packages: Object.fromEntries(packages.map(row => ["node_modules/" + row.name, row])) });
+  for (const [file, bytes] of Object.entries({ "manifest.json": manifest, "package-lock.json": lock, "snapshot.json": "{}" }))
+    put(work, "starter-carrier/" + tag + "/" + file, bytes);
+  const pass = { result: "PASS" }, to = { ...pass, tag, setVersion: version, tagCommit: sha };
+  const from = { ...pass, tag: "openlup-core-v1.1.0", setVersion: "1.1.0", tagCommit: "b".repeat(40) };
+  const name = "ghcr.io/openlup/neutral-store-starter", manifestDigest = "sha256:" + sha256("image");
+  const proof = { ...to, schemaVersion: 1, endedAt: "2026-12-31T23:11:00Z", checks: Array.from({ length: 17 }, () => pass),
+    extraction: { schemaVersion: 2, mode: "released", sourceRevision: sha, setVersion: version, contentSha256: sha256("content"), lockfileSha256: sha256(lock) },
+    starterCarrier: { directory: STARTER_CARRIER_ROOT + "/" + tag, committedSnapshot: "tag", manifestSha256: sha256(manifest),
+      lockfileSha256: sha256(lock), snapshotSha256: sha256("{}") },
+    packages: packages.map(row => ({ ...row, verificationSource: "npm audit signatures --json --include-attestations", provenanceSha256: sha256(row.name) })),
+    upgrade: { ...pass, from, to, phases: [pass], checks: [pass] },
+    schemaUpgrade: { ...pass, from, to, postgresMajor: 16, compatibleCodeRollback: true },
+    canary: { ...pass, upgradeEvidence: ["upgrade", "schemaUpgrade"], imageDigest: manifestDigest, install: pass, journey: pass, recovery: pass },
+    image: { name, manifestDigest, publishResult: "refused", registryReadback: null } };
+  const receipt = "exact-set-qualification.json", final = "qualified-image-publication/" + receipt;
+  const sourceRepositoryURI = "https://github.com/openlup/openlup", runInvocationURI = sourceRepositoryURI + "/actions/runs/1/attempts/1";
+  const certificate = { sourceRepositoryURI, runInvocationURI, sourceRepositoryDigest: sha, buildSignerURI: sourceRepositoryURI + "/" + run.path + "@refs/heads/main" };
+  const publish = (kind: string) => {
+    const statement = { predicateType: "https://slsa.dev/provenance/v1", subject: [{ name, digest: { sha256: sha256(kind) } }],
+      predicate: { runDetails: { metadata: { invocationId: runInvocationURI } } } };
+    const bundle = JSON.stringify({ dsseEnvelope: { payload: Buffer.from(JSON.stringify(statement)).toString("base64") } });
+    put(work, final + "." + kind + ".attestation.json", bundle);
+    put(work, final + "." + kind + ".verification.json", [{ verificationResult: { statement, signature: { certificate } } }]);
+    return { manifestDigest: "sha256:" + sha256(kind), registryReadback: "sha256:" + sha256(kind), attestation: { ...pass, bundleSha256: sha256(bundle) } };
+  };
+  const image = { ...proof.image, ...publish("image"), publishResult: "published" }, evidence = publish("evidence");
+  const check = (partial = {}, published = {}) => {
+    put(work, "exact-set-qualification/" + receipt, { ...proof, ...partial });
+    put(work, final, { ...proof, ...partial, image, evidence, ...published });
+    return followUpEvidence(work, run, 1, tag, sha);
+  };
+  expect(check()).toMatchObject({ version, previous: "1.1.0", image: manifestDigest, evidence: evidence.manifestDigest });
+  for (const patch of [{ checks: [] }, { packages: [] }, { extraction: { ...proof.extraction, mode: "candidate" } },
+    { schemaUpgrade: { ...proof.schemaUpgrade, compatibleCodeRollback: false } }, { canary: { ...proof.canary, recovery: {} } }])
+    expect(() => check(patch)).toThrow();
+  for (const patch of [{ result: "FAIL" }, { image: { ...image, registryReadback: null } }, { evidence: { ...evidence, attestation: {} } }])
+    expect(() => check({}, patch)).toThrow();
+  put(work, final + ".evidence.attestation.json", "{}");
+  expect(() => check()).toThrow(/unverified evidence/u);
+});
+
+it("limits release prose to one reviewed paragraph and retains older evidence", () => {
+  const facts = { version: "1.28.0", previous: "1.27.0", tag: "openlup-core-v1.28.0", commit: "a".repeat(40),
+    id: 1, date: "2027-01-02", image: "sha256:" + sha256("image"), evidence: "sha256:" + sha256("evidence") };
+  const docs: Record<string, string> = {
+    "README.md": "current npm package set is 1.27.0\npackages/core/docs/guide/upgrade/v1-27-0.md\n[upgrade index](packages/core/docs/guide/upgrade/README.md).\n\nIn 1.27.0, a change.\n\nThe [stability reference]",
+    "ROADMAP.md": "Last updated: 2026-12-31 · npm set: 1.27.0\n| Latest npm set | 1.27.0 |\n| Latest qualified stable set | 1.27.0 |\n1.7.0–1.27.0\n| v1-27-shipped-capabilities |",
+    "docs/platform/DISTRIBUTION_EVIDENCE.md": "composition: the npm starter, PostgreSQL and the qualified image.\n\nQualification run 53018498485\n1.27.0 is the current qualified stable set.\n",
+  };
+  const render = (text: string) => followUpDocumentation(path => docs[path]!, "\n## Release summary\n" + text, facts);
+  const result = render("New starter features.");
+  expect(result[0]!.after).toContain("New starter features.");
+  expect(result[1]!.after).toContain("Latest qualified stable set | 1.28.0");
+  expect(result[2]!.after).toContain(facts.evidence);
+  expect(result[2]!.after).toContain("Qualification run 53018498485");
+  expect(result[2]!.after).not.toContain("1.27.0 is the current qualified stable set");
+  for (const input of ["[unexpected](url).", "Extra | row.", "A sentence.\n## Release summary\nSecond."])
+    expect(() => render(input)).toThrow(/plain release summary/u);
+});
+
+it("compares the exact eight regular files without reading the proposed checkout", () => {
+  const tree = temporary("shadow-");
+  git(tree, "init", "-q");
+  const base = commit(tree);
+  const files = Array.from({ length: 8 }, (_, i) => ({ path: "file-" + i, bytes: Buffer.from("data-" + i) }));
+  for (const file of files) put(tree, file.path, file.bytes);
+  const check = (head: string) => shadowFollowUp(tree, base, head, { files, changes: [] });
+  const good = commit(tree);
+  put(tree, "file-0", "mutation");
+  expect(check(good)).toBe(true);
+  expect(check(commit(tree))).toBe(false);
+  put(tree, "file-0", files[0]!.bytes);
+  chmodSync(join(tree, "file-0"), 0o755);
+  git(tree, "config", "core.filemode", "true");
+  expect(check(commit(tree))).toBe(false);
+  chmodSync(join(tree, "file-0"), 0o644);
+  put(tree, "package.json", "{}");
+  expect(check(commit(tree))).toBe(false);
+  rmSync(join(tree, "package.json"));
+  rmSync(join(tree, "file-0"));
+  symlinkSync("file-1", join(tree, "file-0"));
+  expect(check(commit(tree))).toBe(false);
 });

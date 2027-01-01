@@ -836,7 +836,7 @@ it("reports visibility by predicate, observes retry-after and never combines pas
       active--;
       if (init?.method === "HEAD") return new Response(null, { status: time === 12000 ? 404 : 200 });
       if (String(url).endsWith("core") && !calls++) return new Response(null, { status: 429, headers: { "retry-after": "12" } });
-      return Response.json({ "dist-tags": { latest: time === 22000 ? "old" : version },
+      return Response.json({ "dist-tags": { latest: time === 22000 || !String(url).endsWith("core") ? "old" : version },
         versions: { [version]: { version, dist: { tarball: "https://example.test/hidden" } } } });
     },
   });
@@ -844,6 +844,9 @@ it("reports visibility by predicate, observes retry-after and never combines pas
   expect([time, peak]).toEqual([37000, 3]);
   expect(traces.join("")).not.toContain("hidden");
   const rows = traces.map(line => JSON.parse(line));
+  for (const pkg of ["@openlup/platform", "@openlup/outbox"]) {
+    expect(rows).toContainEqual(expect.objectContaining({ pkg, probe: "latest", result: "wrong-tag", elapsedMs: 37000 }));
+  }
   expect(rows).toContainEqual(expect.objectContaining({ probe: "tarball", result: "http-404" }));
   expect(rows).toContainEqual(expect.objectContaining({ probe: "latest", result: "wrong-tag" }));
   expect(rows).toContainEqual(expect.objectContaining({ probe: "version", lastFailureMs: 0, firstSuccessMs: 12000 }));

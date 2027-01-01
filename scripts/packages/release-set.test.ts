@@ -34,6 +34,7 @@ describe("release operator", () => {
   };
   it("counts idle time without attributing it to the maintainer and preserves ambiguous dispatch", () => {
     expect(releaseStatus(progress, 200)).toMatchObject({ nextAction: "reviewDispatch", timings: { elapsed: 100, machine: 30, unknown: 70, human: 0 } });
+    expect(releaseStatus(progress, 200).intervals[1]).toMatchObject({ stage: "candidate", start: 100, end: 180, lane: "machine", attributed: 30 });
     const lost = structuredClone(progress);
     lost.events.push({ stage: "dispatchIntent", at: 201, lane: "agent" });
     expect(releaseStatus(lost, 5000)).toMatchObject({ state: "uncertain", nextAction: "reconcileDispatch" });

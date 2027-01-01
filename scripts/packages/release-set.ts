@@ -49,11 +49,14 @@ export function releaseStatus(progress: Progress, now = Date.now()) {
   const first = events[0]?.at ?? now;
   const end = phase === "complete" ? events.at(-1)!.at : now;
   const timings = { elapsed: end - first, machine: 0, queue: 0, agent: 0, registry: 0, human: 0, unknown: 0 };
+  const intervals = [];
   let at = first;
   for (const event of events) {
     if (!lanes.includes(event.lane) || !stages.includes(event.stage) || !Number.isSafeInteger(event.at) || event.at < at || event.at > now) throw new Refusal("invalid timeline");
     const span = event.at - at;
     const attributed = Math.min(span, event.duration ?? span);
+    intervals.push({ stage: event.stage, start: at, end: event.at, lane: event.lane, attributed,
+      run: event.run, attempt: event.attempt });
     timings[event.lane] += attributed;
     timings.unknown += span - attributed;
     at = event.at;
@@ -65,7 +68,7 @@ export function releaseStatus(progress: Progress, now = Date.now()) {
   return { schemaVersion: 1, set: progress.set, phase, state, completed, pending, evidence: progress.evidence ?? null,
     target: progress.target ?? null, dispatchMain: progress.dispatchMain ?? null, actualMain: progress.actualMain ?? null, authorityPR: progress.authorityPR ?? null, previousTag: progress.previousTag, base: progress.base, policy: progress.policy ?? null,
     reason: uncertain ? "dispatch outcome unknown" : null, nextAction, retryAfter: state === "waiting" ? 30 : null,
-    requiresHuman: phase === "dispatchIntent" || phase === "publish", timings, events, scope: "operatorLog",
+    requiresHuman: phase === "dispatchIntent" || phase === "publish", timings, intervals, events, scope: "operatorLog",
     resumeOwner: "designatedHost", resumeTrigger: nextAction, proofOfPublication: false };
 }
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { proveNeutralStarterConsumer } from "./exact-set-qualification.mjs";
-import { runStarterSourceTests, STARTER_PROOF_PARTS, STARTER_SOURCE_TEST_BOUND_MS, starterPartSourceTests } from "./starter-source-tests.mjs";
+import starterProfile, { runStarterSourceTests, STARTER_PROOF_PARTS, STARTER_SOURCE_TEST_BOUND_MS, starterPartSourceTests } from "./starter-source-tests.mjs";
 
 const output = () => vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 
@@ -117,4 +117,15 @@ appendFileSync(${JSON.stringify(ran)}, "application\\n"); throw new Error("stop 
     expect(runStarterSourceTests("/starter", ["test/a.test.ts"], {}, { spawn: (() => "") as never }))
       .toEqual([{ file: "test/a.test.ts", seconds: expect.any(Number) }]);
   });
+});
+
+it("profiles file and aggregate summaries without leaking runner output", async () => {
+  const events = [{ type: "test:fail", data: { name: "private" } },
+    ...["/private/a.test.ts", undefined].map(file => ({ type: "test:summary",
+      data: { file, duration_ms: 52, counts: { tests: 1, failed: 1, extra: "private" } } }))];
+  const lines = [];
+  for await (const line of starterProfile(events)) lines.push(line);
+  expect(lines.join("")).not.toContain("private");
+  expect(lines.map(line => JSON.parse(line))).toEqual([expect.objectContaining({ fileId: expect.stringMatching(/^[a-f0-9]{64}$/u) }),
+    { event: "starterProfile", fileId: null, ms: 52, tests: 1, failed: 1 }]);
 });

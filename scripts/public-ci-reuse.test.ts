@@ -438,6 +438,21 @@ describe("exact-tree merge_group reuse", () => {
     expect(await resolveReuseDecision(f.input)).toBe(true);
   });
 
+  it.each([true, false])("keeps full checks after a partial application retry with inherited scope %s", async inherited => {
+    const f = mergeGroupFixture();
+    for (const job of [...f.state.jobs]) {
+      if (job.name === "install-proof" || (inherited && job.name === "scope-gate")) {
+        f.state.jobs.push({ ...job, id: job.id + 100, run_attempt: 2, conclusion: "success" });
+      }
+    }
+    const reasons: string[] = [];
+    expect(await completedPullRequestLanesForMergeGroup({
+      ...f.input, onReason: (reason: string) => { reasons.push(reason); },
+    })).toEqual(NO_REUSE_LANES);
+    expect(reasons).toContain(inherited ? "pull_request check scope-gate must complete uniquely on attempt 1"
+      : "pull_request check install-proof run_attempt differs from scope-gate");
+  });
+
   it("binds a single-parent group twice and fetches only an absent exact public source", async () => {
     const f = squashFixture();
     f.evidence.missing = true;

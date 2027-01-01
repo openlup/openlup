@@ -130,6 +130,32 @@ function installFixtureRecipes(checkout, extracted, run) {
   run(process.execPath, ["--experimental-strip-types", "owned/installed-recipes.ts"]);
 }
 
+// Diagnostic only. Counters describe the entire runner cgroup, including siblings.
+export function starterResources(read = name => readFileSync('/sys/fs/cgroup/' + name, 'utf8')) {
+  const sample = name => {
+    try { return read(name); } catch { return ''; }
+  };
+  const cpu = sample('cpu.stat');
+  const io = sample('io.stat');
+  const sum = values => values.length ? values.reduce((a, b) => a + Number(b[1]), 0) : null;
+  return {
+    cpuUs: sum([...cpu.matchAll(/^usage_usec (\d+)$/gm)]),
+    throttledUs: sum([...cpu.matchAll(/^throttled_usec (\d+)$/gm)]),
+    peakBytes: sum([...sample('memory.peak').matchAll(/^(\d+)$/gm)]),
+    readBytes: sum([...io.matchAll(/\brbytes=(\d+)/g)]),
+    writtenBytes: sum([...io.matchAll(/\bwbytes=(\d+)/g)]),
+  };
+}
+
+export function starterFailure(error) {
+  // Do not echo test names, arbitrary paths or child diagnostics.
+  const text = stripVTControlCharacters(String(error.stdout ?? ''));
+  const failure = text.match(/^ *test at (?:[^\n]{1,1024}\/)?([\w.-]{1,120}\.test\.[cm]?[jt]s):(\d{1,7}):\d{1,7}\r?$/im);
+  return { status: Number.isInteger(error.status) ? error.status : null,
+    signal: ['SIGTERM', 'SIGKILL', 'SIGABRT'].includes(error.signal) ? error.signal : null,
+    timeout: error.code === 'ETIMEDOUT', line: failure ? Number(failure[2]) : null, fileId: failure ? sha256(failure[1]) : null };
+}
+
 /**
  * One starter proof for locally packed candidates and verified, committed released locks.
  * @overload
@@ -251,7 +277,21 @@ function runStarterConsumer(checkout, input, packInstalled, part, pendingTests, 
       pendingTests.push({ application: extracted, finish });
       return;
     }
-    const test = () => run("npm", ["test"]);
+    const test = () => {
+      const before = starterResources();
+      const start = performance.now();
+      let failure;
+      try {
+        run("npm", ["test"]);
+      } catch (error) {
+        failure = starterFailure(error);
+        throw error;
+      } finally {
+        console.log(JSON.stringify({ event: "starterResources", slots: availableParallelism(),
+          mode: released?.mode ?? "packed", lock: released?.lockfileSha256 ?? null,
+          ms: Math.round(performance.now() - start), before, after: starterResources(), failure }));
+      }
+    };
     if (targetTest) targetTest({ test, finish });
     else {
       test();

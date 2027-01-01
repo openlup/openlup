@@ -108,8 +108,10 @@ export async function waitForPublishedSet({
     }
     const exact = doc?.versions?.[version];
     const visible = observe(pkg, "version", exact?.version === version ? "ok" : "missing", began);
-    const current = pkg !== "@openlup/core" || eventName === "workflow_dispatch"
+    // Observe all tags in the same response. Only Core gates automatic tutorial readiness.
+    const latest = eventName === "workflow_dispatch"
       || observe(pkg, "latest", doc?.["dist-tags"]?.latest === version ? "ok" : "wrong-tag", began);
+    const current = pkg !== "@openlup/core" || latest;
     if (!visible || retryAt > now()) return false;
     const head = now();
     const url = exact.dist?.tarball;

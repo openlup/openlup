@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { env } from "node:process";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { prepareCandidateStarterSnapshot, publishedTargetTests, assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION, supportsPairedTests, testStarterPair } from "./exact-set-qualification.mjs";
+import { starterResources, starterFailure, prepareCandidateStarterSnapshot, publishedTargetTests, assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION, supportsPairedTests, testStarterPair } from "./exact-set-qualification.mjs";
 import { readCatalogues, verifyEnumeratedCatalogue } from "./fresh-store-proof.ts";
 import { encodeStarterSnapshot } from "./starter-snapshot.ts";
 
@@ -495,4 +495,16 @@ describe("lockfile-free candidate snapshot preparation", () => {
     expect(readFileSync(join(prepared.application, ".gitignore"), "utf8")).not.toContain("package-lock.json");
     expect(receipt.extraction).toMatchObject({ mode: "snapshot", setVersion, sourceRevision: expectedCommit });
   });
+});
+
+it("keeps unavailable cgroup counters distinct from zero and never prints child output", () => {
+  const files: Record<string, string> = { "cpu.stat": "usage_usec 13\nthrottled_usec 0\n", "io.stat": "1:0 rbytes=3 wbytes=5\n1:1 rbytes=4 wbytes=0" };
+  expect(starterResources((name: string) => {
+    if (!(name in files)) throw new Error("unavailable");
+    return files[name]!;
+  })).toEqual({ cpuUs: 13, throttledUs: 0, peakBytes: null, readBytes: 7, writtenBytes: 5 });
+  expect(starterFailure({ status: 1, stdout: "private\ntest at /private/a.test.ts:2:1\nother" }))
+    .toEqual({ status: 1, signal: null, timeout: false, line: 2, fileId: sha256("a.test.ts") });
+  expect(starterFailure({ code: "ETIMEDOUT", signal: "SIGTERM" }))
+    .toEqual({ status: null, signal: "SIGTERM", timeout: true, line: null, fileId: null });
 });

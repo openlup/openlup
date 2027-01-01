@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { evaluatePlatformMigrationManifest, evaluatePlatformMigrationManifestHistory, isChannelIngestMigrationPath, isQualifiedPlatformMigrationPath, type PlatformMigrationManifest } from "./platform-migration-manifest.ts";
-import { PUBLICATION_CATALOG_PATH, PUBLIC_POLICY_REGISTRY_PATH, effectivePublicCatalogPaths, packageExecutionDigest, parsePublicPolicyRegistry, parsePublicPublicationCatalog } from "./oss-publication-policy.ts";
+import { PUBLICATION_CATALOG_PATH, PUBLIC_POLICY_REGISTRY_PATH, effectivePublicCatalogPaths, isGuidePageArea, isManifestPinnedSqlArea, packageExecutionDigest, parsePublicPolicyRegistry, parsePublicPublicationCatalog } from "./oss-publication-policy.ts";
 import { PUBLIC_EXECUTION_ENTRYPOINTS, isDirectExecutionEntrypoint } from "./oss-publication-contract.ts";
 import { readPublicTypecheckCompatibility, type PublicTypecheckCompatibility } from "./oss-public-typecheck.ts";
-import { documentationGit } from "./documentation-routing.ts";
+import { documentationGit, materializeGitRows } from "./documentation-git.ts";
+import { isChangelogFragmentArea } from "./packages/changelog-fragments.ts";
 import { assertMigrationLockSafety } from "./migrations/lock-safety.ts";
 import { closedHistoricalForwardPaths } from "./migrations/types.ts";
 import { assertReviewedPlatformForward, hasExactManagedForward, isExpandOnlyPlatformForward, isNativeStoreMigrationPath, readReviewedForwardRegistry, REVIEWED_FORWARD_PATH } from "./reviewed-platform-forward.ts";
@@ -160,14 +161,29 @@ function gitInventory(root: string, revision: string): GitInventoryEntry[] {
   return rows.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
 }
 /** Strict snapshot proof at the exact release target; no working-tree or index reads. */
-export function assertSourceReleaseSnapshot(root: string, targetCommit: string): void {
+export function sourceReleaseInputs(root: string, targetCommit: string) {
   if (!commitSha(targetCommit)) throw new Error("source snapshot requires a full commit SHA");
   const entries = gitInventory(root, targetCommit);
   const byPath = new Map(entries.map((entry) => [entry.path, entry]));
-  const read: SourceReleaseBlobReader = (path) => {
+  // Both inventory checks read every pattern-admitted blob. Batch immutable IDs from
+  // this one target, never the index. 32 valid blobs plus framing fit the batch bound.
+  const inputs = entries.filter(({ path }) => isGuidePageArea(path) || isManifestPinnedSqlArea(path) || isChangelogFragmentArea(path));
+  const blobs = new Map<string, Buffer>();
+  for (let offset = 0; offset < inputs.length; offset += 32) {
+    const rows = inputs.slice(offset, offset + 32).map(({ path, mode, gitBlobSha }) => ({ path, mode, oid: gitBlobSha }));
+    for (const [path, blob] of materializeGitRows(root, rows, GIT_OUTPUT_MAX_BYTES)) blobs.set(path, blob.contents);
+  }
+  const read = (path: string) => {
+    const cached = blobs.get(path);
+    if (cached) return cached;
     const entry = byPath.get(path);
     return entry ? gitBytes(root, ["cat-file", "blob", entry.gitBlobSha]) : undefined;
   };
+  return { entries, read };
+}
+
+export function assertSourceReleaseSnapshot(root: string, targetCommit: string): void {
+  const { entries, read } = sourceReleaseInputs(root, targetCommit);
   const catalog = read(PUBLICATION_CATALOG_PATH);
   if (!catalog || JSON.stringify(effectivePublicCatalogPaths(catalog.toString(), entries, read).map(({ path }) => path)) !== JSON.stringify(entries.map(({ path }) => path))) throw new Error("source snapshot publication catalogue differs from the Git inventory");
   const derived = deriveSourceReleaseContract(read, entries);

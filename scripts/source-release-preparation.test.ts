@@ -96,6 +96,24 @@ describe("release-only source snapshots", () => {
     expect(() => assertSourceReleaseSnapshot(f.root, changed)).toThrow(/byte-for-byte/);
     expect(() => assertSourceReleaseSnapshot(f.root, head)).not.toThrow();
   });
+  it("checks every committed guide mode and byte across batches despite shared blobs and a clean working copy", () => {
+    const f = fixture();
+    for (let i = 0; i < 35; i++) f.write("packages/core/docs/guide/page" + i + ".md", "# Page\n");
+    f.git("add", ".");
+    prepareSourceRelease(f.root, "--write", () => {});
+    const valid = f.commit();
+    const page = "packages/core/docs/guide/page9.md";
+    f.git("update-index", "--chmod=+x", page);
+    f.git("commit", "-qm", "wrong mode");
+    const mode = f.git("rev-parse", "HEAD");
+    f.git("update-index", "--chmod=-x", page);
+    f.write(page, Buffer.from([255]));
+    const invalid = f.commit();
+    f.write(page, "# Page\n");
+    expect(() => assertSourceReleaseSnapshot(f.root, valid)).not.toThrow();
+    expect(() => assertSourceReleaseSnapshot(f.root, mode)).toThrow(/non-executable/);
+    expect(() => assertSourceReleaseSnapshot(f.root, invalid)).toThrow(/not UTF-8/);
+  });
   it("refuses missing catalog rows, invalid authored fields and generator failure without writing", () => {
     const f = fixture(), before = f.read(SOURCE_RELEASE_CONTRACT_PATH);
     f.write("packages/platform/src/new.ts", "export const value = 1;\n"); f.git("add", ".");
