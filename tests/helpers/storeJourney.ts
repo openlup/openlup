@@ -448,7 +448,7 @@ export async function assertJourneyWithoutIntake(store: JourneyInstallation) {
 }
 
 /** Native purchase prerequisites: bind its immutable destination before activation. */
-export async function prepareJourneyRenewal(store: JourneyInstallation) {
+export async function prepareJourneyRenewal(store: JourneyInstallation, staleAfter = "2027-01-01T00:00:00.000000Z") {
   await assertJourneyWithoutIntake(store);
   const draft = await draftStoreJourney(store);
   const destination = await createPostgresDestinationPort(store.runtime).registerOrder({
@@ -464,7 +464,7 @@ export async function prepareJourneyRenewal(store: JourneyInstallation) {
   for (const line of journeyFacts.lines) await stock.recordProviderStockCurrent({ requestKey: `renewal-stock:${line.sku}`, snapshot: {
     providerRef: "synthetic-stock", collectedAt: journeyPaidAt, sourceRevision: null, revisionSource: "collection", quantityKind: "snapshot",
     skuRef: line.sku, totalQuantity: 100, forSaleQuantity: 100, reservedOrUnavailableQuantity: 0, syncRunId: "renewal-stock" },
-    inventoryClass: "sellable", lastSyncedAt: journeyPaidAt, staleAfter: "2027-01-01T00:00:00.000000Z" });
+    inventoryClass: "sellable", lastSyncedAt: journeyPaidAt, staleAfter });
   await store.owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES('journey-parcel','3pl',true)");
   return { ...purchase, destination };
 }

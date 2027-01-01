@@ -105,7 +105,7 @@ it('checks an unrecorded fallback reference against earlier refusals under the p
  await fail(1, later(24), 'hard_do_not_retry');
  const caseId = (await call(h.pool, 'subscription_retry_read', [f.operation])).case_id;
  const hash = randomUUID().replaceAll('-', '').repeat(2);
- await call(h.pool, 'dunning_lifecycle_issue_recovery_token', [caseId, hash, '2028-01-01']);
+ await h.pool.query("SELECT public.dunning_lifecycle_issue_recovery_token($1,$2,now()+interval '1 day')", [caseId, hash]);
  const token = (await h.pool.query('SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1', [hash])).rows[0].id;
  await h.pool.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')", [f.subscription]);
  const grant = await call(h.pool, 'subscription_retry_authorize_recovery', [f.operation, token, 'replacement', 'evidence', later(25)]);
@@ -207,7 +207,7 @@ it('uses the 24/72/168-hour ladder from each failure, and exhaustion remains ope
  expect(c).toEqual({status:'open',next_retry_at:null,expired_at:null});
  await expect(call(h.pool,'subscription_retry_prepare',[f.operation,'exhausted',request(f),later(500)])).rejects.toThrow('not_due');
  const caseId=(await call(h.pool,'subscription_retry_read',[f.operation])).case_id;
- await call(h.pool,'dunning_lifecycle_issue_recovery_token',[caseId,'d'.repeat(64),'2027-01-01']);
+ await h.pool.query("SELECT public.dunning_lifecycle_issue_recovery_token($1,$2,now()+interval '1 day')", [caseId, 'd'.repeat(64)]);
  await h.pool.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')",[f.subscription]);
  const token=(await h.pool.query('SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1',['d'.repeat(64)])).rows[0].id;
  // This token schedules a retry on the existing obligation. A pause clock must not gate it.
@@ -228,7 +228,7 @@ it('a class stop needs a consumed same-case token and durable healthy method evi
  const f=await declined('hard_do_not_retry');expect(f.row).toMatchObject({retry_attempt:1,next_retry_at:null});
  const tokenHash='b'.repeat(64);
  const caseId=(await call(h.pool,'subscription_retry_read',[f.operation])).case_id;
- await call(h.pool,'dunning_lifecycle_issue_recovery_token',[caseId,tokenHash,'2027-01-01']);
+ await h.pool.query("SELECT public.dunning_lifecycle_issue_recovery_token($1,$2,now()+interval '1 day')", [caseId, tokenHash]);
  const token=(await h.pool.query('SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1',[tokenHash])).rows[0].id;
  await expect(call(h.pool,'subscription_retry_authorize_recovery',[f.operation,token,'method-1','usable-evidence',later(1)])).rejects.toThrow('not_authorized');
  await h.pool.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')",[f.subscription]);
@@ -339,7 +339,7 @@ it('rolls back the original graph after all commerce prepare writes and then pre
 it('rolls back retry reservation, rung, authorization and receipt writes before a single successful prepare',async()=>{
  const f=await declined('hard_do_not_retry'),caseId=(await call(h.pool,'subscription_retry_read',[f.operation])).case_id;
  const tokenHash=randomUUID().replaceAll('-','').repeat(2);
- await call(h.pool,'dunning_lifecycle_issue_recovery_token',[caseId,tokenHash,'2027-01-01']);
+ await h.pool.query("SELECT public.dunning_lifecycle_issue_recovery_token($1,$2,now()+interval '1 day')", [caseId, tokenHash]);
  const token=(await h.pool.query('SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1',[tokenHash])).rows[0].id;
  await h.pool.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')",[f.subscription]);
  const auth=await call(h.pool,'subscription_retry_authorize_recovery',[f.operation,token,'method-1','usable-evidence',later(1)]);
