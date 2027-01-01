@@ -30,6 +30,46 @@ application's instructions and task authority govern that work.
 
 The remaining commands in this guide require an OpenLup source checkout.
 
+### Preview a starter change locally
+
+Use a clean, dedicated source checkout with the pinned Node and npm versions
+and `npm ci` completed. Commit the fix locally. From the repository root run
+
+```sh
+preview() { node scripts/packages/starter-preview.ts "$@"; }
+candidate=$(preview build) &&
+  preview verify "$candidate" &&
+  preview smoke "$candidate"
+```
+
+Keep the handle from stdout. Build runs the cold package check, verifies the
+three archives against HEAD and extracts the starter into a fresh temporary
+directory. Its candidate command creates a lock referencing the local files.
+npm still needs access to other dependencies. Verify prints the full commit,
+archive names and digests, lock and context hashes and the application path.
+Keep the whole application directory intact, including dotfiles,
+`package-lock.json` and `artifacts/*.tgz`. Git can omit ignored inputs.
+A handle detects local changes. It provides no signature or release provenance.
+
+Smoke uses the current local Docker context (Unix socket), Compose, Buildx
+and Linux amd64 support. It chooses a loopback port and starts the starter
+on a copy with a fresh database. Follow the elapsed times on stderr for
+build, database, installation and startup. Success reports the running
+application image ID, web health and connected worker for this handle.
+Smoke tears down its project, volumes and local service images. After an
+interruption check the printed project name and inspect its resources before
+removing them. Finish with `preview cleanup "$candidate"` to remove the
+unchanged temporary inputs. If the directory changed, inspect it manually
+before discarding it. For another iteration commit again and build a new
+handle, even for UI changes at the same package version.
+
+This diagnostic tests an image replacement on disposable data. It grants no
+release, adoption, payment or renewal evidence. For an actual upgrade use
+distinct predecessor and target versions and the
+[starter upgrade procedure](packages/core/docs/guide/upgrade/application-files.md#upgrade-a-starter).
+A local rehearsal needs a copy and a qualified candidate with its own lock
+and artifacts. The preview directory does not qualify.
+
 ## Contribution shape
 
 Before planning a module or npm name, follow the canonical
