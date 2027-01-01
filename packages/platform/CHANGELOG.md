@@ -10,6 +10,13 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.27.1]
+
+- Publishable on the npm `latest` dist-tag as `1.27.1`, from tag
+  `openlup-platform-v1.27.1`.
+
+The qualified administrator installer checks public schema ownership and create privileges before migration. Migration errors retain the underlying cause. The starter handles missing group roles on fresh PostgreSQL 16 clusters and aligns the sign-in code resend timer with the 60-second server limit.
+
 ## [1.27.0]
 
 - Publishable on the npm `latest` dist-tag as `1.27.0`, from tag
@@ -101,21 +108,3 @@ to `@openlup/platform/operations` and keep the same arguments.
 - On proof mismatch, suggest a rerun in the observed tier. Show the store brief validation commands in CLI help.
 
 Migration: Accept optional `pricingSummary.tax` before updating writers. For exclusive rows supply `tax_included: false`. On Managed installations pause correction workers, let active calls settle and apply `20261227140019_managed_full_correction.sql` before resuming with the matching adapter. Keep the migration on rollback. Reconcile uncertain credits before retrying.
-
-## [1.25.0]
-
-- Publishable on the npm `latest` dist-tag as `1.25.0`, from tag
-  `openlup-platform-v1.25.0`.
-
-- Add a one-time dispatch check and a capture evidence reader for explicitly enrolled test renewals. Ordinary renewals keep their existing behavior.
-
-Migration: Apply the next ordered native migration before mounting a compatible worker. Keep the opt-in off while upgrading. Retain all evidence and reconcile any marked attempts before rollback.
-
-- Report `tax_transaction_capture_review` when a renewal capture needs reconciliation before tax posting or reversal.
-- Hold an enrolled test renewal if the cancellation response supplies incomplete or conflicting renewal metadata, even when both recovery reads agree. Existing clients that omit metadata still need both verified reads.
-
-Migration: Upgrade the starter and payment adapter together before enabling test renewals. Keep the original payment and tax evidence. If you see this reason, verify the captured attempt, installation and tax calculation before resuming tax work. Do not collect again.
-
-- Expose `receivedCondition` in `public.commerce_return_contents(uuid)` so runtime connections can read the recorded receipt condition without direct table `SELECT` access on `public.commerce_return_receipts`.
-
-Migration: Apply the next ordered native migration (`20261227140018_return_contents_received_condition.sql`) to replace `public.commerce_return_contents(uuid)` in place with the additive `receivedCondition` field while preserving its `lines`, `receivedAt`, `SECURITY DEFINER`, pinned search path, and execute grants.

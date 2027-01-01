@@ -10,6 +10,13 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.27.1]
+
+- Publishable on the npm `latest` dist-tag as `1.27.1`, from tag
+  `openlup-core-v1.27.1`.
+
+Core keeps its 1.27.0 runtime and exports. The upgrade guide covers PostgreSQL 16 installation and starter recovery.
+
 ## [1.27.0]
 
 - Publishable on the npm `latest` dist-tag as `1.27.0`, from tag
@@ -46,16 +53,3 @@ Migration: The existing payment, subscription and fulfillment exports keep worki
 - Keep the starter’s storefront HTTP trial opt-in. The normal host leaves it off. Use it only with a disposable local demo store and simulated payments.
 
 Migration: Keep owned files. Plan and rehearse the upgrade before applying it, then run `./lifecycle upgrade --survival` to refresh the lockfile. Leave renewals disabled during the transition. Start separate services only after installing the database with a qualified administrator. Use a restricted login at runtime.
-
-## [1.25.0]
-
-- Publishable on the npm `latest` dist-tag as `1.25.0`, from tag
-  `openlup-core-v1.25.0`.
-
-- The starter worker schedules sandbox invoice issuance when enabled and skips it when an external invoice provider is mounted.
-- Operators can decide return stock without a custom binding when the store explicitly declares manual stock ownership. Provider-owned stock stays with the provider.
-- The first manual parcel records delivery details for later replacements on eligible orders without an existing delivery selection. Confirm replacement delivery only after the customer receives it.
-
-- Add an optional US tax-exclusive test renewal check to the starter job. Collection stays manual unless the owner supplies the exact test rail, exclusive collection policy and current fiscal evidence.
-
-Migration: Apply the sale and dispatch forwards and update the worker, payment ingress and tax processor together before considering opt-in. For pristine starters use the candidate `owned/settings-host.ts` and `owned/renewal.config.ts`. For customized starters keep your files and copy the `renewal.usSaleRetry` entry from the candidate settings host. Omit `usSaleRetry` or set it to false in your renewal configuration. Verify the file value with `openlup settings --app ./owned/settings-host.ts show renewal.usSaleRetry --json`. No installed policy write is required. Existing startup refusals for invalid renewal settings and missing provider bindings still apply. A missing test owner, unsupported database or absent evidence leaves declined renewals manual. Never enable this during upgrade.
