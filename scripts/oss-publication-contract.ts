@@ -59,6 +59,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "scripts/packages/wait-npm-release-set.mjs",
   "scripts/packages/starter-carrier-digests.mjs",
   "scripts/packages/starter-carrier.ts",
+  "scripts/packages/starter-preview.ts",
   "packages/core/scripts/api-contract.ts", "packages/core/scripts/build-if-missing.ts", "packages/core/scripts/core-package-consumer-smoke.ts",
   "packages/core/scripts/documentation-contract.ts", "packages/core/scripts/refuse-publish.ts",
   "packages/core/scripts/release-bundle.ts", "packages/core/scripts/release-check.ts", "packages/core/scripts/release-npm-checks.ts",
