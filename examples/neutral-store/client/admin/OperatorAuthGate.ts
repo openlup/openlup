@@ -12,6 +12,7 @@ const copy = {
   emailLabel: ['Operator email', 'E-mail operatora'],
   codeLabel: ['6-digit verification code', '6-cyfrowy kod weryfikacyjny'],
   sendOtp: ['Send 6-digit operator code', 'Wyślij 6-cyfrowy kod'],
+  resendIn: ['Send a new code in', 'Ponowne wysłanie za'],
   verifyOtp: ['Verify operator code', 'Zweryfikuj kod operatora'],
   otpSent: ['If an authorized operator exists for that email, a 6-digit code has been issued.', 'Jeśli istnieje uprawniony operator, wysłano 6-cyfrowy kod.'],
 } as const;
@@ -31,6 +32,8 @@ export function OperatorAuthGate({
   const [code, setCode] = useState('');
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [status, setStatus] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
   const [authCaps, setAuthCaps] = useState<HostCapabilities['auth'] | null>();
 
   useEffect(() => {
@@ -43,16 +46,29 @@ export function OperatorAuthGate({
     return () => { active = false; };
   }, [onMethod]);
 
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setTimeout(() => setCooldown(remaining => Math.max(0, remaining - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [cooldown]);
+
   async function handleRequest(event: FormEvent) {
     event.preventDefault();
+    if (sending || cooldown > 0) return;
+    setSending(true);
     setStatus(null);
-    const res = await operatorOtp(email, undefined, locale);
-    if (!res.ok) {
-      setStatus(res.code ?? 'otp_request_failed');
-      return;
+    try {
+      const res = await operatorOtp(email, undefined, locale);
+      if (!res.ok) {
+        setStatus(res.code ?? 'otp_request_failed');
+        return;
+      }
+      setStep('code');
+      setCooldown(60);
+      setStatus(t(locale, 'otpSent'));
+    } finally {
+      setSending(false);
     }
-    setStep('code');
-    setStatus(t(locale, 'otpSent'));
   }
 
   async function handleVerify(event: FormEvent) {
@@ -86,7 +102,8 @@ export function OperatorAuthGate({
           placeholder: 'admin@example.test',
         }),
       ),
-      h('button', { type: 'submit', className: 'button' }, t(locale, 'sendOtp')),
+      h('button', { type: 'submit', className: 'button', disabled: sending || cooldown > 0 },
+        cooldown > 0 ? `${t(locale, 'resendIn')} ${cooldown}s` : t(locale, 'sendOtp')),
     ),
     step === 'code'
       ? h('form', { onSubmit: handleVerify },

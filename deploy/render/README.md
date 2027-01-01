@@ -24,6 +24,7 @@ Every secret and store-specific value is marked `sync: false` in `render.yaml` a
   - `OPENLUP_INSTALL_DATABASE_URL` (`sync: false`) must be set to the `openlup_migrator` PostgreSQL 16 connection string for one-shot `preDeployCommand` (`OPENLUP_ROLE=install`). Append `?uselibpqcompat=true&sslmode=require` to Render internal PostgreSQL 16 URLs so Node `pg` negotiates TLS without rejecting Render's internal certificate chain. (Do not wire `OPENLUP_INSTALL_DATABASE_URL` with `fromDatabase`, which connects as the Render bootstrap user without the TLS query string.)
   - `DATABASE_URL` (`sync: false` on both `web` and `worker`) must be set to the restricted `OPENLUP_RUNTIME_ROLE` PostgreSQL 16 login URL (with `?uselibpqcompat=true&sslmode=require` for Render internal URLs) — runtime refuses database-owner connections.
   - `OPENLUP_INSTALL_ROLE_MODE` accepts `installer-managed` (default) or `operator-provisioned`. Set `OPENLUP_RUNTIME_ROLE` and `OPENLUP_RESTORE_ROLE` to distinct non-superuser role names. `OPENLUP_OPERATOR_ROLE` is required only when `OPENLUP_INSTALL_ROLE_MODE=operator-provisioned` and must remain unset when using `installer-managed`.
+  - **External CLI access:** Append `?uselibpqcompat=true&sslmode=require` to Render external PostgreSQL 16 URLs as well as internal URLs when running CLI commands (`./lifecycle install`, `backup`, `restore`, `jobs`) so Node `pg` negotiates TLS cleanly without SSL mode warnings. Render PostgreSQL instances created via the Render CLI default to an empty IP allowlist; pass `--ip-allow-list` or add your workstation IP in Render before running external `psql` or `./lifecycle` connections.
 - **Store identity, operator bootstrap & proxy:** `OPENLUP_CONFIGURATION`, `OPENLUP_PUBLIC_ORIGIN` (canonical `https://...`), `OPENLUP_INITIAL_ADMIN_EMAIL` (initial operator OTP email), `OPENLUP_TRUSTED_PROXY=private-cidr`, `OPENLUP_DATA_DIR=/var/data` (on `web` with its mounted disk).
 - **Persisted secrets (>= 32 chars):** `OPENLUP_OTP_SECRET`, `OPENLUP_OAUTH_COOKIE_SECRET`, `OPENLUP_QUOTE_ACCEPTANCE_KEY` (or `OPENLUP_QUOTE_ACCEPTANCE_KEYRING`).
 - **Worker & guarded test email:** `OPENLUP_RENEWAL_EVERY_SECONDS`, `OPENLUP_EMAIL_MODE`, `OPENLUP_EMAIL_FROM`, `OPENLUP_EMAIL_TEST_RECIPIENT`, `OPENLUP_EMAIL_TEST_RECIPIENTS` (comma-separated allowlist), `OPENLUP_EMAIL_TEST_WEBHOOK_URL`, `OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN`.
@@ -48,7 +49,18 @@ ALTER DATABASE <database_name> OWNER TO openlup_migrator;
 REVOKE openlup_migrator FROM CURRENT_USER GRANTED BY CURRENT_USER;
 ```
 
-Transferring `SCHEMA public` to `pg_database_owner` before transferring database ownership restores standard PostgreSQL 16 `public` schema ownership so `openlup_migrator` has `CREATE` on `public`. Using the transient `NOLOGIN CREATEROLE` provisioner ensures `openlup_restore` carries zero `pg_auth_members` edges without superuser privileges. Point `OPENLUP_INSTALL_DATABASE_URL` at `openlup_migrator` (with `?uselibpqcompat=true&sslmode=require` on Render internal URLs) and `DATABASE_URL` at `openlup_runtime`.
+Transferring `SCHEMA public` to `pg_database_owner` before transferring database ownership restores standard PostgreSQL 16 `public` schema ownership so `openlup_migrator` has `CREATE` on `public`. Using the transient `NOLOGIN CREATEROLE` provisioner ensures `openlup_restore` carries zero `pg_auth_members` edges without superuser privileges. Point `OPENLUP_INSTALL_DATABASE_URL` at `openlup_migrator` (with `?uselibpqcompat=true&sslmode=require` on Render internal and external URLs) and `DATABASE_URL` at `openlup_runtime`.
+
+If you already ran `ALTER DATABASE <database_name> OWNER TO openlup_migrator;` before transferring `SCHEMA public`, a direct `ALTER SCHEMA public OWNER TO pg_database_owner;` fails with `must be able to SET ROLE "pg_database_owner"`. Recover as the Render-provisioned database owner role using:
+
+```sql
+GRANT openlup_migrator TO CURRENT_USER WITH SET TRUE;
+ALTER SCHEMA public OWNER TO openlup_migrator;
+SET ROLE openlup_migrator;
+ALTER SCHEMA public OWNER TO pg_database_owner;
+RESET ROLE;
+REVOKE openlup_migrator FROM CURRENT_USER GRANTED BY CURRENT_USER;
+```
 
 ## Cross-Host Transfer
 
