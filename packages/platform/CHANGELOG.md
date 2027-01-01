@@ -10,6 +10,13 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.27.2]
+
+- Publishable on the npm `latest` dist-tag as `1.27.2`, from tag
+  `openlup-platform-v1.27.2`.
+
+Platform keeps its 1.27.1 runtime, exports and SQL; install the matching `@openlup/core@1.27.2` peer. The released starter aligns the Admin OMS operator sign-in form with the 60-second backend rate limit before offering another code while allowing immediate retry on failed responses, and the Render PostgreSQL 16 guide documents non-superuser post-ownership `public` schema recovery and external CLI TLS and `--ip-allow-list` setup.
+
 ## [1.27.1]
 
 - Publishable on the npm `latest` dist-tag as `1.27.1`, from tag
@@ -81,30 +88,3 @@ Migration: Existing hosts can keep using `NativeLifecycleMessagesOptions` from `
 - The starter can use subscription editor types, catalog fields and offer data without importing renewal, catalog or research implementations.
 
 Migration: Existing imports keep working. Use the experimental `subscriptions/read-contracts` entry for editor types, `catalog/read-contracts` for draft and sellable fields and `marketing/read-contracts` for offer and address types. Upgrade Core and Platform together.
-
-## [1.26.0]
-
-- Publishable on the npm `latest` dist-tag as `1.26.0`, from tag
-  `openlup-platform-v1.26.0`.
-
-Link `public.clients.principal_id` atomically via `public.customer_identity_challenge_redeem` when verifying a 6-digit customer OTP in `createPostgresCustomerOtpStore`, generate a fresh principal UUID when `clients.principal_id` is `NULL`, enforce `identity_privacy_erasures` before redemption, and map principal-conflict (`23505`) errors cleanly to `{ ok: false, reason: "invalid_or_expired" }`.
-
-- Managed installations should stop correction workers, apply
-  `20261227140019_managed_full_correction.sql` and use the matching recovery
-  adapter before resuming. Cancellation and refund now share one full
-  correction. Reconcile earlier duplicates, partial corrections and uncertain
-  provider results with finance. Do not create a replacement on a lookup miss.
-
-Add an optional `tax` field to `OmsPricingSummary` and `omsPricingSummarySchema`, add an optional `tax_included` discriminator to `OrderMoneyHeaderRow` and `OmsOrderRow`, populate `pricingSummary.tax` for positive-tax exclusive orders (`tax_included: false`), and reconcile tax-exclusive order totals in `deriveOrderMoney` while keeping tax-inclusive validation fail-closed.
-
-Expose `toolInputSchema` from `@openlup/platform/operations` for callers that
-derive tool schemas without loading the settings server. Input remains the
-default and repeated fields stay inline.
-
-Migration: Existing imports from `@openlup/platform/operations/server` keep
-working. With this addition, schema-only consumers can switch the import
-to `@openlup/platform/operations` and keep the same arguments.
-
-- On proof mismatch, suggest a rerun in the observed tier. Show the store brief validation commands in CLI help.
-
-Migration: Accept optional `pricingSummary.tax` before updating writers. For exclusive rows supply `tax_included: false`. On Managed installations pause correction workers, let active calls settle and apply `20261227140019_managed_full_correction.sql` before resuming with the matching adapter. Keep the migration on rollback. Reconcile uncertain credits before retrying.

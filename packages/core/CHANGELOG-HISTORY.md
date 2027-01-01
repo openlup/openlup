@@ -4,6 +4,18 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.26.0]
+
+- Publishable on the npm `latest` dist-tag as `1.26.0`, from tag
+  `openlup-core-v1.26.0`.
+
+- Run one starter image with separate installer, web and worker roles on external PostgreSQL 16. The combined role stays the default. Configure trusted proxies, public origin and persistent storage for your host. External backup and restore support a webhook fence during recovery.
+- Honor shipping fees and free delivery on US tax-exclusive quotes. Apply theme colors and expose unit prices in newly scaffolded clients. Wire staff invitations and revocation when the host uses direct PostgreSQL.
+- Explain lockfile refresh after upgrade and the sandbox's initial decline. Retain failed browser runs in readiness checks, isolate scaffold tests and report suppressed codes in local capture mode.
+- Keep the starter’s storefront HTTP trial opt-in. The normal host leaves it off. Use it only with a disposable local demo store and simulated payments.
+
+Migration: Keep owned files. Plan and rehearse the upgrade before applying it, then run `./lifecycle upgrade --survival` to refresh the lockfile. Leave renewals disabled during the transition. Start separate services only after installing the database with a qualified administrator. Use a restricted login at runtime.
+
 ## [1.25.0]
 
 - Publishable on the npm `latest` dist-tag as `1.25.0`, from tag

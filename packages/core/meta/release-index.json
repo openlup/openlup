@@ -1,7 +1,22 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.27.1",
+  "currentVersion": "1.27.2",
   "releases": [
+    {
+      "version": "1.27.2",
+      "previousVersion": "1.27.1",
+      "actionRequired": false,
+      "subpathsAdded": [],
+      "symbolsAdded": [],
+      "symbolsDeprecated": [],
+      "sqlAdded": [],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 0
+    },
     {
       "version": "1.27.1",
       "previousVersion": "1.27.0",
@@ -638,74 +653,6 @@
         {
           "kind": "fix",
           "summary": "Reserve managed automatic promotion capacity before payment",
-          "audience": "npm"
-        }
-      ]
-    },
-    {
-      "version": "1.19.0",
-      "previousVersion": "1.18.0",
-      "actionRequired": true,
-      "subpathsAdded": [],
-      "symbolsAdded": [
-        "MARKETING_PURPOSES"
-      ],
-      "symbolsDeprecated": [],
-      "sqlAdded": [
-        "db/platform/migrations/20261225095201_purchase_capture_stock.sql",
-        "db/platform/migrations/20261225095202_replacement_arrival.sql"
-      ],
-      "settingsDelta": {
-        "added": [],
-        "removed": [],
-        "changed": []
-      },
-      "starterEntriesCount": 0,
-      "changes": [
-        {
-          "kind": "action_required",
-          "summary": "Check purchase stock before settling a late capture",
-          "audience": "npm",
-          "migration": "Apply the native migration catalogue before accepting payment results. Previously an elapsed hold could commit after another buyer reserved the stock, or a payment could settle after cleanup removed the hold. Use READ COMMITTED for..."
-        },
-        {
-          "kind": "action_required",
-          "summary": "Check renewal timing after an exchange",
-          "audience": "npm",
-          "migration": "Apply the native migration catalogue and update the fulfillment reader together. Existing modes remain unchanged. Review earlier exchanges against their recorded delivery and next renewal date. The migration does not recalculate past..."
-        },
-        {
-          "kind": "action_required",
-          "summary": "Raise minimum Node.js runtime to >=24.22.1 (security-hardening)",
-          "audience": "npm",
-          "migration": "Previously `@openlup/core` declared `engines.node: \">=24\"` (admitting Node `24.0.0` through `24.22.0`). This release narrows `engines.node` to `>=24.22.1` under `SECURITY.md` (`security-hardening`) and rejects earlier Node `24.x`..."
-        },
-        {
-          "kind": "action_required",
-          "summary": "Raise minimum Node.js runtime to >=24.22.1 (security-hardening)",
-          "audience": "npm",
-          "migration": "Previously `@openlup/platform` declared `engines.node: \">=24\"` (admitting Node `24.0.0` through `24.22.0`). This release narrows `engines.node` to `>=24.22.1` under `SECURITY.md` (`security-hardening`). Before installing or upgrading to..."
-        },
-        {
-          "kind": "action_required",
-          "summary": "Raise minimum Node.js runtime to >=24.22.1 (security-hardening)",
-          "audience": "npm",
-          "subpath": "@openlup/outbox",
-          "migration": "Previously `@openlup/outbox` declared `engines.node: \">=24\"` (admitting Node `24.0.0` through `24.22.0`). This release narrows `engines.node` to `>=24.22.1` under `SECURITY.md` (`security-hardening`). Before installing or upgrading to..."
-        },
-        {
-          "kind": "feature",
-          "summary": "Inspect and change delivery protection in the local starter",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "Harden newsletter webhook permission processing and event-time ordering",
-          "audience": "npm"
-        },
-        {
-          "kind": "fix",
-          "summary": "Verify release manifest, npm integrity, and pinned starter digests in `openlup create`",
           "audience": "npm"
         }
       ]

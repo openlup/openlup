@@ -87,7 +87,7 @@ The [tutorial](tutorial.md) shows one subscription event. It does not build a st
 ### `@openlup/platform`
 
 The platform package's subpaths and their maturity are listed in its
-[agent guide](https://github.com/openlup/openlup/blob/openlup-core-v1.27.1/packages/platform/AGENTS.md#subpath-maturity).
+[agent guide](https://github.com/openlup/openlup/blob/openlup-core-v1.27.2/packages/platform/AGENTS.md#subpath-maturity).
 
 ## Next steps
 
