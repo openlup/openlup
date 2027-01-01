@@ -316,8 +316,8 @@ it("characterizes all five existing promotion methods without manufacturing devi
       SELECT $1,'promotion_discount','order_total',100,promotion_id,definition_fingerprint FROM public.commerce_promotion_definitions WHERE promotion_id=$2 RETURNING id`, [order, promotion])).rows[0].id;
     const redeemed = state === "paid" || state === "fulfilled", released = state === "cancelled";
     await db.query(`INSERT INTO public.commerce_promotion_claims(promotion_id,definition_fingerprint,adjustment_id,order_id,client_id,status,amount_off_minor,reserved_at,expires_at,redeemed_at,released_at,release_reason)
-      SELECT promotion_id,definition_fingerprint,$1,$2,$3,$4,100,$5,$6,$7,$8,$9 FROM public.commerce_promotion_definitions WHERE promotion_id=$10`,
-    [adjustment, order, client, redeemed ? "redeemed" : released ? "released" : "reserved", start, future, redeemed ? at : null, released ? at : null, released ? "example" : null, promotion]);
+      SELECT promotion_id,definition_fingerprint,$1,$2,$3,$4,100,$5,now()+interval '1 day',$6,$7,$8 FROM public.commerce_promotion_definitions WHERE promotion_id=$9`,
+    [adjustment, order, client, redeemed ? "redeemed" : released ? "released" : "reserved", start, redeemed ? at : null, released ? at : null, released ? "example" : null, promotion]);
     await db.query("COMMIT");
     } catch (error) { await db.query("ROLLBACK"); throw error; } finally { db.release(); }
   }

@@ -85,7 +85,7 @@ export async function seedManagedSource() {
     (id,product_id,sku,title,pet_type,status,net_weight_g,kcal_per_unit,sellable_in_subscription)
     VALUES($1,$2,'retained-sku','Retained SKU','other','active',100,100,true)`, [skuId, productId]);
   await managed.owner.query("UPDATE public.catalog_products SET primary_sku_id=$2 WHERE id=$1", [productId, skuId]);
-  await managed.owner.query("INSERT INTO public.price_lists(id,name,region_code,currency,status) VALUES($1,'Retained list','ZZ','XXX','active')", [priceListId]);
+  await managed.owner.query("INSERT INTO public.price_lists(id,name,region_code,currency,status,valid_from) VALUES($1,'Retained list','ZZ','XXX','active','2020-01-01T00:00:00Z')", [priceListId]);
   await managed.owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor) VALUES($1,$2,'subscription',100)",
     [priceListId, skuId]);
   await managed.owner.query(`INSERT INTO public.subscriptions
