@@ -296,7 +296,9 @@ it.each([true, false])("serializes with the real v1 edit (v2 first: %s)", async 
 
 it("inherits the exact order pin and races real renewal prepare with no parcel, cycle or alignment writes from the edit", async () => {
   const db = await resources.installation("destination-subscription-renewal");
-  const { owner, runtime } = db, purchase = await prepareJourneyRenewal(db);
+  const { owner, runtime } = db;
+  const stockExpiry = (await owner.query<{ expiry: Date }>("SELECT clock_timestamp() + interval '1 day' AS expiry")).rows[0]!.expiry;
+  const purchase = await prepareJourneyRenewal(db, stockExpiry.toISOString());
   const ctx = { ...await destinationContext(owner, purchase.clientId), scopeRef: purchase.subscriptionId };
   const { at, version } = (await owner.query<{ at: Date; version: number }>(
     "SELECT clock_timestamp() AS at, template_version AS version FROM public.subscriptions WHERE id=$1", [ctx.scopeRef])).rows[0]!;
