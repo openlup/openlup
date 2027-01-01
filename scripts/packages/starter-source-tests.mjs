@@ -1,4 +1,6 @@
 /** Run each starter source-only test file as its own bounded command and report its duration. */
+import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import { execFileSync } from "node:child_process";
 
 // The slowest file, test/extract.test.ts, took 319-471 s in passing hosted runs and over 500 s in a
@@ -54,4 +56,15 @@ export function runStarterSourceTests(starter, files, environment, { spawn = exe
     process.stdout.write(String(output) + `Starter source test ${file}: ${seconds.toFixed(3)} s of ${bound / 1000} s bound\n`);
     return { file, seconds };
   });
+}
+
+// Optional second Node test reporter for profiling an installed starter.
+// No test titles, failure bodies, command arguments or absolute paths.
+export default async function* starterProfile(events) {
+  for await (const { type, data } of events) {
+    if (type !== "test:summary") continue;
+    const { tests, passed, failed, cancelled, skipped, todo } = data.counts;
+    const fileId = data.file ? createHash("sha256").update(basename(data.file)).digest("hex") : null;
+    yield JSON.stringify({ event: "starterProfile", fileId, ms: data.duration_ms, tests, passed, failed, cancelled, skipped, todo }) + "\n";
+  }
 }

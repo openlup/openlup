@@ -1,5 +1,6 @@
 /** Builds and verifies starter carriers under release-inputs/ and preserves released carrier files. */
 import { execFileSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -125,7 +126,7 @@ export function checkStarterCarriers(root: string): string[] {
 
 type TreeEntry = { mode: string; type: string; oid: string };
 function carrierTree(root: string, revision: string): Map<string, TreeEntry> {
-  const rows = documentationGit(root, ["ls-tree", "-r", "-t", "-z", "--full-tree", revision, "--", STARTER_CARRIER_ROOT]).toString("utf8").split("\0").filter(Boolean);
+  const rows = documentationGit(root, ["ls-tree", "-r", "-z", "--full-tree", "-t", revision, "--", STARTER_CARRIER_ROOT]).toString("utf8").split("\0").filter(Boolean);
   return new Map(rows.map((row) => {
     const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t(.+)$/su.exec(row);
     if (!match) throw new Error(`starter_carrier_tree_unreadable: ${row}`);
@@ -209,11 +210,23 @@ export function prepareReleasedInputs(root: string, directory: string): boolean 
   const manifest = JSON.parse(files[0]!.bytes.toString("utf8"));
   if (manifest.schemaVersion !== 2 || manifest.commit !== tagCommit)
     throw new Error(`${name}: artifact manifest does not identify the published tag commit`);
-  const ownershipPath = join(root, "examples/neutral-store/ownership.json");
-  const cataloguePath = join(root, "config/openlup-publication-catalog.json");
-  const ownershipText = readFileSync(ownershipPath, "utf8");
+  const present = files.filter(({ path }) => existsSync(join(root, path)));
+  if (present.length && (present.length !== files.length || present.some(({ path, bytes }) => !readFileSync(join(root, path)).equals(bytes))))
+    throw new Error(`${name}: existing release inputs differ from the qualified pair`);
+  const inventories = carrierInventories(name, files, present.length > 0, path => readFileSync(join(root, path), "utf8"));
+  checkStarterCarrier(root, name);
+  return inventories.length > 0 && writeInputs(root, name, files, inventories);
+}
+
+type InputFile = { path: string; bytes: Buffer };
+const ownershipPath = "examples/neutral-store/ownership.json";
+const cataloguePath = "config/openlup-publication-catalog.json";
+
+function carrierInventories(name: string, files: InputFile[], present: boolean, read: (path: string) => string) {
+  const snapshot = preparedPath(name);
+  const ownershipText = read(ownershipPath);
   const ownership = JSON.parse(ownershipText) as { sourceOnly: string[] };
-  const catalogueText = readFileSync(cataloguePath, "utf8");
+  const catalogueText = read(cataloguePath);
   const catalogue = JSON.parse(catalogueText) as { publicPaths: { path: string; class: string }[] };
   const sourceOnly = (path: string) => path.slice("examples/neutral-store/".length);
   const ownRows = (path: string) => ownership.sourceOnly.filter((entry) => entry === sourceOnly(path));
@@ -222,18 +235,13 @@ export function prepareReleasedInputs(root: string, directory: string): boolean 
     publicRows(path).length === 1 && publicRows(path)[0]!.class === "public-output";
   const inventoryError = () => new Error(`${name}: release-input inventories disagree with the checkout`);
 
-  const present = files.filter(({ path }) => existsSync(join(root, path)));
-  if (present.length > 0) {
-    if (present.length !== files.length || present.some(({ path, bytes }) => !readFileSync(join(root, path)).equals(bytes)))
-      throw new Error(`${name}: existing release inputs differ from the qualified pair`);
+  if (present) {
     if (![snapshot, ...files.map(({ path }) => path)].every(hasInventory)) throw inventoryError();
-    checkStarterCarrier(root, name);
-    return false;
+    return [];
   }
 
   if (!hasInventory(snapshot) || files.some(({ path }) => ownRows(path).length || publicRows(path).length))
     throw inventoryError();
-  checkStarterCarrier(root, name);
   const catalogueIndex = catalogue.publicPaths.findIndex(({ path }) => path === snapshot);
   const snapshotLine = `    ${JSON.stringify(sourceOnly(snapshot))}`;
   if (ownershipText.split(snapshotLine).length !== 2)
@@ -241,10 +249,14 @@ export function prepareReleasedInputs(root: string, directory: string): boolean 
   const addedLines = files.map(({ path }) => `    ${JSON.stringify(sourceOnly(path))},\n`).join("");
   const updatedOwnership = ownershipText.replace(snapshotLine, () => addedLines + snapshotLine);
   catalogue.publicPaths.splice(catalogueIndex, 0, ...files.map(({ path }) => ({ path, class: "public-output" })));
-  const inventories = [
+  return [
     { path: ownershipPath, before: ownershipText, after: updatedOwnership },
     { path: cataloguePath, before: catalogueText, after: `${JSON.stringify(catalogue, null, 2)}\n` },
   ];
+}
+
+function writeInputs(root: string, name: string, files: InputFile[], changes: { path: string; before: string; after: string }[]) {
+  const inventories = changes.map(change => ({ ...change, path: join(root, change.path) }));
   for (const { path } of inventories) accessSync(path, constants.W_OK);
   const temporary = mkdtempSync(join(root, ".starter-inputs-"));
   const undo: (() => void)[] = [];
@@ -307,6 +319,221 @@ export function checkFollowUpBytes(directory: string, tag: string, carrier: Carr
   }
 }
 
+const imageName = "ghcr.io/openlup/neutral-store-starter";
+const publicUrl = "https://github.com/" + publicRepository;
+
+function artifact(directory: string, file: string) {
+  const path = join(directory, file);
+  if (!lstatSync(path).isFile() || dirname(realpathSync(path)) !== realpathSync(directory)) throw new Error("invalid receipt file");
+  return readFileSync(path);
+}
+
+type CheckedCommand = { result: string; command: string[] };
+type CheckedPhase = { result: string; name: string };
+type ReleaseInput = { tag: string; setVersion: string; tagCommit: string };
+
+// Compare argument arrays, ignoring runner-specific directories. A new command inventory needs review.
+function commandsMatch(rows: CheckedCommand[], expected: string[][]) {
+  return Array.isArray(rows) && rows.length === expected.length && rows.every(({ result, command }, index) => {
+    if (result !== "PASS" || !Array.isArray(command) || !command.every(arg => typeof arg === "string")) return false;
+    const normalized = command.map(arg => arg.startsWith("/") ? basename(arg) :
+      arg.startsWith("--output=/") ? "--output=" + basename(arg) : arg);
+    if (normalized[0] === "node" && normalized[1] === "--input-type=module" && normalized[3])
+      normalized[3] = createHash("sha256").update(normalized[3]).digest("hex");
+    return isDeepStrictEqual(normalized, expected[index]);
+  });
+}
+
+function phasesMatch(rows: CheckedPhase[], pristine = false) {
+  const required = ["migrate-owned-contracts", ...pristine ? ["plan"] : ["customize-owned", "plan", "managed-conflict"],
+    "interrupt-and-refuse", "resume", "replay", "installed-application-and-owned-bytes"];
+  return Array.isArray(rows) && rows.every(row => row.result === "PASS" && typeof row.name === "string" && row.name.length > 0) &&
+    isDeepStrictEqual(rows.map(row => row.name).filter(name => required.includes(name)), required);
+}
+
+function completeChecks(checks: CheckedCommand[], upgrade: {
+  checks: CheckedCommand[]; phases: CheckedPhase[]; pristine?: { phases: CheckedPhase[] };
+  from: ReleaseInput; to: ReleaseInput & { npmTestSource?: string; reusedPublishedChecks?: string[] };
+}) {
+  const { from, to, pristine } = upgrade;
+  if (!phasesMatch(upgrade.phases) || (pristine !== undefined && !phasesMatch(pristine.phases, true))) return false;
+  const reused = to.npmTestSource === "published";
+  if (!isDeepStrictEqual(to.reusedPublishedChecks, reused ? ["test", "typecheck", "dev-loop"] : undefined)) return false;
+  const prepare = ({ tag, setVersion, tagCommit }: ReleaseInput) => [
+    ["git", "rev-parse", "refs/tags/" + tag + "^{commit}"],
+    ["git", "archive", "--format=tar", "--output=source.tar", "refs/tags/" + tag],
+    ["tar", "-xf", "source.tar", "-C", "source"],
+    ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--fund=false"],
+    ["node", "extract.mjs", "application", "--source", "neutral-store", "--mode", "released", "--set-version",
+      setVersion, "--source-revision", tagCommit, "--manifest", "manifest.json", "--lockfile", "package-lock.json"]];
+  const settings = ["openlup", "settings", "--app", "./owned/settings-host.ts"];
+  const installed = (prefix = "application") => [["git", "rev-parse", "--show-toplevel"], ["git", "ls-files", "--error-unmatch", "package-lock.json"],
+    ["npm", "ci", "--ignore-scripts", "--no-audit", "--fund=false"],
+    ["npm", "audit", "signatures", "--json", "--include-attestations", "--workspaces=null", "--prefix", prefix],
+    [...settings, "check", "--json"], [...settings, "list", "--goal", "free shipping"]];
+  const build = ["npm", "run", "build"];
+  const checked = (prefix?: string) => [...installed(prefix), ["npm", "test"], ["npm", "run", "typecheck"], build,
+    ["node", "--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]];
+  const full = checked();
+  const npm = ["npm", "--version"], ref = "refs/tags/" + from.tag;
+  const care = [["npx", "--no", "--", "playwright", "install", "chromium"],
+    ["node", "lifecycle.mjs", "browser", "browser/acquisition.spec.ts", "--grep", "ask_first_offer_only_after_yes"]];
+  // Digest of the PostgreSQL 17 probe in exact-set-qualification.mjs.
+  return commandsMatch(checks, [npm, ...prepare(to), ...full,
+    ["node", "--input-type=module", "-e", "ee6d753c3cb86a606de0c80b064587b4f34fa89183deab26bf6c4eb5bae32fe5"]]) &&
+    commandsMatch(upgrade.checks, [npm, ...["core", "outbox", "platform"].map(key => ["npm", "view", "@openlup/" + key, "versions", "--json"]),
+      ["git", "ls-remote", "--tags", "origin", "refs/tags/openlup-core-v*"],
+      ["git", "fetch", "--no-tags", "--depth=1", "origin", ref + ":" + ref], ["git", "rev-parse", from.tag + "^{commit}"],
+      ...prepare(from), ...full, ...prepare(to), ...reused ? [...installed(), build] : full,
+      ...pristine ? [...checked("pristine"), ...care, ...full, ...care] : full]);
+}
+
+// Consume only the successful workflow's own verification output. Local files alone grant no trust.
+export function followUpEvidence(work: string, run: RunEvidence & { head_sha: string }, id: number, tag: string, commit: string) {
+  const receipt = "exact-set-qualification.json";
+  const directory = join(work, "qualified-image-publication");
+  const read = (suffix: string) => artifact(directory, receipt + suffix);
+  const proof = JSON.parse(artifact(join(work, "exact-set-qualification"), receipt).toString());
+  const final = JSON.parse(read("").toString());
+  assertFollowUp(run, id, tag, commit, proof);
+  const version = CARRIER_NAME.exec(tag)![1]!, previous: string = proof.upgrade.from.setVersion;
+  const { extraction, starterCarrier, schemaUpgrade, upgrade, canary } = proof;
+  const carrier = join(work, "starter-carrier", tag);
+  checkFollowUpBytes(carrier, tag, starterCarrier);
+  const manifest = JSON.parse(artifact(carrier, MANIFEST).toString()), lock = JSON.parse(artifact(carrier, LOCK).toString());
+  const pass = (row: { result: string }) => row?.result === "PASS";
+  if (run.event !== "workflow_run" || !/^[0-9a-f]{40}$/u.test(run.head_sha) || proof.schemaVersion !== 1 || proof.setVersion !== version ||
+      !isDeepStrictEqual({ ...final, image: proof.image, evidence: undefined }, { ...proof, evidence: undefined }) ||
+      !isDeepStrictEqual({ ...final.image, publishResult: proof.image.publishResult, registryReadback: proof.image.registryReadback,
+        attestation: proof.image.attestation }, { ...proof.image, attestation: proof.image.attestation }) ||
+      final.image.name !== imageName || final.image.publishResult !== "published" || starterCarrier.committedSnapshot !== "tag" ||
+      typeof proof.endedAt !== "string" || new Date(proof.endedAt).toISOString() !== proof.endedAt ||
+      extraction.schemaVersion !== 2 || extraction.mode !== "released" || extraction.setVersion !== version ||
+      extraction.sourceRevision !== commit || !/^[a-f0-9]{64}$/u.test(extraction.contentSha256) || extraction.lockfileSha256 !== starterCarrier.lockfileSha256 ||
+      manifest.schemaVersion !== 2 || manifest.commit !== commit || manifest.packages.length !== 3 || proof.packages.length !== 3 ||
+      !["core", "outbox", "platform"].every((key, index) => {
+        const name = "@openlup/" + key, pkg = proof.packages[index], entry = lock.packages["node_modules/" + name];
+        return pkg.name === name && pkg.version === version && pkg.verificationSource === "npm audit signatures --json --include-attestations" &&
+          /^[a-f0-9]{64}$/u.test(pkg.provenanceSha256) &&
+          /^sha512-[A-Za-z0-9+/]{86}==$/u.test(pkg.integrity) && entry.version === version && entry.integrity === pkg.integrity &&
+          isDeepStrictEqual(manifest.packages[index], { name, version, integrity: pkg.integrity });
+      })) throw new Error("inconsistent published package, extraction or image receipts");
+  if (typeof previous !== "string" || !STARTER_SET_VERSION.test(previous) || !/^[0-9a-f]{40}$/u.test(upgrade.from.tagCommit) || compareVersions(previous, version) >= 0 ||
+      ![schemaUpgrade, upgrade].every(({ from, to }) => pass(from) && pass(to) && to.tag === tag && to.tagCommit === commit &&
+        to.setVersion === version && from.tag === "openlup-core-v" + previous && from.setVersion === previous && from.tagCommit === upgrade.from.tagCommit) ||
+      !completeChecks(proof.checks, upgrade) ||
+      schemaUpgrade.postgresMajor !== 16 || schemaUpgrade.compatibleCodeRollback !== true ||
+      !isDeepStrictEqual(canary.upgradeEvidence, ["upgrade", "schemaUpgrade"]) ||
+      canary.imageDigest !== final.image.manifestDigest || ![canary.install, canary.journey, canary.recovery].every(pass))
+    throw new Error("missing upgrade, rollback or archive canary proof");
+  if (final.image.manifestDigest === final.evidence.manifestDigest) throw new Error("starter and evidence require distinct manifest digests");
+  const invocation = publicUrl + "/actions/runs/" + id + "/attempts/1";
+  for (const kind of ["image", "evidence"]) {
+    const { manifestDigest, registryReadback, attestation } = final[kind];
+    const bundle = read("." + kind + ".attestation.json");
+    const verified = JSON.parse(read("." + kind + ".verification.json").toString());
+    const { statement, signature } = verified[0].verificationResult;
+    const certificate = signature.certificate;
+    if (!/^sha256:[0-9a-f]{64}$/u.test(manifestDigest) || registryReadback !== manifestDigest || !pass(attestation) ||
+        createHash("sha256").update(bundle).digest("hex") !== attestation.bundleSha256 || verified.length !== 1 ||
+        !isDeepStrictEqual(JSON.parse(Buffer.from(JSON.parse(bundle.toString()).dsseEnvelope.payload, "base64").toString()), statement) ||
+        statement.predicateType !== "https://slsa.dev/provenance/v1" ||
+        !isDeepStrictEqual(statement.subject, [{ name: imageName, digest: { sha256: manifestDigest.slice(7) } }]) ||
+        certificate.buildSignerURI !== publicUrl + "/" + run.path + "@refs/heads/main" || certificate.sourceRepositoryURI !== publicUrl ||
+        certificate.sourceRepositoryDigest !== run.head_sha || certificate.runInvocationURI !== invocation ||
+        statement.predicate.runDetails.metadata.invocationId !== invocation)
+      throw new Error("unverified " + kind + " publication");
+  }
+  return { version, previous, tag, commit, id, date: new Date(proof.endedAt).toISOString().slice(0, 10),
+    image: String(final.image.manifestDigest), evidence: String(final.evidence.manifestDigest) };
+}
+
+export function followUpDocumentation(read: (path: string) => string, guide: string, facts: ReturnType<typeof followUpEvidence>) {
+  const { version, previous, tag, commit, id, date, image, evidence } = facts;
+  const slug = (v: string) => "v" + v.replaceAll(".", "-");
+  const link = (v: string) => "packages/core/docs/guide/upgrade/" + slug(v) + ".md";
+  const sections = guide.split("\n## Release summary\n");
+  const summary = sections[1]?.split("\n## ")[0]!.trim() ?? "The published starter inputs include the manifest and lockfile.";
+  if (sections.length > 2 || !/^[A-Z][A-Za-z0-9 ,.'()-]{1,319}\.$/u.test(summary)) throw new Error("expected one plain release summary");
+  const once = (text: string, anchor: string, replacement: string) => {
+    if (text.split(anchor).length !== 2) throw new Error("missing or ambiguous release status");
+    return text.replace(anchor, () => replacement);
+  };
+  const readme = read("README.md"), roadmap = read("ROADMAP.md"), distribution = read("docs/platform/DISTRIBUTION_EVIDENCE.md");
+  const intro = "[upgrade index](packages/core/docs/guide/upgrade/README.md).\n\n";
+  const end = "The [stability reference]";
+  const old = readme.split(intro)[1]?.split(end)[0];
+  if (old === undefined || old.trim().includes("\n\n") || !readme.includes(end) || (old && !old.startsWith("In " + previous + ",") && !old.startsWith("For " + previous + ",")))
+    throw new Error("unexpected README release paragraph");
+  const status = once(once(readme, "current npm package set is " + previous + "\n", "current npm package set is " + version + "\n"), link(previous), link(version));
+  const row = roadmap.split("\n").find(line => line.startsWith("| " + slug(previous).replace(/-0$/u, "") + "-shipped-capabilities |"));
+  if (!row) throw new Error("previous shipped row absent");
+  const stamp = roadmap.match(/^Last updated: \d{4}-\d\d-\d\d · npm set: [\d.]+$/mu)?.[0];
+  if (!stamp?.endsWith(" " + previous)) throw new Error("unexpected roadmap status");
+  let next = once(roadmap, stamp, `Last updated: ${date} · npm set: ${version}`);
+  for (const prefix of ["| Latest npm set | ", "| Latest qualified stable set | ", "1.7.0–"])
+    next = once(next, prefix + previous, prefix + version);
+  const shipped = `| ${slug(version).replace(/-0$/u, "")}-shipped-capabilities | Capabilities shipped in ${version} | shipped | ${version} | ${summary} See the [${version} upgrade guide](${link(version)}). |`;
+  const anchor = "composition: the npm starter, PostgreSQL and the qualified image.\n\n";
+  const claim = " is the current qualified stable set.\n";
+  const record = `On ${date}, [qualification run ${id}](${publicUrl}/actions/runs/${id})
+verified the published ${version} packages from \`${tag}\` (\`${commit.slice(0, 9)}\`).
+Starter extraction, the upgrade from ${previous}, the occupied PostgreSQL 16
+schema check, code rollback and the archive canary passed.
+The [manifest](../../${STARTER_CARRIER_ROOT}/${tag}/manifest.json)
+and [lock](../../${STARTER_CARRIER_ROOT}/${tag}/package-lock.json)
+are retained beside the tagged snapshot.
+${version}${claim}The starter image \`${imageName}:${version}\` is at
+\`${image}\`.
+Its evidence image, \`${imageName}:${version}-evidence\`, is at
+\`${evidence}\`.
+Both are attested by \`registry-tutorial.yml\` on \`main\`.
+
+`;
+  return [
+    { path: "README.md", before: readme, after: once(status, intro + old + end, intro + `For ${version}, see the upgrade notes above. ${summary}\n\n` + end) },
+    { path: "ROADMAP.md", before: roadmap, after: once(next, row, row + "\n" + shipped) },
+    { path: "docs/platform/DISTRIBUTION_EVIDENCE.md", before: distribution, after: once(once(distribution, previous + claim, ""), anchor, anchor + record) },
+  ];
+}
+
+export async function planFollowUp(root: string, base: string, directory: string, facts: ReturnType<typeof followUpEvidence>) {
+  const { deriveSourceReleaseContract, SOURCE_RELEASE_CONTRACT_PATH, sourceReleaseInputs } = await import("../oss-source-release-contract.ts");
+  const { tag, commit, version } = facts;
+  if (!/^[0-9a-f]{40}$/u.test(base)) throw new Error("expected a full base commit");
+  const { entries, read: contents } = sourceReleaseInputs(root, base);
+  const tree = new Map(entries.map(row => [row.path, row]));
+  const read = (path: string) => {
+    const row = tree.get(path);
+    if (!row || row.mode !== "100644") throw new Error("missing regular file " + path);
+    return decodeStrictUtf8(contents(path)!, path);
+  };
+  const files = PAIR.map(file => ({ path: STARTER_CARRIER_ROOT + "/" + tag + "/" + file, bytes: artifact(directory, file) }));
+  if (files.some(file => tree.has(file.path)) || preparedCarrierTagAtRevision(root, base) !== tag ||
+      tree.get(preparedPath(tag))?.mode !== "100644" ||
+      !artifact(directory, SNAPSHOT).equals(documentationGit(root, ["cat-file", "blob", base + ":" + preparedPath(tag)])) ||
+      !artifact(directory, SNAPSHOT).equals(documentationGit(root, ["cat-file", "blob", commit + ":" + preparedPath(tag)])))
+    throw new Error("expected a pending tagged snapshot");
+  const guide = "packages/core/docs/guide/upgrade/v" + version.replaceAll(".", "-") + ".md";
+  if (!documentationGit(root, ["cat-file", "blob", commit + ":" + guide]).equals(Buffer.from(read(guide)))) throw new Error("release guide drift");
+  const changes = [...carrierInventories(tag, files, false, read), ...followUpDocumentation(read, read(guide), facts)];
+  const inventory = [...tree].map(([path, row]) => ({ path, mode: row.mode })).concat(files.map(({ path }) => ({ path, mode: "100644" })));
+  const overlay = new Map([...files, ...changes.map(({ path, after }) => ({ path, bytes: Buffer.from(after) }))].map(({ path, bytes }) => [path, bytes]));
+  const contract = deriveSourceReleaseContract(path => overlay.get(path) ?? contents(path), inventory);
+  changes.push({ path: SOURCE_RELEASE_CONTRACT_PATH, before: read(SOURCE_RELEASE_CONTRACT_PATH), after: contract.contents });
+  return { changes, files };
+}
+
+export function shadowFollowUp(root: string, base: string, head: string, plan: Awaited<ReturnType<typeof planFollowUp>>) {
+  const expected = [...plan.files, ...plan.changes.map(({ path, after }) => ({ path, bytes: Buffer.from(after) }))];
+  if (![base, head].every(sha => /^[0-9a-f]{40}$/u.test(sha))) throw new Error("expected full commit IDs");
+  documentationGit(root, ["merge-base", "--is-ancestor", base, head]);
+  const paths = documentationGit(root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", base, head]).toString().split("\0").filter(Boolean);
+  return paths.length === 8 && expected.length === 8 && expected.every(({ path, bytes }) => paths.includes(path) &&
+    documentationGit(root, ["ls-tree", head, "--", path]).toString().startsWith("100644 blob ") &&
+    documentationGit(root, ["cat-file", "blob", head + ":" + path]).equals(bytes));
+}
+
 // Contributor tooling. Never resolve a credentialed CLI from the checkout or npm PATH.
 export function githubExecutable(available: (path: string) => boolean = existsSync): string {
   const paths = process.platform === "win32" ? ["C:\\Program Files\\GitHub CLI\\gh.exe"]
@@ -318,12 +545,13 @@ export function githubExecutable(available: (path: string) => boolean = existsSy
 }
 
 /** Rebuild locally from the workflow's carrier. Never apply an uploaded patch as code. */
-function prepareFromRun(root: string, tag: string, id: number) {
+async function prepareFromRun(root: string, tag: string, id: number, complete = false, shadow?: { base: string; head: string }) {
   if (!CARRIER_NAME.test(tag) || !Number.isSafeInteger(id) || id <= 0) throw new Error("expected a core tag and run ID");
   const gh = (...args: string[]) => execFileSync(githubExecutable(), args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const api = (path: string) => JSON.parse(gh("api", "repos/" + publicRepository + "/" + path));
   const commit = git(root, ["rev-parse", "--verify", "refs/tags/" + tag + "^{commit}"]);
   const base = git(root, ["rev-parse", "HEAD"]);
+  if (shadow && shadow.base !== base) throw new Error("shadow requires current main as the queue or PR base");
   const clean = () => {
     if (git(root, ["status", "--porcelain", "--untracked-files=normal"]) || git(root, ["rev-parse", "HEAD"]) !== base || api("commits/main").sha !== base) {
       throw new Error("prepare in a clean checkout of current main");
@@ -336,8 +564,11 @@ function prepareFromRun(root: string, tag: string, id: number) {
     const download = (name: string) => gh("run", "download", String(id), "--repo", publicRepository, "--name", name, "--dir", join(work, name));
     download("exact-set-qualification");
     const proof = JSON.parse(readFileSync(join(work, "exact-set-qualification/exact-set-qualification.json"), "utf8"));
-    assertFollowUp(load(), id, tag, commit, proof);
+    const initial = load();
+    assertFollowUp(initial, id, tag, commit, proof);
+    if (complete && initial.event !== "workflow_run") throw new Error("expected automatic qualification");
     download("starter-carrier");
+    if (complete) download("qualified-image-publication");
     const directory = join(work, "starter-carrier", tag);
     for (const name of [SNAPSHOT, ...PAIR]) {
       const file = join(directory, name);
@@ -346,7 +577,21 @@ function prepareFromRun(root: string, tag: string, id: number) {
     clean();
     assertFollowUp(load(), id, tag, commit, proof);
     checkFollowUpBytes(directory, tag, proof.starterCarrier);
-    return { tag, commit, base, run: id, attempt: 1, changed: prepareReleasedInputs(root, directory), ci: "full" };
+    const result = { tag, commit, base, run: id, attempt: 1, ci: "full" };
+    if (!complete) return { ...result, changed: prepareReleasedInputs(root, directory) };
+    const run = load();
+    const facts = followUpEvidence(work, run, id, tag, commit);
+    documentationGit(root, ["merge-base", "--is-ancestor", run.head_sha, base]);
+    const plan = await planFollowUp(root, base, directory, facts);
+    const matches = shadow && shadowFollowUp(root, base, shadow.head, plan);
+    clean();
+    const latest = load();
+    assertFollowUp(latest, id, tag, commit, proof);
+    if (latest.head_sha !== run.head_sha || latest.event !== run.event || api("commits/" + tag).sha !== commit)
+      throw new Error("follow-up identity changed");
+    checkFollowUpBytes(directory, tag, proof.starterCarrier);
+    if (shadow) return { ...result, head: shadow.head, matches };
+    return { ...result, changed: writeInputs(root, tag, plan.files, plan.changes) };
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
 
@@ -877,6 +1122,8 @@ const USAGE = `usage:
   starter-carrier.ts check-tagged
   starter-carrier.ts prepare-release-inputs <qualified-artifact-carrier-directory>
   starter-carrier.ts prepare-from-run <tag> <run-id>
+  starter-carrier.ts prepare-follow-up <tag> <run-id>
+  starter-carrier.ts shadow-follow-up <tag> <run-id> <base-sha> <head-sha>
   starter-carrier.ts verify-committed [--if-prepared [--base <commit>]]
   starter-carrier.ts verify-published-pairs --base <commit>
   starter-carrier.ts refresh-prepared [--base <commit>]
@@ -925,8 +1172,9 @@ export async function main(argv: string[], cwd: string): Promise<number> {
     assertTaggedStarterSnapshots(cwd);
     return 0;
   }
-  if (command === "prepare-from-run" && rest.length === 2) {
-    console.log(JSON.stringify(prepareFromRun(cwd, rest[0]!, Number(rest[1]))));
+  if ((["prepare-from-run", "prepare-follow-up"].includes(command) && rest.length === 2) || (command === "shadow-follow-up" && rest.length === 4)) {
+    const shadow = command === "shadow-follow-up" ? { base: rest[2]!, head: rest[3]! } : undefined;
+    console.log(JSON.stringify(await prepareFromRun(cwd, rest[0]!, Number(rest[1]), command !== "prepare-from-run", shadow)));
     return 0;
   }
   if (command === "prepare-release-inputs" && rest.length === 1) {

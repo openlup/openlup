@@ -451,6 +451,8 @@ with the same options for `publish`, `registry`, `qualification`, `tutorial`,
 `image`, `starter` and `consumer`. For overlapping work keep actual job
 timestamps and retries alongside the log. Use `--lane` only for an interval
 entirely attributable to machine, queue, registry, agent or human time.
+The operator's JSON `intervals` associate each completed interval with the
+ending checkpoint, its run and attempt when available, and attributed time.
 Unclassified gaps remain unknown. Times are milliseconds since epoch or elapsed
 milliseconds. Completion describes the operator log. Independently validate the
 release, all required jobs and clean starter availability before reporting success.
@@ -688,6 +690,23 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    It leaves existing identical inputs untouched. Reconcile any existing
    contribution for this tag and commit before opening a PR. Keep full CI
    for both generated and mixed changes. No check is waived by the generator.
+   To generate the whole follow-up after the automatic first attempt, use
+   `node scripts/packages/starter-carrier.ts prepare-follow-up <tag> <run-id>`
+   instead of `prepare-from-run`. This requires the published image and
+   evidence receipts, the tagged guide and the pending snapshot on main.
+   It adds the derived source contract and updates README, roadmap and
+   distribution evidence. For a reviewed description, include a section
+   `## Release summary` in the upgrade guide during preparation. Use one
+   plain paragraph starting with an uppercase letter and ending with a period,
+   3–321 characters, with ASCII letters, numbers, spaces, commas, periods,
+   apostrophes, parentheses and hyphens. Without it the update describes
+   the retained files. Verify current npm tags and published pages separately.
+   In another clean worktree on current main with the proposed commit fetched,
+   run `node scripts/packages/starter-carrier.ts shadow-follow-up <tag> <run-id> <base-sha> <head-sha>`
+   to compare all eight files. A match is diagnostic only. On any mismatch
+   investigate the difference. Invalid receipts block the claim even with
+   green CI.
+
    A rerun needs manual artifact provenance verification because names can
    refer to different attempts. As a fallback after verifying the attempt,
    download `starter-inputs-patch` from the same run and apply it with `git apply` in a fresh contribution worktree
@@ -710,11 +729,32 @@ automatic runs also require core's `latest` to match.
 Each pass checks up to three packages concurrently and requires all predicates
 to hold in that pass. Read `npmVisibility` log rows by package and probe.
 The first success and last preceding failure bound observed visibility.
+Automatic runs also report Outbox and Platform tags from the same metadata.
+Only Core's tag gates this tutorial. Verify all current tags independently
+before announcing the current set. Historical dispatch skips tag observations.
 Times start at polling. Join publisher completion timestamps separately when
 available. The same runner warms the pinned PostgreSQL image in parallel
 and checks its digest again before starting the service. Compare the
 `registrySetup` durations for overlap. A failed warmup still requires the
 normal pinned pull. Never start the consumer from a partial response.
+For starter timing, compare `starterResources` samples around each npm test
+with its role in the command timing log. CPU, throttling and I/O counters
+include sibling work in the runner cgroup. The memory peak is cumulative.
+Missing counters are null. In an isolated installed copy, set `REPO` to the
+absolute path of this checkout. Add a second reporter for per-file timing.
+
+```sh
+profile=$(mktemp)
+npm test -- --test-reporter=spec --test-reporter-destination=stdout \
+  --test-reporter="$REPO/scripts/packages/starter-source-tests.mjs" \
+  --test-reporter-destination="$profile"
+```
+
+The profile and failure summaries use SHA-256 of the test basename
+without a newline. A null profile ID denotes the aggregate. Failure IDs
+may be missing if the runner gave no file location. Compare like toolchains,
+cache conditions and worker counts. These logs do not establish qualification.
+
 The tutorial is blocking
 after two green release runs: a failure fails its own workflow run and reports
 to the maintainer; a propagation timeout warns and defers the tutorial. It runs

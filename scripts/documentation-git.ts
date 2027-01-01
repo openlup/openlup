@@ -55,9 +55,10 @@ export function readDocumentationIndex(root: string): Map<string, DocumentationO
   });
   return materializeGitRows(root, rows);
 }
-function materializeGitRows(root: string, rows: { path: string; mode: string; oid: string }[]): Map<string, DocumentationObject> {
+export function materializeGitRows(root: string, rows: { path: string; mode: string; oid: string }[], maxBlobBytes = Infinity): Map<string, DocumentationObject> {
   const ids = [...new Set(rows.map((row) => row.oid))];
   if (ids.length === 0) return new Map();
+  if (ids.some(id => !SHA.test(id))) throw new Error("documentation: invalid blob id");
   const batch = documentationGit(root, ["cat-file", "--batch"], `${ids.join("\n")}\n`, 512 * 1024 * 1024);
   const blobs = new Map<string, { contents: Buffer; digest: string }>();
   let position = 0;
@@ -67,6 +68,7 @@ function materializeGitRows(root: string, rows: { path: string; mode: string; oi
     if (!match || match[1] !== oid) throw new Error("documentation: unreadable base blob batch");
     const size = Number(match[2]); const start = newline + 1; const end = start + size;
     if (!Number.isSafeInteger(size) || end >= batch.length || batch[end] !== 10) throw new Error("documentation: truncated base blob batch");
+    if (size > maxBlobBytes) throw new Error("documentation: oversized blob");
     const contents = batch.subarray(start, end); blobs.set(oid, { contents, digest: documentationDigest(contents) }); position = end + 1;
   }
   if (position !== batch.length) throw new Error("documentation: unexpected base blob batch output");
