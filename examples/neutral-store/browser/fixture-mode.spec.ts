@@ -2796,13 +2796,18 @@ test('Admin OMS & Operations Portal loads lazily, completes 6-digit operator OTP
   const authGate = page.getByTestId('operator-otp-auth');
   await expect(authGate).toBeVisible();
 
+  const sendCodeButton = authGate.locator('form').first().locator('button[type="submit"]');
   await authGate.locator('input[type="email"]').fill('admin@example.test');
   await stubFirst(page, '**/api/auth/operator/otp/request', route => route.fulfill({ json: { ok: true } }));
   await authGate.getByRole('button', { name: 'Send 6-digit operator code' }).click();
   await expect(authGate.getByRole('status')).toContainText('starter_response_invalid');
   await expect(authGate.locator('input[inputmode="numeric"]')).toHaveCount(0);
+  await expect(sendCodeButton).toBeEnabled();
+  await expect(sendCodeButton).toHaveText('Send 6-digit operator code');
   await authGate.getByRole('button', { name: 'Send 6-digit operator code' }).click();
   await expect(authGate.locator('input[inputmode="numeric"]')).toBeVisible();
+  await expect(sendCodeButton).toBeDisabled();
+  await expect(sendCodeButton).toHaveText(/Send a new code in (?:5[89]|60)s/u);
 
   const obsRes = await page.request.get(origin + '/api/fixtures/observer', { params: { subject: 'admin@example.test' } });
   expect(obsRes.ok()).toBe(true);
