@@ -103,7 +103,7 @@ beforeAll(async () => {
     (id,product_id,sku,title,pet_type,status,net_weight_g,kcal_per_unit,sellable_in_subscription)
     VALUES($1,$2,'retained-sku','Retained SKU','other','active',100,100,true)`, [skuId, productId]);
   await managed.owner.query("UPDATE public.catalog_products SET primary_sku_id=$2 WHERE id=$1", [productId, skuId]);
-  await managed.owner.query("INSERT INTO public.price_lists(id,name,region_code,currency,status) VALUES($1,'Retained list','ZZ','XXX','active')", [priceListId]);
+  await managed.owner.query("INSERT INTO public.price_lists(id,name,region_code,currency,status,valid_from) VALUES($1,'Retained list','ZZ','XXX','active','2020-01-01T00:00:00Z')", [priceListId]);
   await managed.owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor) VALUES($1,$2,'subscription',120)",
     [priceListId, skuId]);
   await managed.owner.query(`INSERT INTO public.subscriptions
@@ -1001,7 +1001,7 @@ it("refuses every row class with no typed path", async () => {
   expect(await listAt("2027-01-01 00:00:00.123457+00"), "list ending one microsecond after the due time").toBe("current");
   expect(await listAt("2027-01-01 00:00:00.123456+00"), "list ending at the due time").toBe("later");
   for (const [label, region, currency] of [["another region", "YY", "XXX"], ["another currency", "ZZ", "YYY"]] as const)
-    await expect(mapMutated([`INSERT INTO public.price_lists(id,name,region_code,currency,status) VALUES('${randomUUID()}','Other list','${region}','${currency}','active')`]),
+    await expect(mapMutated([`INSERT INTO public.price_lists(id,name,region_code,currency,status,valid_from) VALUES('${randomUUID()}','Other list','${region}','${currency}','active','2020-01-01T00:00:00Z')`]),
       `open list in ${label}`).resolves.toBeDefined();
   const receipt = (expiry: string) => `INSERT INTO public.commerce_idempotency_keys(scope,idempotency_key,request_fingerprint,status,expires_at)
     VALUES('checkout','boundary:1','boundary','completed',${expiry})`;
@@ -1037,7 +1037,7 @@ it("refuses every row class with no typed path", async () => {
     ["subscription without edit window", [`UPDATE public.subscriptions SET edit_window_hours=NULL WHERE id='${subscriptionId}'`], "unsupported_table", "public.subscriptions"],
     ["unsupported payment kind", [`UPDATE public.subscriptions SET payment_method_kind='wallet' WHERE id='${subscriptionId}'`], "unsupported_table", "public.subscriptions"],
     ["no price list for the next cycle", [`UPDATE public.price_lists SET status='archived' WHERE id='${priceListId}'`], "target_conflict", "public.price_lists"],
-    ["two price lists for the next cycle", [`INSERT INTO public.price_lists(id,name,region_code,currency,status) VALUES('${randomUUID()}','Second list','ZZ','XXX','active')`], "target_conflict", "public.price_lists"],
+    ["two price lists for the next cycle", [`INSERT INTO public.price_lists(id,name,region_code,currency,status,valid_from) VALUES('${randomUUID()}','Second list','ZZ','XXX','active','2020-01-01T00:00:00Z')`], "target_conflict", "public.price_lists"],
     ["no active method", [`${method} status='revoked',active=false ${methodWhere}`], "target_conflict", "public.subscriptions"],
     ["method for another reference", [`${method} provider_method_ref='method:other' ${methodWhere}`], "target_conflict", methodTable],
     ["method without recurring consent", [`${method} consent_snapshot='{}' ${methodWhere}`], "target_conflict", methodTable],
