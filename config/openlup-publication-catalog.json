@@ -16502,6 +16502,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/starter-preview.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/starter-preview.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/starter-snapshot.ts",
       "class": "public-output"
     },
