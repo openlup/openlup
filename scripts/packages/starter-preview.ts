@@ -123,6 +123,13 @@ function smoke(app: string, evidence: ReturnType<typeof inspect>) {
     return { ...evidence, project, image, configuration: report.configuration, worker: true, web: "healthy" };
   } finally {
     compose("down", "-v", "--rmi", "local");
+    // Compose can leave the one-shot installer image after its container exits.
+    const remaining = docker("image", "ls", "--filter", "label=com.docker.compose.project=" + project,
+      "--format", "{{.Repository}}:{{.Tag}}").split("\n");
+    for (const service of ["installation", "application"]) {
+      const tag = project + "-" + service + ":latest";
+      if (remaining.includes(tag)) docker("image", "rm", tag);
+    }
   }
 }
 
