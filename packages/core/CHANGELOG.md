@@ -10,6 +10,13 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.27.2]
+
+- Publishable on the npm `latest` dist-tag as `1.27.2`, from tag
+  `openlup-core-v1.27.2`.
+
+Core keeps its 1.27.1 runtime and exports. The upgrade guide covers operator sign-in cooldown alignment and Render PostgreSQL 16 schema recovery and external CLI access.
+
 ## [1.27.1]
 
 - Publishable on the npm `latest` dist-tag as `1.27.1`, from tag
@@ -41,15 +48,3 @@ Migration: Existing imports from `@openlup/core/catalog` keep working. For types
 - Browser clients can read the payment intent, payment attempt, customer payment failure, subscription lifecycle, stored subscription, subscription cycle and customer fulfillment status lists from `@openlup/core/commerce-status`. The lists do not determine which transitions are allowed.
 
 Migration: The existing payment, subscription and fulfillment exports keep working. Upgrade Core and Platform together before using the smaller entry. The accepted values and payment retry rules stay the same.
-
-## [1.26.0]
-
-- Publishable on the npm `latest` dist-tag as `1.26.0`, from tag
-  `openlup-core-v1.26.0`.
-
-- Run one starter image with separate installer, web and worker roles on external PostgreSQL 16. The combined role stays the default. Configure trusted proxies, public origin and persistent storage for your host. External backup and restore support a webhook fence during recovery.
-- Honor shipping fees and free delivery on US tax-exclusive quotes. Apply theme colors and expose unit prices in newly scaffolded clients. Wire staff invitations and revocation when the host uses direct PostgreSQL.
-- Explain lockfile refresh after upgrade and the sandbox's initial decline. Retain failed browser runs in readiness checks, isolate scaffold tests and report suppressed codes in local capture mode.
-- Keep the starter’s storefront HTTP trial opt-in. The normal host leaves it off. Use it only with a disposable local demo store and simulated payments.
-
-Migration: Keep owned files. Plan and rehearse the upgrade before applying it, then run `./lifecycle upgrade --survival` to refresh the lockfile. Leave renewals disabled during the transition. Start separate services only after installing the database with a qualified administrator. Use a restricted login at runtime.

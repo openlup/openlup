@@ -321,7 +321,7 @@
     },
     "upgrade": {
       "maxPackedBytes": 283121,
-      "maxFiles": 36,
+      "maxFiles": 37,
       "maxPageBytes": 163840
     },
     "maxPackedBytes": 1253928,
@@ -341,8 +341,8 @@
       "release-gates.json"
     ],
     "baseline": {
-      "version": "1.27.0",
-      "packedBytes": 1104023
+      "version": "1.27.1",
+      "packedBytes": 1097743
     },
     "browserEntries": {}
   },
