@@ -94,14 +94,17 @@ function build() {
 }
 
 // A local daemon alone is insufficient. Compose can independently select a remote builder.
-export function pinDocker(env: NodeJS.ProcessEnv, context: string) {
-  const [name, endpoint] = context.split("\n");
+export function pinDocker(env: NodeJS.ProcessEnv, endpoint: string, config: string) {
   requirePreview(!env.DOCKER_HOST && !env.BUILDX_BUILDER && !env.BUILDKIT_HOST && !env.BUILDX_CONFIG,
     "unset DOCKER_HOST, BUILDX_BUILDER, BUILDKIT_HOST and BUILDX_CONFIG before smoke");
-  requirePreview(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name) && endpoint?.startsWith("unix:///"),
+  requirePreview(endpoint.startsWith("unix:///"),
     "select a local Docker context");
-  env.DOCKER_CONTEXT = name;
-  env.BUILDX_BUILDER = name;
+  // Compose may reject a named context as a builder. Use the built-in builder
+  // on the socket itself, with no persisted builder selection from the host.
+  delete env.DOCKER_CONTEXT;
+  env.DOCKER_HOST = endpoint;
+  env.BUILDX_CONFIG = config;
+  env.BUILDX_BUILDER = "default";
 }
 
 function smoke(app: string, evidence: ReturnType<typeof inspect>) {
@@ -110,10 +113,10 @@ function smoke(app: string, evidence: ReturnType<typeof inspect>) {
   Object.assign(env, { COMPOSE_PROJECT_NAME: project, DOCKER_DEFAULT_PLATFORM: "linux/amd64",
     OPENLUP_STARTER_PORT: String(randomInt(41000, 49000)), OPENLUP_STARTER_PREFLIGHT_HANDOFF: "/dev/null" });
   const docker = (...args: string[]) => command(app, "docker", args, env, true);
-  pinDocker(env, docker("context", "inspect", "--format", "{{.Name}}\n{{.Endpoints.docker.Host}}"));
-  const builder = docker("buildx", "inspect", env.BUILDX_BUILDER!);
+  pinDocker(env, docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}"), join(app, "../buildx"));
+  const builder = docker("buildx", "inspect", "default");
   requirePreview(/^Driver:\s+docker$/m.test(builder)
-    && /^Endpoint:\s+(\S+)$/m.exec(builder)?.[1] === env.DOCKER_CONTEXT,
+    && /^Endpoint:\s+default$/m.test(builder),
     "use the Docker context's built-in local builder");
   // The host-side configuration imports Core before lifecycle starts Compose.
   command(app, "npm", ["ci", "--ignore-scripts"], env);

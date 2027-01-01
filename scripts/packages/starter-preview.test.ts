@@ -60,12 +60,12 @@ it.each(["registry", "integrity", "nested", "alias"])("refuses a %s substitution
 });
 
 it("pins both daemon and builder before starting the disposable project", () => {
-  const env = {};
-  pinDocker(env, "desktop-linux\nunix:///var/run/docker.sock");
-  expect(env).toEqual({ DOCKER_CONTEXT: "desktop-linux", BUILDX_BUILDER: "desktop-linux" });
-  expect(() => pinDocker({}, "elsewhere\ntcp://example.invalid")).toThrow(/local Docker context/);
+  const env = { DOCKER_CONTEXT: "desktop-linux" };
+  pinDocker(env, "unix:///var/run/docker.sock", "/scratch/buildx");
+  expect(env).toEqual({ DOCKER_HOST: "unix:///var/run/docker.sock", BUILDX_CONFIG: "/scratch/buildx", BUILDX_BUILDER: "default" });
+  expect(() => pinDocker({}, "tcp://example.invalid", "/scratch/buildx")).toThrow(/local Docker context/);
 });
 
 it.each(["BUILDX_BUILDER", "BUILDKIT_HOST", "DOCKER_HOST", "BUILDX_CONFIG"])("refuses a %s override even on a local socket", key => {
-  expect(() => pinDocker({ [key]: "other" }, "default\nunix:///var/run/docker.sock")).toThrow(/unset/);
+  expect(() => pinDocker({ [key]: "other" }, "unix:///var/run/docker.sock", "/scratch/buildx")).toThrow(/unset/);
 });
