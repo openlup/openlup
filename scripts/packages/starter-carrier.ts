@@ -328,6 +328,65 @@ function artifact(directory: string, file: string) {
   return readFileSync(path);
 }
 
+type CheckedCommand = { result: string; command: string[] };
+type CheckedPhase = { result: string; name: string };
+type ReleaseInput = { tag: string; setVersion: string; tagCommit: string };
+
+// Compare argument arrays, ignoring runner-specific directories. A new command inventory needs review.
+function commandsMatch(rows: CheckedCommand[], expected: string[][]) {
+  return Array.isArray(rows) && rows.length === expected.length && rows.every(({ result, command }, index) => {
+    if (result !== "PASS" || !Array.isArray(command) || !command.every(arg => typeof arg === "string")) return false;
+    const normalized = command.map(arg => arg.startsWith("/") ? basename(arg) :
+      arg.startsWith("--output=/") ? "--output=" + basename(arg) : arg);
+    if (normalized[0] === "node" && normalized[1] === "--input-type=module" && normalized[3])
+      normalized[3] = createHash("sha256").update(normalized[3]).digest("hex");
+    return isDeepStrictEqual(normalized, expected[index]);
+  });
+}
+
+function phasesMatch(rows: CheckedPhase[], pristine = false) {
+  const required = ["migrate-owned-contracts", ...pristine ? ["plan"] : ["customize-owned", "plan", "managed-conflict"],
+    "interrupt-and-refuse", "resume", "replay", "installed-application-and-owned-bytes"];
+  return Array.isArray(rows) && rows.every(row => row.result === "PASS" && typeof row.name === "string" && row.name.length > 0) &&
+    isDeepStrictEqual(rows.map(row => row.name).filter(name => required.includes(name)), required);
+}
+
+function completeChecks(checks: CheckedCommand[], upgrade: {
+  checks: CheckedCommand[]; phases: CheckedPhase[]; pristine?: { phases: CheckedPhase[] };
+  from: ReleaseInput; to: ReleaseInput & { npmTestSource?: string; reusedPublishedChecks?: string[] };
+}) {
+  const { from, to, pristine } = upgrade;
+  if (!phasesMatch(upgrade.phases) || (pristine !== undefined && !phasesMatch(pristine.phases, true))) return false;
+  const reused = to.npmTestSource === "published";
+  if (!isDeepStrictEqual(to.reusedPublishedChecks, reused ? ["test", "typecheck", "dev-loop"] : undefined)) return false;
+  const prepare = ({ tag, setVersion, tagCommit }: ReleaseInput) => [
+    ["git", "rev-parse", "refs/tags/" + tag + "^{commit}"],
+    ["git", "archive", "--format=tar", "--output=source.tar", "refs/tags/" + tag],
+    ["tar", "-xf", "source.tar", "-C", "source"],
+    ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--fund=false"],
+    ["node", "extract.mjs", "application", "--source", "neutral-store", "--mode", "released", "--set-version",
+      setVersion, "--source-revision", tagCommit, "--manifest", "manifest.json", "--lockfile", "package-lock.json"]];
+  const settings = ["openlup", "settings", "--app", "./owned/settings-host.ts"];
+  const installed = [["git", "rev-parse", "--show-toplevel"], ["git", "ls-files", "--error-unmatch", "package-lock.json"],
+    ["npm", "ci", "--ignore-scripts", "--no-audit", "--fund=false"],
+    ["npm", "audit", "signatures", "--json", "--include-attestations", "--workspaces=null", "--prefix", "application"],
+    [...settings, "check", "--json"], [...settings, "list", "--goal", "free shipping"]];
+  const build = ["npm", "run", "build"];
+  const full = [...installed, ["npm", "test"], ["npm", "run", "typecheck"], build,
+    ["node", "--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]];
+  const npm = ["npm", "--version"], ref = "refs/tags/" + from.tag;
+  const care = [["npx", "--no", "--", "playwright", "install", "chromium"],
+    ["node", "lifecycle.mjs", "browser", "browser/acquisition.spec.ts", "--grep", "ask_first_offer_only_after_yes"]];
+  // Digest of the PostgreSQL 17 probe in exact-set-qualification.mjs.
+  return commandsMatch(checks, [npm, ...prepare(to), ...full,
+    ["node", "--input-type=module", "-e", "ee6d753c3cb86a606de0c80b064587b4f34fa89183deab26bf6c4eb5bae32fe5"]]) &&
+    commandsMatch(upgrade.checks, [npm, ...["core", "outbox", "platform"].map(key => ["npm", "view", "@openlup/" + key, "versions", "--json"]),
+      ["git", "ls-remote", "--tags", "origin", "refs/tags/openlup-core-v*"],
+      ["git", "fetch", "--no-tags", "--depth=1", "origin", ref + ":" + ref], ["git", "rev-parse", from.tag + "^{commit}"],
+      ...prepare(from), ...full, ...prepare(to), ...reused ? [...installed, build] : full,
+      ...pristine ? [...full, ...care, ...full, ...care] : full]);
+}
+
 // Consume only the successful workflow's own verification output. Local files alone grant no trust.
 export function followUpEvidence(work: string, run: RunEvidence & { head_sha: string }, id: number, tag: string, commit: string) {
   const receipt = "exact-set-qualification.json";
@@ -347,7 +406,7 @@ export function followUpEvidence(work: string, run: RunEvidence & { head_sha: st
       !isDeepStrictEqual({ ...final.image, publishResult: proof.image.publishResult, registryReadback: proof.image.registryReadback,
         attestation: proof.image.attestation }, { ...proof.image, attestation: proof.image.attestation }) ||
       final.image.name !== imageName || final.image.publishResult !== "published" || starterCarrier.committedSnapshot !== "tag" ||
-      !Array.isArray(proof.checks) || proof.checks.length !== 17 || !proof.checks.every(pass) ||
+      typeof proof.endedAt !== "string" || new Date(proof.endedAt).toISOString() !== proof.endedAt ||
       extraction.schemaVersion !== 2 || extraction.mode !== "released" || extraction.setVersion !== version ||
       extraction.sourceRevision !== commit || !/^[a-f0-9]{64}$/u.test(extraction.contentSha256) || extraction.lockfileSha256 !== starterCarrier.lockfileSha256 ||
       manifest.schemaVersion !== 2 || manifest.commit !== commit || manifest.packages.length !== 3 || proof.packages.length !== 3 ||
@@ -361,7 +420,7 @@ export function followUpEvidence(work: string, run: RunEvidence & { head_sha: st
   if (typeof previous !== "string" || !STARTER_SET_VERSION.test(previous) || !/^[0-9a-f]{40}$/u.test(upgrade.from.tagCommit) || compareVersions(previous, version) >= 0 ||
       ![schemaUpgrade, upgrade].every(({ from, to }) => pass(from) && pass(to) && to.tag === tag && to.tagCommit === commit &&
         to.setVersion === version && from.tag === "openlup-core-v" + previous && from.setVersion === previous && from.tagCommit === upgrade.from.tagCommit) ||
-      !upgrade.phases.length || !upgrade.phases.every(pass) || !upgrade.checks.length || !upgrade.checks.every(pass) ||
+      !completeChecks(proof.checks, upgrade) ||
       schemaUpgrade.postgresMajor !== 16 || schemaUpgrade.compatibleCodeRollback !== true ||
       !isDeepStrictEqual(canary.upgradeEvidence, ["upgrade", "schemaUpgrade"]) ||
       canary.imageDigest !== final.image.manifestDigest || ![canary.install, canary.journey, canary.recovery].every(pass))

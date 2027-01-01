@@ -1127,12 +1127,35 @@ it("binds the release claims to the published pair, rollback, canary and both wo
   const pass = { result: "PASS" }, to = { ...pass, tag, setVersion: version, tagCommit: sha };
   const from = { ...pass, tag: "openlup-core-v1.1.0", setVersion: "1.1.0", tagCommit: "b".repeat(40) };
   const name = "ghcr.io/openlup/neutral-store-starter", manifestDigest = "sha256:" + sha256("image");
-  const proof = { ...to, schemaVersion: 1, endedAt: "2026-12-31T23:11:00Z", checks: Array.from({ length: 17 }, () => pass),
+  const settings = ["openlup", "settings", "--app", "./owned/settings-host.ts"];
+  const installed = [["git", "rev-parse", "--show-toplevel"], ["git", "ls-files", "--error-unmatch", "package-lock.json"],
+    ["npm", "ci", "--ignore-scripts", "--no-audit", "--fund=false"],
+    ["npm", "audit", "signatures", "--json", "--include-attestations", "--workspaces=null", "--prefix", "/tmp/application"],
+    [...settings, "check", "--json"], [...settings, "list", "--goal", "free shipping"],
+    ["npm", "test"], ["npm", "run", "typecheck"], ["npm", "run", "build"], ["node", "--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]];
+  const source = (release: typeof to) => [
+    ["git", "rev-parse", "refs/tags/" + release.tag + "^{commit}"],
+    ["git", "archive", "--format=tar", "--output=/tmp/source.tar", "refs/tags/" + release.tag],
+    ["tar", "-xf", "/tmp/source.tar", "-C", "/tmp/source"],
+    ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--fund=false"],
+    ["node", "/tmp/extract.mjs", "/tmp/application", "--source", "/tmp/neutral-store", "--mode", "released", "--set-version",
+      release.setVersion, "--source-revision", release.tagCommit, "--manifest", "/tmp/manifest.json", "--lockfile", "/tmp/package-lock.json"]];
+  const record = (command: string[]) => ({ ...pass, command });
+  const checks = [["npm", "--version"], ...source(to), ...installed, ["node", "--input-type=module", "-e", "import pg from 'pg'; import { env } from 'node:process'; const pool = new pg.Pool({ connectionString: env.OPENLUP_QUALIFICATION_DATABASE_URL }); try { const {rows} = await pool.query('show server_version_num'); if (Math.floor(Number(rows[0].server_version_num) / 10000) !== 17) throw new Error('qualification requires PostgreSQL 17'); } finally { await pool.end(); }"]].map(record);
+  const phases = ["migrate-owned-contracts", "customize-owned", "plan", "managed-conflict", "interrupt-and-refuse",
+    "resume", "replay", "installed-application-and-owned-bytes"].map(name => ({ ...pass, name }));
+  const ref = "refs/tags/" + from.tag;
+  const commands = [["npm", "--version"], ...packages.map(pkg => ["npm", "view", pkg.name, "versions", "--json"]),
+    ["git", "ls-remote", "--tags", "origin", "refs/tags/openlup-core-v*"],
+    ["git", "fetch", "--no-tags", "--depth=1", "origin", ref + ":" + ref], ["git", "rev-parse", from.tag + "^{commit}"],
+    ...source(from), ...installed, ...source(to), ...installed, ...installed];
+  const upgrade = { ...pass, from, to, phases, checks: commands.map(record) };
+  const proof = { ...to, schemaVersion: 1, endedAt: "2026-12-31T23:11:00.000Z", checks,
     extraction: { schemaVersion: 2, mode: "released", sourceRevision: sha, setVersion: version, contentSha256: sha256("content"), lockfileSha256: sha256(lock) },
     starterCarrier: { directory: STARTER_CARRIER_ROOT + "/" + tag, committedSnapshot: "tag", manifestSha256: sha256(manifest),
       lockfileSha256: sha256(lock), snapshotSha256: sha256("{}") },
     packages: packages.map(row => ({ ...row, verificationSource: "npm audit signatures --json --include-attestations", provenanceSha256: sha256(row.name) })),
-    upgrade: { ...pass, from, to, phases: [pass], checks: [pass] },
+    upgrade,
     schemaUpgrade: { ...pass, from, to, postgresMajor: 16, compatibleCodeRollback: true },
     canary: { ...pass, upgradeEvidence: ["upgrade", "schemaUpgrade"], imageDigest: manifestDigest, install: pass, journey: pass, recovery: pass },
     image: { name, manifestDigest, publishResult: "refused", registryReadback: null } };
@@ -1154,6 +1177,16 @@ it("binds the release claims to the published pair, rollback, canary and both wo
     return followUpEvidence(work, run, 1, tag, sha);
   };
   expect(check()).toMatchObject({ version, previous: "1.1.0", image: manifestDigest, evidence: evidence.manifestDigest });
+  const reused = { ...upgrade, to: { ...to, npmTestSource: "published", reusedPublishedChecks: ["test", "typecheck", "dev-loop"] },
+    checks: [...commands.slice(0, -14), ["npm", "run", "build"], ...installed].map(record) };
+  expect(check({ upgrade: reused })).toMatchObject({ version });
+  for (const name of phases.map(row => row.name))
+    expect(() => check({ upgrade: { ...upgrade, phases: phases.filter(row => row.name !== name) } })).toThrow();
+  for (const patch of [{ endedAt: null }, { endedAt: "2027-02-30T00:00:00.000Z" }, { checks: checks.map(() => pass) },
+    { checks: checks.with(12, checks[13]!) }, { upgrade: { ...reused, to } }, { upgrade: { ...upgrade, checks: [pass] } },
+    { upgrade: { ...upgrade, checks: upgrade.checks.slice(0, -1) } },
+    { upgrade: { ...upgrade, pristine: { phases: [{ result: "FAIL" }] } } }])
+    expect(() => check(patch)).toThrow();
   for (const patch of [{ checks: [] }, { packages: [] }, { extraction: { ...proof.extraction, mode: "candidate" } },
     { schemaUpgrade: { ...proof.schemaUpgrade, compatibleCodeRollback: false } }, { canary: { ...proof.canary, recovery: {} } }])
     expect(() => check(patch)).toThrow();
