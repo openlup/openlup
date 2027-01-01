@@ -1433,24 +1433,27 @@ test('up, down, operator and sign-in-code refuse a Compose project that another 
   const { app } = proofApplication('project-owner-'), other = join(app, 'other'), home = mkdtempSync(join(realpathSync(tmpdir()), 'project-owner-home-'));
   try {
     // The stub answers for a project whose newest container carries the directory in `owner`.
-    writeFileSync(join(app, 'docker'), `#!${process.execPath}
-      import { appendFileSync, readFileSync } from 'node:fs';
-      import { env } from 'node:process';
-      const args = process.argv.slice(2), line = args.join(' ');
-      if (args[0] === 'version' || args[1] === 'version') process.exit(0);
-      appendFileSync('io', line + '\\n');
-      const selected = env.COMPOSE_PROJECT_NAME ?? 'store-a';
-      if (line.includes('config')) {
-        // Compose refuses such a name here, but \`down --project-name\` would change it to lowercase.
-        if (selected !== selected.toLowerCase()) { process.stderr.write('invalid project name'); process.exit(1); }
-        process.stdout.write(JSON.stringify({ name: selected }));
-      } else if (args[0] === 'ps') {
-        // A container that \`docker compose run\` left behind is the newest one, unless the command leaves such containers out.
-        if (!args.includes('label=com.docker.compose.oneoff=False')) process.stdout.write(readFileSync('one-off', 'utf8'));
-        process.stdout.write(readFileSync('owner', 'utf8'));
-      }
-      else process.exit(70);
-    `, { mode: 0o755 });
+    // Keep real process boundaries without booting Node for every Docker probe.
+    writeFileSync(join(app, 'docker'), `#!/bin/sh
+set -e
+if [ "$1" = version ] || [ "$2" = version ]; then exit 0; fi
+printf '%s\\n' "$*" >> io
+case "$*" in
+  *config*)
+    selected=\${COMPOSE_PROJECT_NAME-store-a}
+    case "$selected" in
+      *[!a-z0-9_-]*) printf 'invalid project name' >&2; exit 1 ;;
+    esac
+    printf '{"name":"%s"}' "$selected" ;;
+  ps|ps\\ *)
+    # Without the one-off filter, the newest container belongs to a different directory.
+    for arg do
+      if [ "$arg" = label=com.docker.compose.oneoff=False ]; then exec cat owner; fi
+    done
+    cat one-off owner ;;
+  *) exit 70 ;;
+esac
+`, { mode: 0o755 });
     const run = (args: string[], selected?: string) => {
       writeFileSync(join(app, 'io'), '');
       const result = spawnSync(process.execPath, ['lifecycle.mjs', ...args], { cwd: app, encoding: 'utf8',
