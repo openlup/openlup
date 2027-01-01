@@ -93,13 +93,13 @@
     "typecheck:smoke": "tsc -p tsconfig.smoke.json --noEmit"
   },
   "dependencies": {
-    "zod": "^4.6.6"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^24.13.3",
+    "@types/node": "^24.19.5",
     "@vitest/coverage-v8": "^4.1.12",
     "typescript": "^6.0.3",
-    "vite": "^8.1.7",
+    "vite": "^8.4.6",
     "vitest": "^4.1.12"
   },
   "exports": {
