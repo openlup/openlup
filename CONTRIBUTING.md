@@ -51,8 +51,9 @@ Keep the whole application directory intact, including dotfiles,
 `package-lock.json` and `artifacts/*.tgz`. Git can omit ignored inputs.
 A handle detects local changes. It provides no signature or release provenance.
 
-Smoke uses the current local Docker context (Unix socket), Compose, Buildx
-and Linux amd64 support. It chooses a loopback port and starts the starter
+Smoke pins the current local Docker context (Unix socket) and its built-in
+Docker builder. Unset `DOCKER_HOST`, `BUILDX_BUILDER`, `BUILDKIT_HOST` and
+`BUILDX_CONFIG`. Use Compose, Buildx and Linux amd64 support. It chooses a loopback port and starts the starter
 on a copy with a fresh database. Follow the elapsed times on stderr for
 build, database, installation and startup. Success reports the running
 application image ID, web health and connected worker for this handle.

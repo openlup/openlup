@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { inspectContext, previewHandle } from "./starter-preview.ts";
+import { inspectContext, pinDocker, previewHandle } from "./starter-preview.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -57,4 +57,15 @@ it.each(["registry", "integrity", "nested", "alias"])("refuses a %s substitution
   save();
   expect(previewHandle(app)).not.toBe(first);
   expect(inspect).toThrow(/matching local lock|unexpected platform dependency/);
+});
+
+it("pins both daemon and builder before starting the disposable project", () => {
+  const env = {};
+  pinDocker(env, "desktop-linux\nunix:///var/run/docker.sock");
+  expect(env).toEqual({ DOCKER_CONTEXT: "desktop-linux", BUILDX_BUILDER: "desktop-linux" });
+  expect(() => pinDocker({}, "elsewhere\ntcp://example.invalid")).toThrow(/local Docker context/);
+});
+
+it.each(["BUILDX_BUILDER", "BUILDKIT_HOST", "DOCKER_HOST", "BUILDX_CONFIG"])("refuses a %s override even on a local socket", key => {
+  expect(() => pinDocker({ [key]: "other" }, "default\nunix:///var/run/docker.sock")).toThrow(/unset/);
 });

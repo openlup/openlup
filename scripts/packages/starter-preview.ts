@@ -93,15 +93,28 @@ function build() {
   }
 }
 
+// A local daemon alone is insufficient. Compose can independently select a remote builder.
+export function pinDocker(env: NodeJS.ProcessEnv, context: string) {
+  const [name, endpoint] = context.split("\n");
+  requirePreview(!env.DOCKER_HOST && !env.BUILDX_BUILDER && !env.BUILDKIT_HOST && !env.BUILDX_CONFIG,
+    "unset DOCKER_HOST, BUILDX_BUILDER, BUILDKIT_HOST and BUILDX_CONFIG before smoke");
+  requirePreview(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name) && endpoint?.startsWith("unix:///"),
+    "select a local Docker context");
+  env.DOCKER_CONTEXT = name;
+  env.BUILDX_BUILDER = name;
+}
+
 function smoke(app: string, evidence: ReturnType<typeof inspect>) {
   const project = "preview-" + randomUUID(), env = isolatedConsumerEnv();
-  requirePreview(!env.DOCKER_HOST, "unset DOCKER_HOST and select a local Docker context");
   for (const key of Object.keys(env)) if (/^(COMPOSE_|OPENLUP_)/.test(key)) delete env[key];
   Object.assign(env, { COMPOSE_PROJECT_NAME: project, DOCKER_DEFAULT_PLATFORM: "linux/amd64",
     OPENLUP_STARTER_PORT: String(randomInt(41000, 49000)), OPENLUP_STARTER_PREFLIGHT_HANDOFF: "/dev/null" });
   const docker = (...args: string[]) => command(app, "docker", args, env, true);
-  requirePreview(docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").startsWith("unix://"),
-    "select a local Docker context");
+  pinDocker(env, docker("context", "inspect", "--format", "{{.Name}}\n{{.Endpoints.docker.Host}}"));
+  const builder = docker("buildx", "inspect", env.BUILDX_BUILDER!);
+  requirePreview(/^Driver:\s+docker$/m.test(builder)
+    && /^Endpoint:\s+(\S+)$/m.exec(builder)?.[1] === env.DOCKER_CONTEXT,
+    "use the Docker context's built-in local builder");
   // The host-side configuration imports Core before lifecycle starts Compose.
   command(app, "npm", ["ci", "--ignore-scripts"], env);
   assertInstalledPackages(app, names);
