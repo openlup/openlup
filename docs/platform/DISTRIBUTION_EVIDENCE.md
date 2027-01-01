@@ -5,6 +5,20 @@ Status: historical record, 2026-11-09.
 Status: qualification evidence for the one supported stable 1.x installation
 composition: the npm starter, PostgreSQL and the qualified image.
 
+On 2027-01-01, [qualification run 53151799633](https://github.com/openlup/openlup/actions/runs/53151799633)
+verified the published 1.27.1 packages from `openlup-core-v1.27.1` (`7daaeaad8`).
+Starter extraction, the upgrade from 1.27.0, the occupied PostgreSQL 16
+schema check, code rollback and the archive canary passed.
+The [manifest](../../examples/neutral-store/release-inputs/openlup-core-v1.27.1/manifest.json)
+and [lock](../../examples/neutral-store/release-inputs/openlup-core-v1.27.1/package-lock.json)
+are retained beside the tagged snapshot.
+1.27.1 is the current qualified stable set.
+The starter image `ghcr.io/openlup/neutral-store-starter:1.27.1` is at
+`sha256:0a04d6226a9c8c9e39bc1eceb8b48a2ee0a0329561c52bfbde407e7255d03955`.
+Its evidence image, `ghcr.io/openlup/neutral-store-starter:1.27.1-evidence`, is at
+`sha256:33706e438f117e910749eb1d63221ce09865a35680c6f5098e42f33554ea8eab`.
+Both are attested by `registry-tutorial.yml` on `main`.
+
 On 2026-12-31, [publish run 53015585976](https://github.com/openlup/openlup/actions/runs/53015585976)
 released the 1.27.0 set from `openlup-core-v1.27.0` (`e7bdff555`).
 [Qualification run 53018498485](https://github.com/openlup/openlup/actions/runs/53018498485)
@@ -14,7 +28,6 @@ and archive canary passed. The qualified
 [manifest](../../examples/neutral-store/release-inputs/openlup-core-v1.27.0/manifest.json)
 and [lock](../../examples/neutral-store/release-inputs/openlup-core-v1.27.0/package-lock.json)
 are retained beside the tagged snapshot.
-1.27.0 is the current qualified stable set.
 The starter image `ghcr.io/openlup/neutral-store-starter:1.27.0` is at
 `sha256:fc4e32b77f22af646682ac3b23ec50a6fbdb274f92caf705d9959427ab765ec1`.
 Its evidence image, `ghcr.io/openlup/neutral-store-starter:1.27.0-evidence`, is at
