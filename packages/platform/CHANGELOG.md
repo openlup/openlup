@@ -15,7 +15,7 @@ in the source repository.
 - Publishable on the npm `latest` dist-tag as `1.27.1`, from tag
   `openlup-platform-v1.27.1`.
 
-The qualified administrator installer checks public schema ownership and create privileges before migration. Migration errors retain the underlying cause. The starter handles missing group roles on fresh PostgreSQL 16 clusters and aligns the sign-in code resend timer with the 60-second server limit.
+The qualified administrator installer checks public schema ownership and create privileges before migration. Migration errors retain the underlying cause. The starter handles missing group roles on fresh PostgreSQL 16 clusters and waits 60 seconds before offering another sign-in code, matching the server limit.
 
 ## [1.27.0]
 

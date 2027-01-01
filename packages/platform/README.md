@@ -24,7 +24,7 @@ It creates a working store with shop, guest checkout, subscriptions, customer pa
 
 ## What's new in 1.27.1
 
-The qualified administrator installer checks public schema ownership and create privileges before migration. Migration errors retain the underlying cause. The starter handles missing group roles on fresh PostgreSQL 16 clusters and aligns the sign-in code resend timer with the 60-second server limit.
+The qualified administrator installer checks public schema ownership and create privileges before migration. Migration errors retain the underlying cause. The starter handles missing group roles on fresh PostgreSQL 16 clusters and waits 60 seconds before offering another sign-in code, matching the server limit.
 
 Read [Upgrading to 1.27.1](https://github.com/openlup/openlup/blob/openlup-core-v1.27.1/packages/core/docs/guide/upgrade/v1-27-1.md) before updating a store.
 
