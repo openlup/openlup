@@ -5,7 +5,7 @@ import { cpSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { isolatedConsumerEnv, readCurrentPackManifest, type VerifiedPack } from "./pack-manifest-input.ts";
+import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest, type VerifiedPack } from "./pack-manifest-input.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 const names = ["@openlup/core", "@openlup/outbox", "@openlup/platform"];
@@ -95,12 +95,16 @@ function build() {
 
 function smoke(app: string, evidence: ReturnType<typeof inspect>) {
   const project = "preview-" + randomUUID(), env = isolatedConsumerEnv();
-  for (const key of Object.keys(env)) if (/^(COMPOSE_|OPENLUP_|DOCKER_HOST$)/.test(key)) delete env[key];
+  requirePreview(!env.DOCKER_HOST, "unset DOCKER_HOST and select a local Docker context");
+  for (const key of Object.keys(env)) if (/^(COMPOSE_|OPENLUP_)/.test(key)) delete env[key];
   Object.assign(env, { COMPOSE_PROJECT_NAME: project, DOCKER_DEFAULT_PLATFORM: "linux/amd64",
     OPENLUP_STARTER_PORT: String(randomInt(41000, 49000)), OPENLUP_STARTER_PREFLIGHT_HANDOFF: "/dev/null" });
   const docker = (...args: string[]) => command(app, "docker", args, env, true);
   requirePreview(docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").startsWith("unix://"),
     "select a local Docker context");
+  // The host-side configuration imports Core before lifecycle starts Compose.
+  command(app, "npm", ["ci", "--ignore-scripts"], env);
+  assertInstalledPackages(app, names);
   const compose = (...args: string[]) => docker("compose", "-p", project, ...args);
   const exec = (...args: string[]) => compose("exec", "-T", "application", ...args);
   console.error(`Temporary project ${project} in ${app}`);
