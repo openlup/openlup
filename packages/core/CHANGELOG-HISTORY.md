@@ -4,6 +4,19 @@ Status: historical record, 2026-11-11.
 
 Releases moved verbatim out of the packed `CHANGELOG.md`, which keeps the current release and the two previous ones.
 
+## [1.25.0]
+
+- Publishable on the npm `latest` dist-tag as `1.25.0`, from tag
+  `openlup-core-v1.25.0`.
+
+- The starter worker schedules sandbox invoice issuance when enabled and skips it when an external invoice provider is mounted.
+- Operators can decide return stock without a custom binding when the store explicitly declares manual stock ownership. Provider-owned stock stays with the provider.
+- The first manual parcel records delivery details for later replacements on eligible orders without an existing delivery selection. Confirm replacement delivery only after the customer receives it.
+
+- Add an optional US tax-exclusive test renewal check to the starter job. Collection stays manual unless the owner supplies the exact test rail, exclusive collection policy and current fiscal evidence.
+
+Migration: Apply the sale and dispatch forwards and update the worker, payment ingress and tax processor together before considering opt-in. For pristine starters use the candidate `owned/settings-host.ts` and `owned/renewal.config.ts`. For customized starters keep your files and copy the `renewal.usSaleRetry` entry from the candidate settings host. Omit `usSaleRetry` or set it to false in your renewal configuration. Verify the file value with `openlup settings --app ./owned/settings-host.ts show renewal.usSaleRetry --json`. No installed policy write is required. Existing startup refusals for invalid renewal settings and missing provider bindings still apply. A missing test owner, unsupported database or absent evidence leaves declined renewals manual. Never enable this during upgrade.
+
 ## [1.24.0]
 
 - Publishable on the npm `latest` dist-tag as `1.24.0`, from tag
