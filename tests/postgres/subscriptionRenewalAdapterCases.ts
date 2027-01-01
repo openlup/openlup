@@ -197,7 +197,7 @@ export function registerAdapterCases(h:{pool:Pool}) {
   expect(await store.read(f.operation)).toMatchObject({retryAttempt:4,state:'waiting',nextRetryAt:null,disposition:'payment_failed'});
   await replayWithoutEffects();
   const tokenHash=f.operation.replaceAll('-','').repeat(2);
-  await call(h.pool,'dunning_lifecycle_issue_recovery_token',[first.caseId,tokenHash,'2027-01-01']);
+  await h.pool.query("SELECT public.dunning_lifecycle_issue_recovery_token($1,$2,now()+interval '1 day')", [first.caseId, tokenHash]);
   await h.pool.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')",[f.subscription]);
   const token=(await h.pool.query('SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1',[tokenHash])).rows[0].id;
   const auth=await store.authorizeRecovery(f.operation,token,'method-1','usable-exhausted-evidence',later(now+1));
