@@ -1180,6 +1180,18 @@ it("binds the release claims to the published pair, rollback, canary and both wo
   const reused = { ...upgrade, to: { ...to, npmTestSource: "published", reusedPublishedChecks: ["test", "typecheck", "dev-loop"] },
     checks: [...commands.slice(0, -14), ["npm", "run", "build"], ...installed].map(record) };
   expect(check({ upgrade: reused })).toMatchObject({ version });
+  const care = [["npx", "--no", "--", "playwright", "install", "chromium"],
+    ["node", "lifecycle.mjs", "browser", "browser/acquisition.spec.ts", "--grep", "ask_first_offer_only_after_yes"]];
+  const pristine = { phases: phases.filter(row => !["customize-owned", "managed-conflict"].includes(row.name)) };
+  const cleanChecks = installed.map(row => row.map(arg => arg === "/tmp/application" ? "/tmp/pristine" : arg));
+  for (const variant of [upgrade, reused]) {
+    const before = variant.checks.slice(0, -installed.length);
+    const withCare = (clean: string[][]) => ({ ...variant, pristine,
+      checks: [...before, ...[...clean, ...care, ...installed, ...care].map(record)] });
+    expect(check({ upgrade: withCare(cleanChecks) })).toMatchObject({ version });
+    expect(() => check({ upgrade: withCare(installed) })).toThrow();
+    expect(() => check({ upgrade: { ...variant, pristine } })).toThrow();
+  }
   for (const name of phases.map(row => row.name))
     expect(() => check({ upgrade: { ...upgrade, phases: phases.filter(row => row.name !== name) } })).toThrow();
   for (const patch of [{ endedAt: null }, { endedAt: "2027-02-30T00:00:00.000Z" }, { checks: checks.map(() => pass) },
@@ -1192,6 +1204,12 @@ it("binds the release claims to the published pair, rollback, canary and both wo
     expect(() => check(patch)).toThrow();
   for (const patch of [{ result: "FAIL" }, { image: { ...image, registryReadback: null } }, { evidence: { ...evidence, attestation: {} } }])
     expect(() => check({}, patch)).toThrow();
+  for (const suffix of [".attestation.json", ".verification.json"])
+    cpSync(join(work, final + ".image" + suffix), join(work, final + ".evidence" + suffix));
+  const duplicate = { manifestDigest: image.manifestDigest, registryReadback: image.registryReadback, attestation: image.attestation };
+  expect(() => check({}, { evidence: duplicate })).toThrow(/distinct manifest digests/u);
+  publish("evidence");
+  expect(check()).toMatchObject({ image: manifestDigest, evidence: evidence.manifestDigest });
   put(work, final + ".evidence.attestation.json", "{}");
   expect(() => check()).toThrow(/unverified evidence/u);
 });

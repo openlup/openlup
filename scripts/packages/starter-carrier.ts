@@ -367,13 +367,14 @@ function completeChecks(checks: CheckedCommand[], upgrade: {
     ["node", "extract.mjs", "application", "--source", "neutral-store", "--mode", "released", "--set-version",
       setVersion, "--source-revision", tagCommit, "--manifest", "manifest.json", "--lockfile", "package-lock.json"]];
   const settings = ["openlup", "settings", "--app", "./owned/settings-host.ts"];
-  const installed = [["git", "rev-parse", "--show-toplevel"], ["git", "ls-files", "--error-unmatch", "package-lock.json"],
+  const installed = (prefix = "application") => [["git", "rev-parse", "--show-toplevel"], ["git", "ls-files", "--error-unmatch", "package-lock.json"],
     ["npm", "ci", "--ignore-scripts", "--no-audit", "--fund=false"],
-    ["npm", "audit", "signatures", "--json", "--include-attestations", "--workspaces=null", "--prefix", "application"],
+    ["npm", "audit", "signatures", "--json", "--include-attestations", "--workspaces=null", "--prefix", prefix],
     [...settings, "check", "--json"], [...settings, "list", "--goal", "free shipping"]];
   const build = ["npm", "run", "build"];
-  const full = [...installed, ["npm", "test"], ["npm", "run", "typecheck"], build,
+  const checked = (prefix?: string) => [...installed(prefix), ["npm", "test"], ["npm", "run", "typecheck"], build,
     ["node", "--experimental-strip-types", "--test", "browser/dev-loop.proof.ts"]];
+  const full = checked();
   const npm = ["npm", "--version"], ref = "refs/tags/" + from.tag;
   const care = [["npx", "--no", "--", "playwright", "install", "chromium"],
     ["node", "lifecycle.mjs", "browser", "browser/acquisition.spec.ts", "--grep", "ask_first_offer_only_after_yes"]];
@@ -383,8 +384,8 @@ function completeChecks(checks: CheckedCommand[], upgrade: {
     commandsMatch(upgrade.checks, [npm, ...["core", "outbox", "platform"].map(key => ["npm", "view", "@openlup/" + key, "versions", "--json"]),
       ["git", "ls-remote", "--tags", "origin", "refs/tags/openlup-core-v*"],
       ["git", "fetch", "--no-tags", "--depth=1", "origin", ref + ":" + ref], ["git", "rev-parse", from.tag + "^{commit}"],
-      ...prepare(from), ...full, ...prepare(to), ...reused ? [...installed, build] : full,
-      ...pristine ? [...full, ...care, ...full, ...care] : full]);
+      ...prepare(from), ...full, ...prepare(to), ...reused ? [...installed(), build] : full,
+      ...pristine ? [...checked("pristine"), ...care, ...full, ...care] : full]);
 }
 
 // Consume only the successful workflow's own verification output. Local files alone grant no trust.
@@ -425,6 +426,7 @@ export function followUpEvidence(work: string, run: RunEvidence & { head_sha: st
       !isDeepStrictEqual(canary.upgradeEvidence, ["upgrade", "schemaUpgrade"]) ||
       canary.imageDigest !== final.image.manifestDigest || ![canary.install, canary.journey, canary.recovery].every(pass))
     throw new Error("missing upgrade, rollback or archive canary proof");
+  if (final.image.manifestDigest === final.evidence.manifestDigest) throw new Error("starter and evidence require distinct manifest digests");
   const invocation = publicUrl + "/actions/runs/" + id + "/attempts/1";
   for (const kind of ["image", "evidence"]) {
     const { manifestDigest, registryReadback, attestation } = final[kind];
@@ -562,7 +564,9 @@ async function prepareFromRun(root: string, tag: string, id: number, complete = 
     const download = (name: string) => gh("run", "download", String(id), "--repo", publicRepository, "--name", name, "--dir", join(work, name));
     download("exact-set-qualification");
     const proof = JSON.parse(readFileSync(join(work, "exact-set-qualification/exact-set-qualification.json"), "utf8"));
-    assertFollowUp(load(), id, tag, commit, proof);
+    const initial = load();
+    assertFollowUp(initial, id, tag, commit, proof);
+    if (complete && initial.event !== "workflow_run") throw new Error("expected automatic qualification");
     download("starter-carrier");
     if (complete) download("qualified-image-publication");
     const directory = join(work, "starter-carrier", tag);
