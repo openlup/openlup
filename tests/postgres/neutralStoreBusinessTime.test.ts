@@ -26,7 +26,7 @@ import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresS
 
 it('rejects store, provider and remote inputs before setup', () => {
   expect(() => checkInputs(['--database-url'], {})).toThrow(/local Docker/);
-  for (const key of ['DATABASE_URL', 'PGHOST', 'OPENLUP_EMAIL_MODE', 'STRIPE_SECRET_KEY', 'DOCKER_CONTEXT', 'DOCKER_HOST'])
+  for (const key of ['DATABASE_URL', 'PGHOST', 'OPENLUP_EMAIL_MODE', 'PROVIDER_SECRET_KEY', 'MAIL_WEBHOOK_URL', 'DOCKER_CONTEXT', 'DOCKER_HOST'])
     expect(() => checkInputs([], { [key]: 'external' })).toThrow(/local Docker/);
   expect(() => localSocket('ssh://example.invalid')).toThrow(/local Docker/);
   checkInputs([], {});
@@ -102,15 +102,17 @@ async function facts(pool: Pool) {
 it('rehearses three renewals, a restored replay and an outstanding parcel', async () => {
   const start = performance.now();
   const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 60000 }).trim();
-  if (env.DOCKER_CONTEXT || Object.keys(env).some(key => /^(PG|DATABASE|POSTGRES|OPENLUP_(EMAIL|DATA_DIR|INITIAL_ADMIN|PAYMENT|STRIPE))/.test(key)))
+  if (env.DOCKER_CONTEXT || Object.keys(env).some(key => /^(PG|DATABASE|POSTGRES|OPENLUP_(EMAIL|DATA_DIR|INITIAL_ADMIN|PAYMENT|PROVIDER))/.test(key)))
     throw new Error('Unset database, Docker context and provider overrides');
-  env.DOCKER_HOST = localSocket(env.DOCKER_HOST ?? docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'));
+  const socket = localSocket(env.DOCKER_HOST ?? docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'));
   expect(config.mode).toBe('demo');
   const name = 'business-time-' + randomUUID(), password = randomUUID();
   const directory = mkdtempSync(join(tmpdir(), 'business-time-'));
   let container: PostgresContainer | undefined;
   const pools: Pool[] = [];
   try {
+    vi.stubEnv('DOCKER_HOST', socket);
+    vi.stubEnv('OPENLUP_DATA_DIR', directory);
     container = await runPostgresContainer({ name, password });
     expect(await waitForPostgresTcpReady(container.connectionString)).toBe(true);
     const cluster = container;
@@ -136,7 +138,7 @@ it('rehearses three renewals, a restored replay and an outstanding parcel', asyn
     await installDemonstrationAlignment(config, true, client, process.stdout);
     await installManualFulfillmentPort(config, client, process.stdout);
     await applyDemoSeed(config, { connection: source, installRole: 'postgres', runtimeRole: 'starter_runtime',
-      catalogueRules: readStarterCatalogueRules(), close: async () => {} });
+      catalogueBuildDirectory: join(directory, 'catalogue-builds'), catalogueRules: readStarterCatalogueRules(), close: async () => {} });
     const runtime = (db: string) => url(db, 'starter_runtime');
     const operators = createPostgresOperatorIdentityStore({ connectionString: runtime('original') });
     const { principalId } = await operators.bootstrapFirstAdministrator({ email: 'operator@example.test' }).finally(() => operators.close());
@@ -204,7 +206,7 @@ it('rehearses three renewals, a restored replay and an outstanding parcel', asyn
       if (step === 2) expect(candidate).toBeGreaterThan(previous);
       else expect(candidate).toBeLessThan(previous);
       const nextCycleAt = new Date(Math.max(previous, candidate)).toISOString();
-      const receipt = { requestKey: randomUUID(), evidenceRef: 'evidence:' + parcelRef, parcelRef, deliveredAt: new Date(observed).toISOString() };
+      const receipt = { requestKey: randomUUID(), evidenceRef: `evidence:${parcelRef}` as const, parcelRef, deliveredAt: new Date(observed).toISOString() };
       for (const replayed of [false, true]) {
         expect(await port.recordArrival(receipt)).toMatchObject({ disposition: 'aligned', nextCycleAt, replayed });
         expect(Date.parse((await facts(pool)).due)).toBe(Date.parse(nextCycleAt));
@@ -215,6 +217,9 @@ it('rehearses three renewals, a restored replay and an outstanding parcel', asyn
     console.info('Stopped at three paid renewals and two aligned holds. Rerun on the next revision. Seconds', (performance.now() - start) / 1000);
   } finally {
     try { await closePostgres(container, pools); }
-    finally { rmSync(directory, { recursive: true, force: true }); }
+    finally {
+      vi.unstubAllEnvs();
+      rmSync(directory, { recursive: true, force: true });
+    }
   }
 }, postgresSetupTimeoutMs);

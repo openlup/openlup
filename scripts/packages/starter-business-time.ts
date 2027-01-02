@@ -9,7 +9,7 @@ const fix = 'Run from a clean checkout with local Docker, no arguments and no st
 
 export function checkInputs(args: string[], environment: NodeJS.ProcessEnv) {
   if (args.length || environment.NODE_ENV === 'production' || Object.keys(environment).some(key =>
-    /^(DOCKER_|PG|DATABASE|POSTGRES|OPENLUP_|STRIPE|SMTP|PAYMENT|STORE_|COMPOSE_)/i.test(key))) {
+    /^(DOCKER_|PG|DATABASE|POSTGRES|OPENLUP_|SMTP|PAYMENT|STORE_|COMPOSE_)|_(SECRET_KEY|API_KEY|PUBLISHABLE_KEY|WEBHOOK_URL)$/i.test(key))) {
     throw new Error(fix);
   }
 }
