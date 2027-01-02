@@ -418,7 +418,7 @@ function unboundProviderAction(kind: 'payments' | 'tax', requested: string): Act
 }
 
 /** The host cannot see the key of a ready-made adapter, so a store with an explicit mode uses the simulator only. */
-export async function assertNoMountedPayment(config: StoreConfig, loadSlot: () => Promise<StoreProviderBindings | undefined>): Promise<void> {
+export async function assertNoMountedPayment(config: StoreConfig, loadSlot: () => Promise<StoreProviderBindings | undefined>): Promise<'legacy' | 'simulator'> {
   const { legacy } = storeMode(config);
   let refusal;
   try {
@@ -428,9 +428,11 @@ export async function assertNoMountedPayment(config: StoreConfig, loadSlot: () =
     // A legacy store meets the same load failure later, exactly where it did before this check.
     if (!legacy) throw error;
   }
-  if (!refusal) return;
-  if (!legacy) throw refusal;
-  warnLegacyStore('payment_test_key_required', refusal.observed);
+  if (refusal) {
+    if (!legacy) throw refusal;
+    warnLegacyStore('payment_test_key_required', refusal.observed);
+  }
+  return legacy ? 'legacy' : 'simulator';
 }
 
 /** Loads optional `owned/tax-adapter.ts` without static import coupling when absent in upgraded stores. */

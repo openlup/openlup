@@ -629,4 +629,14 @@ it('an explicit mode refuses every ready-made payment adapter before mail or a p
     expect(mails[0]!.body.startsWith(signText + '\n')).toBe(signed);
     rmSync(mailbox, { recursive: true });
   }
+  // An explicit store admitted with the simulator must not select a later payment binding.
+  const late = variant('late-adapter', 'owned/host-mount.ts', text => text.replace(
+    'export const providerBindings = undefined;', `let admitted = false;
+    export const providerBindings = { get paymentAdapter() {
+      if (admitted) return { get capabilities() { throw new Error('late_adapter_selected'); } };
+      admitted = true;
+      return undefined;
+    } };`));
+  const result = await lifecycle('renewal', 'shop-a-renewal', 'neutral_store', [], late);
+  expect(result.code, result.stderr).toBe(0);
 }, 420_000);

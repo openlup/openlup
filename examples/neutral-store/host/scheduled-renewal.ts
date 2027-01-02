@@ -255,7 +255,8 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
   try {
     await assertStoreDatabase(pool, config);
     // An adapter that the caller passes replaces every adapter that this function would load.
-    if (!providers.paymentAdapter) await assertNoMountedPayment(config, loadSlot);
+    // A simulator admission must stay on the simulator even if the mount changes while jobs run.
+    const allowStorePayment = !providers.paymentAdapter && await assertNoMountedPayment(config, loadSlot) === 'legacy';
     await assertRuntimeRole(pool);
     // An operator starts the record of a payment, so a hold of the recurring jobs does not stop it.
     const admission = recordPayment ? { admitted: true as const } : await admitStoreJobs(pool, 'recurring');
@@ -342,13 +343,12 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         payer: null,
       };
     }
-    const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
-      ...(providers.paymentAdapter
-        ? { paymentAdapter: providers.paymentAdapter }
-        : slot?.paymentAdapter
-          ? { paymentAdapter: slot.paymentAdapter as NonNullable<typeof providers.paymentAdapter> }
-          : {}),
-    });
+    let configuredPaymentAdapter: PaymentAdapter | undefined = providers.paymentAdapter;
+    if (allowStorePayment) {
+      const owned = await loadOwnedPaymentRailModule();
+      const paymentAdapter = slot?.paymentAdapter as PaymentAdapter | undefined;
+      configuredPaymentAdapter = resolveOwnedPaymentComposition(owned, paymentAdapter ? { paymentAdapter } : {}).configuredPaymentAdapter;
+    }
     let providerRail: ScheduledRenewalProviderRail | undefined = providers.stripeRail
       ?? providers.composeProviderRail?.call(options, { executor: pool, withTransaction, codec, now });
     let offlineMixedCard = false;
@@ -360,7 +360,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
       // A caller replacing any part of the store's rail must supply its own authority.
       const eligible = !held && config.renewal.usSaleRetry === true && effectiveTaxLifecycle
         && mode === 'test' && configuredPaymentAdapter.capabilities.providerKind === referenceCardProvider;
-      const usesStoreBindings = !recordPayment && !idle && config.renewal.enabled
+      const usesStoreBindings = allowStorePayment && !recordPayment && !idle && config.renewal.enabled
         && providers.paymentAdapter === undefined && providers.paymentRailMode === undefined
         && providers.taxLifecycle === undefined && providers.dynamicTax === undefined && !providers.composeProviderRail;
       const saleOwner = eligible && (options.saleOwner ?? (usesStoreBindings ? slot?.saleOwner : undefined));
