@@ -28,6 +28,7 @@ export function renderShowText(report) {
       ...(p.wiring
         ? [`Starter seam: ${p.wiring.starterSeam} (${p.wiring.starterMountSymbol}) -> ${p.wiring.factoryExport}`]
         : []),
+      ...(p.testSetup ? [`Test setup: ${p.testSetup}`] : []),
       `Install: ${report.installCommand}`,
     ].join("\n");
   }
@@ -124,6 +125,9 @@ export function renderPlanText(report, renderFinding) {
     `Providers: ${report.recipes.map((r) => `${r.id} [T${r.tier}]`).join(", ")}`,
     `Egress origins (${report.egressOrigins.length}): ${report.egressOrigins.join(", ") || "none"}`,
   ];
+  for (const seam of report.starterSeams) {
+    if (seam.testSetup) lines.push(`${seam.recipeId} (${seam.configTypeExport}): ${seam.testSetup}`);
+  }
   for (const target of ["adapter", "webhook", "browser"]) {
     const vars = report.envVars[target] ?? [];
     if (vars.length > 0) {

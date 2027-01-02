@@ -160,6 +160,7 @@ export async function runPlanSubcommand({ values, positionals, isJson, cwd, fetc
         egressOrigins: [],
         webhookAuth: null,
         wiring: tier2.wiring ?? null,
+        testSetup: env === "test" ? tier2.testSetup : undefined,
         credentials: Array.isArray(tier2.credentials) ? tier2.credentials : [],
         csp: null,
       });
@@ -346,6 +347,7 @@ export async function runPlanSubcommand({ values, positionals, isJson, cwd, fetc
         providerKind: item.providerKind,
         factoryExport: item.wiring.factoryExport,
         configTypeExport: item.wiring.configTypeExport,
+        ...(item.testSetup ? { testSetup: item.testSetup } : {}),
         ...(item.wiring.webhookVerifierExport ? { webhookVerifierExport: item.wiring.webhookVerifierExport } : {}),
         ...(item.wiring.browser ? { browser: item.wiring.browser } : {}),
         ...(item.importPath ? { importPath: item.importPath } : {}),
