@@ -897,6 +897,12 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         for (const override of [{ paymentAdapter }, { paymentRailMode: 'test' }, { taxLifecycle }]) {
           await mounted(() => runScheduledRenewal(connection.href, config, { ...override, taxPosting: false }));
         }
+        // Even a disappearing override must not borrow the store's permission.
+        let reads = 0;
+        await mounted(() => runScheduledRenewal(connection.href, config, {
+          get paymentRailMode() { return ++reads === 1 ? 'test' : undefined; },
+          taxPosting: false,
+        }));
         expect(checks).toBe(0);
         expect(await state()).toMatchObject({ state: 'waiting', versions: 0 });
         expect(cancelled.size).toBe(0);

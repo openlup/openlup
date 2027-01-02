@@ -549,6 +549,8 @@ shows the reason and the next step with `--diagnostics`.
 
 This check needs the starter change after 1.24.0. Look for the test renewal
 instructions in your starter README. If absent, keep manual handling.
+For the worker or lifecycle command, also check that the README names
+`providerBindings.saleOwner`. Earlier starters only accept direct injection.
 
 Keep `renewal.usSaleRetry` false in `owned/renewal.config.ts` unless testing
 the path below. The setting is optional. Leaving it out keeps manual handling.
