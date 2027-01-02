@@ -49,7 +49,7 @@ function yamlValue(raw) {
   return trimmed.replace(/\s+#.*$/u, '').trim();
 }
 
-function parseRenderBlueprint(source) {
+export function parseRenderBlueprint(source) {
   const parsed = { services: [], databases: [] };
   let section = null, item = null, itemIndent = -1, sub = null, subIndent = -1, envItem = null, fromDbIndent = -1;
   const kv = text => /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/u.exec(text);
@@ -139,10 +139,22 @@ export function validatePortableBlueprints({ dockerfile, railwayJson, renderYaml
   const webDataDir = envOf(web, 'OPENLUP_DATA_DIR')?.value;
   check('deploy/render/render.yaml', 'data-dir-mount', web?.disk?.mountPath === '/var/data' && webDataDir === '/var/data'
     && bp.services.every(svc => envOf(svc, 'OPENLUP_DATA_DIR')?.value !== '/var/data' || svc.disk?.mountPath === '/var/data'));
-  const preDeploy = web?.preDeployCommand ?? '';
-  const preDataDir = /\bOPENLUP_DATA_DIR=(\S+)/u.exec(preDeploy)?.[1];
-  check('deploy/render/render.yaml', 'install-predeploy', /\bOPENLUP_ROLE=install\b/u.test(preDeploy) && /host\/entrypoint\.ts\b/u.test(preDeploy)
-    && (webDataDir !== '/var/data' || (Boolean(preDataDir) && preDataDir !== '/var/data')));
+  const preTokens = (web?.preDeployCommand ?? '').trim().split(/\s+/u).filter(Boolean);
+  const preEnv = new Map();
+  let cmdIndex = 1;
+  while (cmdIndex < preTokens.length && /^[A-Za-z_][A-Za-z0-9_]*=\S+$/u.test(preTokens[cmdIndex])) {
+    const eq = preTokens[cmdIndex].indexOf('=');
+    preEnv.set(preTokens[cmdIndex].slice(0, eq), preTokens[cmdIndex].slice(eq + 1));
+    cmdIndex += 1;
+  }
+  const preCmd = preTokens.slice(cmdIndex);
+  const preDataDir = preEnv.get('OPENLUP_DATA_DIR');
+  check('deploy/render/render.yaml', 'install-predeploy',
+    (preTokens[0] === 'env' || preTokens[0] === '/usr/bin/env')
+    && preEnv.get('OPENLUP_ROLE') === 'install'
+    && (webDataDir !== '/var/data' || (Boolean(preDataDir) && preDataDir !== '/var/data'))
+    && preCmd.length === 3 && preCmd[0] === 'node' && preCmd[1] === '--experimental-strip-types'
+    && /^(?:_managed\/)?host\/entrypoint\.ts$/u.test(preCmd[2]));
   check('deploy/render/render.yaml', 'postgres-16', db?.postgresMajorVersion === '16');
   check('deploy/render/render.yaml', 'postgres-plan-valid', Boolean(db?.plan) && db.plan !== 'starter');
   const isRenderTarget = envOf(web, 'OPENLUP_INSTALL_TARGET')?.value === 'render';

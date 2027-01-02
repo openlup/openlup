@@ -1,16 +1,23 @@
 # Deploy the OpenLup Starter on Render
 
-This Render Blueprint deploys the unchanged OpenLup starter container image with a web service, a standalone background worker, a persistent disk, and managed PostgreSQL 16.
+This guide deploys the unchanged OpenLup starter container image on Render with a web service, a standalone background worker, a persistent disk, and managed PostgreSQL 16.
 
-Copy [`render.yaml`](render.yaml) into the root of your extracted starter repository and create a Blueprint in Render. If you extracted a thin skeleton layout (`_managed/`), update `preDeployCommand` in `render.yaml` to:
+Two Render deployment paths are supported:
+
+- **Blueprint from a repository (`runtime: docker`):** Copy [`render.yaml`](render.yaml) into the root of your extracted starter repository and create a Blueprint in Render to build `./Dockerfile` from source.
+- **Prebuilt starter container image (`runtime: image`):** Deploy a prebuilt starter image directly using the same `env OPENLUP_ROLE=install ...` `preDeployCommand` and environment variable contract below.
+
+Prefix `preDeployCommand` with `env` on both `runtime: docker` and `runtime: image` services: Render executes `preDeployCommand` directly without a shell, so a bare `OPENLUP_ROLE=install ...` assignment fails with exit `128`.
+
+If you extracted a thin skeleton layout (`_managed/`), update `preDeployCommand` to:
 
 ```sh
-OPENLUP_ROLE=install OPENLUP_DATA_DIR=/application/.context node --experimental-strip-types _managed/host/entrypoint.ts
+env OPENLUP_ROLE=install OPENLUP_DATA_DIR=/application/.context node --experimental-strip-types _managed/host/entrypoint.ts
 ```
 
 ## Services Declared
 
-- **`openlup-store-web`** (`type: web`, `OPENLUP_ROLE=web`): runs `host/server.ts` on `0.0.0.0:$PORT`, sets `OPENLUP_TRUSTED_PROXY=private-cidr`, mounts a persistent disk at `/var/data` (`OPENLUP_DATA_DIR=/var/data`), checks `GET /healthz`, and runs `OPENLUP_ROLE=install OPENLUP_DATA_DIR=/application/.context` in `preDeployCommand` before traffic cutover. Because Render executes `preDeployCommand` in an ephemeral container without the persistent disk mounted, overriding `OPENLUP_DATA_DIR=/application/.context` keeps installation catalogue-build writes inside the image's writable `.context` directory while the running web service uses `/var/data` for persistent runtime state.
+- **`openlup-store-web`** (`type: web`, `OPENLUP_ROLE=web`): runs `host/server.ts` on `0.0.0.0:$PORT`, sets `OPENLUP_TRUSTED_PROXY=private-cidr`, mounts a persistent disk at `/var/data` (`OPENLUP_DATA_DIR=/var/data`), checks `GET /healthz`, and runs `env OPENLUP_ROLE=install OPENLUP_DATA_DIR=/application/.context ...` in `preDeployCommand` before traffic cutover. Because Render executes `preDeployCommand` in an ephemeral container without the persistent disk mounted, overriding `OPENLUP_DATA_DIR=/application/.context` keeps installation catalogue-build writes inside the image's writable `.context` directory while the running web service uses `/var/data` for persistent runtime state.
 - **`openlup-store-worker`** (`type: worker`, `OPENLUP_ROLE=worker`): runs `host/worker.ts --standalone` against the same PostgreSQL 16 database. It intentionally omits `OPENLUP_DATA_DIR` (defaulting to writable `/application/.context`) because Render disks attach to a single service; attach a dedicated disk to `openlup-store-worker` before setting `OPENLUP_DATA_DIR=/var/data` there.
 - **`openlup-store-db`** (`plan: basic-256mb`, `postgresMajorVersion: "16"`): managed PostgreSQL 16 database.
 
@@ -28,6 +35,12 @@ Every secret and store-specific value is marked `sync: false` in `render.yaml` a
 - **Store identity, operator bootstrap & proxy:** `OPENLUP_CONFIGURATION`, `OPENLUP_PUBLIC_ORIGIN` (canonical `https://...`), `OPENLUP_INITIAL_ADMIN_EMAIL` (initial operator OTP email), `OPENLUP_TRUSTED_PROXY=private-cidr`, `OPENLUP_DATA_DIR=/var/data` (on `web` with its mounted disk).
 - **Persisted secrets (>= 32 chars):** `OPENLUP_OTP_SECRET`, `OPENLUP_OAUTH_COOKIE_SECRET`, `OPENLUP_QUOTE_ACCEPTANCE_KEY` (or `OPENLUP_QUOTE_ACCEPTANCE_KEYRING`).
 - **Worker & guarded test email:** `OPENLUP_RENEWAL_EVERY_SECONDS`, `OPENLUP_EMAIL_MODE`, `OPENLUP_EMAIL_FROM`, `OPENLUP_EMAIL_TEST_RECIPIENT`, `OPENLUP_EMAIL_TEST_RECIPIENTS` (comma-separated allowlist), `OPENLUP_EMAIL_TEST_WEBHOOK_URL`, `OPENLUP_EMAIL_TEST_WEBHOOK_TOKEN`.
+
+## Operational Notes
+
+- `psql` rejects `uselibpqcompat=true`: use `?sslmode=require` with `psql`, and `?uselibpqcompat=true&sslmode=require` with Node `pg` and `./lifecycle` commands.
+- `OPENLUP_EMAIL_FROM` expects a bare email address (for example `store@example.com`), not a display-name form like `Name <addr>`.
+- `./lifecycle jobs status` requires the migrator/owner database URL, not the restricted runtime `DATABASE_URL`.
 
 ## Non-Superuser Render PostgreSQL 16 Role Bootstrap
 

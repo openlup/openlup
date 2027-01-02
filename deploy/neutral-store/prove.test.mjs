@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { delimiter, dirname, resolve } from 'node:path';
+import { env as processEnvironment } from 'node:process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { compareDigests, edgeFindings, main, parseArguments, rollbackDecision, hostHeaders, commandReference, replayReference, compareDataSnapshots, validatePortableBlueprints } from './prove.mjs';
+import { compareDigests, edgeFindings, main, parseArguments, parseRenderBlueprint, rollbackDecision, hostHeaders, commandReference, replayReference, compareDataSnapshots, validatePortableBlueprints } from './prove.mjs';
 
 const a = 'sha256:' + 'a'.repeat(64);
 const b = 'sha256:' + 'b'.repeat(64);
@@ -165,10 +167,73 @@ test('portable blueprint validation accepts committed manifests and refuses drif
   }).some(f => f.rule === 'install-predeploy'));
   assert.ok(validatePortableBlueprints({
     ...baseline,
+    renderYaml: baseline.renderYaml.replace('preDeployCommand: env ', 'preDeployCommand: '),
+  }).some(f => f.rule === 'install-predeploy'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml.replace(
+      'preDeployCommand: env OPENLUP_ROLE=install OPENLUP_DATA_DIR=/application/.context node --experimental-strip-types host/entrypoint.ts',
+      'preDeployCommand: env node --experimental-strip-types host/entrypoint.ts OPENLUP_ROLE=install OPENLUP_DATA_DIR=/application/.context',
+    ),
+  }).some(f => f.rule === 'install-predeploy'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml.replace('preDeployCommand: env ', 'preDeployCommand: env -u '),
+  }).some(f => f.rule === 'install-predeploy'));
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml.replace('node --experimental-strip-types host/entrypoint.ts', 'host/entrypoint.ts'),
+  }).some(f => f.rule === 'install-predeploy'));
+  assert.deepEqual(validatePortableBlueprints({
+    ...baseline,
+    renderYaml: baseline.renderYaml.replace('preDeployCommand: env ', 'preDeployCommand: /usr/bin/env '),
+  }), []);
+  assert.ok(validatePortableBlueprints({
+    ...baseline,
     renderYaml: baseline.renderYaml.replace('- key: OPENLUP_OTP_SECRET\n        sync: false', '- value: hardcoded-secret\n        key: OPENLUP_OTP_SECRET'),
   }).some(f => f.rule === 'secret-OPENLUP_OTP_SECRET'));
   assert.ok(validatePortableBlueprints({
     ...baseline,
     renderYaml: baseline.renderYaml + '\n# postgres://user:pass@host/db\n',
   }).some(f => f.rule === 'no-hardcoded-secrets'));
+});
+
+test('Render preDeployCommand executes without a shell via env for both standard and thin layouts', () => {
+  const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+  const renderYaml = readFileSync(resolve(repoRoot, 'deploy/render/render.yaml'), 'utf8');
+  const renderReadme = readFileSync(resolve(repoRoot, 'deploy/render/README.md'), 'utf8');
+  const standardCommand = parseRenderBlueprint(renderYaml).services.find(s => s.type === 'web')?.preDeployCommand?.trim();
+  const readmeMatch = /```sh\s*\n([^\n]*_managed\/host\/entrypoint\.ts)\s*\n```/u.exec(renderReadme);
+  assert.ok(standardCommand, 'deploy/render/render.yaml must declare web preDeployCommand');
+  assert.ok(readmeMatch, 'deploy/render/README.md must declare thin-layout preDeployCommand');
+
+  const thinCommand = readmeMatch[1].trim();
+  const probe = "const { env } = require('node:process'); process.stdout.write(JSON.stringify({ role: env.OPENLUP_ROLE, dataDir: env.OPENLUP_DATA_DIR }))";
+  const probeArgv = (command, entrypoint) => {
+    const tokens = command.split(/\s+/u);
+    const tail = ['node', '--experimental-strip-types', entrypoint];
+    assert.deepEqual(tokens.slice(-tail.length), tail, command);
+    return [...tokens.slice(0, -tail.length), 'node', '-e', probe];
+  };
+  const runEnv = {
+    ...processEnvironment,
+    PATH: [dirname(process.execPath), processEnvironment.PATH].filter(Boolean).join(delimiter),
+    OPENLUP_ROLE: 'web',
+    OPENLUP_DATA_DIR: '/var/data',
+  };
+
+  const bareArgv = probeArgv(standardCommand.replace(/^(?:\/usr\/bin\/)?env\s+/u, ''), 'host/entrypoint.ts');
+  assert.throws(
+    () => execFileSync(bareArgv[0], bareArgv.slice(1), { shell: false, encoding: 'utf8', env: runEnv }),
+    { code: 'ENOENT' },
+  );
+
+  for (const [command, entrypoint] of [
+    [standardCommand, 'host/entrypoint.ts'],
+    [thinCommand, '_managed/host/entrypoint.ts'],
+  ]) {
+    const argv = probeArgv(command, entrypoint);
+    const output = execFileSync(argv[0], argv.slice(1), { shell: false, encoding: 'utf8', env: runEnv });
+    assert.deepEqual(JSON.parse(output), { role: 'install', dataDir: '/application/.context' });
+  }
 });
