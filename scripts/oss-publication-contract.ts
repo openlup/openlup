@@ -57,6 +57,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "scripts/packages/exact-set-qualification.mjs",
   "scripts/packages/released-pair-schema-upgrade-child.mjs",
   "scripts/packages/wait-npm-release-set.mjs",
+  "scripts/packages/starter-business-time.ts",
   "scripts/packages/starter-carrier-digests.mjs",
   "scripts/packages/starter-carrier.ts",
   "scripts/packages/starter-preview.ts",

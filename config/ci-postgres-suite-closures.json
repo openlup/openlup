@@ -784,6 +784,10 @@
     "tests/postgres/neutralStarterE4.test.ts": [
       "@starter"
     ],
+    "tests/postgres/neutralStoreBusinessTime.test.ts": [
+      "@starter",
+      "scripts/packages/starter-business-time.ts"
+    ],
     "tests/postgres/neutralStoreBuyerEntry.test.ts": [
       "@starter",
       "tests/helpers/createdStarterStore.ts"
