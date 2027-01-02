@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { build } from "esbuild";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import ts from "typescript";
+import { runRecipeCommand } from "../src/lifecycle/recipeCli.mjs";
 
 // The package's own source reads no environment variable and imports no provider SDK: the
 // application passes the environment and every provider client in. The only external client it
@@ -241,10 +241,18 @@ describe("package source boundary", () => {
       ["communications/resend", ["createResendTransport", "ResendTransportOptions", "testEmailProvider"]],
     ]);
     const ids = [...entries.keys()];
-    const plan = JSON.parse(execFileSync(process.execPath, [
-      join(SOURCE_ROOT, "lifecycle/openlup.mjs"), "recipe", "plan", ...ids, "--env", "test", "--json",
-    ], { cwd: resolve(SOURCE_ROOT, "../../../examples/neutral-store"), encoding: "utf8" }));
-    expect(plan.starterSeams.map((s: { recipeId: string }) => s.recipeId).sort()).toEqual(ids.sort());
+    type Seam = { recipeId: string; importPath: string; factoryExport: string; configTypeExport: string;
+      testSetup: string; seamSupport: { status: string } };
+    let plan!: { exitCode: number; starterSeams: Seam[] };
+    await runRecipeCommand(["plan", ...ids, "--env", "test", "--json"], {
+      cwd: resolve(SOURCE_ROOT, "../../../examples/neutral-store"),
+      emit: (report: typeof plan) => { plan = report; },
+      refuse: (_exit: number, code: string) => { throw new Error(code); },
+      setJson: () => undefined,
+      renderFinding: (finding: { code: string }) => finding.code,
+    });
+    expect(plan.exitCode).toBe(0);
+    expect(plan.starterSeams.map(s => s.recipeId).sort()).toEqual(ids.sort());
     for (const seam of plan.starterSeams) {
       expect(seam.importPath).toBe(`@openlup/platform/${seam.recipeId}`);
       expect((await import(seam.importPath))[seam.factoryExport]).toBeTypeOf("function");
@@ -255,7 +263,7 @@ describe("package source boundary", () => {
       expect([seam.factoryExport, seam.configTypeExport]).toEqual([factory, config]);
       expect(seam.testSetup).toContain(setting);
     }
-    const mail = plan.starterSeams.find((s: { recipeId: string }) => s.recipeId === "communications/resend");
+    const mail = plan.starterSeams.find(s => s.recipeId === "communications/resend")!;
     expect(mail.seamSupport.status).toBe("not-called");
     for (const key of ["MODE", "FROM", "TEST_RECIPIENT", "API_KEY"]) expect(mail.testSetup).toContain(`OPENLUP_EMAIL_${key}`);
   });
