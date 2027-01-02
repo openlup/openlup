@@ -570,8 +570,14 @@ existing scheduled renewal job. It needs no hosted service from OpenLup.
    `owned/renewal.config.ts`. Before restart, run
    `./lifecycle settings check --configuration <id>`.
 2. In your server composition, pass `saleOwner` to `runScheduledRenewal`
-   alongside the test payment adapter and tax lifecycle. Implement
-   the starter’s `RenewalSaleOwner` contract against your trusted
+   alongside the test payment adapter and tax lifecycle. For the starter
+   worker or `./lifecycle renewal`, an existing legacy store can instead
+   supply `providerBindings.saleOwner` in `owned/host-mount.ts` with its
+   test payment and tax adapters. Choose one scheduler. Explicit store
+   modes still refuse mounted payment adapters. Keep your store mode.
+   A caller overriding the payment adapter, rail mode or tax lifecycle
+   must supply its own owner. Mounting the owner does not wire tax posting.
+   Implement the starter’s `RenewalSaleOwner` contract against your trusted
    server policy. Bind one installation, US dollars, one test card account
    and one test tax account. Use the same installation reference in
    `composeProviderTaxClient` or `composeProviderTax` for retries, posting

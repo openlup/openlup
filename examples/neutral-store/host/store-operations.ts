@@ -11,6 +11,7 @@ import { isOperationValue, operationTypes, type OperationInput, type OperationVa
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { completeRefusal, starterDiagnostic, starterDiagnosticCode, storeRefusal, unusedSeamCodes, unusedSeamGuidance } from '../shared/refusals.ts';
 import { actionAdmission, dispatchAction, hostFailure, inspectActionEnvelope, prepareActionSuccess, type ActionAdmissionClasses, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import type { RenewalSaleOwner } from './renewal-sale-policy.ts';
 import type { StoreReturnStockBinding } from './return-stock.ts';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
@@ -133,6 +134,8 @@ export interface StoreProviderBindings {
   readonly savedCartPool?: import('pg').Pool;
   readonly paymentAdapter?: unknown;
   readonly paymentRailMode?: 'test' | 'live';
+  /** Optional server authority for the store's own test payment and tax composition. */
+  readonly saleOwner?: RenewalSaleOwner;
   readonly paymentElement?: ApplicationBindings['paymentElement'];
   readonly fulfillmentAdapters?: readonly unknown[];
   readonly taxAdapter?: unknown;

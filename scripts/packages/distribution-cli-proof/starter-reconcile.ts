@@ -431,7 +431,7 @@ ${current.slice(predecessor.length)}`;
 export const starterClientImportFiles = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"] as const;
 export const starterClientBoundaryFiles = [
   ...starterClientImportFiles, "client-unit.mjs", "dev.mjs", "package.json",
-  "tsconfig.client-types.json", "shared/operation-types.ts", "host/store-operations.ts", "lifecycle-refusals.mjs",
+  "tsconfig.client-types.json", "shared/operation-types.ts", "host/store-operations.ts", "host/scheduled-renewal.ts", "lifecycle-refusals.mjs",
   "shared/intake-operation-schemas.ts", "shared/operator-operation-schemas.ts", "shared/operator-catalogue-operation-schemas.ts",
   "scaffold-client.mjs",
 ] as const;

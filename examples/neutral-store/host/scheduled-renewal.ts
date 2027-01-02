@@ -349,8 +349,13 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
     if (!providerRail && configuredPaymentAdapter) {
       const mode = options.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
       let sale: Awaited<ReturnType<typeof createSaleRetry>>;
-      const optedIn = !held && config.renewal.usSaleRetry === true && options.saleOwner && effectiveTaxLifecycle
+      // A caller replacing any part of the store's rail must supply its own authority.
+      const eligible = !held && config.renewal.usSaleRetry === true && effectiveTaxLifecycle
         && mode === 'test' && configuredPaymentAdapter.capabilities.providerKind === referenceCardProvider;
+      const usesStoreBindings = !recordPayment && !idle && config.renewal.enabled
+        && options.paymentAdapter === undefined && options.paymentRailMode === undefined
+        && options.taxLifecycle === undefined && options.dynamicTax === undefined && !options.composeProviderRail;
+      const saleOwner = eligible && (options.saleOwner ?? (usesStoreBindings ? slot?.saleOwner : undefined));
       const composed = composePortablePaymentRail({
         enabled: true,
         executor: pool,
@@ -358,7 +363,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         adapter: configuredPaymentAdapter,
         mode,
         ...(configuredPaymentAdapter.capabilities.providerKind === referenceCardProvider ? {
-          ...(optedIn ? { saleRetryLease: async (intent: string, generation: string) => sale?.lease(intent, generation) ?? null } : {}),
+          ...(saleOwner ? { saleRetryLease: async (intent: string, generation: string) => sale?.lease(intent, generation) ?? null } : {}),
           async renewalCardScope(intent: string, attempt: string) {
             const original = await mixedOperation(intent);
             if (!original) return undefined;
@@ -385,8 +390,8 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         && composed.paymentRail.adapter === options.paymentAdapter && composed.paymentRail.provider === 'card_gateway'
         && configuredPaymentAdapter.capabilities.unattended === 'supported' && configuredPaymentAdapter.capabilities.readback === 'supported';
       if (mode === 'test' && composed.paymentRail.provider === referenceCardProvider) stripeAdapter = composed.paymentRail.adapter;
-      if (optedIn) {
-        const policy = renewalSalePolicy(pool, config, effectiveTaxLifecycle!, options.saleOwner!);
+      if (saleOwner) {
+        const policy = renewalSalePolicy(pool, config, effectiveTaxLifecycle!, saleOwner);
         if (policy) sale = await createSaleRetry(pool, composed.paymentRail, policy, other);
       }
       providerRetry = createProviderRetry({ sale, executor: pool, rail: composed.paymentRail, payments: composed.subscriptionPorts.retry.payments,

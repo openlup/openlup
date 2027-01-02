@@ -904,7 +904,8 @@ it.each([true, false])("upgrades the managed client boundary and preserves owned
   manifest.scripts = { ...manifest.scripts, "local:check": "node --version" };
   write("app/package.json", JSON.stringify(manifest, null, 2) + "\n");
   const localRegistration = "// Private operation types belong to this store.\nexport {};\n";
-  const localMount = "// This store has its own mount.\nexport const storeOperations = [];\n";
+  expect(managedBoundaryFiles).toContain("host/scheduled-renewal.ts");
+  const localMount = "export const storeOperations = [];\nexport const providerBindings = { saleOwner: undefined };\n";
   write("app/owned/operation-types.ts", localRegistration);
   write("app/owned/host-mount.ts", localMount);
   const schema = { min: 0, max: 0 };
