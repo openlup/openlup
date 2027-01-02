@@ -1,5 +1,7 @@
 # Starter limits
 
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
+
 Compare package composition, source references and the application starter before
 choosing an evaluation path. Use the starter tables below to recognize its
 refusals while running it.
