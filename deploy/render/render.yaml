@@ -5,7 +5,7 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /healthz
-    preDeployCommand: OPENLUP_ROLE=install OPENLUP_DATA_DIR=/application/.context node --experimental-strip-types host/entrypoint.ts
+    preDeployCommand: env OPENLUP_ROLE=install OPENLUP_DATA_DIR=/application/.context node --experimental-strip-types host/entrypoint.ts
     disk:
       name: openlup-store-data
       mountPath: /var/data

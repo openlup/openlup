@@ -141,7 +141,8 @@ export function validatePortableBlueprints({ dockerfile, railwayJson, renderYaml
     && bp.services.every(svc => envOf(svc, 'OPENLUP_DATA_DIR')?.value !== '/var/data' || svc.disk?.mountPath === '/var/data'));
   const preDeploy = web?.preDeployCommand ?? '';
   const preDataDir = /\bOPENLUP_DATA_DIR=(\S+)/u.exec(preDeploy)?.[1];
-  check('deploy/render/render.yaml', 'install-predeploy', /\bOPENLUP_ROLE=install\b/u.test(preDeploy) && /host\/entrypoint\.ts\b/u.test(preDeploy)
+  check('deploy/render/render.yaml', 'install-predeploy', /^env\s+/u.test(preDeploy)
+    && /\bOPENLUP_ROLE=install\b/u.test(preDeploy) && /host\/entrypoint\.ts\b/u.test(preDeploy)
     && (webDataDir !== '/var/data' || (Boolean(preDataDir) && preDataDir !== '/var/data')));
   check('deploy/render/render.yaml', 'postgres-16', db?.postgresMajorVersion === '16');
   check('deploy/render/render.yaml', 'postgres-plan-valid', Boolean(db?.plan) && db.plan !== 'starter');
