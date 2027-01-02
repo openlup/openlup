@@ -6,6 +6,8 @@ import type { EmailMessage, EmailSendResult, EmailTransport } from "../emailTran
 import { processEmailObservation, type EmailObservationPort } from "../emailObservation.js";
 import { runDeliveryReconciliation, type DeliveryReconciliationPort, type DeliveryReconciliationResult } from "../deliveryReconciliation.js";
 
+export type ResendTransportOptions = Parameters<typeof createResendTransport>[0];
+
 /** Opt-in Node sender. Every send obtains a fresh validated host egress decision. */
 export function createResendTransport(input: {
   policy: EmailEgressPolicy;

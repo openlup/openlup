@@ -1,5 +1,5 @@
 // Remote HTTPS registry client, unified catalog source, compatibility-matrix evaluation, and Tier 2 helpers.
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { recipeGuardrails } from "./manifest.mjs";
 import {
@@ -346,10 +346,17 @@ export function normalizeSha256Digest(raw) {
   return SHA256_HEX_PATTERN.test(hex) ? hex : null;
 }
 
+let packageSurface;
 export function getTier2PlatformProviders() {
   if (typeof recipeGuardrails.discoverTier2PlatformProviders === "function") {
     const pkg = readOwnPlatformPackageJson();
-    return recipeGuardrails.discoverTier2PlatformProviders(pkg?.exports ?? {});
+    packageSurface ??= JSON.parse(readFileSync(new URL("../../../release-gates.json", import.meta.url), "utf8")).packageSurface;
+    return recipeGuardrails.discoverTier2PlatformProviders(pkg?.exports ?? {}).map((provider) => {
+      const recipe = packageSurface[`./${provider.id}`]?.recipe;
+      if (!recipe) return provider;
+      const { factoryExport, configTypeExport, testSetup } = recipe;
+      return { ...provider, wiring: { ...provider.wiring, factoryExport, configTypeExport }, testSetup };
+    });
   }
   if (Array.isArray(recipeGuardrails.TIER2_PLATFORM_PROVIDERS)) {
     return recipeGuardrails.TIER2_PLATFORM_PROVIDERS;

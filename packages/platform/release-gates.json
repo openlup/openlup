@@ -253,6 +253,11 @@
       "snapshot": "api/communications-klaviyo.api.md"
     },
     "./communications/resend": {
+      "recipe": {
+        "factoryExport": "createResendTransport",
+        "configTypeExport": "ResendTransportOptions",
+        "testSetup": "The transport needs policy and environmentTagName. For starter test mail instead, set testEmailProvider to load this entry's createTestEmailSender. Set OPENLUP_EMAIL_MODE=test, OPENLUP_EMAIL_FROM, OPENLUP_EMAIL_TEST_RECIPIENT and the secret OPENLUP_EMAIL_API_KEY. Test mail reaches the approved mailbox."
+      },
       "role": "capability",
       "maturity": "experimental",
       "compatibilityPolicy": "experimental",
@@ -396,6 +401,11 @@
       "snapshot": "api/tax.api.md"
     },
     "./tax/stripe": {
+      "recipe": {
+        "factoryExport": "createStripeTaxAdapter",
+        "configTypeExport": "StripeTaxAdapterOptions",
+        "testSetup": "Provide installationRef, marketPack, a client bound to the same test account and mode, effects and a now clock."
+      },
       "role": "capability",
       "maturity": "experimental",
       "compatibilityPolicy": "experimental",
@@ -614,6 +624,11 @@
       "snapshot": "api/payments-read-contracts.api.md"
     },
     "./payments/stripe": {
+      "recipe": {
+        "factoryExport": "createStripePaymentAdapter",
+        "configTypeExport": "StripePaymentAdapterConfig",
+        "testSetup": "Supply a test client with payment intent readback, webhookSigningSecrets, mode 'test' and supportedCurrencies."
+      },
       "role": "capability",
       "maturity": "stable",
       "compatibilityPolicy": "stable",

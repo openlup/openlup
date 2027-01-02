@@ -21,6 +21,13 @@ npx --no -- openlup recipe plan payments/<provider> shipping/<provider> --regist
 
 Remote `--registry` access is explicit opt-in over HTTPS with redirect refusal (or use `--catalog <dir>` for a local checkout); pass `--ref <sha|tag>` to pin an immutable ref and `--json` for `formatVersion: 1` output. `openlup recipe plan` merges host seams, egress origins, webhook routes, and CSP directives (`--env test|live`) and exits `1` on conflicts.
 
+For built-in entries with test instructions, read `testSetup` on the provider in
+`recipe show --json` or on its `starterSeams` entry in a test plan. An empty
+`envVars` list does not supply a client, a policy or credentials. Check the
+reported configuration type and the starter's seam warning before wiring an
+adapter. Test mail can reach a real mailbox. Keep capture enabled until you
+intend to send to the approved recipient.
+
 `plan`, `add` and `doctor` also say whether this store calls the seam that a recipe names. A starter store records its seams under `providerSeams` in `ownership.json`. Read the result before you spend time on a provider:
 
 | Code | Meaning | What to do |

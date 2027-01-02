@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { build } from "esbuild";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative, resolve, sep } from "node:path";
@@ -233,6 +234,32 @@ const files = sources(SOURCE_ROOT).map((path) => ({
 }));
 
 describe("package source boundary", () => {
+  it("plans built-in recipe imports and test inputs against the published entries", async () => {
+    const entries = new Map([
+      ["payments/stripe", ["createStripePaymentAdapter", "StripePaymentAdapterConfig", "webhookSigningSecrets"]],
+      ["tax/stripe", ["createStripeTaxAdapter", "StripeTaxAdapterOptions", "marketPack"]],
+      ["communications/resend", ["createResendTransport", "ResendTransportOptions", "testEmailProvider"]],
+    ]);
+    const ids = [...entries.keys()];
+    const plan = JSON.parse(execFileSync(process.execPath, [
+      join(SOURCE_ROOT, "lifecycle/openlup.mjs"), "recipe", "plan", ...ids, "--env", "test", "--json",
+    ], { cwd: resolve(SOURCE_ROOT, "../../../examples/neutral-store"), encoding: "utf8" }));
+    expect(plan.starterSeams.map((s: { recipeId: string }) => s.recipeId).sort()).toEqual(ids.sort());
+    for (const seam of plan.starterSeams) {
+      expect(seam.importPath).toBe(`@openlup/platform/${seam.recipeId}`);
+      expect((await import(seam.importPath))[seam.factoryExport]).toBeTypeOf("function");
+      const types = readFileSync(join(SOURCE_ROOT, "../dist", seam.recipeId, "index.d.ts"), "utf8");
+      expect(types).toContain(`export declare function ${seam.factoryExport}(`);
+      expect(types).toMatch(new RegExp(`export (?:type|interface) ${seam.configTypeExport}\\b`));
+      const [factory, config, setting] = entries.get(seam.recipeId)!;
+      expect([seam.factoryExport, seam.configTypeExport]).toEqual([factory, config]);
+      expect(seam.testSetup).toContain(setting);
+    }
+    const mail = plan.starterSeams.find((s: { recipeId: string }) => s.recipeId === "communications/resend");
+    expect(mail.seamSupport.status).toBe("not-called");
+    for (const key of ["MODE", "FROM", "TEST_RECIPIENT", "API_KEY"]) expect(mail.testSetup).toContain(`OPENLUP_EMAIL_${key}`);
+  });
+
   it("typechecks the blob declarations without the optional S3 SDK", () => {
     const options: ts.CompilerOptions = {
       module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext,
