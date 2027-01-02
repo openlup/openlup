@@ -154,10 +154,17 @@ async function ownedTaxLifecycle(config: StoreConfig, slot: Awaited<ReturnType<t
   return usesExplicitLocalTestTaxTable(config) ? createUsTaxLifecycleBridge({ config }) : undefined;
 }
 
+// Read caller overrides once before admission. Selection and retry authority
+// must refer to the same inputs even if the caller changes options mid-pass.
+function renewalProviders({ paymentAdapter, paymentRailMode, stripeRail, composeProviderRail,
+  taxLifecycle, dynamicTax }: ScheduledRenewalOptions) {
+  return { paymentAdapter, paymentRailMode, stripeRail, composeProviderRail, taxLifecycle, dynamicTax };
+}
+
 /** Zero-I/O refusal when a brief-configured external payment or tax provider has no bound adapter. */
 async function scheduledProviderRefusal(
   config: StoreConfig,
-  options: Pick<ScheduledRenewalOptions, 'paymentAdapter' | 'stripeRail' | 'composeProviderRail' | 'taxLifecycle' | 'dynamicTax'>,
+  options: ReturnType<typeof renewalProviders>,
   scope: 'tax' | 'renewal',
 ) {
   const briefProviders = await resolveEffectiveBriefProviders(config);
@@ -190,7 +197,7 @@ async function scheduledProviderRefusal(
  * worker repeats it beside the renewal pass, where it holds back no order mail and no renewal. Each posting holds the
  * lock of its order and reads it again, so this pass, the command and the webhook never post one sale twice. */
 export async function runScheduledTaxPosting(connectionString: string, config: StoreConfig) {
-  const unbound = await scheduledProviderRefusal(config, {}, 'tax');
+  const unbound = await scheduledProviderRefusal(config, renewalProviders({}), 'tax');
   if (unbound) return unbound;
   const pool = new pg.Pool({ connectionString, max: 4 });
   try {
@@ -233,7 +240,8 @@ export async function recordRenewalPayment(connectionString: string, config: Sto
 async function runRenewalHost(connectionString: string, config: StoreConfig, options: ScheduledRenewalOptions,
   recordPayment?: (record: ScheduledRenewalProviderRail['recordProviderPayment'], blocked: (operationId: string) => Promise<'other_store_renewal' | 'payment_scope_mismatch' | undefined>) => Promise<void>) {
   assertRenewalConfig(config.renewal, config.market.locales);
-  const unbound = await scheduledProviderRefusal(config, options, 'renewal');
+  const providers = renewalProviders(options);
+  const unbound = await scheduledProviderRefusal(config, providers, 'renewal');
   if (unbound) {
     return { ...unbound, paidMail: refusedMail(unbound.code), taxPosting: undefined,
       ...(options.diagnostics ? { diagnostics: { state: 'refused' as const } } : {}) };
@@ -247,7 +255,8 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
   try {
     await assertStoreDatabase(pool, config);
     // An adapter that the caller passes replaces every adapter that this function would load.
-    if (!options.paymentAdapter) await assertNoMountedPayment(config, loadSlot);
+    // A simulator admission must stay on the simulator even if the mount changes while jobs run.
+    const allowStorePayment = !providers.paymentAdapter && await assertNoMountedPayment(config, loadSlot) === 'legacy';
     await assertRuntimeRole(pool);
     // An operator starts the record of a payment, so a hold of the recurring jobs does not stop it.
     const admission = recordPayment ? { admitted: true as const } : await admitStoreJobs(pool, 'recurring');
@@ -262,7 +271,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
     const publicOrigin = options.publicOrigin ?? config.publicOrigin;
     const composeTax = async () => {
       const slot = await loadSlot();
-      return { slot, effectiveTaxLifecycle: options.taxLifecycle ?? (options.dynamicTax ? undefined : await ownedTaxLifecycle(config, slot)) };
+      return { slot, effectiveTaxLifecycle: providers.taxLifecycle ?? (providers.dynamicTax ? undefined : await ownedTaxLifecycle(config, slot)) };
     };
     let tax: ReturnType<typeof composeTax> | undefined;
     // Paid sales that are not posted yet need no renewal switch. Without such a sale the store's mount stays unloaded.
@@ -334,23 +343,27 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         payer: null,
       };
     }
-    const { configuredPaymentAdapter } = resolveOwnedPaymentComposition(await loadOwnedPaymentRailModule(), {
-      ...(options.paymentAdapter
-        ? { paymentAdapter: options.paymentAdapter }
-        : slot?.paymentAdapter
-          ? { paymentAdapter: slot.paymentAdapter as NonNullable<typeof options.paymentAdapter> }
-          : {}),
-    });
-    let providerRail: ScheduledRenewalProviderRail | undefined = options.stripeRail
-      ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
+    let configuredPaymentAdapter: PaymentAdapter | undefined = providers.paymentAdapter;
+    if (allowStorePayment) {
+      const owned = await loadOwnedPaymentRailModule();
+      const paymentAdapter = slot?.paymentAdapter as PaymentAdapter | undefined;
+      configuredPaymentAdapter = resolveOwnedPaymentComposition(owned, paymentAdapter ? { paymentAdapter } : {}).configuredPaymentAdapter;
+    }
+    let providerRail: ScheduledRenewalProviderRail | undefined = providers.stripeRail
+      ?? providers.composeProviderRail?.call(options, { executor: pool, withTransaction, codec, now });
     let offlineMixedCard = false;
     let stripeAdapter: PaymentAdapter | undefined;
     let providerRetry: ReturnType<typeof createProviderRetry> | undefined;
     if (!providerRail && configuredPaymentAdapter) {
-      const mode = options.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
+      const mode = providers.paymentRailMode ?? slot?.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
       let sale: Awaited<ReturnType<typeof createSaleRetry>>;
-      const optedIn = !held && config.renewal.usSaleRetry === true && options.saleOwner && effectiveTaxLifecycle
+      // A caller replacing any part of the store's rail must supply its own authority.
+      const eligible = !held && config.renewal.usSaleRetry === true && effectiveTaxLifecycle
         && mode === 'test' && configuredPaymentAdapter.capabilities.providerKind === referenceCardProvider;
+      const usesStoreBindings = allowStorePayment && !recordPayment && !idle && config.renewal.enabled
+        && providers.paymentAdapter === undefined && providers.paymentRailMode === undefined
+        && providers.taxLifecycle === undefined && providers.dynamicTax === undefined && !providers.composeProviderRail;
+      const saleOwner = eligible && (options.saleOwner ?? (usesStoreBindings ? slot?.saleOwner : undefined));
       const composed = composePortablePaymentRail({
         enabled: true,
         executor: pool,
@@ -358,7 +371,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         adapter: configuredPaymentAdapter,
         mode,
         ...(configuredPaymentAdapter.capabilities.providerKind === referenceCardProvider ? {
-          ...(optedIn ? { saleRetryLease: async (intent: string, generation: string) => sale?.lease(intent, generation) ?? null } : {}),
+          ...(saleOwner ? { saleRetryLease: async (intent: string, generation: string) => sale?.lease(intent, generation) ?? null } : {}),
           async renewalCardScope(intent: string, attempt: string) {
             const original = await mixedOperation(intent);
             if (!original) return undefined;
@@ -381,12 +394,12 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
         now,
       });
       // A matching provider key alone cannot authorize an offline checkout on a remounted rail.
-      offlineMixedCard = options.paymentAdapter?.offlineMixedCard === true && options.paymentRailMode === 'test'
-        && composed.paymentRail.adapter === options.paymentAdapter && composed.paymentRail.provider === 'card_gateway'
+      offlineMixedCard = providers.paymentAdapter?.offlineMixedCard === true && providers.paymentRailMode === 'test'
+        && composed.paymentRail.adapter === providers.paymentAdapter && composed.paymentRail.provider === 'card_gateway'
         && configuredPaymentAdapter.capabilities.unattended === 'supported' && configuredPaymentAdapter.capabilities.readback === 'supported';
       if (mode === 'test' && composed.paymentRail.provider === referenceCardProvider) stripeAdapter = composed.paymentRail.adapter;
-      if (optedIn) {
-        const policy = renewalSalePolicy(pool, config, effectiveTaxLifecycle!, options.saleOwner!);
+      if (saleOwner) {
+        const policy = renewalSalePolicy(pool, config, effectiveTaxLifecycle!, saleOwner);
         if (policy) sale = await createSaleRetry(pool, composed.paymentRail, policy, other);
       }
       providerRetry = createProviderRetry({ sale, executor: pool, rail: composed.paymentRail, payments: composed.subscriptionPorts.retry.payments,
@@ -433,7 +446,7 @@ async function runRenewalHost(connectionString: string, config: StoreConfig, opt
           externalIdempotencyKey: `${operation.identityKey}:${snapshot.settlementChannelKey}` };
       },
     };
-    let dynamicTax: RenewalDynamicTaxPort | undefined = options.dynamicTax;
+    let dynamicTax: RenewalDynamicTaxPort | undefined = providers.dynamicTax;
     let offlineTax = false;
     if (!dynamicTax && effectiveTaxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
       offlineTax = effectiveTaxLifecycle.offline === true && config.purchase.taxExclusive.mode === 'test';

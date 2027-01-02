@@ -67,6 +67,14 @@ describe.sequential('binds a mixed test card capture to its original card and re
     for (const file of ['host/provider-response.ts', 'host/provider-transport.ts']) {
       cpSync(join('examples/neutral-store', file), join(app, file));
     }
+    const mount = join(app, 'owned/host-mount.ts');
+    // The test runner and native worker can load separate ESM instances.
+    // Share one app-local binding object through Node's module cache.
+    writeFileSync(join(app, 'owned/test-bindings.cjs'), 'module.exports = {};');
+    writeFileSync(mount, `import { createRequire } from 'node:module';
+export const storeOperations = [];
+export const providerBindings = createRequire(import.meta.url)('./test-bindings.cjs');
+`);
     await installLimits(installer!);
   });
 
@@ -781,13 +789,14 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
       const pack = us.buildUsTaxMarketPack(config);
       const boot = (installationRef = cfg.installationRef) => {
         const reservations = new Map<string, unknown>();
-        const bridge = createUsTaxLifecycleBridge({ config, adapter: composeProviderTaxClient({
+        const adapter = composeProviderTaxClient({
           installationRef, marketPack: pack, now: () => new Date(), client: taxClient,
           effects: { accepted: (ref: { evidenceDigest: string }) => bridge.getAcceptedByEvidenceDigest(ref.evidenceDigest),
             commit: (ref: string) => reservations.get(ref), reverse: (ref: string) => reservations.get(ref),
             findTransactionIdByReference: taxClient.findTransactionIdByReference },
-        }) });
-        const taxLifecycle = { ...bridge, reserveCommit(request: { transactionRef: string }, capture: unknown, before: string) {
+        });
+        const bridge = createUsTaxLifecycleBridge({ config, adapter });
+        const taxLifecycle = { ...bridge, adapter, reserveCommit(request: { transactionRef: string }, capture: unknown, before: string) {
           reservations.set(request.transactionRef, { capture, send: { kind: 'ready', before },
             requestDigest: makeReportingDigest({ operation: 'commit', request, capture }) });
         }, reserveReverse(request: TaxReverseRequestV1, original: unknown, before: string) {
@@ -808,8 +817,20 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
             observedAt: new Date().toISOString(), from: result.evidence.taxDate, until: new Date(Date.now()+120000).toISOString() };
         },
       };
-      const job = () => runScheduledRenewal(connection.href, config, { paymentAdapter, paymentRailMode: 'test',
+      const directJob = () => runScheduledRenewal(connection.href, config, { paymentAdapter, paymentRailMode: 'test',
         capture: createPrivateCapture(join(scratch, 'card-mail')), diagnostics: true, saleOwner, taxLifecycle });
+      const providerBindings = require('./owned/test-bindings.cjs');
+      const { storeWorkerJobs } = await installed('host/worker.ts');
+      const worker = () => storeWorkerJobs(connection.href, config, config.publicOrigin, { captureDirectory: join(scratch, 'card-mail') })
+        .find((item: { name: string }) => item.name === 'renewal').run();
+      async function mounted(run = worker) {
+        Object.assign(providerBindings, { paymentAdapter, paymentRailMode: 'test', taxAdapter: taxLifecycle.adapter, saleOwner });
+        try { return await run(); }
+        finally { for (const key of Object.keys(providerBindings)) delete providerBindings[key]; }
+      }
+      // Interruptions still exercise the direct caller. The ordinary path must
+      // survive a fresh worker and bridge without caller-supplied authority.
+      const job = interruption ? directJob : mounted;
       await makeDue(3);
       decline = true;
       const start = await job();
@@ -865,7 +886,28 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         }
         return subscription.careRevision;
       }
-      if (!interruption) await verifyPanels();
+      if (!interruption) {
+        await verifyPanels();
+        let checks = 0;
+        saleOwner.authorized = async () => { checks++; return true; };
+        await mounted(() => {
+          delete providerBindings.saleOwner;
+          return worker();
+        });
+        for (const override of [{ paymentAdapter }, { paymentRailMode: 'test' }, { taxLifecycle }]) {
+          await mounted(() => runScheduledRenewal(connection.href, config, { ...override, taxPosting: false }));
+        }
+        // Even a disappearing override must not borrow the store's permission.
+        let reads = 0;
+        await mounted(() => runScheduledRenewal(connection.href, config, {
+          get paymentRailMode() { return ++reads === 1 ? 'test' : undefined; },
+          taxPosting: false,
+        }));
+        expect(checks).toBe(0);
+        expect(await state()).toMatchObject({ state: 'waiting', versions: 0 });
+        expect(cancelled.size).toBe(0);
+        expect(attempts).toHaveLength(2);
+      }
       const { reviewFor, renewalReview }: typeof import('../../examples/neutral-store/host/renewal-review.js') =
         await installed('host/renewal-review.ts');
       if (interruption === 'pagination' || interruption === 'conflict') {
@@ -997,14 +1039,14 @@ async function exerciseCard(scenario: 'mixed' | 'restore' | 'fence' | 'boxes' | 
         expect(future.destinationId).not.toBe(original.destinationId);
       }
       taxLifecycle = boot();
-      await job();
+      await directJob();
       expect(await state()).toMatchObject({ state: 'recovered', status: 'committed' });
       expect(taxClient.stats()).toEqual({ commits: 1, reversals: 0 });
       expect(await review()).toEqual([]);
       expect((await orderEvidence(runtime, config, orderRef)).saleReviews).toEqual([]);
       expect(await confirm()).toMatchObject({ status: 200 });
       expect(await confirm()).toMatchObject({ status: 200 });
-      await job();
+      await directJob();
       expect(await state()).toMatchObject({ state: 'recovered', versions: 1, status: 'committed', case_id: null });
       expect(attempts).toHaveLength(3);
       expect(taxLifecycle.stats().commits).toBe(1);

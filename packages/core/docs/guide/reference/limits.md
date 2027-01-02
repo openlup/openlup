@@ -1,5 +1,7 @@
 # Starter limits
 
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
+
 Compare package composition, source references and the application starter before
 choosing an evaluation path. Use the starter tables below to recognize its
 refusals while running it.
@@ -549,6 +551,8 @@ shows the reason and the next step with `--diagnostics`.
 
 This check needs the starter change after 1.24.0. Look for the test renewal
 instructions in your starter README. If absent, keep manual handling.
+For the worker or lifecycle command, also check that the README names
+`providerBindings.saleOwner`. Earlier starters only accept direct injection.
 
 Keep `renewal.usSaleRetry` false in `owned/renewal.config.ts` unless testing
 the path below. The setting is optional. Leaving it out keeps manual handling.
@@ -570,8 +574,14 @@ existing scheduled renewal job. It needs no hosted service from OpenLup.
    `owned/renewal.config.ts`. Before restart, run
    `./lifecycle settings check --configuration <id>`.
 2. In your server composition, pass `saleOwner` to `runScheduledRenewal`
-   alongside the test payment adapter and tax lifecycle. Implement
-   the starter’s `RenewalSaleOwner` contract against your trusted
+   alongside the test payment adapter and tax lifecycle. For the starter
+   worker or `./lifecycle renewal`, an existing legacy store can instead
+   supply `providerBindings.saleOwner` in `owned/host-mount.ts` with its
+   test payment and tax adapters. Choose one scheduler. Explicit store
+   modes still refuse mounted payment adapters. Keep your store mode.
+   A caller overriding the payment adapter, rail mode or tax lifecycle
+   must supply its own owner. Mounting the owner does not wire tax posting.
+   Implement the starter’s `RenewalSaleOwner` contract against your trusted
    server policy. Bind one installation, US dollars, one test card account
    and one test tax account. Use the same installation reference in
    `composeProviderTaxClient` or `composeProviderTax` for retries, posting

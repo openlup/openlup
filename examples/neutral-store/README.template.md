@@ -88,7 +88,11 @@ the same facts in `operator.dunningList` under `sale`. Refresh stale data.
   off unless the test payment and tax owners meet every prerequisite in
   the platform guide under **Check a declined US renewal**. Find the
   owner contract in `host/renewal-sale-policy.ts` and the setting in
-  `owned/settings-host.ts`.
+  `owned/settings-host.ts`. An existing legacy store can supply
+  `providerBindings.saleOwner` in `owned/host-mount.ts` with its test
+  payment and tax adapters for the worker or `./lifecycle renewal`.
+  Run only one scheduler. Explicit modes still refuse mounted payment
+  adapters. Keep your mode and verify tax posting separately.
 - For `inspect`, have the operator check the binding and tax evidence.
   For `reconcile`, confirm the exact attempt in the original payment account.
   Never create another payment to find out what happened.
