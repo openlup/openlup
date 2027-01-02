@@ -71,6 +71,45 @@ distinct predecessor and target versions and the
 A local rehearsal needs a copy and a qualified candidate with its own lock
 and artifacts. The preview directory does not qualify.
 
+### Rehearse subscription renewals locally
+
+In a dedicated, trusted checkout with the pinned Node and npm versions,
+run `npm ci`. Use the unmodified demo starter and a local Docker context
+with a Unix socket. Leave root test environment files, database, store,
+provider and Docker overrides out of this checkout and shell. Run from the root
+
+```sh
+node scripts/packages/starter-business-time.ts
+```
+
+The command takes no arguments. It runs the
+[PostgreSQL regression](tests/postgres/neutralStoreBusinessTime.test.ts)
+with a synthetic purchase, sandbox payments, captured mail and manual
+fulfillment. The first run may need the pinned PostgreSQL image. It prints
+the checkout revision, platform and database versions, deadlines, job counts
+and elapsed time. Each run starts fresh. Compare runs at two revisions to
+check a regression.
+
+Expect three paid renewals on a 28-day cadence. Each deadline comes from
+the subscription. A pass just before it and a replay at the same instant
+must add no cycle or payment. After the first renewal, a local dump restores
+into a second database in the same disposable container. Only the copy
+continues. An outstanding parcel defers renewal. The test replays synthetic
+arrival evidence and checks that late delivery extends the next date and
+earlier evidence cannot bring it forward. A failed assertion stops the run.
+Check the failing step and Docker, then repeat the command. The fixture
+removes its container, dump and temporary files on success or failure.
+
+Only the scheduled renewal input and synthetic events advance. The sandbox
+uses that input for payment observations and renewal claims, including their
+own reservation and lease calculations. PostgreSQL `now()`, job locks and
+the host clock keep running normally. This single-worker diagnostic gives
+no evidence about elapsed uptime, lease expiry, authentication, care jobs,
+retries, real providers or shipping. It exercises no store backup procedure
+or version upgrade. For an upgrade on a copy follow the
+[starter upgrade procedure](packages/core/docs/guide/upgrade/application-files.md#upgrade-a-starter)
+with qualified predecessor and target artifacts.
+
 ## Contribution shape
 
 Before planning a module or npm name, follow the canonical
